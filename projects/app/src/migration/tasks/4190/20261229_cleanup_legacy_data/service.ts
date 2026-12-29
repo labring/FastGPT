@@ -3,18 +3,22 @@ import type { SystemMigrationContext } from '@/migration/registry';
 import { resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { getStoredUploadLimitPatch } from '@fastgpt/service/common/system/systemInstanceConfig/uploadLimits';
 import { extractMongoBsonNumber } from '@fastgpt/dal/db/mongo/query';
 import { getSharedMongoConnection } from '@fastgpt/dal/db/mongo/runtime';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
-import { SubscriptionUploadLimitReadSchema } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { get } from 'lodash-es';
 import { Types } from 'mongoose';
 import { z } from 'zod';
 
 const subscriptions = () => getSharedMongoConnection().connection.collection('team_subscriptions');
 const fields = ['maxUploadFileSize', 'maxUploadFileCount'] as const;
+const resourcePaths = ['uploadFileMaxSize', 'uploadFileMaxAmount'];
+const planPaths = Object.values(StandardSubLevelEnum).flatMap((level) =>
+  fields.map((field) => `subPlans.standard.${level}.${field}`)
+);
 type Row = { _id: Types.ObjectId } & Partial<Record<(typeof fields)[number], unknown>>;
 
 export const CheckpointSchema = z.object({
@@ -25,6 +29,25 @@ export const CheckpointSchema = z.object({
 });
 type Checkpoint = z.infer<typeof CheckpointSchema>;
 
+// 只在迁移中读取原始小数。系统配置最小为 1，套餐与订阅允许 0 表示继承。
+const buildPatch = (source: unknown, paths: readonly string[], location: string, minimum = 0) => {
+  const changes: Record<string, number> = {};
+  for (const path of paths) {
+    const raw: unknown = get(source, path);
+    if (raw === undefined || (raw === null && minimum === 0)) continue;
+    const value =
+      typeof raw === 'string' && /^\d+$/.test(raw.trim())
+        ? Number(raw)
+        : extractMongoBsonNumber(raw);
+    if (typeof value !== 'number' || value < 0 || !Number.isSafeInteger(Math.round(value))) {
+      throw new Error(`Invalid ${path} at ${location}`);
+    }
+    const rounded = Math.max(minimum, Math.round(value));
+    if (rounded !== raw) changes[path] = rounded;
+  }
+  return changes;
+};
+
 // 系统和套餐各只有一个配置域。只更新发生变化的叶子并递增 revision，触发各节点刷新。
 export const roundUploadConfigs = async (context: SystemMigrationContext): Promise<Checkpoint> =>
   runInTransaction(
@@ -33,7 +56,10 @@ export const roundUploadConfigs = async (context: SystemMigrationContext): Promi
       const docs = await repo.findOverridesByDomains({ domains: ['resource', 'commercial'], tx });
       let updated = 0;
       for (const { _id, domain, revision, overrides } of docs) {
-        const setEntries = getStoredUploadLimitPatch({ domain, overrides, strict: true });
+        const setEntries =
+          domain === 'resource'
+            ? buildPatch(overrides, resourcePaths, 'system_instance_configs.resource', 1)
+            : buildPatch(overrides, planPaths, 'system_instance_configs.commercial');
         if (!Object.keys(setEntries).length) continue;
         const result = await repo.compareAndSetOverridesByRevision({
           data: { id: _id, domain, expectedRevision: revision, setEntries },
@@ -64,16 +90,7 @@ export const roundUploadConfigs = async (context: SystemMigrationContext): Promi
   );
 
 const buildUpdate = (row: Row) => {
-  const changes: Partial<Record<(typeof fields)[number], number>> = {};
-  for (const field of fields) {
-    const value = extractMongoBsonNumber(row[field]);
-    if (value === undefined || value === null) continue;
-    const parsed = SubscriptionUploadLimitReadSchema.safeParse(value);
-    if (!parsed.success) {
-      throw new Error(`Invalid team_subscriptions.${field} at ${row._id}`);
-    }
-    if (parsed.data !== value) changes[field] = parsed.data;
-  }
+  const changes = buildPatch(row, fields, String(row._id));
   return Object.keys(changes).length
     ? [{ updateOne: { filter: { _id: row._id }, update: { $set: changes } } }]
     : [];

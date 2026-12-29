@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
-import { FileUploadLimitsSchema, getFileUploadLimits } from '@fastgpt/global/common/file/limit';
+import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import { GetTeamPlanStatusResponseSchema } from '@fastgpt/global/openapi/support/user/team/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -334,40 +334,9 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileCount: 10
     });
 
-    // 绕过新写入校验模拟迁移前的存量数据，分享页与登录态必须使用相同的四舍五入结果。
-    await connectionMongo.connection
-      .collection('team_subscriptions')
-      .updateOne(
-        { _id: new Types.ObjectId(plan._id) },
-        { $set: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 } }
-      );
-    const normalizedLimits = await getTeamFileUploadLimits(teamId);
-    expect(normalizedLimits).toEqual({
-      maxUploadFileSize: 2,
-      maxUploadFileCount: 3
-    });
-    expect(FileUploadLimitsSchema.parse(normalizedLimits)).toEqual(normalizedLimits);
-
-    const planStatusWithLegacyDecimals = await getTeamPlanStatus({ teamId });
-    expect(planStatusWithLegacyDecimals.standard).toMatchObject({
-      maxUploadFileSize: 2,
-      maxUploadFileCount: 3
-    });
-    expect(
-      GetTeamPlanStatusResponseSchema.parse({
-        ...planStatusWithLegacyDecimals,
-        usedMember: 1,
-        usedAppAmount: 0,
-        usedDatasetSize: 0,
-        usedDatasetIndexSize: 0,
-        usedRegistrationCount: 0
-      })
-    ).toMatchObject({
-      standard: {
-        maxUploadFileSize: 2,
-        maxUploadFileCount: 3
-      }
-    });
+    // 套餐和系统旧值必须先迁移，业务读取不再取整。
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic!.maxUploadFileCount = 2.5;
+    await expect(getTeamFileUploadLimits(teamId)).rejects.toThrow('maxUploadFileCount');
 
     // 已有订阅对应的套餐等级配置被移除时，与 getTeamPlanStatus 统一回退系统资源上限，避免登录页与预签名分叉
     await repo.updateById({
@@ -395,6 +364,9 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileSize: 200,
       maxUploadFileCount: 20
     });
+
+    getTestInstanceConfig().resource.uploadFileMaxSize = 1.5;
+    await expect(getTeamFileUploadLimits(teamId)).rejects.toThrow('maxUploadFileSize');
   });
 
   it('includes active extraPoints subscriptions with legacy BSON null startTime in team balance', async () => {

@@ -24,6 +24,7 @@ import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscriptio
 import {
   type TeamPointDeduction,
   CreateTeamSubscriptionWriteSchema,
+  TeamSubscriptionReadSchema,
   UpdateTeamSubscriptionWriteSchema
 } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -63,9 +64,17 @@ const legacyTeamSubscriptionIndexes = [
 ] as const;
 
 it.each(['maxUploadFileSize', 'maxUploadFileCount'] as const)(
-  'rejects fractional %s on subscription creation and update',
+  'rejects fractional %s on subscription reads, creation and updates',
   (field) => {
     const data = { [field]: 1.5 };
+    expect(() =>
+      TeamSubscriptionReadSchema.parse({
+        _id: createEntityId(),
+        teamId: createEntityId(),
+        type: SubTypeEnum.standard,
+        ...data
+      })
+    ).toThrow(field);
     expect(() => UpdateTeamSubscriptionWriteSchema.parse(data)).toThrow(field);
     expect(() =>
       CreateTeamSubscriptionWriteSchema.parse({
@@ -878,7 +887,7 @@ describe.each(
     const dirtyUnrelatedFieldId = new Types.ObjectId();
 
     if (ctx.dialect === 'mongo') {
-      // 1. 历史无限值 + 小数覆盖 + 未知枚举 currentMode/nextSubLevel + null 可选字段
+      // 1. 历史无限值 + 整数上传限额 + 未知枚举 currentMode/nextSubLevel + null 可选字段
       await ctx.insertRawRow({
         table: TeamSubscriptionCollectionName,
         row: {
@@ -894,8 +903,8 @@ describe.each(
           totalPoints: Infinity,
           surplusPoints: Infinity,
           maxDatasetSize: Infinity,
-          maxUploadFileSize: 1.5,
-          maxUploadFileCount: 2.5,
+          maxUploadFileSize: 2,
+          maxUploadFileCount: 3,
           maxTeamMember: null,
           canHideShareBrandOverride: null
         }
@@ -964,7 +973,7 @@ describe.each(
       expect(Object.hasOwn(infinityDoc!, 'maxApp')).toBe(false);
       expect(infinityDoc).not.toHaveProperty('canHideShareBrandOverride');
     } else {
-      // OceanBase: 小数覆盖 + 未知枚举 currentMode/nextSubLevel + SQL NULL 读侧统一输出 undefined
+      // OceanBase: 整数上传限额 + 未知枚举 currentMode/nextSubLevel + SQL NULL 读侧统一输出 undefined
       await ctx.insertRawRow({
         table: TeamSubscriptionTableName,
         row: {
@@ -978,8 +987,8 @@ describe.each(
           next_sub_level: 'removed-tier',
           start_time: startTime,
           expired_time: future,
-          max_upload_file_size: 1.5,
-          max_upload_file_count: 2.5,
+          max_upload_file_size: 2,
+          max_upload_file_count: 3,
           max_team_member: null
         }
       });
@@ -1024,19 +1033,19 @@ describe.each(
         }
       });
 
-      const fractionalDoc = await repo.findById({ id: legacyInfinityId.toHexString() });
-      expect(fractionalDoc).toMatchObject({
+      const standardDoc = await repo.findById({ id: legacyInfinityId.toHexString() });
+      expect(standardDoc).toMatchObject({
         _id: legacyInfinityId.toHexString(),
         maxUploadFileSize: 2,
         maxUploadFileCount: 3
       });
-      expect(fractionalDoc?.maxTeamMember).toBeUndefined();
-      expect(Object.hasOwn(fractionalDoc!, 'maxTeamMember')).toBe(false);
-      expect(fractionalDoc).not.toHaveProperty('currentMode');
-      expect(fractionalDoc).not.toHaveProperty('nextMode');
-      expect(fractionalDoc?.nextSubLevel).toBe('unknown');
-      expect(Object.hasOwn(fractionalDoc!, 'maxApp')).toBe(false);
-      expect(fractionalDoc).not.toHaveProperty('canHideShareBrandOverride');
+      expect(standardDoc?.maxTeamMember).toBeUndefined();
+      expect(Object.hasOwn(standardDoc!, 'maxTeamMember')).toBe(false);
+      expect(standardDoc).not.toHaveProperty('currentMode');
+      expect(standardDoc).not.toHaveProperty('nextMode');
+      expect(standardDoc?.nextSubLevel).toBe('unknown');
+      expect(Object.hasOwn(standardDoc!, 'maxApp')).toBe(false);
+      expect(standardDoc).not.toHaveProperty('canHideShareBrandOverride');
     }
 
     const decimalDoc = await repo.findById({ id: legacyDecimalId.toHexString() });

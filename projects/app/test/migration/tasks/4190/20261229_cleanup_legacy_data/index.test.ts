@@ -103,10 +103,10 @@ describe('cleanupLegacyData', () => {
       { maxUploadFileSize: 2.5, maxUploadFileCount: 1.49, surplusPoints: 6.75 },
       { maxUploadFileSize: 0.4, maxUploadFileCount: Types.Decimal128.fromString('0.5') },
       { maxUploadFileSize: null, maxUploadFileCount: 0 },
-      { maxUploadFileCount: 20 }
+      { maxUploadFileCount: '20' }
     ];
     await subscriptions().insertMany(original);
-    expect(await cleanupLegacyData(context)).toEqual({ scanned: 4, updated: 2 });
+    expect(await cleanupLegacyData(context)).toEqual({ scanned: 4, updated: 3 });
     expect(
       await subscriptions()
         .find({}, { projection: { _id: 0 } })

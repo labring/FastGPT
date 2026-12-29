@@ -92,10 +92,7 @@ const QuotaValueReadSchema = z.preprocess(
   PersistedSubscriptionNumberSchema
 );
 
-// 4.19 手动迁移完成前，旧订阅仍可能包含小数。读出与迁移共用取整规则，写入始终严格校验。
-export const SubscriptionUploadLimitReadSchema = QuotaValueReadSchema.pipe(z.number().nonnegative())
-  .transform(Math.round)
-  .pipe(z.int());
+const UploadLimitSchema = z.int().nonnegative().nullish();
 
 /** 写路径数值契约：拒绝 `NaN` 与非有限数值（`Infinity`），允许小数（兼容历史积分余额与管理后台输入）。 */
 const FiniteWriteNumberSchema = z.number().finite();
@@ -131,8 +128,8 @@ const TeamSubscriptionBaseReadSchema = z.object({
   ticketResponseTime: QuotaValueReadSchema.nullish(),
   customDomain: QuotaValueReadSchema.nullish(),
 
-  maxUploadFileSize: SubscriptionUploadLimitReadSchema.nullish(),
-  maxUploadFileCount: SubscriptionUploadLimitReadSchema.nullish(),
+  maxUploadFileSize: UploadLimitSchema,
+  maxUploadFileCount: UploadLimitSchema,
 
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
@@ -296,8 +293,8 @@ const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   ticketResponseTime: FiniteWriteNumberSchema.nullable().optional(),
   customDomain: FiniteWriteNumberSchema.nullable().optional(),
 
-  maxUploadFileSize: z.int().nonnegative().nullish(),
-  maxUploadFileCount: z.int().nonnegative().nullish(),
+  maxUploadFileSize: UploadLimitSchema,
+  maxUploadFileCount: UploadLimitSchema,
 
   totalPoints: FiniteWriteNumberSchema.optional(),
   surplusPoints: FiniteWriteNumberSchema.optional(),
