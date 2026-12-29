@@ -30,6 +30,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { findHandoverCollections } from '../../../../core/dataset/collection/mongo/collectionQuery';
 import { lockDatasetCollectionPermissionMeta } from '../../../../core/dataset/mongo/datasetTransfer';
 import { memberGroupService } from '../../../permission/memberGroup/service';
 import { orgService } from '../../../permission/org/service';
@@ -224,9 +225,15 @@ type BatchContext = {
 // 两种分页均按原顺序截取前缀。即使整页为外部托管，也要按原始记录推进游标。
 const lockBatch = async <T>(
   ctx: BatchContext,
-  page: { items: T[]; nextCursor?: string },
-  datasetOf: (row: T) => string | undefined,
-  idOf: (row: T) => string
+  {
+    page,
+    datasetOf,
+    idOf
+  }: {
+    page: { items: T[]; nextCursor?: string };
+    datasetOf: (row: T) => string | undefined;
+    idOf: (row: T) => string;
+  }
 ) => {
   const datasetIds = new Set<string>();
   const items: T[] = [];
@@ -297,12 +304,11 @@ const transferOwnerPage = async (ctx: BatchContext) => {
     onRowError: 'strict',
     tx: ctx.tx
   });
-  const { items, states, nextCursor } = await lockBatch(
-    ctx,
+  const { items, states, nextCursor } = await lockBatch(ctx, {
     page,
-    (row) => row.datasetId,
-    (row) => row._id
-  );
+    datasetOf: (row) => row.datasetId,
+    idOf: (row) => row._id
+  });
   const owned = [];
   for (const row of items) {
     const state = states.get(row.datasetId);
@@ -327,27 +333,17 @@ const transferAclPage = async (ctx: BatchContext) => {
     tx
   });
   if (!page.items.length) return null;
-  const rows = await injectRepo(DatasetCollectionRepoToken).findPermissionSourcesByIds({
-    ids: [...new Set(page.items.map((row) => row.resourceId))],
+  const collections = await findHandoverCollections({
+    teamId,
+    collectionIds: page.items.map((row) => row.resourceId),
+    includeOwner: true,
     tx
   });
-  const collections = new Map(
-    rows
-      .filter((row) => normalizeEntityId(row.teamId) === teamId)
-      .map((row) => [
-        normalizeEntityId(row._id),
-        {
-          datasetId: normalizeEntityId(row.datasetId),
-          owner: normalizeEntityId(row.tmbId)
-        }
-      ])
-  );
-  const { items, states, nextCursor } = await lockBatch(
-    ctx,
+  const { items, states, nextCursor } = await lockBatch(ctx, {
     page,
-    (row) => collections.get(row.resourceId)?.datasetId,
-    (row) => row.id
-  );
+    datasetOf: (row) => collections.get(row.resourceId)?.datasetId,
+    idOf: (row) => row.id
+  });
   const sources = await permRepo.listByTeamAndTmbs({
     teamId,
     tmbIds: [fromTmbId],
@@ -373,7 +369,7 @@ const transferAclPage = async (ctx: BatchContext) => {
         issues: [{ message: 'Cannot resolve source collection ACL during handover' }]
       });
     }
-    if (collection?.owner === fromTmbId) {
+    if (collection?.tmbId === fromTmbId) {
       owned.push({ id: resourceId, grantOwner: Boolean(state?.collectionPermissionEnabled) });
     } else if (
       !state?.collectionPermissionEnabled ||

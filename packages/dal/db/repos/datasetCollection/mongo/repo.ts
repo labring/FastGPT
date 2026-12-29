@@ -131,6 +131,9 @@ const ID_CURSOR_FROM_DOC_SCHEMA = DatasetCollectionIdReadSchema.transform((row) 
 const ID_PROJECTION = { _id: 1 } as const;
 const DATASET_ID_ONLY_PROJECTION = { _id: 0, datasetId: 1 } as const;
 const NAME_ONLY_PROJECTION = { _id: 0, name: 1 } as const;
+const HANDOVER_OWNER_SCHEMA = DatasetCollectionIdDatasetReadSchema.extend({
+  tmbId: EntityIdSchema
+});
 const ID_DATASET_PROJECTION = { _id: 1, datasetId: 1 } as const;
 const ID_PARENT_PROJECTION = { _id: 1, parentId: 1 } as const;
 const ID_TYPE_PROJECTION = { _id: 1, type: 1 } as const;
@@ -1578,11 +1581,16 @@ export class MongoDatasetCollectionRepository
   async listIdAndDatasetByIds({
     teamId,
     collectionIds,
+    includeOwner,
+    onRowError,
     tx,
     useReadReplica
-  }: { teamId: string; collectionIds: readonly string[] } & DbReadOptions): Promise<
-    DatasetCollectionIdDatasetDTO[]
-  > {
+  }: {
+    teamId: string;
+    collectionIds: readonly string[];
+    includeOwner?: boolean;
+    onRowError?: 'strict' | 'skip';
+  } & DbReadOptions): Promise<(DatasetCollectionIdDatasetDTO & { tmbId?: string })[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const oids = this.validUniqueOids(collectionIds);
@@ -1593,8 +1601,9 @@ export class MongoDatasetCollectionRepository
     return this.findManyByInChunks({
       values: oids,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      projection: ID_DATASET_PROJECTION,
-      readSchema: DatasetCollectionIdDatasetReadSchema,
+      projection: includeOwner ? { ...ID_DATASET_PROJECTION, tmbId: 1 } : ID_DATASET_PROJECTION,
+      readSchema: includeOwner ? HANDOVER_OWNER_SCHEMA : DatasetCollectionIdDatasetReadSchema,
+      onRowError,
       readOpts,
       buildFilter: (idFilter) => ({ teamId: teamOid, _id: idFilter })
     });

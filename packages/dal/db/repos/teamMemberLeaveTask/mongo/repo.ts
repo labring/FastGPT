@@ -145,14 +145,15 @@ export class MongoTeamMemberLeaveTaskRepository
     id,
     teamId,
     runId,
-    leaseMs
+    leaseMs,
+    tx
   }: {
     id: string;
     teamId: string;
     runId: string;
     leaseMs: number;
-  }): Promise<ClaimTeamMemberLeaveTaskResult> {
-    const txOpts = this.txOpts();
+  } & DbWriteOptions): Promise<ClaimTeamMemberLeaveTaskResult> {
+    const txOpts = this.txOpts(tx);
     const safeRunId = assertNonEmptyRunId(runId);
     const safeLeaseMs = assertPositiveLeaseMs(leaseMs);
     const idOid = this.tryOid(id);
@@ -216,7 +217,7 @@ export class MongoTeamMemberLeaveTaskRepository
       .findOne(
         { _id: idOid, teamId: teamOid },
         { _id: 1, isolatedAt: 1 },
-        this.readOpts({ forcePrimary: true })
+        this.readOpts({ tx, forcePrimary: true })
       )
       .lean();
     if (exists === null) {

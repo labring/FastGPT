@@ -25,7 +25,10 @@ import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
 import { transferMemberSkills } from '../../../core/ai/skill/manage/transfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
-import { transferMemberCollections } from '../../../core/dataset/collection/mongo/collectionQuery';
+import {
+  findHandoverCollections,
+  transferMemberCollections
+} from '../../../core/dataset/collection/mongo/collectionQuery';
 import {
   type DatasetCollectionPermissionMeta,
   lockDatasetCollectionPermissionMeta,
@@ -426,7 +429,6 @@ export async function transferTeamMemberResources({
     // 2. 按 _id 游标分批处理剩余集合个人协作者 ACL，保留外部托管集合，禁止合并残留 Owner ACL。
     let collectionAclCursor: string | undefined;
     const permRepo = injectRepo(ResourcePermissionRepoToken);
-    const collectionRepo = injectRepo(DatasetCollectionRepoToken);
     while (true) {
       const { items, nextCursor } = await permRepo.findCollaboratorResourcePage({
         onRowError: 'strict',
@@ -446,22 +448,15 @@ export async function transferTeamMemberResources({
       const batchCollectionIds = Array.from(
         new Set(items.map((item) => normalizeEntityId(String(item.resourceId))))
       );
-      const sources = await collectionRepo.findPermissionSourcesByIds({
-        ids: batchCollectionIds,
+      const collections = await findHandoverCollections({
+        teamId: normalizedTeamId,
+        collectionIds: batchCollectionIds,
         tx: activeTx
       });
-      const collectionDatasetMap = new Map<string, string>();
-      for (const row of sources) {
-        if (normalizeEntityId(String(row.teamId)) !== normalizedTeamId) continue;
-        collectionDatasetMap.set(
-          normalizeEntityId(String(row._id)),
-          normalizeEntityId(String(row.datasetId))
-        );
-      }
 
       const datasetMetaMap = await lockAndGetDatasetMeta({
         teamId: normalizedTeamId,
-        datasetIds: Array.from(new Set(collectionDatasetMap.values())),
+        datasetIds: Array.from(collections.values(), (row) => row.datasetId),
         tx: activeTx
       });
 
@@ -482,7 +477,7 @@ export async function transferTeamMemberResources({
       const mergeableBatchIds: string[] = [];
       const deleteOnlyBatchIds: string[] = [];
       for (const collectionId of batchCollectionIds) {
-        const datasetId = collectionDatasetMap.get(collectionId);
+        const datasetId = collections.get(collectionId)?.datasetId;
         const datasetMeta = datasetId ? datasetMetaMap.get(datasetId) : undefined;
         // 外部托管知识库的集合 ACL 由外部同步整份驱动，既不合并也不本地删除。
         if (datasetMeta?.isPermissionSync) continue;

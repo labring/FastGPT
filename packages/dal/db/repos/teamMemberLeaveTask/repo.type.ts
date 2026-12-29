@@ -143,12 +143,14 @@ export type TeamMemberLeaveTaskRepository = {
    * - 任务不存在或 ID 非法返回 `{ status: 'not_found' }`；
    * - 任务抢占成功但关键字段损坏无法解析返回 `{ status: 'corrupted', taskId, runId, errorMessage }`。
    */
-  claimExecution: (params: {
-    id: string;
-    teamId: string;
-    runId: string;
-    leaseMs: number;
-  }) => Promise<ClaimTeamMemberLeaveTaskResult>;
+  claimExecution: (
+    params: {
+      id: string;
+      teamId: string;
+      runId: string;
+      leaseMs: number;
+    } & DbWriteOptions
+  ) => Promise<ClaimTeamMemberLeaveTaskResult>;
 
   /**
    * 以 `{ _id, teamId, runId, isolatedAt: null, leaseUntil > $$NOW }` 与严格阶段/游标预期 CAS 续租推进或删除任务；

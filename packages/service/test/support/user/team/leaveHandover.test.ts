@@ -39,6 +39,7 @@ import {
   recoverTeamMemberLeaveHandoverJobs
 } from '@fastgpt/service/support/user/team/leaveHandover/index';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
 import { getFakeUsers } from '@test/datas/users';
 import {
   findOneResourcePermissionDoc,
@@ -507,6 +508,72 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         resourceId: col._id
       });
       expect(recipient?.permission).toBe(valid ? ReadRoleVal : undefined);
+    }
+  );
+
+  it.each(['sync', 'async'] as const)(
+    'reads only required collection IDs before handing over ACLs (%s)',
+    async (mode) => {
+      const {
+        owner,
+        members: [leaving, target]
+      } = await getFakeUsers(2);
+      const { teamId } = owner;
+      const raw = connectionMongo.connection.collection('dataset_collections');
+      for (const kind of ['invalid inheritance', 'managed', 'missing dataset'] as const) {
+        const managed = kind === 'managed';
+        const ds = await injectRepo(DatasetRepoToken).create({
+          data: {
+            teamId,
+            tmbId: owner.tmbId,
+            name: kind,
+            type: managed ? DatasetTypeEnum.feishu : DatasetTypeEnum.dataset,
+            collectionPermissionEnabled: true,
+            ...(managed ? { apiDatasetServer: { permissionSync: true } } : {})
+          }
+        });
+        const col = await createCollection({
+          teamId,
+          datasetId: ds._id,
+          tmbId: owner.tmbId,
+          name: kind
+        });
+        const query = { _id: new Types.ObjectId(col._id) };
+        await raw.updateOne(
+          query,
+          kind === 'missing dataset'
+            ? { $unset: { datasetId: 1 } }
+            : { $set: { inheritPermission: 'invalid' } }
+        );
+        const acl = { teamId, resourceType: PerResourceTypeEnum.collection, resourceId: col._id };
+        await insertResourcePermissionDocs([
+          { ...acl, tmbId: leaving.tmbId, permission: ReadRoleVal }
+        ]);
+        const broken = kind === 'missing dataset';
+        if (mode === 'sync') {
+          const result = transferTeamMemberResources({
+            teamId,
+            fromTmbId: leaving.tmbId,
+            toTmbId: target.tmbId
+          });
+          if (broken) await expect(result).rejects.toMatchObject({ recordId: col._id });
+          else await result;
+        } else {
+          await markMemberLeft(teamId, leaving.tmbId);
+          const repo = injectRepo(TeamMemberLeaveTaskRepoToken);
+          const task = await repo.create({
+            data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
+          });
+          await processTeamMemberLeaveHandoverTask({ teamId, taskId: task._id });
+          const remaining = await repo.findById({ teamId, id: task._id });
+          if (broken) expect(remaining?.isolatedAt).toBeInstanceOf(Date);
+          else expect(remaining).toBeNull();
+        }
+        const permission = async (tmbId: string) =>
+          (await findOneResourcePermissionDoc({ ...acl, tmbId }))?.permission;
+        expect(await permission(leaving.tmbId)).toBe(managed || broken ? ReadRoleVal : undefined);
+        expect(await permission(target.tmbId)).toBe(managed || broken ? undefined : ReadRoleVal);
+      }
     }
   );
 

@@ -185,6 +185,35 @@ describe.each(
       }
     });
     expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId })).toBe(true);
+    const foreign = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: null
+    });
+    try {
+      for (const member of [tmbId, 'invalid']) {
+        await expect(
+          repo.existsCollectionCollaboratorAcl!({ teamId, tmbId: member, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+    } finally {
+      await foreign.dispose('aborted');
+    }
+    const plan = await captureAndExplainMongoQuery({
+      model: getDbRuntime('mongo').bindMongoModel<
+        ResourcePermissionMongoDoc,
+        Model<ResourcePermissionMongoDoc>
+      >(resourcePermissionMongoCollection),
+      method: 'findOne',
+      run: () => repo.existsCollectionCollaboratorAcl!({ teamId, tmbId })
+    });
+    expect(plan.explain.hasCollscan).toBe(false);
+    expect(plan.explain.hasSort).toBe(false);
+    expect(
+      plan.explain.usesIndex('fg_rp_collection_tmb_page') ||
+        plan.explain.usesIndex('resourceType_1_teamId_1_tmbId_1_resourceId_1')
+    ).toBe(true);
+
     expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId: 'invalid' })).toBe(false);
     expect(await repo.existsCollectionCollaboratorAcl?.({ teamId: 'invalid', tmbId })).toBe(false);
     await expect(

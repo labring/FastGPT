@@ -1130,8 +1130,13 @@ export type DatasetCollectionRepository = {
     params: { teamId: string } & DbReadOptions
   ) => Promise<DatasetCollectionIdDatasetDTO[]>;
   listIdAndDatasetByIds: (
-    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      includeOwner?: boolean;
+      onRowError?: 'strict' | 'skip';
+    } & DbReadOptions
+  ) => Promise<(DatasetCollectionIdDatasetDTO & { tmbId?: string })[]>;
   listOwnedIdAndDatasetPage: (
     params: {
       teamId: string;

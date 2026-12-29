@@ -287,6 +287,30 @@ describe('audit filters and export interactions', () => {
     await act(async () => finish());
   });
 
+  it('shows the fallback reason even when the transfer recipient is hydrated', async () => {
+    mocks.getLogs.mockResolvedValue({
+      total: 1,
+      list: [
+        {
+          _id: '68ad85a7463006c963799b11',
+          event: 'CONFIRM_LEAVE_TEAM',
+          timestamp: '2026-11-29T12:00:00.000Z',
+          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+          transferTargetMember: { name: 'Current Owner', avatar: '/b.png', status: 'active' },
+          metadata: {
+            fallbackReason: 'effective_target_inactive',
+            transferTmbId: '68ad85a7463006c963799b02'
+          }
+        }
+      ]
+    });
+    await render();
+    const detail = host.querySelectorAll('tbody tr td')[4]?.textContent;
+    expect(detail).toContain('account_team:audit_detail_transfer_fallback');
+    expect(detail).toContain('Current Owner');
+    expect(detail).not.toContain('audit_detail_transfer_recipient_label');
+  });
+
   it('renders real UserBox with status badges for active, pendingLeave, forbidden, and leave transfer targets', async () => {
     const cases = [
       { event: 'CONFIRM_LEAVE_TEAM', name: 'Target Active', status: 'active', badge: null },

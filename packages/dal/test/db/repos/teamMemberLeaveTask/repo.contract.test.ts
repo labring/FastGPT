@@ -62,6 +62,9 @@ describe('TeamMemberLeaveTaskRepository runtime & dialect boundaries', () => {
         expect(await repo.existsByTeamAndTmb({ teamId, tmbId })).toBe(true);
         const stale = { teamId: 'bad-team', id: 'bad-id', runId: 'old' };
         await assertRejectsOceanBaseTx((tx) => repo.create({ data, tx }));
+        await assertRejectsOceanBaseTx((tx) =>
+          repo.claimExecution({ ...stale, leaseMs: 1000, tx })
+        );
         await assertRejectsOceanBaseTx((tx) => repo.findById({ ...stale, tx }));
         await assertRejectsOceanBaseTx((tx) =>
           repo.advanceProgress({
@@ -214,6 +217,27 @@ describe.each(
     });
     expect(await repo.findById({ id: created._id, teamId: otherTeamId })).toBeNull();
     expect(await repo.findById({ id: 'invalid', teamId })).toBeNull();
+  });
+
+  it('rolls back a claimed lease and reads the held lease in the supplied transaction', async () => {
+    const teamId = createEntityId();
+    const task = await repo.create({
+      data: { teamId, tmbId: createEntityId(), targetTmbId: createEntityId() }
+    });
+    const claim = { id: task._id, teamId, runId: 'claim-in-tx', leaseMs: 60_000 };
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const input = { ...claim, tx };
+          expect((await repo.claimExecution(input)).status).toBe('claimed');
+          expect((await repo.claimExecution({ ...input, runId: 'second' })).status).toBe('busy');
+          throw new Error('rollback claim');
+        },
+        { repos: [TeamMemberLeaveTaskRepoToken] }
+      )
+    ).rejects.toThrow('rollback claim');
+    expect((await repo.findById({ id: task._id, teamId }))?.runId).toBeUndefined();
+    expect((await repo.claimExecution(claim)).status).toBe('claimed');
   });
 
   it('handles $$NOW lease claim, corrupted isolation, $-prefixed literals, strict CAS advanceProgress, and expired delete rejection', async () => {
