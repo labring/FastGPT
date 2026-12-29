@@ -62,6 +62,7 @@ import {
 import { runWithSandboxPvcDiskFullRetry } from './pvcResize/service';
 import { getOpenSandboxRuntimeConfig } from '../infrastructure/opensandbox/config';
 import {
+  createOpenSandboxResourceClient,
   createRuntimeOpenSandboxClient,
   disconnectSandbox,
   type OpenSandboxClient
@@ -69,6 +70,7 @@ import {
 import type { SandboxCreateSpec } from '../infrastructure/opensandbox/type';
 import {
   buildVolumeConfig,
+  checkSessionVolumeExists,
   createSessionVolumeClaimName,
   deleteSessionVolume,
   getSessionVolumeClaimName,
@@ -79,13 +81,23 @@ import { extractSandboxErrorDiagnostic } from '../observability/diagnostic';
 import {
   isSandboxErrorRecorded,
   recordSandboxLifecycleOperationFailed,
-  recordSandboxLifecycleRecoveryFailed
+  recordSandboxLifecycleRecoveryFailed,
+  recordSandboxVolumeMissingEvent
 } from '../observability/events';
 import type { SandboxMetricStage } from '../observability/metrics';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
-import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
-import { assertKnownSandboxSourceType, canResumeSandboxOperation } from './lifecycle/utils';
+import {
+  runSandboxLifecycleDeletion,
+  runSandboxLifecycleOperation,
+  type SandboxLifecycleDefinition,
+  type SandboxLifecycleStep
+} from './lifecycle/runner';
+import {
+  assertKnownSandboxSourceType,
+  assertSandboxLifecycleControllable,
+  canResumeSandboxOperation
+} from './lifecycle/utils';
 import { deleteOpenSandboxContainer } from './resource';
 import type { OwnedSandboxResource } from './runtime/type';
 
@@ -106,7 +118,7 @@ type SandboxArchiveSingleResult =
 
 type ObserveStageFn = <R>(stage: SandboxMetricStage, fn: () => Promise<R>) => Promise<R>;
 
-/** 归档临时连接不刷新运行态 `lastActiveAt`，直接以现有 `claimName` 确保容器可用。 */
+/** 归档临时连接不刷新运行态 `lastActiveAt`，以 `createIfNotExists: false` 挂载已确认存在的既有持久卷（绝不触发新建空卷）。 */
 async function connectSandboxForArchive({
   resource,
   assertValid,
@@ -125,11 +137,7 @@ async function connectSandboxForArchive({
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
   const sourceType = assertKnownSandboxSourceType(resource);
-  const vmConfig = await observeStage('ensure_volume', () =>
-    getSessionVolumeConfig(claimName, {
-      storageSize: getInitialSandboxVolumeStorageSize(sourceType)
-    })
-  );
+  const vmConfig = buildVolumeConfig(claimName);
   const sandbox = createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId,
@@ -249,6 +257,65 @@ export function parseRestorableSandboxArchive(
 }
 
 /**
+ * 在已持有的 Sandbox Lease 内，将温盘 PVC 已确认丢失（404）但持有有效归档的实例原子收口为标准 `archived` 稳态：
+ * - 严格复用 `archiving -> archived` 生命周期状态机，保留 `storage.archive` 并清除 `instanceId`、`storage.volumes`、`storage.mountPath` 与 `operation`；
+ * - 若原记录带有 `versionId`（`skillEdit`），在 `claim` 阶段原子置空 `versionId: ''`，防止恢复早于发版/切版的旧 CoW 归档或空归档导致版本静默倒退；
+ * - 若存在待清理容器（如运行态直接归档），先幂等删除远端容器（404 视为成功）再提交终态；
+ * - 绝不建空 PVC、不启空容器、不调度删除任何 S3 对象。
+ */
+export async function convergeMissingVolumeToArchivedWithinLease(params: {
+  resource: SandboxInstanceDTO;
+  archive: RestorableSandboxArchiveInfo;
+  lease: RedisLeaseContext;
+  eventOperation: 'archive' | 'recover';
+  matchLastActiveAt?: boolean;
+  cleanupContainer?: boolean;
+}): Promise<SandboxInstanceDTO> {
+  const steps: readonly SandboxLifecycleStep[] = params.cleanupContainer
+    ? [
+        {
+          fromPhase: 'claimed',
+          toPhase: 'volumeDeleted',
+          metricStage: 'provider_delete',
+          run: async ({ resource: claimed, lease: stepLease }) => {
+            await deleteOpenSandboxContainer({
+              sandboxId: claimed.sandboxId,
+              instanceId: claimed.instanceId,
+              signal: stepLease.signal
+            });
+          }
+        }
+      ]
+    : [];
+
+  return runSandboxLifecycleOperation({
+    resource: params.resource,
+    lease: params.lease,
+    eventOperation: params.eventOperation,
+    claim: {
+      type: 'claim',
+      matchLastActiveAt:
+        params.resource.status === SandboxInstanceStatusEnum.stopped ||
+        Boolean(params.matchLastActiveAt),
+      matchInstanceIdentity: params.resource.status === SandboxInstanceStatusEnum.running,
+      ...(params.cleanupContainer ? {} : { initialPhase: 'volumeDeleted' }),
+      // 旧 CoW 归档可能早于后续发版/切版或为空归档，收口时原子重置 versionId 强制 skillEdit 恢复后重同步权威版本。
+      ...(params.resource.versionId ? { set: { versionId: '' } } : {})
+    },
+    definition: {
+      status: SandboxInstanceStatusEnum.archiving,
+      steps,
+      finish: {
+        type: 'complete',
+        status: SandboxInstanceStatusEnum.archived,
+        set: { storage: { archive: params.archive } },
+        unset: ['instanceId', 'storage.volumes', 'storage.mountPath']
+      }
+    }
+  });
+}
+
+/**
  * 把 S3 `.tar.zst` 归档流式解压到新建的空 `$HOME` PVC。
  *
  * 恢复目标总是本次 `restoring` 新分配的空卷，因此空归档无需任何操作；同一阶段重试时重复解压同一归档是幂等的。
@@ -336,6 +403,123 @@ export async function archiveSandboxResourceWithinLease(params: {
   let reachedArchiveUploaded = false;
   let containerDeleted = false;
   try {
+    // 1. 上传前只读校验温盘 PVC 是否存在（绝不调用会自动建空卷的 ensureSessionVolume）：
+    //    仅对尚未进入 archiveUploaded 后的阶段执行预检，已上传完成的崩溃续跑直接推完清理。
+    const isPreUploadPhase =
+      current.status !== SandboxInstanceStatusEnum.archiving ||
+      current.operation?.phase === 'claimed';
+    if (isPreUploadPhase) {
+      assertSandboxLifecycleControllable(current);
+      const claimName = getSessionVolumeClaimName(current.storage);
+      if (claimName) {
+        lease.assertValid();
+        const volumeExists = await checkSessionVolumeExists(claimName, { signal: lease.signal });
+        lease.assertValid();
+        if (!volumeExists) {
+          const restorableArchive = parseRestorableSandboxArchive(current.storage?.archive);
+          const previousStatus =
+            current.status === SandboxInstanceStatusEnum.archiving
+              ? (current.operation?.previousStatus ?? current.status)
+              : current.status;
+          const needsContainerCleanup =
+            Boolean(current.instanceId) ||
+            current.status === SandboxInstanceStatusEnum.running ||
+            current.status === SandboxInstanceStatusEnum.archiving ||
+            current.operation?.previousStatus === SandboxInstanceStatusEnum.running;
+
+          if (needsContainerCleanup) {
+            // 固定版 K8s volume-manager 对 Terminating 与已删除 PVC 均返回 404；
+            // 清理前必须只读确认远端容器已进入 UnExist，存活或状态未决时保留现场 fail-fast，防止误删仍持有温数据的 Pod。
+            const client = createOpenSandboxResourceClient({
+              sandboxId: current.sandboxId,
+              instanceId: current.instanceId
+            });
+            try {
+              const info = await client.getInfo({ signal: lease.signal });
+              lease.assertValid();
+              if (info && info.status.state !== 'UnExist') {
+                throw new Error(
+                  `Sandbox ${current.sandboxId} volume is missing while remote container is still ${info.status.state}`
+                );
+              }
+            } finally {
+              await disconnectSandbox(client);
+            }
+          }
+
+          // PVC 确认 404 且存在有效归档：严禁建空卷打包上传或删旧 S3，直接清理残留容器后收口 archived。
+          if (restorableArchive) {
+            const completed = await convergeMissingVolumeToArchivedWithinLease({
+              resource: current,
+              archive: restorableArchive,
+              lease,
+              eventOperation,
+              matchLastActiveAt: Boolean(expected),
+              cleanupContainer: needsContainerCleanup
+            });
+            recordSandboxVolumeMissingEvent({
+              operation: 'archive',
+              fallbackAction: 'preserve_archive',
+              previousStatus,
+              resource: current,
+              claimName,
+              instanceId: current.instanceId,
+              archive: restorableArchive
+            });
+            return { status: 'success', resource: completed };
+          }
+
+          // PVC 确认 404 且无有效归档：不建空卷也不制造伪归档，经 deleting 状态机幂等清理残留容器并删除无数据空记录，避免 Cron 死循环。
+          const deleteSteps: readonly SandboxLifecycleStep[] = needsContainerCleanup
+            ? [
+                {
+                  fromPhase: 'claimed',
+                  toPhase: 'providerDeleted',
+                  metricStage: 'provider_delete',
+                  run: async ({ resource: claimed, lease: stepLease }) => {
+                    await deleteOpenSandboxContainer({
+                      sandboxId: claimed.sandboxId,
+                      instanceId: claimed.instanceId,
+                      signal: stepLease.signal
+                    });
+                  }
+                }
+              ]
+            : [];
+          await runSandboxLifecycleDeletion({
+            resource: current,
+            lease,
+            eventOperation,
+            claim: {
+              type: 'claim',
+              matchLastActiveAt:
+                current.status === SandboxInstanceStatusEnum.stopped || Boolean(expected),
+              matchInstanceIdentity: current.status === SandboxInstanceStatusEnum.running
+            },
+            definition: {
+              status: SandboxInstanceStatusEnum.deleting,
+              steps: deleteSteps,
+              finish: {
+                type: 'delete'
+              }
+            }
+          });
+          recordSandboxVolumeMissingEvent({
+            operation: 'archive',
+            fallbackAction: 'cleanup_unarchived',
+            previousStatus,
+            resource: current,
+            claimName,
+            instanceId: current.instanceId
+          });
+          return {
+            status: 'skipped',
+            reason: 'Sandbox volume is missing and no archive exists; removed empty record'
+          };
+        }
+      }
+    }
+
     const definition: SandboxLifecycleDefinition = {
       status: SandboxInstanceStatusEnum.archiving,
       steps: [

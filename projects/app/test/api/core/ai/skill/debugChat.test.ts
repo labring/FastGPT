@@ -540,6 +540,7 @@ describe('debugChat handler — parameter validation', () => {
       status: 'running',
       teamId: testUser.teamId,
       image: 'test-image:latest',
+      versionId: 'version-1',
       createdAt: now,
       lastActiveAt: now
     });
@@ -586,6 +587,7 @@ describe('debugChat handler — parameter validation', () => {
       status: 'running',
       teamId: testUser.teamId,
       image: 'test-image:latest',
+      versionId: 'version-1',
       createdAt: now,
       lastActiveAt: now
     });
@@ -624,6 +626,7 @@ describe('debugChat handler — parameter validation', () => {
       status: 'running',
       teamId: testUser.teamId,
       image: 'test-image:latest',
+      versionId: 'version-1',
       createdAt: now,
       lastActiveAt: now
     });
@@ -736,6 +739,7 @@ describe('debugChat handler — parameter validation', () => {
         status: 'running',
         teamId: testUser.teamId,
         image: 'test-image:latest',
+        versionId: 'version-1',
         createdAt: now,
         lastActiveAt: now
       });
@@ -775,6 +779,7 @@ describe('debugChat handler — parameter validation', () => {
       status: 'running',
       teamId: testUser.teamId,
       image: 'test-image:latest',
+      versionId: 'version-1',
       createdAt: now,
       lastActiveAt: now
     });

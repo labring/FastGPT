@@ -21,6 +21,7 @@ import type {
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { createTarZstStream, type TarEntry } from '@fastgpt/service/common/file/tarZst';
+import { SandboxNotFoundError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const encodeTarZst = (entries: TarEntry[]) => buffer(createTarZstStream(entries));
@@ -131,12 +132,21 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProf
   })
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox', () => ({
-  connectToOpenSandbox: mocks.connectToOpenSandbox,
-  disconnectSandbox: mocks.disconnectSandbox
-}));
+vi.mock(
+  '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox')
+    >()),
+    connectToOpenSandbox: mocks.connectToOpenSandbox,
+    disconnectSandbox: mocks.disconnectSandbox
+  })
+);
 
-vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
+vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@fastgpt/service/core/ai/sandbox/application/runtime/client')
+  >()),
   getSandboxClient: mocks.getSandboxClient
 }));
 
@@ -164,6 +174,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
 }));
 
+import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import {
   getRunningSkillEditSandbox,
   getSkillEditRuntimeContext,
@@ -186,6 +198,26 @@ const createResource = (status = 'running', overrides: Record<string, unknown> =
     versionId: 'version-1',
     ...overrides
   }) as any;
+
+const createMockSkill = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO => ({
+  _id: 'skill-1',
+  parentId: null,
+  type: AgentSkillTypeEnum.skill,
+  inheritPermission: true,
+  source: AgentSkillSourceEnum.personal,
+  name: 'Test skill',
+  description: '',
+  teamId: 'team-1',
+  tmbId: 'tmb-1',
+  category: [],
+  createTime: new Date('2026-01-01T00:00:00.000Z'),
+  updateTime: new Date('2026-01-01T00:00:00.000Z'),
+  deleteTime: null,
+  currentVersionId: 'version-1',
+  currentRuntimeSkills: [],
+  creationStatus: AgentSkillCreationStatusEnum.ready,
+  ...overrides
+});
 
 const createMockVersion = (
   overrides: Partial<AgentSkillsVersionDTO> = {}
@@ -385,10 +417,10 @@ describe('skillEdit streaming packaging', () => {
   });
 
   it('exports full workspace without gitignore rules, without requiring SKILL.md, and skips symlinks', async () => {
-    const opensandbox = { readFiles: vi.fn() };
+    const opensandbox = { id: 'remote-export-1', readFiles: vi.fn() };
     const runWithRecovery = vi.fn(async (fn: () => Promise<unknown>) => fn());
     mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
-      createResource('running', { teamId: 'team-1' })
+      createResource('running', { teamId: 'team-1', instanceId: 'remote-export-1' })
     );
     mocks.getSandboxClient.mockResolvedValueOnce({
       opensandbox,
@@ -402,32 +434,38 @@ describe('skillEdit streaming packaging', () => {
     ]);
     mocks.packSandboxDirectory.mockResolvedValueOnce(Readable.from([tarZstBuffer]));
 
-    const appended: string[] = [];
     const { PassThrough } = await import('node:stream');
-    const outputStream = new PassThrough();
-    outputStream.resume();
+    const makeExportOutput = (onAppend?: (name: string) => void) => {
+      const outputStream = new PassThrough();
+      outputStream.resume();
+      return {
+        outputStream,
+        createArchive: () => {
+          const archiveStream = new PassThrough();
+          return Object.assign(archiveStream, {
+            append: (src: Buffer | Readable, data: { name: string }) => {
+              onAppend?.(data.name);
+              if (Buffer.isBuffer(src)) {
+                queueMicrotask(() => archiveStream.emit('entry'));
+              } else {
+                src.once('end', () => archiveStream.emit('entry'));
+                src.resume();
+              }
+            },
+            finalize: () => {
+              archiveStream.end();
+            }
+          });
+        }
+      };
+    };
+
+    const appended: string[] = [];
     let headersReady = false;
     await streamSkillEditWorkspaceZip({
       skillId: 'skill-1',
       teamId: 'team-1',
-      outputStream,
-      createArchive: () => {
-        const archiveStream = new PassThrough();
-        return Object.assign(archiveStream, {
-          append: (src: Buffer | Readable, data: { name: string }) => {
-            appended.push(data.name);
-            if (Buffer.isBuffer(src)) {
-              queueMicrotask(() => archiveStream.emit('entry'));
-            } else {
-              src.once('end', () => archiveStream.emit('entry'));
-              src.resume();
-            }
-          },
-          finalize: () => {
-            archiveStream.end();
-          }
-        });
-      },
+      ...makeExportOutput((name) => appended.push(name)),
       onHeadersReady: () => {
         headersReady = true;
       }
@@ -445,6 +483,122 @@ describe('skillEdit streaming packaging', () => {
     );
     expect(appended).toEqual(['.venv/', 'notes.txt']);
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(opensandbox);
+
+    // Recoverable disconnect whose runtime recovery rejects with editSandboxNotRunning (PVC loss cleared versionId)
+    // resyncs via in-lease initSkillEditRuntimeSandbox and exports v2; ordinary HTTP 404 aborts without headers or stale output.
+    vi.clearAllMocks();
+    const skillQuery = {
+      sandboxId: 'edit-debug-skill-1',
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: 'skill-1',
+      userId: ChatSourceTypeEnum.skillEdit,
+      chatId: 'edit-debug'
+    };
+    const makeOpenBox = (remoteSandboxId: string) =>
+      new OpenSandboxClient(
+        {
+          baseUrl: 'http://opensandbox.local',
+          apiKey: 'key',
+          sessionId: skillQuery.sandboxId,
+          remoteSandboxId
+        },
+        { image: 'runtime-image:v2' }
+      );
+    const oldBox = makeOpenBox('remote-export-old');
+    const newBox = makeOpenBox('remote-export-v2');
+    const makeRealExportClient = (box: OpenSandboxClient, onRecover: () => Promise<never>) =>
+      new SandboxClient({
+        query: skillQuery,
+        runtime: {
+          resource: createResource('running', { teamId: 'team-1', instanceId: box.id }),
+          opensandbox: box
+        },
+        prepare: async (conn, opts) => (opts?.verifyHealth ? onRecover() : conn)
+      });
+
+    const clearedDoc = createResource('archived', { teamId: 'team-1', versionId: '' });
+    const syncedDoc = createResource('running', {
+      teamId: 'team-1',
+      instanceId: newBox.id,
+      versionId: 'version-1'
+    });
+    agentSkillRepoOverrides.findActiveById = vi.fn(async () => createMockSkill());
+    versionRepoOverrides.findByIdAndSkillId = vi.fn(async () => createMockVersion());
+    mocks.assertSandboxAvailable.mockResolvedValue(undefined);
+    mocks.findSandboxInstanceBySource.mockResolvedValueOnce(clearedDoc);
+    mocks.findSandboxInstanceBySandboxIdAndSource
+      .mockResolvedValueOnce(createResource('running', { teamId: 'team-1', instanceId: oldBox.id }))
+      .mockResolvedValueOnce(clearedDoc)
+      .mockResolvedValueOnce(syncedDoc);
+    const recoverRejected = vi.fn(async () => {
+      throw new UserError(SkillErrEnum.editSandboxNotRunning);
+    });
+    mocks.getSandboxClient
+      .mockResolvedValueOnce(makeRealExportClient(oldBox, recoverRejected))
+      .mockResolvedValueOnce({ opensandbox: newBox, delete: vi.fn(async () => undefined) })
+      .mockResolvedValueOnce(makeRealExportClient(newBox, recoverRejected));
+    const noopStep = vi.fn(async (ctx: unknown) => ctx);
+    [
+      mocks.preparePackageMirrors,
+      mocks.prepareWorkDirectory,
+      mocks.emptyWorkDirectory,
+      mocks.deploySkillPackage
+    ].forEach((fn) => fn.mockReturnValue(noopStep));
+    mocks.prepareSandbox.mockImplementation(
+      async (ctx: unknown, ...steps: Array<(c: unknown) => Promise<unknown>>) => {
+        let cur = ctx;
+        for (const step of steps) cur = await step(cur);
+        return cur;
+      }
+    );
+    mocks.updateSandboxInstanceRecordBySandboxId.mockResolvedValue(syncedDoc);
+    const v2TarZst = await encodeTarZst([
+      { path: 'version.txt', type: 'file', mode: 0o644, content: Buffer.from('v2') }
+    ]);
+    mocks.packSandboxDirectory
+      .mockRejectedValueOnce(new SandboxNotFoundError('container gone'))
+      .mockResolvedValueOnce(Readable.from([v2TarZst]));
+
+    const v2Entries: string[] = [];
+    const onRecoverHeaders = vi.fn();
+    await streamSkillEditWorkspaceZip({
+      skillId: 'skill-1',
+      teamId: 'team-1',
+      ...makeExportOutput((name) => v2Entries.push(name)),
+      onHeadersReady: onRecoverHeaders
+    });
+    expect(recoverRejected).toHaveBeenCalledTimes(1);
+    expect(mocks.deploySkillPackage).toHaveBeenCalledTimes(1);
+    expect(v2Entries).toEqual(['version.txt']);
+    expect(onRecoverHeaders).toHaveBeenCalledTimes(1);
+    expect(mocks.packSandboxDirectory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sandbox: newBox })
+    );
+
+    // Ordinary HTTP 404 Error from ideAgent is non-recoverable -> aborts immediately without recover, re-init, or headers
+    vi.clearAllMocks();
+    const nonRecoverRejected = vi.fn(async () => {
+      throw new Error('should not recover on ordinary 404');
+    });
+    mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(syncedDoc);
+    mocks.getSandboxClient.mockResolvedValueOnce(makeRealExportClient(newBox, nonRecoverRejected));
+    mocks.packSandboxDirectory.mockRejectedValueOnce(
+      new Error('IDE Agent /archive/pack failed (404)')
+    );
+    const abortedEntries: string[] = [];
+    const onAbortHeaders = vi.fn();
+    await expect(
+      streamSkillEditWorkspaceZip({
+        skillId: 'skill-1',
+        teamId: 'team-1',
+        ...makeExportOutput((name) => abortedEntries.push(name)),
+        onHeadersReady: onAbortHeaders
+      })
+    ).rejects.toThrow('IDE Agent /archive/pack failed (404)');
+    expect(nonRecoverRejected).not.toHaveBeenCalled();
+    expect(mocks.deploySkillPackage).not.toHaveBeenCalled();
+    expect(onAbortHeaders).not.toHaveBeenCalled();
+    expect(abortedEntries).toEqual([]);
   });
 
   it('keeps the response available for an archiveEmpty error when only symlinks remain', async () => {
@@ -503,8 +657,12 @@ describe('skillEdit streaming packaging', () => {
 });
 
 describe('skill edit runtime initialization', () => {
-  const opensandbox = { status: { state: 'Running' } };
+  const opensandbox = { id: 'remote-1', status: { state: 'Running' } };
   const client = { opensandbox, delete: vi.fn(async () => undefined) };
+  const mirrorsStep = vi.fn(async (ctx: unknown) => ctx);
+  const workdirStep = vi.fn(async (ctx: unknown) => ctx);
+  const emptyStep = vi.fn(async (ctx: unknown) => ctx);
+  const deployStep = vi.fn(async (ctx: unknown) => ctx);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -513,11 +671,19 @@ describe('skill edit runtime initialization', () => {
     sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
     sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     mocks.getSandboxClient.mockResolvedValue(client);
-    mocks.prepareSandbox.mockResolvedValue(undefined);
-    mocks.preparePackageMirrors.mockReturnValue({ step: 'mirrors' });
-    mocks.prepareWorkDirectory.mockReturnValue({ step: 'workdir' });
-    mocks.emptyWorkDirectory.mockReturnValue({ step: 'empty' });
-    mocks.deploySkillPackage.mockReturnValue({ step: 'deploy' });
+    mocks.prepareSandbox.mockImplementation(
+      async (ctx: unknown, ...steps: Array<(c: unknown) => Promise<unknown>>) => {
+        let current = ctx;
+        for (const step of steps) {
+          current = await step(current);
+        }
+        return current;
+      }
+    );
+    mocks.preparePackageMirrors.mockReturnValue(mirrorsStep);
+    mocks.prepareWorkDirectory.mockReturnValue(workdirStep);
+    mocks.emptyWorkDirectory.mockReturnValue(emptyStep);
+    mocks.deploySkillPackage.mockReturnValue(deployStep);
     mocks.updateSandboxInstanceRecordBySandboxId.mockResolvedValue(createResource());
     mocks.disconnectSandbox.mockResolvedValue(undefined);
     const lease = { signal: new AbortController().signal, assertValid: vi.fn() };
@@ -547,13 +713,15 @@ describe('skill edit runtime initialization', () => {
       },
       expect.objectContaining({
         createConfig: expect.any(Object),
-        onUpgrade: expect.any(Function)
+        onUpgrade: expect.any(Function),
+        allowUnsyncedSkillEdit: true
       })
     );
     expect(mocks.prepareSandbox).toHaveBeenCalledWith(
       expect.objectContaining({ sandbox: opensandbox, workDirectory: '/workspace' }),
-      { step: 'mirrors' },
-      { step: 'workdir' }
+      mirrorsStep,
+      workdirStep,
+      expect.any(Function)
     );
     expect(mocks.updateSandboxInstanceRecordBySandboxId).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -616,9 +784,71 @@ describe('skill edit runtime initialization', () => {
         sandbox: opensandbox,
         lease: expect.objectContaining({ assertValid: expect.any(Function) })
       }),
-      { step: 'mirrors' },
-      { step: 'workdir' }
+      mirrorsStep,
+      workdirStep,
+      expect.any(Function)
     );
+  });
+
+  it('re-evaluates versionId inside real prepareSandbox replay after mid-prepare container death and PVC-loss S3 restore', async () => {
+    const { prepareSandbox: realPrepareSandbox } = await vi.importActual<
+      typeof import('@fastgpt/service/core/ai/sandbox/application/runtime/prepare')
+    >('@fastgpt/service/core/ai/sandbox/application/runtime/prepare');
+    const runReplayCase = async (recoveredVersionId: string) => {
+      vi.clearAllMocks();
+      mocks.prepareSandbox.mockImplementation(realPrepareSandbox);
+      mocks.preparePackageMirrors.mockReturnValue(mirrorsStep);
+      mocks.prepareWorkDirectory.mockReturnValue(workdirStep);
+      mocks.emptyWorkDirectory.mockReturnValue(emptyStep);
+      mocks.deploySkillPackage.mockReturnValue(deployStep);
+      mocks.updateSandboxInstanceRecordBySandboxId.mockResolvedValue(createResource());
+      const newBox = { id: `remote-new-${recoveredVersionId || 'empty'}` };
+      const recClient = {
+        opensandbox: { id: 'remote-dead-1' },
+        delete: vi.fn(async () => undefined),
+        runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => {
+          try {
+            return await fn();
+          } catch {
+            recClient.opensandbox = newBox;
+            return await fn();
+          }
+        })
+      };
+      const storage = {
+        archive: { objectKey: 'sandbox/edit/gen1.tar.zst', format: 'tar.zst', sizeBytes: 12 }
+      };
+      mocks.getSandboxClient.mockResolvedValueOnce(recClient);
+      mocks.findSandboxInstanceBySandboxIdAndSource
+        .mockResolvedValueOnce(createResource('running', { versionId: 'version-1', storage }))
+        .mockResolvedValueOnce(
+          createResource('running', { versionId: recoveredVersionId, storage })
+        );
+      workdirStep
+        .mockRejectedValueOnce(new Error('container gone'))
+        .mockImplementationOnce(async (ctx) => ctx);
+      await initSkillEditRuntimeSandbox({
+        context: createContext({
+          existingInstance: createResource('running', { versionId: 'version-1' })
+        })
+      });
+      return newBox;
+    };
+
+    // 1. PVC-loss S3 restore clears versionId to '' -> replay cleans workspace and deploys target version once
+    const restoredBox = await runReplayCase('');
+    expect(mocks.emptyWorkDirectory).toHaveBeenCalledTimes(1);
+    expect(emptyStep).toHaveBeenCalledWith(expect.objectContaining({ sandbox: restoredBox }));
+    expect(mocks.deploySkillPackage).toHaveBeenCalledTimes(1);
+    expect(deployStep).toHaveBeenCalledWith(expect.objectContaining({ sandbox: restoredBox }));
+    expect(mocks.updateSandboxInstanceRecordBySandboxId).toHaveBeenLastCalledWith(
+      expect.objectContaining({ versionId: 'version-1', touchActive: true })
+    );
+
+    // 2. Container replaced on surviving warm PVC (DB versionId stays 'version-1') -> skips redundant redeploy
+    await runReplayCase('version-1');
+    expect(mocks.emptyWorkDirectory).not.toHaveBeenCalled();
+    expect(mocks.deploySkillPackage).not.toHaveBeenCalled();
   });
 
   it('deletes only a newly created runtime when package preparation fails', async () => {
@@ -637,30 +867,22 @@ describe('skill edit runtime initialization', () => {
       })
     ).rejects.toThrow('deploy failed');
     expect(client.delete).not.toHaveBeenCalled();
+
+    mocks.prepareSandbox.mockRejectedValueOnce(new Error('deploy failed'));
+    mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
+      createResource('running', {
+        versionId: '',
+        storage: { archive: { objectKey: 'k', format: 'tar.zst', sizeBytes: 12 } }
+      })
+    );
+    await expect(initSkillEditRuntimeSandbox({ context: createContext() })).rejects.toThrow(
+      'deploy failed'
+    );
+    expect(client.delete).not.toHaveBeenCalled();
   });
 });
 
 describe('skill edit runtime context and read-only query', () => {
-  const createMockSkill = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO => ({
-    _id: 'skill-1',
-    parentId: null,
-    type: AgentSkillTypeEnum.skill,
-    inheritPermission: true,
-    source: AgentSkillSourceEnum.personal,
-    name: 'Test skill',
-    description: '',
-    teamId: 'team-1',
-    tmbId: 'tmb-1',
-    category: [],
-    createTime: new Date('2026-01-01T00:00:00.000Z'),
-    updateTime: new Date('2026-01-01T00:00:00.000Z'),
-    deleteTime: null,
-    currentVersionId: 'version-1',
-    currentRuntimeSkills: [],
-    creationStatus: AgentSkillCreationStatusEnum.ready,
-    ...overrides
-  });
-
   beforeEach(() => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
     resetDalRepoOverrides(versionRepoOverrides);
@@ -732,6 +954,13 @@ describe('skill edit runtime context and read-only query', () => {
 
     mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
       createResource('running', { teamId: 'other-team' })
+    );
+    await expect(
+      getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
+    ).resolves.toBeUndefined();
+
+    mocks.findSandboxInstanceBySandboxIdAndSource.mockResolvedValueOnce(
+      createResource('running', { teamId: 'team-1', versionId: '' })
     );
     await expect(
       getRunningSkillEditSandbox({ skillId: 'skill-1', teamId: 'team-1' })
