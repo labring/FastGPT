@@ -1,4 +1,5 @@
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -202,5 +203,20 @@ describe('presignChatFileGetUrl', () => {
     ).rejects.toBe(ChatErrEnum.unAuthChat);
 
     expect(mocks.createGetChatFileURL).not.toHaveBeenCalled();
+  });
+
+  it('propagates chatFileExpired when the chat file no longer exists in S3', async () => {
+    mocks.createGetChatFileURL.mockRejectedValueOnce(createChatFileExpiredError());
+
+    await expect(
+      callHandler({
+        appId,
+        chatId,
+        key: `chat/app/${appId}/${uid}/${chatId}/file/0123456789abcdef0123456789abcdef.pdf`
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: ChatErrEnum.chatFileExpired
+    });
   });
 });

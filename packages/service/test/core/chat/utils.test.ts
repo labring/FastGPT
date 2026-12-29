@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatFileTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import type { HistoricalChatItemType } from '@fastgpt/global/core/chat/type';
 import {
   VariableInputEnum,
@@ -185,6 +186,39 @@ describe('presignVariablesFileUrls', () => {
     expect(result?.payload).toBe(payload);
     expect(result?.files).not.toBe(variables.files);
     expect(variables.files[0]).not.toHaveProperty('type');
+  });
+
+  it('历史文件变量已过期时保留原元数据不阻断初始化，系统异常继续抛出', async () => {
+    mockCreateGetChatFileURL.mockRejectedValueOnce(createChatFileExpiredError());
+    const variableConfig = [
+      {
+        key: 'files',
+        label: '文件',
+        description: '',
+        type: VariableInputEnum.file,
+        valueType: WorkflowIOValueTypeEnum.arrayString
+      }
+    ];
+    const expiredFile = {
+      key: 'chat/files/expired.pdf',
+      name: 'expired.pdf',
+      type: ChatFileTypeEnum.document
+    };
+
+    const result = await presignVariablesFileUrls({
+      variables: { files: [expiredFile] },
+      variableConfig
+    });
+    expect(result?.files).toEqual([expiredFile]);
+
+    const systemError = new Error('S3 signer unavailable');
+    mockCreateGetChatFileURL.mockRejectedValueOnce(systemError);
+    await expect(
+      presignVariablesFileUrls({
+        variables: { files: [expiredFile] },
+        variableConfig
+      })
+    ).rejects.toBe(systemError);
   });
 });
 
@@ -470,6 +504,45 @@ describe('addPreviewUrlToChatItems', () => {
         }
       })
     ).rejects.toBe(systemError);
+  });
+
+  it('忽略历史消息中已过期文件的 chatFileExpired 错误，避免阻断历史加载', async () => {
+    const histories: HistoricalChatItemType[] = [
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            inputContext: {
+              content: [
+                {
+                  type: 'image_url',
+                  key: 'chat/app/app-1/u-1/c-1/file/expired.png',
+                  image_url: { url: 'https://old.example.com/expired.png' }
+                },
+                { type: 'text', text: 'hello' }
+              ]
+            },
+            text: { content: 'world' }
+          }
+        ]
+      }
+    ];
+
+    const result = await addPreviewUrlToChatItems({
+      histories,
+      type: 'chatFlow',
+      getPreviewUrl: async () => {
+        throw createChatFileExpiredError();
+      }
+    });
+
+    const aiItem = result[0];
+    expect(aiItem.obj).toBe(ChatRoleEnum.AI);
+    if (aiItem.obj === ChatRoleEnum.AI) {
+      expect(aiItem.value[0]?.inputContext).toEqual({
+        content: [{ type: 'text', text: 'hello' }]
+      });
+    }
   });
 
   it('刷新 AI.inputContext.content 中带 S3 key 的媒体短链，并与 Human.file 复用签发结果', async () => {

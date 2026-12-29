@@ -19,7 +19,8 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import {
   ChatEntryModerationError,
-  ChatGeneratingConflictError
+  ChatGeneratingConflictError,
+  createChatFileExpiredError
 } from '@fastgpt/global/core/chat/error';
 import type { AIChatItemType, UserChatItemType } from '@fastgpt/global/core/chat/type';
 import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moderation/constants';
@@ -30,6 +31,7 @@ import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { S3TtlClaimedForDeletionError } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import type { WorkflowRunEntryModerationState } from '@fastgpt/dal/redis/workflow/runPayload';
 import type { DbSession, DialectAwareRepoToken } from '@fastgpt/dal/db/types';
@@ -1138,6 +1140,16 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       lease.handoff();
     } else {
       await lease.release();
+    }
+    // 附件已在定时回收窗口被认领待删时，对外收敛为可读的附件过期重传提示。
+    if (
+      error instanceof S3TtlClaimedForDeletionError ||
+      (typeof error === 'object' &&
+        error !== null &&
+        'name' in error &&
+        error.name === 'S3TtlClaimedForDeletionError')
+    ) {
+      throw createChatFileExpiredError(error);
     }
     throw error;
   }

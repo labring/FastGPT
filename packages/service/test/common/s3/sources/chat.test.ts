@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatFileUploadSchema } from '@fastgpt/service/common/s3/sources/chat/type';
 
@@ -10,7 +13,7 @@ describe('S3ChatSource.parseChatUrl', () => {
   it('encodes each chat identity segment without changing its path structure', () => {
     expect(
       S3ChatSource.prototype.getToolFilePrefix({
-        sourceType: 'app',
+        sourceType: ChatSourceTypeEnum.app,
         sourceId: 'app-1',
         uId: 'user-1',
         chatId: 'cidJo/BfvcOoMYekj5GBYfwUw=='
@@ -211,5 +214,28 @@ describe('S3ChatSource.createGetChatFileURL', () => {
       fallbackExtension: 'webp'
     });
     expect(getFileMetadata).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects with chatFileExpired without writing a download alias when the S3 object is missing', async () => {
+    const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    const key = 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.docx';
+    const createExternalUrl = vi.fn();
+    const getFileMetadata = vi.fn().mockRejectedValue(CommonErrEnum.fileNotFound);
+    Object.assign(source, { createExternalUrl, getFileMetadata });
+
+    let caughtError: unknown;
+    try {
+      await source.createGetChatFileURL({
+        key,
+        external: true
+      });
+    } catch (error) {
+      caughtError = error;
+    }
+
+    expect(caughtError).toBeInstanceOf(UserError);
+    expect((caughtError as UserError).message).toBe(ChatErrEnum.chatFileExpired);
+    expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
+    expect(createExternalUrl).not.toHaveBeenCalled();
   });
 });

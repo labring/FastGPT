@@ -337,5 +337,6 @@
   "view_citations": "View Citations",
   "sandbox_connection_closed": "Sandbox connection closed",
   "sandbox_invalid_file_name": "Invalid file name",
-  "processing_parallel_tools": "Running {{count}} tools in parallel"
+  "processing_parallel_tools": "Running {{count}} tools in parallel",
+  "file_expired_reupload": "File has expired, please upload it again"
 }

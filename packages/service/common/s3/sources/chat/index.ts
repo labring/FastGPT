@@ -20,6 +20,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createUploadConstraints } from '../../utils/uploadConstraints';
 import { encodeS3ObjectKeySegment } from '../../keySanitizer';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { getLogger, LogCategories } from '../../../logger';
 import { s3AccessLinkService } from '../../accessLink/accessLinkService';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
@@ -126,12 +127,14 @@ export class S3ChatSource extends S3PrivateBucket {
     const fileMetadata =
       external && (needsFilenameMetadata || needsMimeExtensionFallback)
         ? await this.getFileMetadata(key).catch((error) => {
-            if (error !== CommonErrEnum.fileNotFound) {
-              logger.warn('Failed to resolve chat file metadata from S3', {
-                key,
-                error
-              });
+            // 对象已过期或不存在时立即拒绝，避免继续写入失效下载别名并返回不可访问链接。
+            if (error === CommonErrEnum.fileNotFound) {
+              throw createChatFileExpiredError(error);
             }
+            logger.warn('Failed to resolve chat file metadata from S3', {
+              key,
+              error
+            });
             return undefined;
           })
         : undefined;
