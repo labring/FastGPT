@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import { env, RUNTIME_MEMORY_OVERHEAD_MB } from '../env';
 import type { ExecuteOptions, ExecuteResult } from '../types';
 import { Semaphore } from '../utils/semaphore';
-import { getErrText } from '../utils';
+import { getErrText, serializeJsonLine } from '../utils';
 import { getLogger, LogCategories } from '../utils/logger';
 import {
   getProcessTreeRSSMB,
@@ -370,10 +370,10 @@ export class PythonIsolatedRunner {
 
       try {
         child.proc.stdin!.write(
-          JSON.stringify({
+          serializeJsonLine({
             type: 'init',
             isolation: this.buildIsolationPayload()
-          }) + '\n'
+          })
         );
       } catch (err) {
         serverLogger.warn(`Python warm child communication error: ${getErrText(err)}`);
@@ -546,7 +546,7 @@ export class PythonIsolatedRunner {
       };
 
       try {
-        proc.stdin!.write(JSON.stringify(payload) + '\n');
+        proc.stdin!.write(serializeJsonLine(payload));
       } catch (err) {
         settle(
           { success: false, message: `Python runner communication error: ${getErrText(err)}` },
@@ -576,7 +576,7 @@ export class PythonIsolatedRunner {
   }) {
     const writeResponse = (response: Record<string, any>) => {
       if (!proc.stdin?.writable) return;
-      proc.stdin.write(JSON.stringify({ type: 'http_response', id, ...response }) + '\n');
+      proc.stdin.write(serializeJsonLine({ type: 'http_response', id, ...response }));
     };
 
     try {
