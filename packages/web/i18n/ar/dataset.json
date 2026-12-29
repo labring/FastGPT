@@ -36,6 +36,8 @@
   "chunk_error.failed": "تعذّر استدعاء خدمة التقسيم الذكي",
   "chunk_error.invalid_response": "أعادت خدمة التقسيم الذكي استجابة غير صالحة",
   "chunk_error.not_configured": "خدمة التقسيم الذكي غير مُعدّة. يُرجى التحقق من الإعداد SANGFOR_CHUNK_URL.",
+  "chunk_page": "الصفحة {{pageStart}}",
+  "chunk_page_range": "الصفحات {{pageStart}}-{{pageEnd}}",
   "collection.Create update time": "وقت الإنشاء/التحديث",
   "collection.export_all_chunks": "تصدير المقاطع",
   "collection.select_all_filtered": "تحديد جميع العناصر المُصفّاة",

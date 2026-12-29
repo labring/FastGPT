@@ -80,6 +80,12 @@ public final class DatasetsDataDetailRes {
   @JsonProperty("metadata")
   private Map<String, Object> metadata;
 
+  @JsonProperty("pageStart")
+  private Long pageStart;
+
+  @JsonProperty("pageEnd")
+  private Long pageEnd;
+
   private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
   private DatasetsDataDetailRes() {}
@@ -227,6 +233,22 @@ public final class DatasetsDataDetailRes {
   @JsonProperty("metadata")
   public Map<String, Object> metadata() {
     return metadata;
+  }
+
+  /**
+   * 原始文件起始页码，无值为 null
+   */
+  @JsonProperty("pageStart")
+  public Long pageStart() {
+    return pageStart;
+  }
+
+  /**
+   * 原始文件结束页码，无值为 null
+   */
+  @JsonProperty("pageEnd")
+  public Long pageEnd() {
+    return pageEnd;
   }
 
   @JsonAnySetter

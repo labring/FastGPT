@@ -29,11 +29,13 @@ const [
   { S3RawTextSource },
   { encodeS3Filename, getS3UploadContentDisposition },
   { getFileS3Key },
+  { parseRawTextCache },
   { createHash }
 ] = await Promise.all([
   import('@fastgpt/service/common/s3/sources/rawText'),
   import('@fastgpt/service/common/s3/filename'),
   import('@fastgpt/service/common/s3/utils'),
+  import('@fastgpt/service/common/s3/sources/rawText/envelope'),
   import('node:crypto')
 ]);
 
@@ -55,6 +57,15 @@ const getExpectedKey = ({
     hash: createHash('md5').update(sourceId).digest('hex'),
     customPdfParse,
     sangforFileParseConfig
+  });
+
+// 新版写入统一使用 V2 优先键（-pb，无论有无页界都写信封）
+const getWriteKey = (params: Parameters<typeof getExpectedKey>[0]) =>
+  getFileS3Key.rawText({
+    hash: createHash('md5').update(params.sourceId).digest('hex'),
+    customPdfParse: params.customPdfParse,
+    sangforFileParseConfig: params.sangforFileParseConfig,
+    withPageBoundaries: true
   });
 
 const createSource = () => {
@@ -100,7 +111,7 @@ describe('S3RawTextSource', () => {
     const sourceId = 'dataset/ds-1/file.txt';
     const sourceName = '报告.txt';
     const text = 'hello 中文 😀';
-    const key = getExpectedKey({ sourceId });
+    const key = getWriteKey({ sourceId });
 
     const result = await source.addRawTextBuffer({
       sourceId,
@@ -113,7 +124,8 @@ describe('S3RawTextSource', () => {
     expect(storage.createMultipartUpload).not.toHaveBeenCalled();
 
     const stored = storage.__objects.get(key);
-    expect(stored?.body.equals(Buffer.from(text, 'utf8'))).toBe(true);
+    // 新版写入：无页界也是信封（显式编码无页界状态）
+    expect(parseRawTextCache(stored?.body.toString('utf8') ?? '')).toEqual({ text });
     expect(stored?.contentType).toBe('text/plain');
     expect(stored?.contentDisposition).toBe(
       getS3UploadContentDisposition({ filename: sourceName, type: 'attachment' })
@@ -145,7 +157,7 @@ describe('S3RawTextSource', () => {
       image_analysis: true,
       chart_analysis: false
     };
-    const key = getExpectedKey({
+    const key = getWriteKey({
       sourceId,
       customPdfParse: true,
       sangforFileParseConfig
@@ -160,13 +172,15 @@ describe('S3RawTextSource', () => {
         sangforFileParseConfig
       })
     ).resolves.toBe(key);
-    expect(storage.__objects.get(key)?.body.toString('utf8')).toBe('content');
+    expect(
+      parseRawTextCache(storage.__objects.get(key)?.body.toString('utf8') ?? '')
+    ).toEqual({ text: 'content' });
   });
 
   it('streams large text through multipart upload without splitting surrogate pairs', async () => {
     const { source, storage } = createSource();
     const sourceId = 'dataset/ds-1/large.txt';
-    const key = getExpectedKey({ sourceId });
+    const key = getWriteKey({ sourceId });
     // 第 256KiB 解码切片边界落在 😀 的代理对中间，验证切片会回退到码点边界。
     const text =
       'a'.repeat(256 * 1024 - 1) + '😀' + 'b'.repeat(5 * 1024 * 1024);
@@ -184,8 +198,9 @@ describe('S3RawTextSource', () => {
     expect(storage.__multipartUploads.size).toBe(0);
 
     const stored = storage.__objects.get(key);
-    expect(stored?.body.equals(Buffer.from(text, 'utf8'))).toBe(true);
-    expect(stored?.body.toString('utf8')).not.toContain('�');
+    const storedText = stored?.body.toString('utf8') ?? '';
+    expect(storedText).not.toContain('�');
+    expect(parseRawTextCache(storedText)).toEqual({ text });
     expect(stored?.metadata.originFilename).toBe(encodeS3Filename('large.txt'));
 
     expect(ttlCreate).toHaveBeenCalledTimes(2);
@@ -251,5 +266,46 @@ describe('S3RawTextSource', () => {
       filename: sourceName
     });
     expect(downloadSpy).toHaveBeenCalledWith({ key });
+  });
+
+  it('无页界新写入直接覆盖同一 V2 键（不依赖删除），读回新正文且无旧页界', async () => {
+    const { source } = createSource();
+    const sourceId = 'dataset/ds-1/overwrite.pdf';
+    await source.addRawTextBuffer({
+      sourceId,
+      sourceName: 'a.pdf',
+      text: '页一\n\n页二',
+      pageBoundaries: [0, 4]
+    });
+    const key = await source.addRawTextBuffer({
+      sourceId,
+      sourceName: 'a.pdf',
+      text: '新正文无页界'
+    });
+    expect(key).toContain('-pb');
+    await expect(source.getRawTextBuffer({ sourceId })).resolves.toEqual({
+      text: '新正文无页界',
+      filename: 'a.pdf'
+    });
+  });
+
+  it('stores pageBoundaries under a versioned key and reads them back', async () => {
+    const { source } = createSource();
+    const sourceId = 'dataset/ds-1/paged.pdf';
+    const text = '页一\n\n页二';
+
+    const key = await source.addRawTextBuffer({
+      sourceId,
+      sourceName: 'paged.pdf',
+      text,
+      pageBoundaries: [0, 4]
+    });
+    expect(key).toContain('-pb');
+
+    await expect(source.getRawTextBuffer({ sourceId })).resolves.toEqual({
+      text,
+      pageBoundaries: [0, 4],
+      filename: 'paged.pdf'
+    });
   });
 });

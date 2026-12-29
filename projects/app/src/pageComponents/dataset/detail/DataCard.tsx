@@ -62,6 +62,21 @@ import {
 } from '@/web/core/dataset/trainingStatus';
 import { getDatasetDataIndexStatusMapData } from '@fastgpt/global/core/dataset/data/constants';
 import { useIndexingDataRefresh } from '@/web/core/dataset/hooks/useIndexingDataRefresh';
+
+/** 卡片底栏两个 chip（字符数 / 原始文件页码）共用样式 */
+const footerChipStyle = {
+  alignItems: 'center',
+  bg: 'white',
+  color: 'myGray.600',
+  borderRadius: 'sm',
+  border: '1px',
+  borderColor: 'myGray.200',
+  h: '24px',
+  px: 2,
+  fontSize: 'mini',
+  boxShadow: '1',
+  py: 1
+} as const;
 import {
   isDatasetDataEditableStatus,
   isDatasetDataProcessing
@@ -430,6 +445,9 @@ const DataCard = () => {
               }}
               cursor={canModify ? 'pointer' : 'default'}
               p={3}
+              // 短卡（单行正文）也预留 hover 底栏（24px chip + 8px 下边距）的高度，
+              // 避免底栏与右上角索引状态标签（top 8px、高约 22px）重叠
+              minH={'72px'}
               userSelect={'none'}
               boxShadow={'none'}
               bg={mediaMeta ? '#F7F8FA' : index % 2 === 1 ? 'myGray.50' : 'blue.50'}
@@ -635,20 +653,7 @@ const DataCard = () => {
                 visibility={'hidden'}
                 fontSize={'mini'}
               >
-                <Flex
-                  alignItems={'center'}
-                  bg={'white'}
-                  color={'myGray.600'}
-                  borderRadius={'sm'}
-                  border={'1px'}
-                  borderColor={'myGray.200'}
-                  h={'24px'}
-                  px={2}
-                  fontSize={'mini'}
-                  boxShadow={'1'}
-                  py={1}
-                  mr={canDeleteChunk ? 2 : 0}
-                >
+                <Flex {...footerChipStyle} mr={2}>
                   {item.imageSize ? (
                     <>{formatFileSize(item.imageSize)}</>
                   ) : (
@@ -667,6 +672,24 @@ const DataCard = () => {
                     </>
                   )}
                 </Flex>
+
+                {/* 原始文件页码：与字符数 chip 同款样式；无值不渲染 */}
+                {item.pageStart !== null &&
+                  item.pageStart !== undefined &&
+                  item.pageEnd !== null &&
+                  item.pageEnd !== undefined && (
+                    <Flex {...footerChipStyle} mr={canDeleteChunk ? 2 : 0}>
+                      {item.pageStart === item.pageEnd
+                        ? t('dataset:chunk_page', {
+                            pageStart: item.pageStart,
+                            pageEnd: item.pageEnd
+                          })
+                        : t('dataset:chunk_page_range', {
+                            pageStart: item.pageStart,
+                            pageEnd: item.pageEnd
+                          })}
+                    </Flex>
+                  )}
 
                 {canDeleteChunk && (
                   <PopoverConfirm

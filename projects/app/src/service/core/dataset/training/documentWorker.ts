@@ -66,6 +66,7 @@ import type {
   DatasetCollectionSchemaType,
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
+import type { DatasetCollectionSystemPageInfo } from '@fastgpt/global/core/dataset/pageRange';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -113,6 +114,7 @@ import {
   type ActiveDatasetTrainingParseState,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import type { DatasetTrainingChunk } from '@fastgpt/service/core/dataset/training/utils';
 import {
   enqueueDatasetTrainingBatch,
   pauseTeamDatasetTrainingRuns,
@@ -168,6 +170,7 @@ type CommittedParseState = {
   stagedCount?: number;
   nextPromoteSeq?: number;
   pendingHashRawText?: string;
+  pendingSystemPageInfo?: DatasetCollectionSystemPageInfo | null;
 } & Pick<DatasetCollectionParsePayload, 'clearBeforePromote'>;
 
 const getWorkScope = (
@@ -381,6 +384,7 @@ function buildParseCollectionUpdate(
         rawTextLength?: number;
         hashRawText?: string;
         updateTime?: Date;
+        systemPageInfo?: DatasetCollectionSystemPageInfo | null;
       }
     | undefined
 ) {
@@ -390,7 +394,10 @@ function buildParseCollectionUpdate(
       ? { rawTextLength: parseUpdate.rawTextLength }
       : {}),
     ...(parseUpdate.hashRawText !== undefined ? { hashRawText: parseUpdate.hashRawText } : {}),
-    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {})
+    ...(parseUpdate.updateTime !== undefined ? { updateTime: parseUpdate.updateTime } : {}),
+    ...(parseUpdate.systemPageInfo !== undefined
+      ? { systemPageInfo: parseUpdate.systemPageInfo }
+      : {})
   };
   return parseUpdate.name !== undefined
     ? {
@@ -574,6 +581,9 @@ async function clearExistingCollectionDataForPromotion(
               completeParse: completeParseOnEmpty,
               ...(completeParseOnEmpty && committedParse.pendingHashRawText !== undefined
                 ? { hashRawText: committedParse.pendingHashRawText }
+                : {}),
+              ...(completeParseOnEmpty && committedParse.pendingSystemPageInfo !== undefined
+                ? { systemPageInfo: committedParse.pendingSystemPageInfo }
                 : {}),
               tx
             });
@@ -793,7 +803,8 @@ async function promoteStagedParseChunks(
                     _id: String(item._id),
                     q: item.q,
                     chunkIndex: item.chunkIndex,
-                    metadata: item.metadata
+                    metadata: item.metadata,
+                    systemPageRange: item.systemPageRange
                   }))
                 },
                 tx
@@ -814,6 +825,7 @@ async function promoteStagedParseChunks(
                     a: item.a,
                     imageId: item.imageId,
                     metadata: item.metadata,
+                    systemPageRange: item.systemPageRange,
                     chunkIndex: item.chunkIndex,
                     indexes: item.draftIndexes,
                     indexStatus: item.indexStatus ?? fallbackIndexStatus,
@@ -858,8 +870,18 @@ async function promoteStagedParseChunks(
                 collectionId: String(ownership.collectionId),
                 runId: ownership.runId,
                 expectedParseRunId: parseRunId,
-                ...(committedParse.pendingHashRawText !== undefined
-                  ? { update: { hashRawText: committedParse.pendingHashRawText } }
+                ...(committedParse.pendingHashRawText !== undefined ||
+                committedParse.pendingSystemPageInfo !== undefined
+                  ? {
+                      update: {
+                        ...(committedParse.pendingHashRawText !== undefined
+                          ? { hashRawText: committedParse.pendingHashRawText }
+                          : {}),
+                        ...(committedParse.pendingSystemPageInfo !== undefined
+                          ? { systemPageInfo: committedParse.pendingSystemPageInfo }
+                          : {})
+                      }
+                    }
                   : {}),
                 tx
               });
@@ -926,7 +948,8 @@ async function processParse(
       stagedCount: parseState.stagedCount,
       nextPromoteSeq: parseState.nextPromoteSeq,
       clearBeforePromote: parseState.clearBeforePromote,
-      pendingHashRawText: parseState.pendingHashRawText
+      pendingHashRawText: parseState.pendingHashRawText,
+      pendingSystemPageInfo: parseState.pendingSystemPageInfo
     });
   }
 
@@ -1063,7 +1086,7 @@ async function processParse(
         });
       };
 
-      const stageBatch = async (rawBatch: PushDataChunkType[]) => {
+      const stageBatch = async (rawBatch: DatasetTrainingChunk[]) => {
         if (
           !(await stillOwnsRun(ownership)) ||
           (await datasetTrainingMQService.getQueue().isPaused())
@@ -1340,7 +1363,8 @@ async function processParse(
     stagedCount: stageAndCommit.value.stagedCount,
     nextPromoteSeq: 0,
     clearBeforePromote,
-    pendingHashRawText: parseCollectionUpdate?.hashRawText
+    pendingHashRawText: parseCollectionUpdate?.hashRawText,
+    pendingSystemPageInfo: parseCollectionUpdate?.systemPageInfo
   });
 }
 
@@ -1413,7 +1437,8 @@ async function processQa(context: DocumentTrainingContext) {
             data: generated.chunks.map((chunk) => ({
               ...chunk,
               chunkIndex: item.chunkIndex,
-              metadata: item.dataMetadata
+              metadata: item.dataMetadata,
+              systemPageRange: item.systemPageRange
             })),
             indexStatus: DatasetDataIndexStageEnum.index,
             synonymVersion

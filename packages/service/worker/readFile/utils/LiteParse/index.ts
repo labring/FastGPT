@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { type ReadFileResponse, type ReadRawTextByBuffer, type ParsedPage } from '../../type';
-import { postprocessPdfPages } from '../pdf/pdfTextPostprocess';
+import { postprocessPdfPagesWithPageStarts } from '../pdf/pdfTextPostprocess';
+import { buildPageBoundariesFromPageStarts } from '../pageBoundaries';
 
 const LITE_PARSE_MAX_PAGES = 100000;
 const LITE_PARSE_BATCH_PAGES = 100;
@@ -125,9 +126,11 @@ export const readPdfByLiteParse = async ({
     pages.push(...result.pages);
   }
 
-  const rawText = postprocessPdfPages(pages);
+  const { text: rawText, pageStarts } = postprocessPdfPagesWithPageStarts(pages);
+  const pageBoundaries = buildPageBoundariesFromPageStarts(pageStarts);
 
   return {
-    rawText
+    rawText,
+    ...(pageBoundaries ? { pageBoundaries } : {})
   };
 };

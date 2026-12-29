@@ -30,6 +30,9 @@ import {
 } from '../../common/file/read/source';
 import { getTeamFileSizeLimitBytes } from '../../support/permission/fileLimit';
 
+import { buildPageMetadataFromCharSpan, getLineStartOffsets } from './pageRange';
+import type { DatasetRawTextChunk } from './training/utils';
+
 const datasetCsvColumnTypes = new Set(['q', 'a', 'index', 'indexes', 'metadata']);
 const DATASET_CSV_CANDIDATE_DELIMITERS = [',', ';', '\t', '|'] as const;
 const MAX_CSV_HEADER_SCAN_CHARS = 4096;
@@ -233,7 +236,7 @@ export const readFileRawTextByUrl = async ({
     datasetId,
     filename: 'file'
   });
-  const { rawText } = await retryFn(() =>
+  const { rawText, pageBoundaries } = await retryFn(() =>
     readFileContentBySource({
       caller: 'dataset',
       customPdfParse,
@@ -250,7 +253,7 @@ export const readFileRawTextByUrl = async ({
     })
   );
 
-  return { rawText };
+  return { rawText, pageBoundaries };
 };
 
 /*
@@ -292,6 +295,8 @@ export const readDatasetSourceRawText = async ({
   title?: string;
   rawText: string;
   importedTable?: DatasetImportTable;
+  /** 每页在 rawText 中的起始行号（1-based）；仅本次解析可用，缓存命中/无页信息时为 undefined */
+  pageBoundaries?: number[];
 }> => {
   if (type === DatasetSourceReadTypeEnum.fileLocal) {
     if (!datasetId || !isS3ObjectKey(sourceId, 'dataset')) {
@@ -329,7 +334,7 @@ export const readDatasetSourceRawText = async ({
         rawText
       };
     }
-    const { filename, rawText } = await datasetSource.getDatasetFileRawText({
+    const { filename, rawText, pageBoundaries } = await datasetSource.getDatasetFileRawText({
       teamId,
       tmbId,
       fileId: sourceId,
@@ -342,7 +347,8 @@ export const readDatasetSourceRawText = async ({
 
     return {
       title: filename,
-      rawText
+      rawText,
+      pageBoundaries
     };
   } else if (type === DatasetSourceReadTypeEnum.link) {
     const result = await urlsFetch({
@@ -361,7 +367,7 @@ export const readDatasetSourceRawText = async ({
     };
   } else if (type === DatasetSourceReadTypeEnum.externalFile) {
     if (!externalFileId) return Promise.reject(new UserError('FileId not found'));
-    const { rawText } = await readFileRawTextByUrl({
+    const { rawText, pageBoundaries } = await readFileRawTextByUrl({
       teamId,
       tmbId,
       url: sourceId,
@@ -372,10 +378,12 @@ export const readDatasetSourceRawText = async ({
       usageId
     });
     return {
-      rawText
+      rawText,
+      pageBoundaries
     };
   } else if (type === DatasetSourceReadTypeEnum.apiFile) {
-    const { title, rawText } = await readApiServerFileContent({
+    // 直接返回完整结果（含 pageBoundaries），避免分块前丢页界
+    return readApiServerFileContent({
       apiDatasetServer,
       apiFileId: sourceId,
       teamId,
@@ -385,10 +393,6 @@ export const readDatasetSourceRawText = async ({
       datasetId,
       usageId
     });
-    return {
-      title,
-      rawText
-    };
   }
   return {
     title: '',
@@ -417,6 +421,7 @@ export const readApiServerFileContent = async ({
 }): Promise<{
   title?: string;
   rawText: string;
+  pageBoundaries?: number[];
 }> => {
   return (await getApiDatasetRequest(apiDatasetServer)).getFileContent({
     teamId,
@@ -788,6 +793,7 @@ export const rawText2Chunks = async ({
   imageIdList,
   chunkSettingMode,
   trainingType,
+  pageBoundaries,
   ...splitProps
 }: {
   rawText: string;
@@ -801,15 +807,9 @@ export const rawText2Chunks = async ({
   // chunkSettingMode=intelligent 且训练类型为 chunk 时,「文本→chunk」委托给外部智能分块服务
   chunkSettingMode?: ChunkSettingModeEnum;
   trainingType?: DatasetCollectionDataProcessModeEnum;
-} & TextSplitProps): Promise<
-  {
-    q: string;
-    a: string;
-    indexes?: string[];
-    metadata?: Record<string, any>;
-    imageIdList?: string[];
-  }[]
-> => {
+  /** `/v1/pdfparse` 的 page_boundaries；智能分块请求透传给服务，普通分块用来本地换算页码 */
+  pageBoundaries?: number[];
+} & TextSplitProps): Promise<DatasetRawTextChunk[]> => {
   if (backupParse) {
     if (!rawText) return [];
     const delimiter = detectDatasetCsvDelimiter(rawText);
@@ -823,6 +823,20 @@ export const rawText2Chunks = async ({
     return parseDatasetBackupRows({ rows: data, imageIdList });
   }
 
+  // 行起点 / 整篇单块页码按需计算（多块路径与智能分块路径不需要，避免大文档重复 O(n) 扫描）
+  let lineStartsCache: number[] | undefined;
+  const getLineStarts = () => (lineStartsCache ??= getLineStartOffsets(rawText));
+  const getWholePageMetadata = () => {
+    if (!pageBoundaries?.length || !rawText) return undefined;
+    return buildPageMetadataFromCharSpan({
+      pageBoundaries,
+      startChar: 0,
+      endChar: rawText.length,
+      rawTextLength: rawText.length,
+      lineStarts: getLineStarts()
+    });
+  };
+
   // Chunk condition
   // 1. 选择最大值条件，只有超过了最大值(默认为模型的最大值*0.7），才会触发分块
   if (chunkTriggerType === ChunkTriggerConfigTypeEnum.maxSize) {
@@ -833,7 +847,11 @@ export const rawText2Chunks = async ({
         {
           q: rawText,
           a: '',
-          imageIdList
+          imageIdList,
+          ...((): { systemPageRange?: ReturnType<typeof getWholePageMetadata> } => {
+            const wholePageMetadata = getWholePageMetadata();
+            return wholePageMetadata ? { systemPageRange: wholePageMetadata } : {};
+          })()
         }
       ];
     }
@@ -842,7 +860,17 @@ export const rawText2Chunks = async ({
   if (chunkTriggerType !== ChunkTriggerConfigTypeEnum.forceChunk) {
     const textLength = rawText.trim().length;
     if (textLength < chunkTriggerMinSize) {
-      return [{ q: rawText, a: '', imageIdList }];
+      return [
+        {
+          q: rawText,
+          a: '',
+          imageIdList,
+          ...((): { systemPageRange?: ReturnType<typeof getWholePageMetadata> } => {
+            const wholePageMetadata = getWholePageMetadata();
+            return wholePageMetadata ? { systemPageRange: wholePageMetadata } : {};
+          })()
+        }
+      ];
     }
   }
 
@@ -858,20 +886,43 @@ export const rawText2Chunks = async ({
       url: serviceEnv.SANGFOR_CHUNK_URL,
       key: serviceEnv.SANGFOR_CHUNK_KEY,
       chunkSize,
-      timeoutMs: serviceEnv.SANGFOR_CHUNK_TIMEOUT_MINUTES * 60 * 1000
+      timeoutMs: serviceEnv.SANGFOR_CHUNK_TIMEOUT_MINUTES * 60 * 1000,
+      pageBoundaries
     });
   }
 
-  const { chunks } = await text2Chunks({
+  // 有页界时让切分器一并给出每块在原文中的实际字符区间（ranges），不再用字符串反查猜测位置：
+  // 重叠窗口 / 重复段落无法靠文本区分，必须由切分过程给出权威区间；拿不到区间的块 fail-closed 隐藏页码。
+  const { chunks, ranges } = await text2Chunks({
     text: rawText,
     chunkSize,
-    ...splitProps
+    ...splitProps,
+    ...(pageBoundaries?.length ? { withRanges: true } : {})
   });
 
-  return chunks.map((item) => ({
+  // 普通分块（auto / custom）：用切分器给出的原文区间，套用与智能分块同一套 page_boundaries 算法换算页码。
+  const pageMetadata = (() => {
+    if (!pageBoundaries?.length) return undefined;
+    const lineStarts = getLineStarts();
+    return (ranges ?? []).map((range) =>
+      range
+        ? buildPageMetadataFromCharSpan({
+            pageBoundaries,
+            startChar: range.start,
+            endChar: range.end,
+            rawEndChar: range.end,
+            rawTextLength: rawText.length,
+            lineStarts
+          })
+        : undefined
+    );
+  })();
+
+  return chunks.map((item, i) => ({
     q: item,
     a: '',
     indexes: [],
-    imageIdList
+    imageIdList,
+    ...(pageMetadata?.[i] ? { systemPageRange: pageMetadata[i] } : {})
   }));
 };

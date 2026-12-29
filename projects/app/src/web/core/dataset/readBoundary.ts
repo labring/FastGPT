@@ -31,7 +31,6 @@ import {
   type CollectionTrainingStatusType,
   type DatasetCollectionItemType,
   type DatasetCollectionSyncResultRead,
-  type DatasetDataItemType,
   type DatasetItemType,
   type DatasetListItemType,
   type DatasetTagType
@@ -45,6 +44,7 @@ import {
 import type {
   DatasetDataIndexResponse,
   GetDatasetDataListResponse,
+  GetDatasetDataDetailResponse,
   GetQuoteDataResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { SearchDatasetResponse } from '@fastgpt/global/openapi/core/dataset/search/api';
@@ -272,7 +272,9 @@ export const normalizeDatasetDataListItem = (
 };
 
 /** 归一化知识库数据详情响应（缺省/null 索引类型沿用 custom，显式未知索引类型及索引状态均降级为 unknown）。 */
-export const normalizeDatasetDataItem = (item: DatasetDataItemType): DatasetDataItemType => {
+export const normalizeDatasetDataItem = (
+  item: GetDatasetDataDetailResponse
+): GetDatasetDataDetailResponse => {
   const valid = assertResponseObject(item, 'dataset data detail');
   return {
     ...valid,

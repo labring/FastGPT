@@ -1,6 +1,6 @@
 [submodule "pro"]
 path = pro
-url = https://github.com/labring/fastgpt-pro.git
+	url = http://ai.srcplatform.com/aipaas/labring/fastgpt-pro
 [submodule "test-case"]
 	path = test-case
 	url = https://github.com/fastgpt-apps/fastgpt-test.git

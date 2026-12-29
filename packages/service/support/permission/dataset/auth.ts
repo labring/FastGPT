@@ -33,6 +33,8 @@ import {
 } from '../../../core/dataset/training/orchestration';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { parseHeaderCert } from '../auth/common';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isS3ObjectKey } from '../../../common/s3/utils';
@@ -46,6 +48,11 @@ import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset
 import { isDisableSuperAdmin } from './disableSuperAdmin';
 import { assertDatasetPermission } from './utils';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
+
+/** 带系统页码定位的数据项（内部持久化字段，不进入公开 DTO schema）。 */
+type DatasetDataItemWithSystemPageType = DatasetDataItemType & {
+  systemPageRange?: DatasetDataSystemPageRange;
+};
 
 /** 逐库校验归属和资源权限；可复用已解析成员或其 Promise，保持成员与知识库读取并行。 */
 export const authDatasetByTmbId = async ({
@@ -413,7 +420,7 @@ export async function authDatasetData({
     });
   }
 
-  const data: DatasetDataItemType = {
+  const data: DatasetDataItemWithSystemPageType = {
     id: String(datasetData._id),
     teamId: String(datasetData.teamId),
     updateTime: datasetData.updateTime ?? new Date(0),
@@ -446,6 +453,7 @@ export async function authDatasetData({
     metadata: datasetData.metadata,
     sourceName: result.collection.name || '',
     sourceId: result.collection?.fileId || result.collection?.rawLink,
+    systemPageRange: datasetData.systemPageRange,
     isOwner: String(datasetData.tmbId) === String(result.tmbId)
     // permission: result.permission
   };

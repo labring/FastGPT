@@ -2990,4 +2990,63 @@ describe('Dataset data service', () => {
       );
     });
   });
+  describe('systemPageRange 失效判定（QA 拆分集合只改答案保留页码）', () => {
+    const setCollectionTrainingType = async (collectionId: string, trainingType: string) => {
+      await connectionMongo.connection
+        .db!.collection('dataset_collections')
+        .updateOne({ _id: new Types.ObjectId(collectionId) }, { $set: { trainingType } });
+    };
+    const setSystemPageRange = async (dataId: Types.ObjectId) => {
+      await connectionMongo.connection
+        .db!.collection('dataset_datas')
+        .updateOne(
+          { _id: dataId },
+          { $set: { systemPageRange: { pageStart: 2, pageEnd: 2 }, metadata: { pageStart: 42 } } }
+        );
+    };
+    const save =
+      (kind: 'full' | 'system', dataId: Types.ObjectId) => (q: string, a: string) =>
+        kind === 'full'
+          ? updateDatasetDataByIndexes({
+              dataId: String(dataId),
+              q,
+              a,
+              model: embeddingModel,
+              indexes: []
+            })
+          : updateDatasetDataSystemIndexes({ dataId: String(dataId), q, a, model: embeddingModel });
+
+    it.each(['full', 'system'] as const)(
+      '%s 保存：QA 只改答案保留 systemPageRange，改问题才清除',
+      async (kind) => {
+        const { collection, data } = await createMongoData();
+        await setCollectionTrainingType(collection._id, 'qa');
+        await setSystemPageRange(data._id);
+
+        await save(kind, data._id)('old question', 'new answer');
+        let saved = await findDatasetDataDocById(data._id);
+        expect(saved).toMatchObject({ a: 'new answer' });
+        expect(saved?.systemPageRange).toEqual({ pageStart: 2, pageEnd: 2 });
+        expect(saved?.metadata).toEqual({ pageStart: 42 });
+
+        await save(kind, data._id)('changed question', 'new answer');
+        saved = await findDatasetDataDocById(data._id);
+        expect(saved?.q).toBe('changed question');
+        expect(saved?.systemPageRange).toBeUndefined();
+        expect(saved?.metadata).toEqual({ pageStart: 42 });
+      }
+    );
+
+    it.each(['full', 'system'] as const)(
+      '%s 保存：普通分块改答案同样清掉 systemPageRange',
+      async (kind) => {
+        const { data } = await createMongoData();
+        await setSystemPageRange(data._id);
+        await save(kind, data._id)('old question', 'new answer');
+        const saved = await findDatasetDataDocById(data._id);
+        expect(saved?.systemPageRange).toBeUndefined();
+      }
+    );
+  });
+
 });

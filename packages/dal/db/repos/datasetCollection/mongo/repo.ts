@@ -120,6 +120,7 @@ import {
   type LegacyApiFileFolderMigrationRepoItem,
   type UpdateDatasetCollectionMetadataInput
 } from '../repo.type';
+import type { DatasetCollectionSystemPageInfo } from '@fastgpt/global/core/dataset/pageRange';
 import { datasetCollectionMongoCollection, type DatasetCollectionMongoDoc } from './schema';
 
 const DEFAULT_ARCHIVE_BATCH_SIZE = 500;
@@ -337,7 +338,8 @@ const TRAINING_PARSE_STATE_PROJECTION = {
   'training.parse.rawTextS3Key': 1,
   'training.parse.pendingName': 1,
   'training.parse.clearBeforePromote': 1,
-  'training.parse.pendingHashRawText': 1
+  'training.parse.pendingHashRawText': 1,
+  'training.parse.pendingSystemPageInfo': 1
 } as const;
 const TRAINING_PARSE_TASK_PROJECTION = { _id: 1, teamId: 1, datasetId: 1 } as const;
 const PAUSED_TRAINING_ITEM_PROJECTION = {
@@ -432,6 +434,21 @@ const SUBTREE_VIEW_CONFIG: {
     projection: {},
     schema: DatasetCollectionReadSchema
   }
+};
+
+/**
+ * 解析完成时对 collection 的更新载荷（暂存提交 `commitTrainingParseStaging` 与直接完成
+ * `completeTrainingParse` 共用同一套 set/unset 规则）。
+ */
+type ParseCollectionUpdate = (
+  | { name?: undefined; nameSortKey?: undefined }
+  | { name: string; nameSortKey: string }
+) & {
+  rawTextLength?: number;
+  hashRawText?: string;
+  updateTime?: Date;
+  /** null = 显式清掉旧系统页码信息（重训未产出边界时）；undefined = 不动 */
+  systemPageInfo?: DatasetCollectionSystemPageInfo | null;
 };
 
 /**
@@ -3595,12 +3612,18 @@ export class MongoDatasetCollectionRepository
       parseRunId !== undefined && typeof row.training?.parse?.pendingHashRawText === 'string'
         ? row.training.parse.pendingHashRawText
         : undefined;
+    const pendingSystemPageInfo =
+      parseRunId !== undefined &&
+      Object.prototype.hasOwnProperty.call(row.training?.parse ?? {}, 'pendingSystemPageInfo')
+        ? (row.training?.parse?.pendingSystemPageInfo ?? null)
+        : undefined;
     return {
       active,
       ...(parseRunId !== undefined ? { parseRunId } : {}),
       ...(stagedCount !== undefined ? { stagedCount } : {}),
       ...(nextPromoteSeq !== undefined ? { nextPromoteSeq } : {}),
       ...(pendingHashRawText !== undefined ? { pendingHashRawText } : {}),
+      ...(pendingSystemPageInfo !== undefined ? { pendingSystemPageInfo } : {}),
       ...(rawTextS3Key !== undefined ? { rawTextS3Key } : {}),
       ...(pendingName !== undefined ? { pendingName } : {}),
       ...(clearBeforePromote !== undefined ? { clearBeforePromote } : {})
@@ -3797,24 +3820,20 @@ export class MongoDatasetCollectionRepository
         $set: {
           'training.parse.status': 'error',
           'training.parse.errorMsg': errorMsg
-        }
+        },
+        $unset: { 'training.parse.pendingSystemPageInfo': '' }
       },
       txOpts
     );
     return res.matchedCount > 0;
   }
 
-  private buildParseCollectionUpdateFields(
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-    }
-  ): Record<string, unknown> {
+  private buildParseCollectionUpdateFields(update?: ParseCollectionUpdate): {
+    setFields: Record<string, unknown>;
+    unsetFields: Record<string, ''>;
+  } {
     const setFields: Record<string, unknown> = {};
+    const unsetFields: Record<string, ''> = {};
     if (update !== undefined) {
       if (update.name !== undefined) {
         setFields.name = update.name;
@@ -3829,8 +3848,13 @@ export class MongoDatasetCollectionRepository
       if (update.updateTime !== undefined) {
         setFields.updateTime = PersistedDateSchema.parse(update.updateTime);
       }
+      if (update.systemPageInfo === null) {
+        unsetFields.systemPageInfo = '';
+      } else if (update.systemPageInfo !== undefined) {
+        setFields.systemPageInfo = update.systemPageInfo;
+      }
     }
-    return setFields;
+    return { setFields, unsetFields };
   }
 
   async commitTrainingParseStaging({
@@ -3865,15 +3889,24 @@ export class MongoDatasetCollectionRepository
             .map((key) => [key, ''])
         )
       : {};
-    const { hashRawText: pendingHashRawText, ...nonHashUpdate } = update ?? {};
+    const {
+      hashRawText: pendingHashRawText,
+      systemPageInfo: pendingSystemPageInfo,
+      ...nonHashUpdate
+    } = update ?? {};
+    // 暂存路径不会立即 unset 顶层 systemPageInfo：null 先写入 pendingSystemPageInfo，等转正时发布
+    const { setFields: parseSetFields } = this.buildParseCollectionUpdateFields(nonHashUpdate);
     const setFields: Record<string, unknown> = {
       ...settings,
-      ...this.buildParseCollectionUpdateFields(nonHashUpdate),
+      ...parseSetFields,
       'training.parse.parseRunId': parseRunId,
       'training.parse.stagedCount': stagedCount,
       'training.parse.nextPromoteSeq': 0,
       ...(pendingHashRawText !== undefined
         ? { 'training.parse.pendingHashRawText': pendingHashRawText }
+        : {}),
+      ...(pendingSystemPageInfo !== undefined
+        ? { 'training.parse.pendingSystemPageInfo': pendingSystemPageInfo }
         : {})
     };
 
@@ -3941,6 +3974,7 @@ export class MongoDatasetCollectionRepository
     parseRunId,
     completeParse = false,
     hashRawText,
+    systemPageInfo,
     tx
   }: {
     collectionId: string;
@@ -3948,6 +3982,7 @@ export class MongoDatasetCollectionRepository
     parseRunId: string;
     completeParse?: boolean;
     hashRawText?: string;
+    systemPageInfo?: DatasetCollectionSystemPageInfo | null;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -3955,6 +3990,15 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
+    const completeSetFields = {
+      ...(hashRawText !== undefined ? { hashRawText } : {}),
+      ...(systemPageInfo !== undefined && systemPageInfo !== null ? { systemPageInfo } : {})
+    };
+    const completeUnsetFields = {
+      'training.parse': '',
+      parseIncomplete: '',
+      ...(systemPageInfo === null ? { systemPageInfo: '' } : {})
+    };
     const res = await this.model.updateOne(
       {
         _id: colOid,
@@ -3966,8 +4010,8 @@ export class MongoDatasetCollectionRepository
       },
       completeParse
         ? {
-            ...(hashRawText !== undefined ? { $set: { hashRawText } } : {}),
-            $unset: { 'training.parse': '', parseIncomplete: '' },
+            ...(Object.keys(completeSetFields).length > 0 ? { $set: completeSetFields } : {}),
+            $unset: completeUnsetFields,
             $inc: { 'training.revision': 1 }
           }
         : {
@@ -4089,14 +4133,7 @@ export class MongoDatasetCollectionRepository
     collectionId: string;
     runId: string;
     expectedParseRunId?: string;
-    update?: (
-      | { name?: undefined; nameSortKey?: undefined }
-      | { name: string; nameSortKey: string }
-    ) & {
-      rawTextLength?: number;
-      hashRawText?: string;
-      updateTime?: Date;
-    };
+    update?: ParseCollectionUpdate;
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const colOid = this.tryOid(collectionId);
@@ -4104,7 +4141,7 @@ export class MongoDatasetCollectionRepository
       return false;
     }
 
-    const setFields = this.buildParseCollectionUpdateFields(update);
+    const { setFields, unsetFields } = this.buildParseCollectionUpdateFields(update);
 
     const res = await this.model.updateOne(
       {
@@ -4120,7 +4157,11 @@ export class MongoDatasetCollectionRepository
       },
       {
         ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
-        $unset: { 'training.parse': '', parseIncomplete: '' }
+        $unset: {
+          'training.parse': '',
+          parseIncomplete: '',
+          ...unsetFields
+        }
       },
       txOpts
     );

@@ -35,6 +35,9 @@ export type InputDataType = Pick<DatasetDataItemType, 'indexStatus' | 'indexErro
   a: string;
   metadata?: Record<string, any>;
   imagePreivewUrl?: string;
+  /** 原文件页码（保存后由详情回填 → onSuccess 带给卡片，含 null 表示已失效） */
+  pageStart?: number | null;
+  pageEnd?: number | null;
   indexes: (Omit<DatasetDataIndexItemReadType, 'dataId'> & {
     // Backend index data id. New client-side rows do not have it until create succeeds.
     dataId?: string;
@@ -112,7 +115,14 @@ const formatDataForForm = (
   data: Partial<
     Pick<
       InputDataType,
-      'q' | 'a' | 'imagePreivewUrl' | 'indexStatus' | 'indexErrorMsg' | 'metadata'
+      | 'q'
+      | 'a'
+      | 'imagePreivewUrl'
+      | 'indexStatus'
+      | 'indexErrorMsg'
+      | 'metadata'
+      | 'pageStart'
+      | 'pageEnd'
     >
   > & {
     indexes?: DatasetDataIndexItemReadType[];
@@ -131,6 +141,9 @@ const formatDataForForm = (
     // 保存后的详情状态需随回调同步到卡片；显式 undefined 可清除旧错误信息。
     indexStatus: data.indexStatus,
     indexErrorMsg: data.indexErrorMsg,
+    // 页码（含 null）随保存回调带回卡片：编辑正文后服务端已清空，卡片不能还留着旧页码。
+    pageStart: data.pageStart ?? null,
+    pageEnd: data.pageEnd ?? null,
     indexes: formatIndexesForForm(data.indexes, previousIndexes)
   };
 };
@@ -190,6 +203,15 @@ export const useInputDataModal = ({
   const imagePreivewUrl = useWatch({
     control,
     name: 'imagePreivewUrl'
+  });
+  // 原文件页码（保存正文后详情回填 null → 弹窗随表单隐藏页码）
+  const pageStart = useWatch({
+    control,
+    name: 'pageStart'
+  });
+  const pageEnd = useWatch({
+    control,
+    name: 'pageEnd'
   });
   // Saved snapshot keyed by clientId, so newly-created rows can keep their UI identity.
   const savedIndexMapRef = useRef<Record<string, InputDataIndexType>>({});
@@ -695,6 +717,8 @@ export const useInputDataModal = ({
     isImporting,
     isUpdating,
     maxToken,
+    pageEnd,
+    pageStart,
     register,
     showTabs,
     submitData,

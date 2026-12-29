@@ -167,6 +167,7 @@ const DATASET_DATA_FULL_PROJECTION = {
   imageId: 1,
   imageDescMap: 1,
   metadata: 1,
+  systemPageRange: 1,
   history: 1,
   indexes: 1,
   draftIndexes: 1,
@@ -246,7 +247,8 @@ const DATASET_DATA_LIST_ITEM_PROJECTION = {
   metadata: 1,
   indexStatus: 1,
   indexError: 1,
-  indexErrorMsg: 1
+  indexErrorMsg: 1,
+  systemPageRange: 1
 } as const;
 
 const DATASET_DATA_SYNONYM_SNAPSHOT_PROJECTION = {
@@ -2408,6 +2410,7 @@ export class MongoDatasetDataRepository
     taskId,
     onlyWithError,
     edit,
+    clearPageRange = false,
     nextStatus,
     tx
   }: {
@@ -2417,6 +2420,7 @@ export class MongoDatasetDataRepository
     taskId?: string;
     onlyWithError: boolean;
     edit: { q?: string; a?: string; chunkIndex?: number };
+    clearPageRange?: boolean;
     nextStatus: DatasetDataIndexStageEnum.auto | DatasetDataIndexStageEnum.index;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
@@ -2434,6 +2438,7 @@ export class MongoDatasetDataRepository
       taskOid = parsed;
     }
 
+    // 调用方按「实际内容是否变化」传 clearPageRange（原样确认/只改序号不清页码）。
     const res = await this.model.updateOne(
       {
         teamId: teamOid,
@@ -2448,7 +2453,11 @@ export class MongoDatasetDataRepository
           ...omitUndefinedFields(edit),
           indexStatus: nextStatus
         },
-        $unset: { indexError: '', indexErrorMsg: '' }
+        $unset: {
+          indexError: '',
+          indexErrorMsg: '',
+          ...(clearPageRange ? { systemPageRange: '' } : {})
+        }
       },
       txOpts
     );
@@ -2462,6 +2471,7 @@ export class MongoDatasetDataRepository
     taskId,
     onlyWithError,
     edit,
+    clearPageRange = false,
     tx
   }: {
     teamId: string;
@@ -2470,6 +2480,7 @@ export class MongoDatasetDataRepository
     taskId?: string;
     onlyWithError: boolean;
     edit: { q?: string; a?: string; chunkIndex?: number };
+    clearPageRange?: boolean;
   } & DbWriteOptions): Promise<number> {
     const txOpts = this.txOpts(tx);
     const teamOid = this.tryOid(teamId);
@@ -2497,7 +2508,11 @@ export class MongoDatasetDataRepository
       },
       {
         $set: omitUndefinedFields(edit),
-        $unset: { indexError: '', indexErrorMsg: '' }
+        $unset: {
+          indexError: '',
+          indexErrorMsg: '',
+          ...(clearPageRange ? { systemPageRange: '' } : {})
+        }
       },
       txOpts
     );
@@ -2649,6 +2664,7 @@ export class MongoDatasetDataRepository
           imageId: parsed.imageId,
           imageDescMap: parsed.imageDescMap,
           metadata: parsed.metadata,
+          systemPageRange: parsed.systemPageRange,
           history: parsed.history,
           draftIndexes: parsed.draftIndexes,
           indexStatus: parsed.indexStatus,
@@ -2672,6 +2688,7 @@ export class MongoDatasetDataRepository
     q,
     a,
     indexes,
+    clearPageRange = false,
     metadata,
     imageDescMap,
     history,
@@ -2688,6 +2705,7 @@ export class MongoDatasetDataRepository
     q: string;
     a: string;
     indexes: readonly DatasetDataIndexItemWriteInput[];
+    clearPageRange?: boolean;
     metadata?: Record<string, unknown>;
     imageDescMap?: Record<string, string>;
     history?: readonly DatasetDataHistoryWriteInput[];
@@ -2737,7 +2755,11 @@ export class MongoDatasetDataRepository
       indexError: '',
       trainingIndexSize: '',
       indexErrorMsg: '',
-      ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '' } : {})
+      ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '' } : {}),
+      // 正文内容被改写：原文件定位/页码失效，只清系统字段，不动用户自定义 metadata。
+      // 注意这里的 '' 只是 $unset 的占位值（Mongo 会删除字段、不会写入空串），
+      // 与 pipeline update 里的 '$$REMOVE' 语义一致：读侧永远读不到 ''。
+      ...(clearPageRange ? { systemPageRange: '' } : {})
     };
 
     const res = await this.model.updateOne(
@@ -2802,6 +2824,7 @@ export class MongoDatasetDataRepository
     q,
     a,
     metadata,
+    clearPageRange = false,
     history,
     replaceAllIndexes,
     nextIndexes,
@@ -2818,6 +2841,7 @@ export class MongoDatasetDataRepository
     q: string;
     a: string;
     metadata?: Record<string, unknown>;
+    clearPageRange?: boolean;
     history?: readonly DatasetDataHistoryWriteInput[];
     replaceAllIndexes: boolean;
     nextIndexes: readonly DatasetDataIndexItemWriteInput[];
@@ -2877,6 +2901,7 @@ export class MongoDatasetDataRepository
       indexErrorMsg: '$$REMOVE',
       ...(synonymVersion !== undefined ? { synonymVersion: { $literal: synonymVersion } } : {}),
       ...(clearSynonymRebuildingVersion ? { synonymRebuildingVersion: '$$REMOVE' } : {}),
+      ...(clearPageRange ? { systemPageRange: '$$REMOVE' } : {}),
       updateTime: { $literal: updateTime ?? new Date() }
     };
 

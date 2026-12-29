@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractPageLines,
-  postprocessPdfPages
+  postprocessPdfPagesWithPageStarts
 } from '@fastgpt/service/worker/readFile/utils/pdf/pdfTextPostprocess';
+
+/** 生产入口只有 postprocessPdfPagesWithPageStarts：原正文断言直接覆盖它。 */
+const postprocessPdfPages = (
+  ...args: Parameters<typeof postprocessPdfPagesWithPageStarts>
+) => postprocessPdfPagesWithPageStarts(...args).text;
 
 const textItem = ({
   text,
@@ -249,4 +254,21 @@ describe('pdfTextPostprocess 大规模输入溢出回归', () => {
 
     expect(() => postprocessPdfPages(pages)).not.toThrow();
   }, 60_000);
+
+  it('postprocessPdfPagesWithPageStarts 给出每页正文起点（空页为 undefined）', () => {
+    const pages = [
+      { height: 1000, textItems: [textItem({ text: '第一页正文', y: 100 })] },
+      { height: 1000, textItems: [textItem({ text: '第二页正文', y: 100 })] }
+    ];
+    const { text, pageStarts } = postprocessPdfPagesWithPageStarts(pages);
+    expect(text).toBe(postprocessPdfPages(pages));
+    expect(pageStarts).toEqual([0, text.indexOf('第二页正文')]);
+
+    const withBlank = [
+      { height: 1000, textItems: [textItem({ text: '只有第一页', y: 100 })] },
+      { height: 1000, textItems: [] }
+    ];
+    expect(postprocessPdfPagesWithPageStarts(withBlank).pageStarts).toEqual([0, undefined]);
+  });
+
 });

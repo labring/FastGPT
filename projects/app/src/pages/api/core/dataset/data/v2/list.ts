@@ -23,6 +23,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { createS3DownloadAccessUrl } from '@fastgpt/service/common/s3/accessLink';
 import {
+  getCollectionPageBoundaries,
+  resolveDataPageRange
+} from '@fastgpt/service/core/dataset/pageRange';
+import {
   createDatasetFileS3KeyFilter,
   isAuthorizedDatasetFileS3Key
 } from '@fastgpt/service/common/s3/sources/dataset/key';
@@ -129,9 +133,19 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
     })
   );
 
+  // 分块页码。系统页码与用户 metadata 分开保存；定位信息缺失时不渲染页码。
+  const pageBoundaries = getCollectionPageBoundaries(collection.systemPageInfo);
+  const listWithPages = formatList.map((item) => {
+    const range = resolveDataPageRange({
+      systemPageRange: item.systemPageRange,
+      pageBoundaries
+    });
+    return { ...item, pageStart: range?.pageStart ?? null, pageEnd: range?.pageEnd ?? null };
+  });
+
   return GetDatasetDataListResponseSchema.parse({
     total,
-    list: formatList
+    list: listWithPages
   });
 }
 

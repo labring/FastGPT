@@ -57,7 +57,30 @@ export const GetDatasetDataDetailQuerySchema = z.object({
 });
 export type GetDatasetDataDetailQuery = z.infer<typeof GetDatasetDataDetailQuerySchema>;
 
-export const GetDatasetDataDetailResponseSchema = DatasetDataItemSchema;
+/**
+ * 原始文件页码字段（1-based 闭区间；无边界 / 老数据为 null）。
+ * detail 与 list 两个响应共用，避免契约漂移。
+ */
+export const DatasetDataPageRangeFieldsSchema = z.object({
+  pageStart: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({ example: 2, description: '原始文件起始页码，无值为 null' }),
+  pageEnd: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .optional()
+    .meta({ example: 3, description: '原始文件结束页码，无值为 null' })
+});
+
+export const GetDatasetDataDetailResponseSchema = DatasetDataItemSchema.extend(
+  DatasetDataPageRangeFieldsSchema.shape
+);
 export type GetDatasetDataDetailResponse = z.infer<typeof GetDatasetDataDetailResponseSchema>;
 
 /* ============================================================================
@@ -395,7 +418,9 @@ export const GetDataListItemSchema = z.object({
     .meta({
       example: { title: '管理员入口调整', startSeconds: 12, endSeconds: 45 },
       description: '自定义元数据'
-    })
+    }),
+  // 按 collection.systemPageInfo 换算出的原始文件页码（1-based 闭区间；跨页为区间；无值为 null）
+  ...DatasetDataPageRangeFieldsSchema.shape
 });
 
 export const DatasetDataListPageSizeLimit = 30;

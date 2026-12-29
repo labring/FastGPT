@@ -4,6 +4,20 @@ import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
+
+/** 训练内部携带的系统页码字段；不进入公开 PushData API 的用户 metadata。 */
+export type DatasetTrainingChunk = PushDataChunkType & {
+  imageIdList?: string[];
+  systemPageRange?: DatasetDataSystemPageRange;
+};
+
+/** 原文切分阶段的分块：正文齐备（q/a 必填）、索引仍是待归一化的字符串列表。 */
+export type DatasetRawTextChunk = Omit<DatasetTrainingChunk, 'indexes' | 'q' | 'a'> & {
+  q: string;
+  a: string;
+  indexes?: string[];
+};
 
 /** 建立训练记录前统一过滤空输入和超过当前阶段上限的分块。 */
 export const filterTrainingDataList = <T extends { q?: string; a?: string; imageId?: string }>({
@@ -26,13 +40,13 @@ export const prepareDatasetIndexTrainingChunks = ({
   vlmModelConfigured = Boolean(vlmModel),
   supportImageEmbedding = false
 }: {
-  data: PushDataChunkType[];
+  data: DatasetTrainingChunk[];
   indexStatus: DatasetDataDocumentTrainingStatus;
   agentModel?: LLMModelDataType;
   vlmModel?: LLMModelDataType;
   vlmModelConfigured?: boolean;
   supportImageEmbedding?: boolean;
-}): (PushDataChunkType & { indexStatus: DatasetDataDocumentTrainingStatus })[] => {
+}): (DatasetTrainingChunk & { indexStatus: DatasetDataDocumentTrainingStatus })[] => {
   if (indexStatus === DatasetDataIndexStageEnum.auto) {
     const maxToken = agentModel ? getLLMMaxChunkSize(agentModel) : Infinity;
     return filterTrainingDataList({ data, maxToken: Infinity }).map((item) => ({

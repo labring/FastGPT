@@ -7,6 +7,7 @@ import {
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
 import { TeamMemberCollectionName } from '@fastgpt/global/support/user/team/constant';
+import type { DatasetDataSystemPageRange } from '@fastgpt/global/core/dataset/pageRange';
 import { defineMongoCollection, type MongoCollectionIndexDef } from '../../../mongo/collection';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
@@ -41,6 +42,7 @@ export type DatasetDataMongoDoc = {
   imageId?: string | null;
   imageDescMap?: Record<string, string> | null;
   metadata?: Record<string, unknown> | null;
+  systemPageRange?: DatasetDataSystemPageRange | null;
   history?: DatasetDataHistoryMongoDoc[] | null;
   indexes?: DatasetDataIndexMongoDoc[] | null;
   draftIndexes?: DatasetDataDraftIndexMongoDoc[] | null;
@@ -100,6 +102,9 @@ const DatasetDataMongoSchema = new Schema<DatasetDataMongoDoc>(
     imageId: String,
     imageDescMap: Object,
     metadata: {
+      type: Object
+    },
+    systemPageRange: {
       type: Object
     },
     history: {

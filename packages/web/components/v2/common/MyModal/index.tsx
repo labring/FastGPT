@@ -126,6 +126,7 @@ const MyModal = ({
               fontSize={'20px'}
               lineHeight={'26px'}
               letterSpacing={'0.15px'}
+              minW={0}
             >
               {title}
             </Box>
