@@ -371,6 +371,43 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     }
   });
 
+  it('saves a missing MCP QPM when the stored limit is null without replacing tool settings', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'MCP',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const links = connectionMongo.connection.db!.collection('outlinks');
+    const _id = new ObjectId();
+    try {
+      await links.insertOne({
+        _id,
+        shareId: String(_id),
+        teamId: new ObjectId(auth.teamId),
+        tmbId: new ObjectId(auth.tmbId),
+        appId: app._id,
+        type: PublishChannelEnum.mcp,
+        name: 'Support',
+        app: { toolName: 'support', description: 'Help' },
+        limit: null
+      });
+      const result = await Call(updateApi.default, {
+        auth,
+        body: { _id: String(_id), app: { description: '$name' }, limit: { QPM: 100 } }
+      });
+      expect(result.code).toBe(200);
+      expect(await links.findOne({ _id })).toMatchObject({
+        app: { toolName: 'support', description: '$name' },
+        limit: { QPM: 100 }
+      });
+    } finally {
+      await links.deleteOne({ _id });
+      await deleteOneAppDoc({ _id: app._id });
+    }
+  });
+
   it('skips missing QPM until the legacy link is saved and preserves explicit settings', async () => {
     const owner = await getUser('legacy-share-runtime-owner');
     const app = await insertAppDoc({

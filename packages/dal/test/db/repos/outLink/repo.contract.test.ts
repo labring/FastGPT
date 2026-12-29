@@ -1050,7 +1050,7 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
             ).resolves.toEqual({ shareId: link.shareId });
             expect(findOneAndUpdate).toHaveBeenCalledExactlyOnceWith(
               expect.anything(),
-              { $unset: { 'limit.expiredTime': 1 } },
+              [{ $unset: 'limit.expiredTime' }],
               expect.anything()
             );
           } finally {
