@@ -4,6 +4,7 @@ import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary'
 import {
   normalizeDatasetDetail,
   normalizeDatasetListItem,
+  normalizeExternalDatasetPlugin,
   normalizeSearchDatasetResponse
 } from '@/web/core/dataset/readBoundary';
 import type {
@@ -119,8 +120,11 @@ export const postDatasetSync = (data: PostDatasetSyncParams) =>
 export const postCreateDatasetFolder = (data: CreateDatasetFolderBody) =>
   POST<void>({ url: `/core/dataset/folder/create`, data });
 
-export const getExternalDatasetPlugins = () =>
-  GET<GetExternalDatasetPluginListResponse>({ url: `/core/dataset/external/pluginList` });
+export const getExternalDatasetPlugins = async () =>
+  normalizeArrayResponse(
+    await GET<GetExternalDatasetPluginListResponse>({ url: '/core/dataset/external/pluginList' }),
+    normalizeExternalDatasetPlugin
+  );
 
 export const postValidateExternalDataset = (data: ValidateExternalDatasetBody) =>
   POST<ValidateExternalDatasetResponse>({ url: `/core/dataset/external/validate`, data });

@@ -20,6 +20,7 @@ import {
   DatasetSearchModeWriteSchema,
   DatasetTypeWriteSchema,
   ExternalDatasetConfigSchema,
+  ExternalDatasetPluginEventsReadSchema,
   sangforFileParseConfigSchema,
   SearchDataResponseItemSchema
 } from '../../../core/dataset/type';
@@ -27,6 +28,7 @@ import {
   ExternalDatasetDetailSchema,
   ExternalDatasetListDatasetsInputSchema,
   ExternalDatasetListDatasetsResultSchema,
+  ExternalDatasetMetaSchema,
   ExternalDatasetValidateResultSchema
 } from '../../../sdk/fastgpt-plugin';
 import {
@@ -863,8 +865,15 @@ export type GetDatasetPermissionResponse = z.infer<typeof GetDatasetPermissionRe
  *   POST /api/core/dataset/external/validate
  *   POST /api/core/dataset/external/listRemoteDatasets
  * ============================================================================ */
+// SDK 的插件声明与入参采用严格校验。App 读取时仅取已知字段，兼容运行时先升级。
+const ExternalDatasetPluginReadSchema = ExternalDatasetDetailSchema.extend({
+  supportedEvents: ExternalDatasetPluginEventsReadSchema,
+  meta: z.object(ExternalDatasetMetaSchema.shape).optional()
+});
+export type ExternalDatasetPluginReadType = z.infer<typeof ExternalDatasetPluginReadSchema>;
+
 export const GetExternalDatasetPluginListResponseSchema = z
-  .array(ExternalDatasetDetailSchema)
+  .array(ExternalDatasetPluginReadSchema)
   .meta({ description: '当前已激活的第三方只读知识库插件详情列表' });
 export type GetExternalDatasetPluginListResponse = z.infer<
   typeof GetExternalDatasetPluginListResponseSchema
@@ -909,7 +918,7 @@ export const ListRemoteExternalDatasetsBodySchema = z.object({
       example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
       description: '连接凭证配置'
     }),
-  input: ExternalDatasetListDatasetsInputSchema.optional().meta({
+  input: z.object(ExternalDatasetListDatasetsInputSchema.shape).optional().meta({
     description: '分页与关键词过滤参数'
   })
 });

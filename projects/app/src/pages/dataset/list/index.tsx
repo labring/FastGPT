@@ -22,7 +22,7 @@ import {
   getExternalDatasetPlugins
 } from '@/web/core/dataset/api';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import type { ExternalDatasetDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/api';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import FolderSlideCard from '@/components/common/folder/SlideCard';
 import { DatasetRoleList } from '@fastgpt/global/support/permission/dataset/constant';
@@ -89,7 +89,8 @@ const Dataset = () => {
 
   const [editFolderData, setEditFolderData] = useState<EditFolderFormType>();
   const [createDatasetType, setCreateDatasetType] = useState<CreateDatasetType>();
-  const [selectedExternalPlugin, setSelectedExternalPlugin] = useState<ExternalDatasetDetailType>();
+  const [selectedExternalPlugin, setSelectedExternalPlugin] =
+    useState<ExternalDatasetPluginReadType>();
   const [proModalOpen, setProModalOpen] = useState(false);
 
   const { data: externalDatasetPlugins = [] } = useRequest(
@@ -113,7 +114,7 @@ const Dataset = () => {
     [feConfigs?.isPlus]
   );
 
-  const onSelectExternalPlugin = useCallback((plugin: ExternalDatasetDetailType) => {
+  const onSelectExternalPlugin = useCallback((plugin: ExternalDatasetPluginReadType) => {
     setSelectedExternalPlugin(plugin);
     setCreateDatasetType(DatasetTypeEnum.externalDataset);
   }, []);

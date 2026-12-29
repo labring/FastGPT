@@ -232,6 +232,13 @@ export const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
   'getChunks'
 ] as const);
 
+// 插件列表必须具备检索能力，新增事件只能降级为 unknown，不能替代 search。
+export const ExternalDatasetPluginEventsReadSchema = z
+  .array(ExternalDatasetSupportedEventReadSchema)
+  .min(1)
+  .default(['search'])
+  .refine((events) => events.includes('search'));
+
 export const ExternalDatasetRuntimeMetaSchema = z
   .object({
     available: z.boolean().meta({ description: '绑定插件当前是否处于激活可用状态' }),

@@ -246,7 +246,7 @@ export const resolveExternalDatasetRuntimeMeta = async ({
 };
 
 /** 构造外部知识库控制面与检索调用共享的 `systemVar`。 */
-export const buildExternalDatasetSystemVar = ({
+const buildExternalDatasetSystemVar = ({
   teamId,
   tmbId,
   appName = 'dataset'

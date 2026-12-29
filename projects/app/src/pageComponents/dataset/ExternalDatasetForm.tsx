@@ -10,10 +10,8 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { ExternalDatasetSecretMaskedValue } from '@fastgpt/global/core/dataset/constants';
 import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
-import type {
-  ExternalDatasetDetailType,
-  ExternalDatasetRemoteItemType
-} from '@fastgpt/global/sdk/fastgpt-plugin';
+import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/api';
+import type { ExternalDatasetRemoteItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import SecretValueInput from '@/components/common/secret/SecretValueInput';
 import {
   getExternalDatasetPlugins,
@@ -152,12 +150,7 @@ const extractSecretFields = (secretSchema: unknown, lang: string): SecretFieldPr
  * - 支持 `validate` 时展示「测试连接」按钮
  * - 支持 `listDatasets` 时提供「加载远端知识库」两步式下拉选择
  */
-export type ExternalDatasetPluginMeta = Omit<
-  Partial<ExternalDatasetDetailType>,
-  'supportedEvents'
-> & {
-  supportedEvents?: readonly string[];
-};
+export type ExternalDatasetPluginMeta = Partial<ExternalDatasetPluginReadType>;
 
 const ExternalDatasetForm = ({
   value,
@@ -278,7 +271,7 @@ const ExternalDatasetForm = ({
     });
   };
 
-  const handleSelectPlugin = (plugin: ExternalDatasetDetailType) => {
+  const handleSelectPlugin = (plugin: ExternalDatasetPluginReadType) => {
     invalidateInFlightRemoteRequests();
     setRemoteDatasets([]);
     setRemotePage(1);

@@ -14,8 +14,10 @@ import {
   DatasetTypeMap,
   getExternalDatasetCourseUrl
 } from '@fastgpt/global/core/dataset/constants';
-import type { CreateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
-import type { ExternalDatasetDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type {
+  CreateDatasetBody,
+  ExternalDatasetPluginReadType
+} from '@fastgpt/global/openapi/core/dataset/api';
 import { useUploadAvatar } from '@fastgpt/web/common/file/hooks/useUploadAvatar';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -52,7 +54,7 @@ const CreateModal = ({
   onClose: () => void;
   parentId?: string;
   type: CreateDatasetType;
-  externalPlugin?: ExternalDatasetDetailType;
+  externalPlugin?: ExternalDatasetPluginReadType;
 }) => {
   const { t, i18n } = useTranslation();
   const router = useRouter();

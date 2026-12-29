@@ -7,7 +7,7 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
  * 供内容审查插件（moderation）与第三方知识库插件（externalDataset）复用，确保密钥语义一致。
  */
 
-export const PLUGIN_SECRET_MASKED_VALUE = '******';
+const PLUGIN_SECRET_MASKED_VALUE = '******';
 
 /** 判断值是否为已加密的插件密文对象 `{ secret: string }`。 */
 export const isPluginSecretCipherObject = (value: unknown): value is { secret: string } =>
