@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { runNodeCase } from '../../support/runtime.mjs';
 import { appKeyWorld, roles } from '../../support/app-key.mjs';
 import { success, poll } from '../../support/scenario.mjs';
 import { runningFixture } from './app-key-chat-fixture.mjs';
 import { openEventStream } from '../../support/stream.mjs';
-import { redisTools } from '../../support/private.mjs';
 
 /** 覆盖应用 Key 的实际读写、统计、流和文件链路；每项自行建立独立 D0，允许单独复测。 */
 async function execute(context) {
@@ -23,6 +20,19 @@ async function execute(context) {
     dateStart: new Date(w.startedAt.getTime() - 60000).toISOString(),
     dateEnd: new Date(Date.now() + 60000).toISOString()
   });
+
+  async function assertLogExportDenied(key, appId) {
+    const result = await w.keyRequest(key, '/api/core/app/logs/exportLogs/getDownloadTicket', {
+      appId,
+      ...dates(),
+      title: 'ID',
+      logKeys: ['sessionId'],
+      sourcesMap: {}
+    });
+    const expected = appId === undefined ? 400 : 401;
+    assert.equal(result.http, expected);
+    assert.equal(result.json?.code, expected);
+  }
 
   /** 四种来源真实产生消息；源身份来自实际调用入口，基线不通过改 Chat.source 伪造。 */
   async function seed(appId = W, a = Ka, b = Kb) {
@@ -79,65 +89,6 @@ async function execute(context) {
       return snap;
     });
     return { ids, one, two, online, shared, baseline };
-  }
-  /** CSV 只从实际导出解析，保留逗号、换行和双引号，不用 split 行数代替集合比较。 */
-  function csv(text) {
-    const rows = [],
-      row = [];
-    let field = '',
-      quoted = false;
-    text = text.replace(/^\uFEFF/, '');
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === '"') {
-        if (quoted && text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else quoted = !quoted;
-      } else if (!quoted && (ch === ',' || ch === '\n')) {
-        row.push(field.replace(/\r$/, ''));
-        field = '';
-        if (ch === '\n') rows.push(row.splice(0));
-      } else field += ch;
-    }
-    assert.equal(quoted, false, 'CSV 引号未闭合');
-    if (field || row.length) {
-      row.push(field.replace(/\r$/, ''));
-      rows.push(row);
-    }
-    return rows;
-  }
-  async function exportIds(body, key = Ka) {
-    // 产品按鉴权成员限每分钟一次；只读观察窗口结束，不清计数或重放已被限流的导出。
-    const redis = await redisTools(context, c);
-    const keyspace = redis.load('packages/dal/redis/runtime/keyspace.ts');
-    const rateKey = keyspace.toPhysicalRedisKey(
-      keyspace.createRedisLogicalKey({
-        namespace: 'rate-limit',
-        segments: ['member', 'export-chat-logs', 'member', String(key.tmbId)]
-      })
-    );
-    await poll(async () => assert.equal(await redis.client.exists(rateKey), 0), 70000);
-    const result = await w.keyRequest(key, '/api/core/app/logs/exportLogs', {
-      ...dates(),
-      title: 'ID,Details',
-      sourcesMap: {},
-      logKeys: ['sessionId'],
-      ...body
-    });
-    assert.equal(result.http, 200);
-    assert.match(result.contentType, /text\/csv/);
-    const rows = csv(result.raw);
-    // 导出固定追加 chatDetails，并保留变量列的尾部空列。
-    assert.deepEqual(rows[0], ['ID', 'Details', '']);
-    assert.ok(rows.slice(1).every((row) => row.length === 3));
-    const file = `${context.itemId}-export-${w.label('csv')}.csv`;
-    await writeFile(path.join(context.directory, file), result.raw);
-    context.attachments.push({ path: file, label: '实际 CSV 导出' });
-    return rows
-      .slice(1)
-      .map((row) => row[0])
-      .sort();
   }
   /** 实际 S3 协议上传固定字节，记录摘要；签名 URL 不进入证据，应用清理后验证对象消失。 */
   async function file(key, appId, chatId) {
@@ -269,11 +220,11 @@ async function execute(context) {
     );
     context.resources.set('sandbox:' + W, true);
     const filePath = w.label('sandbox') + '.txt';
-    async function upload(credential, personal = false) {
+    async function upload(credential, withAppId = false) {
       const result = await fetch(
         c.fixture.baseUrl +
           query('/api/core/ai/sandbox/upload', {
-            ...(personal ? { appId: W } : {}),
+            ...(withAppId ? { appId: W } : {}),
             chatId: first.chatId,
             path: filePath
           }),
@@ -291,7 +242,63 @@ async function execute(context) {
       c.record('沙盒实际上传', { http: result.status, body });
       return { http: result.status, json: body, error: result.status >= 400 || body.code !== 200 };
     }
-    assert.equal(success({ ...(await upload(Ka.value)), events: [] }).bytesWritten, f.bytes.length);
+    // 单应用 Key 对沙盒仅只读：upload/extractZip/getTicket(write) 全部拒绝。
+    await w.denied(await upload(Ka.value, false), true);
+    await w.denied(await upload(Ka.value, true));
+    await w.denied(
+      await w.keyRequest(Ka, '/api/core/ai/sandbox/extractZip', {
+        chatId: first.chatId,
+        path: 'demo.zip'
+      }),
+      true
+    );
+    await w.denied(
+      await w.keyRequest(Ka, '/api/core/ai/sandbox/extractZip', {
+        appId: W,
+        chatId: first.chatId,
+        path: 'demo.zip'
+      })
+    );
+    await w.denied(
+      await c.request({
+        role: 'A',
+        kind: 'key',
+        keyValue: Ka.value,
+        metadataOnly: true,
+        route: '/api/core/ai/sandbox/getTicket',
+        body: {
+          chatId: first.chatId,
+          channel: 'fs',
+          permission: 'write'
+        }
+      })
+    );
+    // 由具备写权限的 owner 个人 Key 预置沙盒文件，再验证单应用 Key 的只读能力保持正常。
+    const ownerKey = await w.createKey('owner');
+    assert.equal(
+      success({ ...(await upload(ownerKey.value, true)), events: [] }).bytesWritten,
+      f.bytes.length
+    );
+    assert.equal(
+      (await call('/core/ai/sandbox/checkExist', { chatId: first.chatId })).exists,
+      true
+    );
+    const readTicket = success(
+      await c.request({
+        role: 'A',
+        kind: 'key',
+        keyValue: Ka.value,
+        metadataOnly: true,
+        route: '/api/core/ai/sandbox/getTicket',
+        body: {
+          chatId: first.chatId,
+          channel: 'fs',
+          permission: 'read'
+        }
+      })
+    );
+    if (typeof readTicket?.wsUrl === 'string') context.secrets.add(readTicket.wsUrl);
+    assert.match(readTicket?.wsUrl ?? '', /^wss?:\/\//);
     const downloaded = await c.request({
       role: 'A',
       kind: 'key',
@@ -319,7 +326,7 @@ async function execute(context) {
     });
     assert.equal(disabled.error, true);
     assert.match(JSON.stringify(disabled.json), /sandbox|沙盒/i);
-    return 'S3 与真实 App 沙盒上传/下载字节摘要一致；个人权限与关闭产品态均拒绝，远端沙盒由删除流程清理';
+    return 'S3 上传/下载与真实 App 沙盒只读字节摘要一致；单应用 Key 沙盒写、无写权个人 Key 与关闭产品态均拒绝，远端沙盒由删除流程清理';
   }
 
   if (['D8', 'D9', 'D10', 'D11', 'D13', 'D15'].includes(context.itemId)) {
@@ -385,7 +392,10 @@ async function execute(context) {
       users.list.map((row) => (row.outLinkUid || row.tmbId) + ':' + row.count).sort(),
       [...groups.values()].map((row) => row.userId + ':' + row.count).sort()
     );
-    assert.deepEqual(await exportIds({}), [...d.ids].sort());
+    for (const key of [Ka, w.personal()]) {
+      await assertLogExportDenied(key);
+      await assertLogExportDenied(key, W);
+    }
     const total = await get('/proApi/core/app/logs/getTotalData', {});
     const chart = await call('/proApi/core/app/logs/getChartData', {
       ...dates(),
@@ -405,21 +415,9 @@ async function execute(context) {
       chart.chatData.reduce((n, bucket) => n + bucket.summary.errorCount, 0),
       sum('errorCount')
     );
-    for (const route of [
-      '/core/app/logs/list',
-      '/core/app/logs/getUsers',
-      '/core/app/logs/exportLogs'
-    ])
-      await w.denied(
-        await w.keyRequest(w.personal(), '/api' + route, {
-          appId: W,
-          ...dates(),
-          title: 'ID',
-          logKeys: ['sessionId'],
-          sourcesMap: {}
-        })
-      );
-    return '免 appId 的日志/使用者/CSV/Pro 统计匹配真实桶；个人密钥仍受日志权限限制';
+    for (const route of ['/core/app/logs/list', '/core/app/logs/getUsers'])
+      await w.denied(await w.keyRequest(w.personal(), '/api' + route, { appId: W, ...dates() }));
+    return '免 appId 的日志查询/使用者/Pro 统计匹配真实桶；日志签票拒绝应用 Key 与个人密钥，个人密钥仍受日志权限限制';
   }
   if (context.itemId === 'D3') {
     const chatId = d.two.chatId,
@@ -510,7 +508,7 @@ async function execute(context) {
         undefined,
         'DELETE'
       );
-      assert.deepEqual(await exportIds({ appId }), [...d.ids].sort());
+      await assertLogExportDenied(Ka, appId);
       const records = await call('/core/chat/record/getPaginationRecords', {
         appId: W,
         chatId: item.chatId,

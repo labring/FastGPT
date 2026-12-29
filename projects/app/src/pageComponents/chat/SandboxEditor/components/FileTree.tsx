@@ -1,3 +1,6 @@
+import pLimit from 'p-limit';
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
@@ -65,7 +68,7 @@ const customCollisionDetection: CollisionDetection = (args) => {
 
   return rectCollisions;
 };
-import { downloadSandbox, extractSandboxZip } from '../api';
+import { normalizeSandboxRequest, downloadSandbox, extractSandboxZip } from '../api';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 
 export type FileItem = {
@@ -84,6 +87,7 @@ export type TreeNode = FileItem & {
 
 type Props = {
   width?: number;
+  fileTree: TreeNode[];
   filteredTree: TreeNode[];
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -185,6 +189,7 @@ const DroppableRootBox = ({
 };
 
 const FileTree = ({
+  fileTree,
   filteredTree,
   searchQuery,
   setSearchQuery,
@@ -633,26 +638,42 @@ const FileTree = ({
     })();
   };
 
+  const download = useExportDownload(
+    exportPaths.sandbox,
+    JSON.stringify([
+      sandboxTarget.sourceType,
+      sandboxTarget.appId,
+      sandboxTarget.skillId,
+      chatId,
+      outLinkAuthData?.shareId,
+      outLinkAuthData?.outLinkUid
+    ])
+  );
   const handleCtxDownload = async () => {
     if (!contextMenu) return;
     const paths = getContextSelectedPaths();
     setContextMenu(null);
-    try {
-      for (const path of paths) {
-        await downloadSandbox({
-          ...sandboxTarget,
-          chatId,
-          outLinkAuthData,
-          path
-        });
-      }
-    } catch (error) {
+    // 单文件仍走原有字节读取，串行下载以免同时保留多个 Blob。
+    const singleFile = pLimit(1);
+    const onError = (error: unknown) => {
       toast({
         title: t('chat:sandbox_download_failed'),
         description: getErrText(error),
         status: 'error'
       });
-    }
+    };
+    await Promise.all(
+      paths.map(async (path) => {
+        // 搜索只过滤展示，已选目录仍需从完整文件树判断下载方式。
+        const node =
+          path === contextMenu.node.path ? contextMenu.node : findNodeByPath(fileTree, path);
+        if (!node) throw new Error(t('chat:sandbox_download_failed'));
+        const body = { ...sandboxTarget, chatId, outLinkAuthData, path };
+        if (node.type === 'directory')
+          await download(normalizeSandboxRequest(body), { key: path, onError });
+        else await singleFile(() => downloadSandbox(body));
+      })
+    ).catch(onError);
   };
 
   const handleCtxCopyAbsolutePath = async () => {
@@ -688,7 +709,6 @@ const FileTree = ({
       await extractSandboxZip({
         ...sandboxTarget,
         chatId,
-        outLinkAuthData,
         path
       });
 

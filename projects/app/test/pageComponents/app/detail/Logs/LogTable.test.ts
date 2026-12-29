@@ -2,7 +2,7 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadFetch } from '@/web/common/system/utils';
+const downloadFetch = vi.hoisted(() => vi.fn());
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
 import { getFeedbackRecordIds } from '@/web/core/chat/feedback/api';
 import { batchDeleteChatHistories } from '@/web/core/chat/history/api';
@@ -30,7 +30,9 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
 }));
 vi.mock('@/pageComponents/app/detail/context', () => ({ AppContext: {} }));
 vi.mock('use-context-selector', () => ({ useContextSelector: () => 'App' }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
+vi.mock('@/web/common/system/useExportDownload', () => ({
+  useExportDownload: () => downloadFetch
+}));
 vi.mock('@/web/core/app/api/log', () => ({
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
   searchAppChatLogs: vi.fn(),
@@ -309,9 +311,7 @@ describe('LogTable identity columns UI', () => {
       )
     );
     expect(downloadFetch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: expect.objectContaining({ logKeys: expect.arrayContaining(['user', 'authUser']) })
-      })
+      expect.objectContaining({ logKeys: expect.arrayContaining(['user', 'authUser']) })
     );
     await act(async () => root.unmount());
     root = createRoot(container);
@@ -557,9 +557,7 @@ describe('LogTable identity columns UI', () => {
       )
     );
     expect(downloadFetch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' })
-      })
+      expect.objectContaining({ searchType: 'chatId', chatSearch: 'needle' })
     );
   });
   it('switches the search mode and remembers it', async () => {

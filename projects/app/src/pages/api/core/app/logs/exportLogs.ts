@@ -1,4 +1,12 @@
 import {
+  assertExportScope,
+  createExportTicket,
+  type ExportDownloadContext,
+  nativeDownloadOptions
+} from '@fastgpt/service/common/http/exportTicket';
+import { exportPaths } from '@fastgpt/global/openapi/download';
+import { z } from 'zod';
+import {
   getChatPublishSourceName,
   getChatPublishSourceType
 } from '@fastgpt/global/common/chat/publishSource';
@@ -14,7 +22,6 @@ import {
   type ExportChatItemBatchStats
 } from '@fastgpt/service/core/app/logs/entity';
 import type { NextApiResponse } from 'next';
-import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { formatDateWithOffset } from '@fastgpt/global/common/time/fixedOffset';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -37,6 +44,9 @@ import { getTimezoneCodeFromStr } from '@fastgpt/global/common/time/timezone';
 import { getLocationFromIp } from '@fastgpt/service/common/geo';
 import { getDisplayChatTitle } from '@fastgpt/service/core/chat/title';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import { translateApiMessageWithParams } from '@fastgpt/service/common/i18n/request';
+import { LanguageSchema } from '@fastgpt/global/common/i18n/type';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ExportChatLogsBodySchema } from '@fastgpt/global/openapi/core/app/log/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -45,14 +55,48 @@ import {
   normalizeOriginIp
 } from '@fastgpt/global/core/app/logs/utils';
 import { parseCsvHeader } from '@fastgpt/service/common/file/csv';
-const logger = getLogger(LogCategories.MODULE.APP.LOGS);
 
 const formatCell = (data: unknown): string => {
   if (data === null || data === undefined) return '';
   return typeof data === 'object' ? JSON.stringify(data) : String(data);
 };
 
-async function handler(req: ApiRequestProps, res: NextApiResponse) {
+const schema = z.object({
+  body: ExportChatLogsBodySchema,
+  locale: LanguageSchema,
+  filename: z.string()
+});
+const ticket = createExportTicket({ path: exportPaths.exportLogs, schema });
+const authorize = (req: ApiRequestProps, appId: string) =>
+  authApp({
+    req,
+    authToken: true,
+    appId,
+    per: AppReadChatLogPerVal
+  });
+export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
+  const { body } = parseApiInput({ req, bodySchema: ExportChatLogsBodySchema });
+  const { teamId, tmbId, appId, app } = await authorize(req, body.appId);
+  await assertMemberRateLimit({
+    policy: MemberRateLimitPolicy.ExportChatLogs,
+    memberId: String(tmbId)
+  });
+  const filename = translateApiMessageWithParams({
+    message: i18nT('app:export_log_filename'),
+    params: { name: app.name }
+  });
+  return {
+    scope: [teamId, tmbId, appId, app.teamId],
+    data: { body, locale: getLocale(req), filename }
+  };
+});
+async function handler({
+  req,
+  res,
+  scope,
+  data
+}: ExportDownloadContext<ApiRequestProps, NextApiResponse, z.output<typeof schema>>) {
+  const { locale, filename } = data;
   const {
     appId: requestedAppId,
     dateStart,
@@ -68,31 +112,16 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     feedbackType,
     unreadOnly,
     errorFilter
-  } = parseApiInput({
-    req,
-    bodySchema: ExportChatLogsBodySchema
-  }).body;
-
-  const locale = getLocale(req);
+  } = data.body;
   const timezoneCode = getTimezoneCodeFromStr(dateStart);
-
-  const { teamId, tmbId, app, appId } = await authApp({
-    req,
-    authToken: true,
-    authAppApiKey: true,
-    appId: requestedAppId,
-    per: AppReadChatLogPerVal
-  });
-  await assertMemberRateLimit({
-    policy: MemberRateLimitPolicy.ExportChatLogs,
-    memberId: String(tmbId)
-  });
+  const { teamId, tmbId, app, appId } = await authorize(req, requestedAppId);
+  assertExportScope(scope, [teamId, tmbId, appId, app.teamId]);
   const { chatConfig } = await getAppLatestVersion(appId, app);
   const variables = (chatConfig.variables || []).filter(
     (item) => item.type !== VariableInputEnum.password
   );
   const header = [...parseCsvHeader(title), ...variables.map(({ label }) => label)];
-  const filename = 'usage.xlsx';
+
   const sheetName = 'Chat Logs';
   const logExportAudit = () => {
     addAuditLog({
@@ -114,8 +143,6 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     return;
   }
 
-  // Get members
-  const memberDisplayMap = await getTeamMemberMap({ teamId, fields: '_id name' });
   const needVersionName = logKeys.includes(AppLogKeysEnum.VERSION_NAME);
   const needPoints = logKeys.includes(AppLogKeysEnum.POINTS);
   const needResponseTime = logKeys.includes(AppLogKeysEnum.RESPONSE_TIME);
@@ -143,11 +170,17 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     ReturnType<typeof extendChatPublishSources<AppChatLogExportDoc>>
   >[number];
 
-  const renderRow = (
-    doc: ExportRenderRow,
-    itemStats: ExportChatItemBatchStats | undefined,
-    responsePoints: number
-  ) => {
+  const renderRow = ({
+    doc,
+    itemStats,
+    responsePoints,
+    memberDisplayMap
+  }: {
+    doc: ExportRenderRow;
+    itemStats: ExportChatItemBatchStats | undefined;
+    responsePoints: number;
+    memberDisplayMap: Awaited<ReturnType<typeof getTeamMemberMap>>;
+  }) => {
     const createdTime = doc.createTime
       ? formatDateWithOffset({
           time: doc.createTime,
@@ -255,8 +288,9 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
   /** 同批补齐发布渠道、版本和消息统计，按工作簿背压逐行输出。 */
   async function* formatBatch(batch: AppChatLogExportDoc[]) {
     const batchChatIds = Array.from(new Set(batch.map((doc) => doc.chatId).filter(Boolean)));
-    const [rows, , itemStatsMap, responsePointsMap] = await Promise.all([
-      extendChatPublishSources({ list: batch, teamId, appId }),
+    const [rows, , itemStatsMap, responsePointsMap, memberDisplayMap] = await Promise.all([
+      // root 可跨团队读日志，渠道和成员均属于应用团队，审计仍记录发起身份。
+      extendChatPublishSources({ list: batch, teamId: app.teamId, appId }),
       needVersionName
         ? versionNameLoader.preload(batch.map((doc) => doc.appVersionId))
         : Promise.resolve(),
@@ -271,10 +305,20 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       }),
       needPoints
         ? findChatResponsePointsMap({ appId, chatIds: batchChatIds })
-        : Promise.resolve(new Map<string, number>())
+        : Promise.resolve(new Map<string, number>()),
+      getTeamMemberMap({
+        teamId: app.teamId,
+        fields: '_id name',
+        memberIds: [...new Set(batch.flatMap((doc) => (doc.tmbId ? [String(doc.tmbId)] : [])))]
+      })
     ]);
     for (const row of rows) {
-      yield renderRow(row, itemStatsMap.get(row.chatId), responsePointsMap.get(row.chatId) ?? 0);
+      yield renderRow({
+        doc: row,
+        itemStats: itemStatsMap.get(row.chatId),
+        responsePoints: responsePointsMap.get(row.chatId) ?? 0,
+        memberDisplayMap
+      });
     }
   }
 
@@ -312,17 +356,17 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
         batch = [];
       }
     }
+    // 断开连接时 close() 也可能让游标正常结束，不能继续补查最后一批。
+    signal.throwIfAborted();
     if (batch.length) yield* formatBatch(batch);
   }
 
   try {
     await writeXlsxResponse({ res, filename, sheet: { name: sheetName, rows } });
-  } catch (error) {
-    logger.error('export chat logs error', { error });
   } finally {
     logExportAudit();
   }
 }
 
 export const config = { api: { responseLimit: false } };
-export default NextAPI(handler);
+export default NextAPI(ticket.download(handler), nativeDownloadOptions);

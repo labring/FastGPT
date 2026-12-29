@@ -273,7 +273,7 @@ const createRunFixture = ({
       sourceId,
       chatId,
       chatItemDataId: responseChatItemId,
-      nodeResponseWriteConfig: { persistToDb: true, retainInMemory: true },
+      nodeResponseWriteConfig: { persistToDb: true, retainInMemory: true, guardParentChat: false },
       runId,
       runEpoch,
       apiVersion: 'v2'

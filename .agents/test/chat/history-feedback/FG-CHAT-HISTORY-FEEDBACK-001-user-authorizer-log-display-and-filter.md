@@ -34,6 +34,7 @@ sources:
   - "packages/service/core/app/logs/utils.ts"
   - "projects/app/src/pages/api/core/app/logs/list.ts"
   - "projects/app/src/pages/api/core/app/logs/getUsers.ts"
+  - "projects/app/src/pages/api/core/app/logs/exportLogs/getDownloadTicket.ts"
   - "projects/app/src/pages/api/core/app/logs/exportLogs.ts"
   - "projects/app/src/pageComponents/app/detail/Logs/LogTable.tsx"
   - "projects/app/src/pageComponents/app/detail/Logs/UserFilter.tsx"
@@ -43,13 +44,14 @@ sources:
 routes:
   - "POST /api/core/app/logs/list"
   - "POST /api/core/app/logs/getUsers"
-  - "POST /api/core/app/logs/exportLogs"
+  - "POST /api/core/app/logs/exportLogs/getDownloadTicket"
+  - "GET /api/core/app/logs/exportLogs"
   - "GET /api/core/app/logs/getLogKeys"
   - "PUT /api/core/app/logs/updateLogKeys"
 related:
   - "FG-INTEGRATION-OPENAPI-001"
   - "FG-CHAT-HISTORY-FEEDBACK-002"
-baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
+baseline: "a7e312b6988950a7a878291d484b309d644f3d9c"
 ---
 
 # 对话日志使用者与鉴权者的展示、筛选和导出
@@ -78,11 +80,11 @@ baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
 | C3 | 筛选；每变体恢复 D1 全量查询 | list 分别省略 tmbIds/outLinkUids、只选成员 A、只选 RUN-u1、同时选 A 和 RUN-u1、两个数组均为空；再为 RUN-u1 叠加 source=api、chatSearch 和反馈筛选。分页 pageSize=2 汇总各页。 |
 | C4 | 搜索；D1 | getUsers 使用相同 app/time 范围，查询 RUN-u1、A 的成员名/用户名、包含正则元字符的字面搜索；逐页取完。 |
 | C5 | 导出；D1，同 C3 的筛选 | 在页面打开两身份列后导出；用 XLSX 解析器读取 R1～R7。另创建含逗号、双引号、换行、公式起始字符的外部 UID 小样本，导出并检查单元格边界和文本类型。 |
-| C6 | 权限；D1 | N 直接请求 list/getUsers/exportLogs；再由 L 用不属于自身团队的 appId 请求同接口。 |
+| C6 | 权限；D1 | L 与 N 用各自的 Key 查询 list/getUsers，用有效登录态签票。L 另传跨团队 appId。使用 L 的本团队票据，先由 N、再由 L 发起 GET 下载。 |
 
 ## 预期结果
 
-公共断言：普通日志接口成功为 HTTP 200、code=200 且 data 满足 schema；导出为 text/csv，不把解析后的列数当成身份正确性的唯一证据。各筛选的 chatId 集合与 manifest 按业务规则计算，list.total 等于完整结果条数，翻页并集无漏项/重复。只读查询均限定独立 W，不扫描全库。
+公共断言：普通日志接口成功为 HTTP 200、code=200 且 data 满足 schema；导出先签票再 GET 下载 XLSX，解析实际工作表核对会话集合。各筛选的 chatId 集合与 manifest 按业务规则计算，list.total 等于完整结果条数，翻页并集无漏项/重复。只读查询均限定独立 W，不扫描全库。
 
 | 子场景 | 特有预期 | 证据 |
 | --- | --- | --- |
@@ -91,4 +93,4 @@ baseline: "3628e9e0d80c83fd4b8b3a8db698628e73eac999"
 | C3 | 只选 A 仅包含有效 outLinkUid 为空的 A 记录；不会顺带选中 A 鉴权的全部外部用户。选 RUN-u1 命中 R2/R4；成员与外部用户选择为组内 OR，叠加搜索/反馈/来源为组间 AND。两个空数组结果为空，省略表示不筛选。 | 每个变体的完整 chatId 集合和 total。 |
 | C4 | 能按外部 UID 和团队成员名查找；使用者与来源分组、排序/分页按接口实际结果核验；字面搜索不将元字符当作任意匹配，不混入其他团队用户。 | getUsers 的 ids、total、逐页结果；不要求不同来源同 UID 被合并成一条。 |
 | C5 | 鉴权者为 `tmbId:成员名`，成员无有效名时只有 ID；无外部 UID 的使用者采用同格式；有 outLinkUid 时 XLSX 不拼接成员名；所有值保持原文，含公式起始字符的值使用文本单元格，列边界正确；list/export 相同过滤的会话集合一致。 | 解析后的 XLSX、原始字节和 manifest；界面展示与 XLSX 格式分别验收。 |
-| C6 | 原有日志权限拒绝，不泄漏对话或成员信息；不以 HTTP 200/空 UI 掩盖业务错误。 | HTTP/业务错误、页面错误状态。 |
+| C6 | N 和跨团队请求均无权查询或签票。N 使用 L 的票据返回 410 且无附件，L 仍能用同一票据下载，表头与会话 ID 集合符合 D1。 | HTTP/业务错误、页面错误状态。 |

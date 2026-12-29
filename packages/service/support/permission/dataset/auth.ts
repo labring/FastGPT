@@ -34,7 +34,6 @@ import {
 } from '../../../core/dataset/training/orchestration';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { parseHeaderCert } from '../auth/common';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isS3ObjectKey } from '../../../common/s3/utils';
@@ -223,27 +222,23 @@ export const authDatasetCollectionCreate = async ({
   };
 };
 
-// 先校验 Dataset read 门槛，再按 Collection 维度解析有效权限并校验 per。
-export async function authDatasetCollection({
+type ParsedHeaderCert = Awaited<ReturnType<typeof parseHeaderCert>>;
+
+async function authDatasetCollectionWithCert({
+  cert,
   collectionId,
-  per = NullPermissionVal,
-  ...props
-}: AuthModeType & {
+  per = NullPermissionVal
+}: {
+  cert: ParsedHeaderCert;
   collectionId: string;
-  isRoot?: boolean;
+  per?: PermissionValueType;
 }): Promise<
   AuthResponseType<CollectionPermission> & {
     collection: CollectionWithDatasetEntityType;
   }
 > {
   // 保留认证来源，调用方可区分站内登录操作与 API Key 请求。
-  const {
-    teamId,
-    tmbId,
-    userId,
-    authType,
-    isRoot: isRootFromHeader
-  } = await parseHeaderCert(props);
+  const { teamId, tmbId, userId, authType, isRoot: isRootFromHeader } = cert;
   const rawCollection = await getCollectionWithDataset(collectionId);
 
   if (!rawCollection) {
@@ -357,6 +352,27 @@ export async function authDatasetCollection({
   };
 }
 
+// 先校验 Dataset read 门槛，再按 Collection 维度解析有效权限并校验 per。
+export async function authDatasetCollection({
+  collectionId,
+  per = NullPermissionVal,
+  ...props
+}: AuthModeType & {
+  collectionId: string;
+  isRoot?: boolean;
+}): Promise<
+  AuthResponseType<CollectionPermission> & {
+    collection: CollectionWithDatasetEntityType;
+  }
+> {
+  const cert = await parseHeaderCert(props);
+  return authDatasetCollectionWithCert({
+    cert,
+    collectionId,
+    per
+  });
+}
+
 /*
   DatasetData permission is inherited from collection.
   assertWritable 只在数据级写接口开启，读取接口传 false 以保留待索引数据的查看能力。
@@ -369,17 +385,20 @@ export async function authDatasetData({
   dataId: string;
   assertWritable?: boolean;
 }) {
+  // 先校验请求凭证，避免未认证请求探测分块是否存在或触发无谓的数据库查询。
+  const cert = await parseHeaderCert(props);
   const datasetData = await injectRepo(DatasetDataRepoToken).findById({
     id: String(dataId)
   });
 
   if (!datasetData) {
-    return Promise.reject(i18nT('common:core.dataset.error.Data not found'));
+    return Promise.reject(DatasetErrEnum.unExistData);
   }
 
-  const result = await authDatasetCollection({
-    ...props,
-    collectionId: datasetData.collectionId
+  const result = await authDatasetCollectionWithCert({
+    cert,
+    collectionId: datasetData.collectionId,
+    per: props.per
   });
 
   const authorizedDatasetId = String(result.collection.datasetId);

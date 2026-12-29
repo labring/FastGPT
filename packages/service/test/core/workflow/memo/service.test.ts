@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as dbContainer from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { ChatStepMemoRepoToken } from '@fastgpt/dal/db/repos/chatStepMemo/repo';
 import {
   CHAT_STEP_MEMO_TTL_SECONDS,
@@ -10,6 +11,12 @@ import {
 } from '@fastgpt/dal/db/repos/chatStepMemo/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import {
+  buildChatResponseOffloadKey,
+  getS3ChatResponseOffloadSource
+} from '@fastgpt/service/common/s3/sources/chatResponseOffload';
 import { deleteChatResourcesBySource } from '@fastgpt/service/core/chat/delete';
 import {
   MAX_CHAT_STEP_MEMO_BYTES,
@@ -416,6 +423,63 @@ describe('WorkflowStepMemoContext pure-DB persistence, oversized skip without tr
       expect(upsertSpy).toHaveBeenCalledTimes(expectedCalls);
       expect(ctx.lookupMemo({ memoKey })).toEqual({ status: 'miss' });
       expect(transitions).toEqual([true]);
+    }
+  });
+
+  it('hydrates referenced offloaded rows in preload(), skips unreferenced rows, and throws 503 on S3 failure', async () => {
+    const [teamId, sourceId, rowId, skipRowId] = [0, 1, 2, 3].map(createEntityId);
+    const scope = { teamId, sourceType: ChatSourceTypeEnum.app, sourceId, chatId: `c-${teamId}` };
+    const [respId, runId] = [`r-${teamId}`, `run-${teamId}`];
+    const k = (id: string) =>
+      buildChatResponseOffloadKey({ ...scope, kind: 'response', rowId: id });
+    const [liveKey, skipKey] = [k(rowId), k(skipRowId)];
+    const skeleton = {
+      id: 'nr-1',
+      nodeId: 'n1',
+      moduleName: 'P',
+      moduleType: FlowNodeTypeEnum.pluginModule
+    };
+    const skipSkeleton = { ...skeleton, id: 'nr-skip' };
+    await injectRepo(ChatItemResponseRepoToken).createMany({
+      items: [
+        { _id: rowId, ...scope, chatItemDataId: respId, offloadKey: liveKey, data: skeleton },
+        {
+          _id: skipRowId,
+          ...scope,
+          chatItemDataId: respId,
+          offloadKey: skipKey,
+          data: skipSkeleton
+        }
+      ]
+    });
+    await new WorkflowStepMemoContext({ runId, ...scope, epoch: 1 }).saveMemo({
+      memoKey: 'root::n1::0',
+      payload: { data: {} },
+      nodeResponseId: 'nr-1'
+    });
+    const preloadE2 = async () => {
+      const opts = { ...scope, runId, epoch: 2, responseChatItemId: respId };
+      const ctx = new WorkflowStepMemoContext({ ...opts, replayVisibleOutputOnMemoHit: true });
+      await ctx.preload();
+      const hit = ctx.lookupMemo({ memoKey: 'root::n1::0' });
+      return hit.status === 'hit' ? hit.nodeResponse : undefined;
+    };
+    const readSpy = vi.spyOn(getS3ChatResponseOffloadSource(), 'readPayload');
+    try {
+      readSpy.mockImplementation(async ({ key }) =>
+        key === skipKey
+          ? Promise.reject(new Error('skip dead'))
+          : { ...skeleton, httpResult: { b: 1 }, pluginOutput: { a: 42 } }
+      );
+      const ok = await preloadE2();
+      expect(ok).toMatchObject({ httpResult: { b: 1 }, pluginOutput: { a: 42 } });
+      expect(readSpy.mock.calls.map(([p]) => p.key)).toEqual([liveKey]);
+
+      readSpy.mockRejectedValue(new Error('s3 down'));
+      const err = await preloadE2().catch((e: unknown) => e);
+      expect(err instanceof ApiHttpError && err.statusCode).toBe(503);
+    } finally {
+      readSpy.mockRestore();
     }
   });
 });

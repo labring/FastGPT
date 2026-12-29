@@ -44,7 +44,11 @@ import {
   getWorkflowStreamMux,
   WORKFLOW_STREAM_OBSERVER_IDLE_TIMEOUT_MS
 } from '@fastgpt/service/core/workflow/stream/mux';
-import { createErrorFromWorkflowTransportPayload } from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  createErrorFromWorkflowTransportPayload,
+  sanitizeOutLinkError
+} from '@fastgpt/service/core/workflow/transport/errors';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { sseErrRes } from '@fastgpt/service/common/response';
 import { filterWorkflowFinalResponseData } from '@/service/core/workflow/nodeResponse';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
@@ -58,7 +62,6 @@ import {
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   removeAIResponseCite,
-  sanitizeNodeResponseQuotes,
   stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
@@ -162,7 +165,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     isProxy: authRes.isProxy,
     canWrite: authRes.canWrite
   });
-  const { teamId, showCite = true, showFullText = false, canWrite = false } = authRes;
+  const { teamId, showCite = true, showFullText, canWrite = false } = authRes;
   const isOutLink = authRes.authType === AuthUserTypeEnum.outLink;
   const canReadModerationRecords = Boolean(canWrite);
   const resolvedSourceId = authRes.sourceId;
@@ -185,7 +188,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   };
 
-  const findCompletedChat = async (): Promise<StreamNoNeedToBeResumeType> => {
+  const loadCompletedChat = async (): Promise<StreamNoNeedToBeResumeType> => {
     const [leaseState, appType] = await Promise.all([
       readLeaseState(),
       sourceType === ChatSourceTypeEnum.app
@@ -218,12 +221,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       histories: publicHistories,
       type: isPlugin ? 'workflowTool' : 'chatFlow'
     });
-    const histories =
-      isOutLink && !isPlugin
-        ? previewHistories.map((item) =>
-            sanitizeOutLinkChatHistoryItem(item, { showCite, showFullText })
-          )
-        : previewHistories;
+    const histories = isOutLink
+      ? previewHistories.map((item) =>
+          sanitizeOutLinkChatHistoryItem(item, {
+            showCite,
+            showFullText,
+            isPlugin,
+            showRunningStatus: authRes.showRunningStatus,
+            showSkillReferences: authRes.showSkillReferences
+          })
+        )
+      : previewHistories;
 
     const rawList = isPlugin ? histories : transformPreviewHistories(histories, showCite);
     const list = rawList.map((item) => {
@@ -241,21 +249,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           type: getChatItemValueType(value)
         }));
       }
-      if (chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
-        if (isOutLink && isPlugin) {
-          chatItem.responseData = sanitizeNodeResponseQuotes({
-            nodeResponses: stripModerationRecordsFromNodeResponses(chatItem.responseData),
-            isPublicShare: true,
-            showCite,
-            showFullText,
-            aiResponseValue: chatItem.value
-          });
-        } else {
-          const stripped = stripInternalQuoteFieldsFromNodeResponses(chatItem.responseData);
-          chatItem.responseData = !canReadModerationRecords
-            ? stripModerationRecordsFromNodeResponses(stripped)
-            : stripped;
-        }
+      if (!isOutLink && chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
+        const stripped = stripInternalQuoteFieldsFromNodeResponses(chatItem.responseData);
+        chatItem.responseData = !canReadModerationRecords
+          ? stripModerationRecordsFromNodeResponses(stripped)
+          : stripped;
       }
       return chatItem;
     });
@@ -271,6 +269,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
     });
   };
+  const findCompletedChat = () =>
+    loadCompletedChat().catch((error) => {
+      throw isOutLink ? sanitizeOutLinkError(error) : error;
+    });
 
   const makeSureTheCompletedChatHasBeenRead = async () => {
     await injectRepo(ChatRepoToken).markAsRead({
@@ -280,11 +282,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
   };
 
+  let sseInitialized = false;
+  const startSseResponse = () => {
+    initSseResponse(res);
+    sseInitialized = true;
+  };
+
   const writeCompletedChatAndDone = async (completedChat?: StreamNoNeedToBeResumeType) => {
-    const payload =
-      completedChat ?? (await makeSureTheCompletedChatHasBeenRead(), await findCompletedChat());
-    writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(payload));
-    writeSseEvent(res, 'done', '[DONE]');
+    try {
+      const payload =
+        completedChat ?? (await makeSureTheCompletedChatHasBeenRead(), await findCompletedChat());
+      writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(payload));
+      writeSseEvent(res, 'done', '[DONE]');
+    } catch (error) {
+      const visibleErr = isOutLink ? sanitizeOutLinkError(error) : error;
+      if ((sseInitialized || res.headersSent) && !isResponseClosed(res)) {
+        sseErrRes(res, visibleErr);
+        return;
+      }
+      throw visibleErr;
+    }
   };
 
   const pollUntil = async <T>({
@@ -396,7 +413,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         return completedChat;
       }
 
-      initSseResponse(res);
+      startSseResponse();
       await writeCompletedChatAndDone(completedChat);
       res.end();
       return;
@@ -420,7 +437,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return;
   }
 
-  initSseResponse(res);
+  startSseResponse();
 
   const isRoundInactive = async (expected: {
     token?: string;
@@ -693,60 +710,88 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         } else if (outcome === 'terminal' && terminalPayload) {
           if (terminalPayload.status === 'error') {
             // 统一经 sseErrRes / processError / translateApiMessage 脱敏与翻译后输出，严禁向访客裸露原始错误文本。
-            sseErrRes(
-              res,
-              createErrorFromWorkflowTransportPayload(
-                terminalPayload.error,
-                'Workflow execution failed'
-              )
+            const terminalErr = createErrorFromWorkflowTransportPayload(
+              terminalPayload.error,
+              'Workflow execution failed'
             );
+            sseErrRes(res, isOutLink ? sanitizeOutLinkError(terminalErr) : terminalErr);
           } else {
             // `/v1` `detail=true` 的 `flowResponses` 不塞入 Redis Stream，终态在此回查 DB 按订阅者权限裁剪补发。
+            let backfillFailed = false;
             if (terminalPayload.shouldBackfillFlowResponses && terminalPayload.responseChatItemId) {
-              const [rawFlowResponses, appType, aiValueItem] = await Promise.all([
-                getChatItemResponseData({
-                  sourceType,
-                  sourceId: resolvedSourceId,
-                  chatId,
-                  chatItemDataId: terminalPayload.responseChatItemId
-                }).catch(() => []),
-                sourceType === ChatSourceTypeEnum.app
-                  ? authRes.app
-                    ? Promise.resolve(authRes.app.type)
-                    : injectRepo(AppRepoToken)
-                        .findTypeById({ id: resolvedSourceId })
+              let rawFlowResponses: Awaited<ReturnType<typeof getChatItemResponseData>> = [];
+              let appType: AppTypeEnum | null = null;
+              let aiValueItem: { value?: unknown[] } | null = null;
+              try {
+                [rawFlowResponses, appType, aiValueItem] = await Promise.all([
+                  getChatItemResponseData({
+                    sourceType,
+                    sourceId: resolvedSourceId,
+                    chatId,
+                    chatItemDataId: terminalPayload.responseChatItemId
+                  }),
+                  sourceType === ChatSourceTypeEnum.app
+                    ? authRes.app
+                      ? Promise.resolve(authRes.app.type)
+                      : injectRepo(AppRepoToken)
+                          .findTypeById({ id: resolvedSourceId })
+                          .catch(() => null)
+                    : Promise.resolve(null),
+                  isOutLink && showCite && showFullText === false
+                    ? injectRepo(ChatItemRepoToken)
+                        .findByDataId({
+                          sourceType,
+                          sourceId: resolvedSourceId,
+                          chatId,
+                          dataId: terminalPayload.responseChatItemId,
+                          obj: ChatRoleEnum.AI,
+                          includeDeleted: true,
+                          fields: ['obj', 'value']
+                        })
                         .catch(() => null)
-                  : Promise.resolve(null),
-                isOutLink && showCite && !showFullText
-                  ? injectRepo(ChatItemRepoToken)
-                      .findByDataId({
-                        sourceType,
-                        sourceId: resolvedSourceId,
-                        chatId,
-                        dataId: terminalPayload.responseChatItemId,
-                        obj: ChatRoleEnum.AI,
-                        includeDeleted: true,
-                        fields: ['obj', 'value']
-                      })
-                      .catch(() => null)
-                  : Promise.resolve(null)
-              ]);
-              const isPlugin = appType === AppTypeEnum.workflowTool;
-              const feResponseData = filterWorkflowFinalResponseData({
-                responseData: rawFlowResponses,
-                canReadModerationRecords,
-                isPublicShare: isOutLink,
-                responseAllData: !isOutLink || isPlugin,
-                responseDetail: showCite,
-                ...(isOutLink ? { showFullText, aiResponseValue: aiValueItem?.value ?? [] } : {})
-              });
+                    : Promise.resolve(null)
+                ]);
+              } catch (error) {
+                if (isApiHttpError(error)) {
+                  sseErrRes(res, isOutLink ? sanitizeOutLinkError(error) : error);
+                  backfillFailed = true;
+                } else {
+                  rawFlowResponses = [];
+                  appType = null;
+                }
+              }
+              if (!backfillFailed) {
+                const isPlugin = appType === AppTypeEnum.workflowTool;
+                const feResponseData = filterWorkflowFinalResponseData({
+                  responseData: rawFlowResponses,
+                  canReadModerationRecords,
+                  responseAllData: !isOutLink,
+                  responseDetail: showCite,
+                  isOutLink,
+                  isPlugin,
+                  ...(isOutLink
+                    ? {
+                        showFullText,
+                        ...(showFullText === false
+                          ? { aiResponseValue: aiValueItem?.value ?? [] }
+                          : {})
+                      }
+                    : {})
+                });
+                writeSseEvent(
+                  res,
+                  SseResponseEventEnum.flowResponses,
+                  JSON.stringify(feResponseData)
+                );
+              }
+            }
+            if (!backfillFailed) {
               writeSseEvent(
                 res,
-                SseResponseEventEnum.flowResponses,
-                JSON.stringify(feResponseData)
+                terminalPayload.doneEvent || SseResponseEventEnum.answer,
+                '[DONE]'
               );
             }
-            writeSseEvent(res, terminalPayload.doneEvent || SseResponseEventEnum.answer, '[DONE]');
           }
 
           // 终止帧已写出：确认本轮生成租约已释放或换轮后再关连接，防客户端立即续聊撞 409。
@@ -844,18 +889,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (mirrorState.kind === 'unavailable') {
     writeResumeUnavailable(res, mirrorState.state);
-    const completedChat = await pollUntil({
+    const completed = await pollUntil({
       getIntervalMs: () => resumeUnavailablePollIntervalMs,
       immediatePing: true,
-      check: async () => {
-        if (isInitialRoundEnded(await readLeaseState(), { token: leaseToken })) {
-          await makeSureTheCompletedChatHasBeenRead();
-          return findCompletedChat();
-        }
-      }
+      check: async () =>
+        isInitialRoundEnded(await readLeaseState(), { token: leaseToken }) ? true : undefined
     });
-    if (completedChat) {
-      await writeCompletedChatAndDone(completedChat);
+    if (completed) {
+      await writeCompletedChatAndDone();
     } else {
       writeSseEvent(res, 'done', '[DONE]');
     }

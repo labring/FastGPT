@@ -115,6 +115,11 @@ export const getS3ParsedPrefix = (key: string) => {
 
 export const isOpaqueS3FileKey = (key: string) => Boolean(parseOpaqueS3FileKey(key));
 
+export const CHAT_RESPONSE_OFFLOAD_S3_PREFIX = 'chat-response-offload';
+
+export const isChatResponseOffloadKey = (key: string) =>
+  key.startsWith(`${CHAT_RESPONSE_OFFLOAD_S3_PREFIX}/`);
+
 /** 判断对象是否是新格式的解析图片 key，避免误把历史文件名中的 parsed 当作目录。 */
 export const isOpaqueS3ParsedObjectKey = (key: string) => {
   const segments = key.split('/');

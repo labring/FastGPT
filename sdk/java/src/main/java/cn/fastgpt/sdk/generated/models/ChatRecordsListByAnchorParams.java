@@ -40,6 +40,9 @@ public final class ChatRecordsListByAnchorParams {
   @JsonProperty("includeDeleted")
   private final JsonField<Boolean> includeDeleted;
 
+  @JsonProperty("responseDetailMode")
+  private final JsonField<String> responseDetailMode;
+
   @JsonProperty("customUid")
   private final JsonField<String> customUid;
 
@@ -67,6 +70,7 @@ public final class ChatRecordsListByAnchorParams {
     this.loadCustomFeedbacks = builder.loadCustomFeedbacks;
     this.type = builder.type;
     this.includeDeleted = builder.includeDeleted;
+    this.responseDetailMode = builder.responseDetailMode;
     this.customUid = builder.customUid;
     this.authProxy = builder.authProxy;
     this.pageSize = builder.pageSize;
@@ -87,6 +91,7 @@ public final class ChatRecordsListByAnchorParams {
     b.loadCustomFeedbacks = this.loadCustomFeedbacks;
     b.type = this.type;
     b.includeDeleted = this.includeDeleted;
+    b.responseDetailMode = this.responseDetailMode;
     b.customUid = this.customUid;
     b.authProxy = this.authProxy;
     b.pageSize = this.pageSize;
@@ -136,6 +141,15 @@ public final class ChatRecordsListByAnchorParams {
   @JsonProperty("includeDeleted")
   public JsonField<Boolean> includeDeleted() {
     return includeDeleted;
+  }
+
+  /**
+   * 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+   * Allowed values: "preview", "full".
+   */
+  @JsonProperty("responseDetailMode")
+  public JsonField<String> responseDetailMode() {
+    return responseDetailMode;
   }
 
   /**
@@ -197,6 +211,7 @@ public final class ChatRecordsListByAnchorParams {
     private JsonField<Boolean> loadCustomFeedbacks = JsonField.ofMissing();
     private JsonField<String> type = JsonField.ofMissing();
     private JsonField<Boolean> includeDeleted = JsonField.ofMissing();
+    private JsonField<String> responseDetailMode = JsonField.ofMissing();
     private JsonField<String> customUid = JsonField.ofMissing();
     private JsonField<AuthProxy> authProxy = JsonField.ofMissing();
     private JsonField<Long> pageSize = JsonField.ofMissing();
@@ -320,6 +335,30 @@ public final class ChatRecordsListByAnchorParams {
 
     public Builder omitIncludeDeleted() {
       this.includeDeleted = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+     * Allowed values: "preview", "full".
+     */
+    public Builder responseDetailMode(String value) {
+      this.responseDetailMode = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder responseDetailModeField(JsonField<String> field) {
+      this.responseDetailMode = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder responseDetailModeNull() {
+      this.responseDetailMode = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitResponseDetailMode() {
+      this.responseDetailMode = JsonField.ofMissing();
       return this;
     }
 

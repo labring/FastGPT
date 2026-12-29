@@ -3,6 +3,7 @@ import {
   GetReferencedAppsQuerySchema
 } from '../../../openapi/core/app/common/api';
 import { AppSchemaTypeSchema } from '../../../core/app/type';
+import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { openAPITagGroups } from '../../../openapi/path';
@@ -37,6 +38,7 @@ const objectId = '68ad85a7463006c963799a05';
 describe('App OpenAPI contracts', () => {
   it('keeps ancestor paths in storage types only and documents folder access modes', () => {
     expect(AppSchemaTypeSchema.shape).not.toHaveProperty('ancestorIds');
+    if (!(AppListItemSchema instanceof z.ZodObject)) throw new Error('Expected an app object');
     expect(AppListItemSchema.shape).not.toHaveProperty('ancestorIds');
     expect(AppListItemSchema.shape.folderAccessMode).toBeDefined();
     expect(
@@ -81,7 +83,8 @@ describe('App OpenAPI contracts', () => {
       ['/proApi/core/app/evaluation/create', 'post'],
       ['/proApi/core/app/evaluation/delete', 'delete'],
       ['/proApi/core/app/evaluation/deleteItem', 'delete'],
-      ['/proApi/core/app/evaluation/exportItems', 'post'],
+      ['/proApi/core/app/evaluation/exportItems', 'get'],
+      ['/proApi/core/app/evaluation/exportItems/getDownloadTicket', 'post'],
       ['/proApi/core/app/evaluation/list', 'post'],
       ['/proApi/core/app/evaluation/listItems', 'post'],
       ['/proApi/core/app/evaluation/retryItem', 'post'],
@@ -201,6 +204,7 @@ describe('App OpenAPI contracts', () => {
     });
     expect(
       ExportEvaluationItemsBodySchema.parse({
+        evalId: objectId,
         title: '问题,期望答案,实际答案,状态,得分',
         statusMap: {
           [EvaluationStatusEnum.completed]: { label: '已完成' }

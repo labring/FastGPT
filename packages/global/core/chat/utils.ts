@@ -2,19 +2,20 @@ import { type DispatchNodeResponseType } from '../workflow/runtime/type';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { ChatRoleEnum, ChatSourceEnum } from './constants';
 import {
+  ToolCiteLinksSchema,
   type ChatHistoryItemResType,
-  type ChatItemMiniType,
   type HistoricalAIChatItemValueItemType,
   type HistoricalChatItemType,
+  type ToolCiteLinksType,
   type UserChatItemValueItemType
 } from './type';
-import { sliceStrStartEnd } from '../../common/string/tools';
 import { normalizeEntityId } from '../../common/string/entityId';
 import { isPlainRecord } from '../../common/system/utils';
 import { type SearchDataResponseQuoteListItemType } from '../dataset/type';
 import { extractMediaCiteIdsFromText } from '../dataset/mediaCitation';
 import { parseDatasetDataMediaMeta } from '../dataset/utils';
 import { stripExternalTargetFingerprint } from '../dataset/search/utils';
+import { i18nT } from '../../common/i18n/utils';
 import { PublishChannelEnum } from '../../support/outLink/constant';
 import { removeDatasetCiteText } from '../ai/llm/utils';
 import { childrenResponseFields, getChildrenResponses } from './utils/mergeNode';
@@ -94,62 +95,6 @@ export const findFailedResponseNode = (
   return responseData.findLast(
     (item) => isCandidate(item) && Boolean(item.parentId && !nodeIds.has(item.parentId))
   );
-};
-
-// Keep the first n and last n characters
-export const getHistoryPreview = ({
-  completeMessages,
-  size = 100,
-  useVision = false
-}: {
-  completeMessages: ChatItemMiniType[];
-  size?: number;
-  useVision?: boolean;
-}): {
-  obj: ChatRoleEnum;
-  value: string;
-}[] => {
-  return completeMessages.map((item, i) => {
-    const n =
-      (item.obj === ChatRoleEnum.System && i === 0) || i >= completeMessages.length - 2 ? size : 50;
-
-    // Get message text content
-    const rawText = (() => {
-      if (item.obj === ChatRoleEnum.System) {
-        return item.value?.map((item) => item.text?.content).join('') || '';
-      } else if (item.obj === ChatRoleEnum.Human) {
-        return (
-          item.value
-            ?.map((item) => {
-              if (item?.text?.content) return item?.text?.content;
-              if (item.file?.type === 'image' && useVision)
-                return `![Input an image](${item.file.url.slice(0, 100)}...)`;
-              return '';
-            })
-            .join('\n') || ''
-        );
-      } else if (item.obj === ChatRoleEnum.AI) {
-        return (
-          item.value
-            ?.map((item) => {
-              return (
-                item.text?.content ||
-                item.tool?.toolName ||
-                item?.tools?.map((item) => item.toolName).join(',') ||
-                ''
-              );
-            })
-            .join('') || ''
-        );
-      }
-      return '';
-    })();
-
-    return {
-      obj: item.obj,
-      value: sliceStrStartEnd({ str: rawText, start: n, end: n })
-    };
-  });
 };
 
 const publicNodeMap: Record<string, boolean> = {
@@ -333,13 +278,15 @@ const filterNodeResponseData = ({
   responseDetail = false,
   keepTreeFields = false,
   showFullText,
-  citedQuoteIdSet
+  citedQuoteIdSet,
+  isOutLink = false
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   keepTreeFields?: boolean;
   showFullText?: boolean;
   citedQuoteIdSet?: Set<string>;
+  isOutLink?: boolean;
 }) => {
   const fieldMap = getNodeResponseFieldMap({ responseDetail, keepTreeFields, showFullText });
 
@@ -356,7 +303,8 @@ const filterNodeResponseData = ({
             responseDetail,
             keepTreeFields,
             showFullText,
-            citedQuoteIdSet
+            citedQuoteIdSet,
+            isOutLink
           });
         } else if (fieldMap[key]) {
           if (key === 'quoteList' && Array.isArray(item.quoteList)) {
@@ -381,6 +329,10 @@ const filterNodeResponseData = ({
         }
       }
 
+      if (isOutLink && (item.errorText || item.error)) {
+        obj.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
+      }
+
       if (keepTreeFields) {
         return {
           id: item.id,
@@ -398,6 +350,146 @@ const filterNodeResponseData = ({
     });
 };
 
+export const PUBLIC_OUTLINK_ERROR_TEXT = i18nT('common:core.chat.error.Chat error');
+
+const outLinkPluginSafeKeys: ReadonlyArray<keyof ChatHistoryItemResType> = [
+  'pluginOutput',
+  'runningTime',
+  'toolId',
+  'parentId',
+  'moduleLogo',
+  'moduleNameArgs',
+  'totalPoints',
+  'childResponseCount',
+  'isToolCall',
+  'errorCaptured',
+  'textOutput',
+  'reasoningText',
+  'model',
+  'tokens',
+  'inputTokens',
+  'outputTokens',
+  'cqResult',
+  'ifElseResult',
+  'extractResult',
+  'userSelectResult',
+  'formInputResult',
+  'agentPlanStatus',
+  'agentPlanResult',
+  'loopResult',
+  'parallelResult',
+  'mergeSignId'
+];
+
+const copyResponseField = <K extends keyof ChatHistoryItemResType>({
+  target,
+  source,
+  key
+}: {
+  target: ChatHistoryItemResType;
+  source: ChatHistoryItemResType;
+  key: K;
+}) => {
+  if (source[key] !== undefined) target[key] = source[key];
+};
+
+/** 复用 `ToolCiteLinksSchema` 逐项校验并提取合法 `{ name, url }` 引用链接列表。 */
+export const extractValidToolCiteLinks = (value: unknown): ToolCiteLinksType[] | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const rawLinks = 'citeLinks' in value ? value.citeLinks : undefined;
+  if (!Array.isArray(rawLinks) || rawLinks.length === 0) return undefined;
+  const citeLinks = rawLinks.flatMap((entry) => {
+    const parsed = ToolCiteLinksSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return citeLinks.length > 0 ? citeLinks : undefined;
+};
+
+const extractSafeToolCiteRes = (value: unknown): { citeLinks: ToolCiteLinksType[] } | undefined => {
+  const citeLinks = extractValidToolCiteLinks(value);
+  return citeLinks ? { citeLinks } : undefined;
+};
+
+/**
+ * 过滤外链插件（workflowTool）的节点响应详情：保留节点身份、树结构与 `pluginOutput`，
+ * 按 `responseDetail` / `showFullText` 门控引用与安全 `citeLinks`（剥离内部目标指纹与外部全文），
+ * 剔除 `httpResult`/`codeLog`/`headers`/`params`/`body`/`systemPrompt`/原始 `toolRes` 等排障字段。
+ */
+export const filterOutLinkPluginNodeResponseData = ({
+  nodeResponses = [],
+  responseDetail = false,
+  showFullText,
+  citedQuoteIds,
+  aiResponseValue
+}: {
+  nodeResponses?: ChatHistoryItemResType[];
+  responseDetail?: boolean;
+  showFullText?: boolean;
+  citedQuoteIds?: Iterable<string>;
+  aiResponseValue?: readonly unknown[];
+}): ChatHistoryItemResType[] => {
+  const citedQuoteIdSet = resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue });
+
+  const walk = (items: ChatHistoryItemResType[]): ChatHistoryItemResType[] =>
+    items.map((item) => {
+      const filtered: ChatHistoryItemResType = {
+        id: item.id,
+        nodeId: item.nodeId,
+        moduleName: item.moduleName,
+        moduleType: item.moduleType
+      };
+      for (const key of outLinkPluginSafeKeys)
+        copyResponseField({ target: filtered, source: item, key });
+
+      if (responseDetail) {
+        if (Array.isArray(item.quoteList)) {
+          const filteredQuotes =
+            showFullText === false
+              ? item.quoteList.filter(
+                  (quote) =>
+                    Boolean(quote?.id) && Boolean(citedQuoteIdSet?.has(normalizeEntityId(quote.id)))
+                )
+              : item.quoteList;
+          filtered.quoteList = filteredQuotes.map((quote) =>
+            sanitizePublicQuoteItem(quote, { showFullText })
+          );
+        }
+        if (showFullText !== false && Array.isArray(item.retrievalResults)) {
+          filtered.retrievalResults = item.retrievalResults.map((quote) =>
+            sanitizePublicQuoteItem(quote, { showFullText })
+          );
+        }
+        if (showFullText === false && item.moduleType === FlowNodeTypeEnum.datasetSearchNode) {
+          delete filtered.textOutput;
+        }
+        const safeToolRes = extractSafeToolCiteRes(item.toolRes);
+        if (safeToolRes) filtered.toolRes = safeToolRes;
+      } else {
+        if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode) {
+          delete filtered.textOutput;
+        }
+        if (typeof filtered.textOutput === 'string') {
+          filtered.textOutput = removeAIResponseCite(filtered.textOutput, false);
+        }
+        if (typeof filtered.reasoningText === 'string') {
+          filtered.reasoningText = removeAIResponseCite(filtered.reasoningText, false);
+        }
+      }
+
+      for (const childField of childrenResponseFields) {
+        const children = item[childField];
+        if (Array.isArray(children)) {
+          filtered[childField] = walk(children);
+        }
+      }
+
+      if (item.errorText || item.error) filtered.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
+      return filtered;
+    });
+
+  return walk(nodeResponses);
+};
+
 /**
  * 过滤工作流节点对外可见的响应字段。
  *
@@ -411,19 +503,22 @@ export const filterPublicNodeResponseData = ({
   responseDetail = false,
   showFullText,
   citedQuoteIds,
-  aiResponseValue
+  aiResponseValue,
+  isOutLink = false
 }: {
   nodeRespones?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   showFullText?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
+  isOutLink?: boolean;
 }) =>
   filterNodeResponseData({
     nodeResponses: nodeRespones,
     responseDetail,
     showFullText,
-    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue })
+    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue }),
+    isOutLink
   });
 
 /**
@@ -437,20 +532,23 @@ export const filterNodeResponseTreeData = ({
   responseDetail = false,
   showFullText,
   citedQuoteIds,
-  aiResponseValue
+  aiResponseValue,
+  isOutLink = false
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   showFullText?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
+  isOutLink?: boolean;
 }) =>
   filterNodeResponseData({
     nodeResponses,
     responseDetail,
     keepTreeFields: true,
     showFullText,
-    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue })
+    citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue }),
+    isOutLink
   });
 
 /**

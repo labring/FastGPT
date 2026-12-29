@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // 服务子进程复用本地 dev 配置；凭证从 stdin 进入，只接受限定团队下的固定操作。
@@ -12,7 +12,10 @@ const env = JSON.parse(await readFile(input.environmentFile, 'utf8'));
 Object.assign(process.env, env);
 const appConfig = fileURLToPath(new URL('../../../projects/app/tsconfig.json', import.meta.url));
 let temporaryConfig;
-if (['lifecycle', 'cleanup-owned-sandbox-app'].includes(input.operation)) {
+const sandboxOperation = ['cleanup-owned-sandbox-app', 'verify-sandbox-cleanup'].includes(
+  input.operation
+);
+if (input.operation === 'lifecycle' || sandboxOperation) {
   // 服务子进程复用 app 的实际 SDK 路径；生命周期操作另将 @/ 切换到 Pro。
   const config = JSON.parse(await readFile(appConfig, 'utf8'));
   const paths = Object.fromEntries(
@@ -44,7 +47,7 @@ if (['lifecycle', 'cleanup-owned-sandbox-app'].includes(input.operation)) {
 process.env.TSX_TSCONFIG_PATH = temporaryConfig ?? appConfig;
 const req = createRequire(new URL('../../../projects/app/package.json', import.meta.url));
 // Pro 间接加载的词典使用动态 JSON import；同时启用真实 ESM loader，沿用应用打包时的解析语义。
-const unregisterEsm = ['lifecycle', 'cleanup-owned-sandbox-app'].includes(input.operation)
+const unregisterEsm = temporaryConfig
   ? req('tsx/esm/api').register({ tsconfig: process.env.TSX_TSCONFIG_PATH })
   : undefined;
 const tsx = req('tsx/cjs/api');
@@ -74,6 +77,12 @@ try {
   });
   redis = load('packages/dal/redis/runtime/index.ts');
   await redis.configureRedisRuntime({ redisUrl: env.REDIS_URL });
+  if (sandboxOperation) {
+    const { systemInstanceConfig } = load(
+      'packages/service/common/system/systemInstanceConfig/service.ts'
+    );
+    await systemInstanceConfig.initialize();
+  }
   let result;
   if (input.operation === 'auth-flags') {
     const { parseHeaderCert } = load('packages/service/support/permission/auth/common.ts');
@@ -128,71 +137,58 @@ try {
     // 共享 dev 队列可能被其他分支消费；只对本轮团队的独立应用执行当前代码的正常清理处理器。
     const { initS3Buckets } = load('packages/service/common/s3/index.ts');
     initS3Buckets();
-    const { MongoApp } = load('packages/service/core/app/schema.ts');
+    const { injectRepo } = load('packages/dal/db/container.ts');
+    const { AppRepoToken } = load('packages/dal/db/repos/app/repo.ts');
+    const { runInTransaction } = load('packages/dal/db/transaction.ts');
     const { deleteAppsImmediate, deleteAppDataProcessor } = load(
       'packages/service/core/app/controller.ts'
     );
-    const { mongoSessionRun } = load('packages/service/common/mongo/sessionRun.ts');
-    const app = await MongoApp.findOne({ _id: input.appId, teamId: input.teamId }).lean();
-    if (app) {
-      assert.match(app.name, /^FG-TEST-/);
-      await mongoSessionRun(async (session) => {
-        await MongoApp.updateOne(
-          { _id: app._id, teamId: input.teamId },
-          { $set: { deleteTime: app.deleteTime ?? new Date() } },
-          { session }
-        );
-        await deleteAppsImmediate({ teamId: input.teamId, appIds: [app._id], session });
+    const apps = injectRepo(AppRepoToken);
+    const { appId, teamId } = input;
+    const app = await runInTransaction(async (tx) => {
+      const current = await apps.findById({ id: appId, tx });
+      if (!current) return;
+      assert.equal(current.teamId, teamId, '应用必须属于本轮测试团队');
+      assert.match(current.name, /^FG-TEST-/);
+      await deleteAppsImmediate({ teamId, appIds: [appId], tx });
+      await apps.markDeleted({
+        teamId,
+        appIds: [appId],
+        deleteTime: current.deleteTime ?? new Date(),
+        tx
       });
-      await deleteAppDataProcessor({ app, teamId: input.teamId });
-    }
-    result = {
-      appId: input.appId,
-      removed: !(await MongoApp.exists({ _id: input.appId, teamId: input.teamId })),
-      executor: 'current-service-processor'
-    };
+      return current;
+    });
+    if (app) await deleteAppDataProcessor({ app, teamId });
+    assert.equal(await apps.findById({ id: appId }), null, '测试应用应已物理删除');
+    result = { appId, removed: true, executor: 'current-service-processor' };
   } else if (input.operation === 'verify-sandbox-cleanup') {
     // 应用删除已执行正常资源回收；此处只读验证，避免重入已物理删除的 source。
-    const { MongoSandboxInstance } = load(
-      'packages/service/core/ai/sandbox/infrastructure/instance/schema.ts'
-    );
-    const remaining = await MongoSandboxInstance.countDocuments({
+    const { injectRepo } = load('packages/dal/db/container.ts');
+    const { SandboxInstanceRepoToken } = load('packages/dal/db/repos/sandboxInstance/repo.ts');
+    const instances = await injectRepo(SandboxInstanceRepoToken).findManyBySource({
       sourceType: 'app',
       sourceId: input.appId
     });
-    assert.equal(remaining, 0);
-    // SDK 仅导出 ESM；只读探测不走 CJS 业务 loader，也不执行 ensureRunning/create。
-    const serviceRequire = createRequire(
-      fileURLToPath(new URL('../../../packages/service/package.json', import.meta.url))
+    assert.equal(instances.length, 0, '沙盒实例记录应已清空');
+    const { createOpenSandboxResourceClient, disconnectSandbox } = load(
+      'packages/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox.ts'
     );
-    const { ConnectionConfig, SandboxManager } = await import(
-      pathToFileURL(serviceRequire.resolve('@alibaba-group/opensandbox')).href
-    );
-    const connectionConfig = new ConnectionConfig({
-      domain: env.AGENT_SANDBOX_OPENSANDBOX_BASEURL,
-      apiKey: env.AGENT_SANDBOX_OPENSANDBOX_API_KEY,
-      useServerProxy: env.AGENT_SANDBOX_OPENSANDBOX_USE_SERVER_PROXY === 'true',
-      requestTimeoutSeconds: 30
-    });
-    const manager = SandboxManager.create({ connectionConfig });
-    try {
-      for (const resource of input.resources) {
-        assert.equal(resource.sourceId, input.appId);
-        assert.equal(resource.provider, 'opensandbox');
-        const page = await manager.listSandboxInfos({
-          metadata: { sessionId: resource.sandboxId },
-          page: 1,
-          pageSize: 100
-        });
-        const alive = page.items.filter(
-          (item) => !['UnExist', 'Terminated'].includes(item.status?.state ?? '')
-        );
-        assert.equal(alive.length, 0, '远端 Sandbox 应已删除');
+    for (const resource of input.resources) {
+      assert.equal(resource.sourceId, input.appId);
+      assert.equal(resource.provider, 'opensandbox');
+      const client = createOpenSandboxResourceClient({ sandboxId: resource.sandboxId });
+      try {
+        assert.equal(await client.getInfo(), null, '远端 Sandbox 应已删除');
+      } finally {
+        await disconnectSandbox(client);
       }
-    } finally {
-      await manager.close();
     }
-    result = { appId: input.appId, remaining, remoteResourcesChecked: input.resources.length };
+    result = {
+      appId: input.appId,
+      remaining: instances.length,
+      remoteResourcesChecked: input.resources.length
+    };
   } else if (input.operation === 'lifecycle') {
     const { runLifecycleOperation } = await import('./app-key-lifecycle-service.mjs');
     result = await runLifecycleOperation({ input, load, mongo, db });

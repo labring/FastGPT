@@ -63,6 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
@@ -72,10 +73,43 @@ jobs:
       base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
+      - &verify-source
+        name: Verify source and resolve Pro gitlink
+        id: source
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (context.eventName === 'pull_request_target') {
+              // 授权绑定当前 PR 提交。其他人代推或重跑时，额外确认其拥有主仓协作权限。
+              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              if (current.state !== 'open' || current.head.sha !== pr.head.sha || !current.head.repo ||
+                  current.head.repo.id !== pr.head.repo?.id ||
+                  !['MEMBER', 'COLLABORATOR', 'OWNER'].includes(current.author_association)) {
+                throw new Error('PR is no longer eligible for Pro CI.');
+              }
+              for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+                if (username === current.user.login) continue;
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+                if (!['admin', 'maintain', 'write', 'read'].includes(data.permission)) {
+                  throw new Error('Pro CI requires a trusted actor.');
+                }
+              }
+            }
+            const { data } = await github.rest.git.getTree({
+              ...context.repo,
+              tree_sha: pr?.head.sha || context.sha
+            });
+            const entry = data.tree.find(({ path }) => path === 'pro');
+            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+              throw new Error('Expected a Pro gitlink at the selected commit.');
+            }
+            core.setOutput('head_pro_sha', entry.sha);
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'pull_request_target' &&
-            github.event.pull_request.head.sha || github.ref }}
+            github.event.pull_request.head.sha || github.sha }}
           repository: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.repo.full_name || github.repository }}
           fetch-depth: 50
@@ -121,32 +155,29 @@ jobs:
           fi
           echo "base_sha=${RESOLVED_BASE}" >> "${GITHUB_OUTPUT}"
 
-      - name: Update pro submodule (scoped credentials)
+      - name: Checkout pinned Pro commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: labring/fastgpt-pro
+          ref: ${{ steps.source.outputs.head_pro_sha }}
+          path: pro
+          token: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 50
+
+      - name: Fetch Pro diff base when needed
+        if: >-
+          steps.base.outputs.base_sha != ''
         env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          GH_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
         run: |
           set -euo pipefail
-          if [ -f .gitmodules ]; then
-            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
-              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
-              exit 1
-            fi
-            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --depth=50 pro || \
-              git -c "${AUTH_CFG}" submodule update --init pro
-
-            # 仅在子模块指针相对基线发生变化且基线提交不在浅克隆内时，按需补充拉取基线提交。
-            if [ -n "${RESOLVED_BASE}" ]; then
-              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
-              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
-              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
-              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
-                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
-                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
-                fi
-              fi
-            fi
+          MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+          OLD_PRO_SHA="$(git rev-parse --verify "${MERGE_BASE}:pro" 2>/dev/null || true)"
+          if [[ "${OLD_PRO_SHA}" =~ ^[0-9a-f]{40}$ ]] && ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+            git -C pro -c 'credential.https://github.com.helper=!gh auth git-credential' \
+              fetch --no-tags --depth=1 https://github.com/labring/fastgpt-pro.git "${OLD_PRO_SHA}" || true
           fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -208,12 +239,16 @@ jobs:
 
     permissions:
       contents: read
+      pull-requests: read
 
     steps:
+      # 单独重跑失败任务会沿用上游输出，每个任务都要重新验证当前 PR 和本次触发者。
+      - *verify-source
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'pull_request_target' &&
-            github.event.pull_request.head.sha || github.ref }}
+            github.event.pull_request.head.sha || github.sha }}
           repository: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.repo.full_name || github.repository }}
           fetch-depth: ${{ (needs.detect-changes.outputs.mode_admin == 'incremental' || needs.detect-changes.outputs.run_pro_lint_diff == 'true') && 50 || 1 }}
@@ -242,32 +277,30 @@ jobs:
             git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
           fi
 
-      - name: Update submodules (scoped credentials)
+      - name: Checkout pinned Pro commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: labring/fastgpt-pro
+          ref: ${{ steps.source.outputs.head_pro_sha }}
+          path: pro
+          token: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Fetch Pro diff base when needed
+        if: >-
+          needs.detect-changes.outputs.base_sha != '' &&
+          (needs.detect-changes.outputs.mode_admin == 'incremental' || needs.detect-changes.outputs.run_pro_lint_diff == 'true')
         env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
-          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
-          RUN_PRO_LINT_DIFF: ${{ needs.detect-changes.outputs.run_pro_lint_diff }}
+          GH_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
-          if [ -f .gitmodules ]; then
-            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
-              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
-              exit 1
-            fi
-            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
-
-            if { [ "${MODE_ADMIN}" = "incremental" ] || [ "${RUN_PRO_LINT_DIFF}" = "true" ]; } && [ -n "${RESOLVED_BASE}" ]; then
-              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
-              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
-              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
-              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
-                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
-                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
-                fi
-              fi
-            fi
+          MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+          OLD_PRO_SHA="$(git rev-parse --verify "${MERGE_BASE}:pro" 2>/dev/null || true)"
+          if [[ "${OLD_PRO_SHA}" =~ ^[0-9a-f]{40}$ ]] && ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+            git -C pro -c 'credential.https://github.com.helper=!gh auth git-credential' \
+              fetch --no-tags --depth=1 https://github.com/labring/fastgpt-pro.git "${OLD_PRO_SHA}" || true
           fi
 
       - name: Install system deps for node-canvas

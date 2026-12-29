@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../chat/nodeResponseStorage';
 import type {
   ChatItemMiniType,
   UserChatItemFileItemType,
@@ -33,7 +34,6 @@ import {
   runWithContext,
   type WorkflowRuntimeControl
 } from '../context';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { WorkflowFileInput } from '../context/file';
 import { WorkflowMemoryContext } from '../context/memory';
@@ -552,7 +552,7 @@ export const dispatchRunAppNode = async (props: Props): Promise<Response> => {
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     };
   } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) throw error;
+    if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
     return getNodeErrResponse({ error });
   }
 };

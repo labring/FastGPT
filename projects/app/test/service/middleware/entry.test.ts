@@ -141,3 +141,16 @@ describe('NextAPI', () => {
     expect(mocks.checkCsrf).toHaveBeenCalledOnce();
   });
 });
+
+it('only exempts native ticket GET on the five explicit Pro download paths', async () => {
+  mocks.checkCsrf.mockClear();
+  securitySnapshot({ csrfEnabled: true });
+  const proxy = NextAPI(async () => undefined, { proProxy: true, redactQueryParams: ['ticket'] });
+  const query = { path: ['support', 'user', 'team', 'audit', 'export'], ticket: 'opaque' };
+  await runBefore(proxy, { method: 'GET', query });
+  expect(mocks.checkCsrf).not.toHaveBeenCalled();
+  await runBefore(proxy, { method: 'GET', query: { ...query, path: [...query.path, 'other'] } });
+  await runBefore(proxy, { method: 'POST', query });
+  await runBefore(proxy, { method: 'GET', query: { path: query.path } });
+  expect(mocks.checkCsrf).toHaveBeenCalledTimes(3);
+});

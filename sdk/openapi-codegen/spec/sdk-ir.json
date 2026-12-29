@@ -17060,10 +17060,12 @@
                           ],
                           "additionalProperties": false
                         },
-                        "description": "上下文预览"
+                        "description": "上下文预览",
+                        "deprecated": true
                       },
                       "required": false,
-                      "description": "上下文预览"
+                      "description": "上下文预览",
+                      "deprecated": true
                     },
                     {
                       "name": "finishReason",
@@ -18582,6 +18584,7 @@
                 "loadCustomFeedbacks",
                 "type",
                 "includeDeleted",
+                "responseDetailMode",
                 "pageNum",
                 "customUid",
                 "authProxy"
@@ -18660,6 +18663,16 @@
                     },
                     "required": false,
                     "description": "是否包含已删除的记录"
+                  },
+                  {
+                    "name": "responseDetailMode",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["preview", "full"],
+                      "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+                    },
+                    "required": false,
+                    "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
                   },
                   {
                     "name": "pageNum",
@@ -18775,6 +18788,7 @@
                 "loadCustomFeedbacks",
                 "type",
                 "includeDeleted",
+                "responseDetailMode",
                 "customUid",
                 "authProxy",
                 "pageSize",
@@ -18837,6 +18851,16 @@
                     },
                     "required": false,
                     "description": "是否包含已删除的记录"
+                  },
+                  {
+                    "name": "responseDetailMode",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["preview", "full"],
+                      "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+                    },
+                    "required": false,
+                    "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
                   },
                   {
                     "name": "customUid",
@@ -25855,10 +25879,12 @@
                                             ],
                                             "additionalProperties": false
                                           },
-                                          "description": "上下文预览"
+                                          "description": "上下文预览",
+                                          "deprecated": true
                                         },
                                         "required": false,
-                                        "description": "上下文预览"
+                                        "description": "上下文预览",
+                                        "deprecated": true
                                       },
                                       {
                                         "name": "finishReason",
@@ -59745,10 +59771,12 @@
                   ],
                   "additionalProperties": false
                 },
-                "description": "上下文预览"
+                "description": "上下文预览",
+                "deprecated": true
               },
               "required": false,
-              "description": "上下文预览"
+              "description": "上下文预览",
+              "deprecated": true
             },
             {
               "name": "finishReason",
@@ -61267,6 +61295,7 @@
         "loadCustomFeedbacks",
         "type",
         "includeDeleted",
+        "responseDetailMode",
         "pageNum",
         "customUid",
         "authProxy"
@@ -61345,6 +61374,16 @@
             },
             "required": false,
             "description": "是否包含已删除的记录"
+          },
+          {
+            "name": "responseDetailMode",
+            "schema": {
+              "kind": "enum",
+              "values": ["preview", "full"],
+              "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+            },
+            "required": false,
+            "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
           },
           {
             "name": "pageNum",
@@ -61460,6 +61499,7 @@
         "loadCustomFeedbacks",
         "type",
         "includeDeleted",
+        "responseDetailMode",
         "customUid",
         "authProxy",
         "pageSize",
@@ -61522,6 +61562,16 @@
             },
             "required": false,
             "description": "是否包含已删除的记录"
+          },
+          {
+            "name": "responseDetailMode",
+            "schema": {
+              "kind": "enum",
+              "values": ["preview", "full"],
+              "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
+            },
+            "required": false,
+            "description": "响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）"
           },
           {
             "name": "customUid",
@@ -68519,10 +68569,12 @@
                                     ],
                                     "additionalProperties": false
                                   },
-                                  "description": "上下文预览"
+                                  "description": "上下文预览",
+                                  "deprecated": true
                                 },
                                 "required": false,
-                                "description": "上下文预览"
+                                "description": "上下文预览",
+                                "deprecated": true
                               },
                               {
                                 "name": "finishReason",

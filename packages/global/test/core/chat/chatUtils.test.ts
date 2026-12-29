@@ -15,7 +15,6 @@ import type { InternalSearchDataResponseItemType } from '@fastgpt/global/core/da
 import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import {
   concatHistories,
-  getHistoryPreview,
   filterNodeResponseTreeData,
   filterPublicNodeResponseData,
   removeEmptyUserInput,
@@ -113,47 +112,6 @@ describe('hasContextCheckpoint', () => {
   });
 });
 
-describe('getHistoryPreview', () => {
-  it('should return preview of messages', () => {
-    const messages: ChatItemMiniType[] = [
-      { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Hello' } }] },
-      { obj: ChatRoleEnum.AI, value: [{ text: { content: 'Hi there' } }] }
-    ];
-
-    const result = getHistoryPreview({ completeMessages: messages });
-
-    expect(result).toHaveLength(2);
-    expect(result[0].obj).toBe(ChatRoleEnum.Human);
-    expect(result[0].value).toContain('Hello');
-  });
-
-  it('should handle system messages', () => {
-    const messages: ChatItemMiniType[] = [
-      { obj: ChatRoleEnum.System, value: [{ text: { content: 'System prompt' } }] }
-    ];
-
-    const result = getHistoryPreview({ completeMessages: messages });
-
-    expect(result[0].obj).toBe(ChatRoleEnum.System);
-    expect(result[0].value).toContain('System prompt');
-  });
-
-  it('should preserve leading newline and full-width spaces in AI messages', () => {
-    const content = '\n\u3000\u3000第一段正文\n\n\u3000\u3000第二段正文';
-    const result = getHistoryPreview({
-      completeMessages: [{ obj: ChatRoleEnum.AI, value: [{ text: { content } }] }]
-    });
-
-    expect(result).toEqual([{ obj: ChatRoleEnum.AI, value: content }]);
-  });
-
-  it('should handle empty messages', () => {
-    const result = getHistoryPreview({ completeMessages: [] });
-
-    expect(result).toHaveLength(0);
-  });
-});
-
 describe('filterPublicNodeResponseData', () => {
   it('should filter to only public node types', () => {
     const nodeResponses: ChatHistoryItemResType[] = [
@@ -248,44 +206,41 @@ describe('filterPublicNodeResponseData', () => {
 
   it('should recursively filter childrenResponses', () => {
     const nodeResponses: ChatHistoryItemResType[] = [
-      Object.assign(
-        {
-          id: 'agent',
-          nodeId: 'agent-node',
-          moduleName: 'Agent',
-          moduleType: FlowNodeTypeEnum.agent,
-          childResponseCount: 1,
-          childrenResponses: [
-            {
-              id: 'dataset',
-              parentId: 'agent',
-              nodeId: 'dataset-node',
-              moduleName: 'Dataset Search',
-              moduleType: FlowNodeTypeEnum.datasetSearchNode,
-              quoteList: [
-                {
-                  id: 'quote-1',
-                  q: 'private question',
-                  a: 'private answer',
-                  datasetId: 'dataset-1',
-                  collectionId: 'collection-1',
-                  sourceName: 'source',
-                  chunkIndex: 0,
-                  score: []
-                }
-              ]
-            },
-            {
-              id: 'hidden',
-              nodeId: 'hidden-node',
-              moduleName: 'Hidden',
-              moduleType: FlowNodeTypeEnum.chatNode,
-              textOutput: 'hidden'
-            }
-          ]
-        },
-        { childTotalPoints: 2 }
-      )
+      {
+        id: 'agent',
+        nodeId: 'agent-node',
+        moduleName: 'Agent',
+        moduleType: FlowNodeTypeEnum.agent,
+        childResponseCount: 1,
+        childrenResponses: [
+          {
+            id: 'dataset',
+            parentId: 'agent',
+            nodeId: 'dataset-node',
+            moduleName: 'Dataset Search',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            quoteList: [
+              {
+                id: 'quote-1',
+                q: 'private question',
+                a: 'private answer',
+                datasetId: 'dataset-1',
+                collectionId: 'collection-1',
+                sourceName: 'source',
+                chunkIndex: 0,
+                score: []
+              }
+            ]
+          },
+          {
+            id: 'hidden',
+            nodeId: 'hidden-node',
+            moduleName: 'Hidden',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            textOutput: 'hidden'
+          }
+        ]
+      }
     ];
 
     const result = filterPublicNodeResponseData({
@@ -1029,6 +984,10 @@ describe('isToolExecutionResponse', () => {
 });
 
 describe('findFailedResponseNode', () => {
+  const mkNode = (
+    p: Omit<ChatHistoryItemResType, 'nodeId'> & { nodeId?: string }
+  ): ChatHistoryItemResType => ({ nodeId: p.id, ...p });
+
   it('returns undefined when responseData is empty', () => {
     expect(findFailedResponseNode([])).toBeUndefined();
   });
@@ -1036,13 +995,13 @@ describe('findFailedResponseNode', () => {
   it('ignores tool execution responses', () => {
     expect(
       findFailedResponseNode([
-        {
+        mkNode({
           id: 'sandbox-tool',
           nodeId: 'sandbox-tool',
           moduleName: '虚拟机/列出目录',
           moduleType: FlowNodeTypeEnum.tool,
           errorText: 'File not found'
-        }
+        })
       ])
     ).toBeUndefined();
   });
@@ -1050,104 +1009,98 @@ describe('findFailedResponseNode', () => {
   it('ignores nodes with errorCaptured: true', () => {
     expect(
       findFailedResponseNode([
-        {
+        mkNode({
           id: 'catch-node',
           nodeId: 'catch-node',
           moduleName: 'HTTP 请求',
           moduleType: FlowNodeTypeEnum.httpRequest468,
           errorText: 'Network timeout',
           errorCaptured: true
-        }
+        })
       ])
     ).toBeUndefined();
   });
 
   it('returns root node error when present', () => {
-    const rootNode: ChatHistoryItemResType = {
+    const rootNode = mkNode({
       id: 'root-llm',
       nodeId: 'root-llm',
       moduleName: '主模型',
       moduleType: FlowNodeTypeEnum.chatNode,
       errorText: 'Quota exhausted'
-    };
-
+    });
     expect(findFailedResponseNode([rootNode])).toEqual(rootNode);
   });
 
   it('returns root toolCall node error when toolCall failed', () => {
-    const toolCallNode: ChatHistoryItemResType = {
+    const toolCallNode = mkNode({
       id: 'root-tool-call',
       nodeId: 'root-tool-call',
       moduleName: '工具调用',
       moduleType: FlowNodeTypeEnum.toolCall,
       errorText: 'Sandbox capacity exceeded'
-    };
-
+    });
     expect(findFailedResponseNode([toolCallNode])).toEqual(toolCallNode);
   });
 
   it('prefers root node error over child node error', () => {
-    const rootNode: ChatHistoryItemResType = {
+    const rootNode = mkNode({
       id: 'loop-run',
       nodeId: 'loop-run',
       moduleName: '循环节点',
       moduleType: FlowNodeTypeEnum.loopRun,
       errorText: 'Loop failed'
-    };
-    const childNode: ChatHistoryItemResType = {
+    });
+    const childNode = mkNode({
       id: 'child-step',
       nodeId: 'child-step',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'loop-run',
       errorText: 'Code syntax error'
-    };
-
+    });
     expect(findFailedResponseNode([childNode, rootNode])).toEqual(rootNode);
   });
 
   it('falls back to orphan child node error when parent container crashed before writing nodeResponse', () => {
-    const orphanChild: ChatHistoryItemResType = {
+    const orphanChild = mkNode({
       id: 'orphan-code',
       nodeId: 'orphan-code',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'crashed-container',
       errorText: 'Container killed unexpectedly'
-    };
-
+    });
     expect(findFailedResponseNode([orphanChild])).toEqual(orphanChild);
   });
 
   it('returns standalone canvas pluginModule error', () => {
-    const pluginNode: ChatHistoryItemResType = {
+    const pluginNode = mkNode({
       id: 'canvas-plugin',
       nodeId: 'canvas-plugin',
       moduleName: '工作流插件',
       moduleType: FlowNodeTypeEnum.pluginModule,
       toolInput: { text: 'test' },
       errorText: 'Plugin execution failed'
-    };
-
+    });
     expect(findFailedResponseNode([pluginNode])).toEqual(pluginNode);
   });
 
   it('does not promote child node error when parent container is present and succeeded', () => {
-    const parentNode: ChatHistoryItemResType = {
+    const parentNode = mkNode({
       id: 'parent-container',
       nodeId: 'parent-container',
       moduleName: '循环容器',
       moduleType: FlowNodeTypeEnum.loopRun
-    };
-    const childNode: ChatHistoryItemResType = {
+    });
+    const childNode = mkNode({
       id: 'child-step',
       nodeId: 'child-step',
       parentId: 'parent-container',
       moduleName: '子节点',
       moduleType: FlowNodeTypeEnum.code,
       errorText: 'Internal branch error'
-    };
-
+    });
     expect(findFailedResponseNode([parentNode, childNode])).toBeUndefined();
   });
 });

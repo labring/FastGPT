@@ -100,6 +100,8 @@ type Props = Pick<
   responseDetail?: boolean;
   showFullText?: boolean;
   isPublicShare?: boolean;
+  isOutLink?: boolean;
+  isPlugin?: boolean;
   variables: Record<string, any>;
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
@@ -175,6 +177,8 @@ export async function dispatchWorkFlow({
   responseDetail,
   showFullText,
   isPublicShare,
+  isOutLink,
+  isPlugin,
   workflowStreamResponse,
   checkpointContext,
   hotInterruptController,
@@ -419,7 +423,9 @@ export async function dispatchWorkFlow({
         responseAllData: responseAllData,
         responseDetail: responseDetail,
         showFullText,
-        isPublicShare
+        isPublicShare,
+        isOutLink,
+        isPlugin
       })
     );
 
@@ -436,6 +442,12 @@ export async function dispatchWorkFlow({
       nodeResponseWriteConfig?.persistToDb !== false &&
       !isSkipSaveChatId(chatId);
 
+    const guardParentChat =
+      nodeResponseWriteConfig?.guardParentChat ??
+      (Boolean(chatId) &&
+        nodeResponseWriteConfig?.persistToDb !== false &&
+        !isSkipSaveChatId(chatId));
+
     return await runWithContext(
       {
         runtimeControl: createWorkflowRuntimeControl({
@@ -444,6 +456,7 @@ export async function dispatchWorkFlow({
           maxRunTimes,
           maxLeafConcurrency,
           persistSubagent,
+          ...(guardParentChat ? { guardParentChat: true } : {}),
           leafStopGraceMs
         }),
         checkIsStopping,

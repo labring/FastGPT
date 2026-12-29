@@ -445,7 +445,10 @@ export const createChatManagementTargetInputSchema = <T extends z.ZodRawShape>(s
   z.union(createChatTargetBranches(z.object({ ...ChatTargetInputShape, ...shape })));
 
 /** 不含外链的 Query 同样用 JSON 字符串传递代理身份。 */
-export const createChatTargetQuerySchema = <T extends z.ZodRawShape>(shape: T) => {
+export const createChatTargetQuerySchema = <T extends z.ZodRawShape>(
+  shape: T,
+  { allowAppApiKey = true }: { allowAppApiKey?: boolean } = {}
+) => {
   const [app, skill, appKey] = createChatTargetBranches(
     z.object({
       ...ChatUserIdentityInputShape,
@@ -455,9 +458,9 @@ export const createChatTargetQuerySchema = <T extends z.ZodRawShape>(shape: T) =
     })
   );
   return z.union([
-    withChatApiIdentity(app, { query: true }),
+    withChatApiIdentity(app, { query: true, hideFields: allowAppApiKey ? [] : ['customUid'] }),
     skill.extend(NoChatUserIdentityShape).meta(skill.meta() ?? {}),
-    withChatApiIdentity(appKey, { query: true, showProxy: false })
+    ...(allowAppApiKey ? [withChatApiIdentity(appKey, { query: true, showProxy: false })] : [])
   ]);
 };
 

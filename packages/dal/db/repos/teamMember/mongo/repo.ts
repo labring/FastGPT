@@ -12,7 +12,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
 import { withLocalReplicaReadOpts, type MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, clampQueryOffset, omitUndefinedFields } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -317,6 +317,30 @@ export class MongoTeamMemberRepository
       }),
       projection,
       readSchema,
+      readOpts
+    });
+  }
+
+  async findExportPage({
+    teamId,
+    cursor,
+    ...options
+  }: { teamId: string; cursor?: string } & DbReadOptions) {
+    const readOpts = this.readOpts(options);
+    const teamOid = this.tryOid(teamId);
+    if (!teamOid) throw new RangeError('Invalid team');
+    return this.findKeysetPage({
+      filter: applyKeysetCursor({
+        filter: { teamId: teamOid },
+        cursor: cursor !== undefined ? { id: cursor } : undefined,
+        direction: 'asc'
+      }),
+      projection: TEAM_MEMBER_LIST_PROJECTION,
+      sort: { _id: 1 },
+      defaultLimit: 500,
+      maxLimit: 500,
+      cursorSchema: TeamMemberIdReadSchema.transform((row) => row._id),
+      readSchema: TeamMemberListItemReadSchema,
       readOpts
     });
   }

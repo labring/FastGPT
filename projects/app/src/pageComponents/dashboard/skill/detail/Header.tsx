@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import React, { createContext, useContext, useMemo, useState } from 'react';
 import { Box, Button, Flex, HStack, IconButton, useDisclosure } from '@chakra-ui/react';
 import { Trans, useTranslation } from 'next-i18next';
@@ -15,7 +17,6 @@ import SkillHistoriesPopover from './config/SkillHistoriesPopover';
 import {
   deleteSkill,
   postUpdateSkill,
-  exportSkill,
   postSaveDeploySkill,
   resumeInheritPer,
   postChangeSkillOwner
@@ -52,7 +53,7 @@ export const HeaderContext = createContext<{
     id: string,
     data: { avatar?: string; name?: string; intro?: string }
   ) => Promise<any>;
-  onExportSkill: (skillId: string, skillName: string) => Promise<any>;
+  onExportSkill: (skillId: string) => void;
   onSaveDeploy: (props: { skillId: string; versionName: string }) => Promise<any>;
   handlePublishClick: () => void;
 } | null>(null);
@@ -97,13 +98,11 @@ export const HeaderProvider = ({ children }: { children: React.ReactNode }) => {
     }
   );
 
-  const { runAsync: onExportSkill } = useRequest(
-    (skillId: string, skillName: string) => exportSkill(skillId, skillName),
-    {
-      successToast: t('skill:export_success'),
-      errorToast: t('skill:export_failed')
-    }
-  );
+  const currentSkillId = useContextSelector(SkillDetailContext, (v) => v.skillDetail?._id);
+  const download = useExportDownload(exportPaths.skill, currentSkillId);
+  const { run: onExportSkill } = useRequest((skillId: string) => download({ skillId }), {
+    errorToast: t('skill:export_failed')
+  });
 
   const { runAsync: onSaveDeploy, loading: isSaving } = useRequest(
     ({ skillId, versionName }: { skillId: string; versionName: string }) =>
@@ -217,7 +216,7 @@ export const LeftHeader = () => {
             disabledTip: exportDisabled ? t('skill:export_sandbox_wait') : undefined,
             onClick: () => {
               if (!skillDetail || exportDisabled) return;
-              onExportSkill(skillDetail._id, skillDetail.name);
+              onExportSkill(skillDetail._id);
             }
           }
         ]

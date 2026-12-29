@@ -344,7 +344,8 @@ describe('runWorkflow node response persistence', () => {
       chatId,
       chatItemDataId: responseChatItemId,
       persistToDb,
-      retainInMemory
+      retainInMemory,
+      guardParentChat: false
     });
 
     const result = await runWorkflow({
@@ -808,7 +809,8 @@ describe('runWorkflow node response persistence', () => {
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId,
-        chatItemDataId: responseChatItemId
+        chatItemDataId: responseChatItemId,
+        guardParentChat: false
       });
 
       const result = await runWorkflow({
@@ -917,7 +919,8 @@ describe('runWorkflow node response persistence', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
       chatId,
-      chatItemDataId: responseChatItemId
+      chatItemDataId: responseChatItemId,
+      guardParentChat: false
     });
 
     const result = await runWorkflow({
@@ -1028,7 +1031,8 @@ describe('runWorkflow node response persistence', () => {
         sourceType: ChatSourceTypeEnum.app,
         sourceId: appId,
         chatId,
-        chatItemDataId: responseChatItemId
+        chatItemDataId: responseChatItemId,
+        guardParentChat: false
       });
 
       const result = await runWorkflow({
@@ -1096,7 +1100,8 @@ describe('runWorkflow node response persistence', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: appId,
       chatId,
-      chatItemDataId: responseChatItemId
+      chatItemDataId: responseChatItemId,
+      guardParentChat: false
     });
     const responseEvents: ChatHistoryItemResType[] = [];
     const nodeResponseSink = createWorkflowEntryNodeResponseSink({
@@ -1196,7 +1201,8 @@ describe('runWorkflow node response persistence', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningAppInfo.id,
       chatId,
-      chatItemDataId: responseChatItemId
+      chatItemDataId: responseChatItemId,
+      guardParentChat: false
     });
     const workflowStreamResponse: WorkflowResponseType = (event) => {
       if (event.data && event.event) {

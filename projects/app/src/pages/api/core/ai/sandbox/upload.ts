@@ -25,11 +25,10 @@ import { createSizeLimitedStream } from '@fastgpt/service/common/file/stream';
 async function handler(
   req: ApiRequestProps<unknown, SandboxUploadQuery>
 ): Promise<SandboxUploadResponse> {
-  const { customUid, authProxy, sourceType, sourceId, chatId, path, outLinkAuthData } =
-    parseApiInput({
-      req,
-      querySchema: SandboxUploadQuerySchema
-    }).query;
+  const { customUid, authProxy, sourceType, sourceId, chatId, path } = parseApiInput({
+    req,
+    querySchema: SandboxUploadQuerySchema
+  }).query;
 
   const session = await authSandboxRuntimeSession({
     customUid,
@@ -38,7 +37,6 @@ async function handler(
     sourceType,
     sourceId,
     chatId,
-    outLinkAuthData,
     per: WritePermissionVal
   });
 

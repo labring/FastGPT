@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import Pagination from '@fastgpt/web/components/common/Pagination';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
@@ -31,9 +33,9 @@ import DateRangePicker, {
   type DateRangeType
 } from '@fastgpt/web/components/common/DateRangePicker';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';
-import dayjs from 'dayjs';
+
 import AuditExportButton from '@/components/support/user/audit/AuditExportButton';
 import AuditResourceLink from '@/components/support/user/audit/AuditResourceLink';
 
@@ -86,12 +88,9 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
     scrollContainerRef
   });
 
+  const download = useExportDownload(exportPaths.audit);
   const exportLogs = async () => {
-    await downloadFetch({
-      url: '/api/proApi/support/user/team/audit/export',
-      filename: `${t('account_team:audit_export_filename')}_${dayjs(dateRange.from).format('YYYY-MM-DD')}_${dayjs(dateRange.to).format('YYYY-MM-DD')}_${dayjs().format('YYYY-MM-DD_HH-mm-ss')}.xlsx`,
-      body: { ...searchParams, locale: parseLocale(i18n.language) ?? 'en' }
-    });
+    await download({ ...searchParams, locale: parseLocale(i18n.language) ?? 'en' });
   };
   const isLoading = loadingLogs;
 

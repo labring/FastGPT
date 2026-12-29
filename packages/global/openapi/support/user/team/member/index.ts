@@ -1,9 +1,8 @@
-import { XLSX_CONTENT_TYPE } from '../../../../../common/file/constants';
+import { createExportPaths, exportPaths } from '../../../../download';
 import type { OpenAPIPath } from '../../../../type';
 import { DevApiTagsMap } from '../../../../tag';
 import {
   DeleteTeamMemberQuerySchema,
-  ExportTeamMembersResponseSchema,
   ForbidTeamMemberBodySchema,
   GetTeamMemberCountResponseSchema,
   LeaveTeamQuerySchema,
@@ -70,23 +69,12 @@ export const TeamMemberPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/team/member/export': {
-    get: {
-      summary: '导出团队成员',
-      description: '将当前团队成员信息导出为 XLSX 文件',
-      tags: [...TeamMemberTags],
-      responses: {
-        200: {
-          description: '成功导出团队成员 XLSX 文件',
-          content: {
-            [XLSX_CONTENT_TYPE]: {
-              schema: ExportTeamMembersResponseSchema
-            }
-          }
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.member,
+    summary: '导出团队成员',
+    description: '将当前团队成员信息导出为 XLSX 文件',
+    tags: [...TeamMemberTags]
+  }),
   '/proApi/support/user/team/member/leave': {
     delete: {
       summary: '离开团队',

@@ -18,4 +18,5 @@ If your integration sends `customUid` with a personal API key, switch to an app 
 3. **[Workflows & Agents]** After a Workflow reconnects to an MCP server, delayed errors or repeated attempts to close the old connection no longer cause tool calls on the new connection to fail with `Connection closed`. Canceling the SSE stream when closing a connection intentionally no longer triggers a warning. Unexpected disconnects still do.
 4. **[Models & billing]** Each team member can now view model request details up to 5 times per second, up from 1. The HTTP status code for rate-limited `getRecord` requests has changed from 500 to 429 (Too Many Requests).
 5. **[Workflows & Agents]** The HTTP Request node now returns an array of all matches for a JSONPath slice. For example, `[0:]` returns the entire array, and `[-1:]` returns an array containing only the last item. To get a single value, use an index such as `[0]`.
-6. Fixed security issues.
+6. **[Tools & channels]** Fixed an issue where the names of system Tools and Tools in a Toolkit could switch to English when you opened an older app, switched Tool versions, or ran a Workflow or Agent. FastGPT preserves your language settings and custom descriptions.
+7. Fixed security issues.

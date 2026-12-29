@@ -54,9 +54,9 @@ describe('downloadFetch', () => {
     );
 
     const error = await downloadFetch({
-      url: '/api/core/app/logs/exportLogs',
+      url: '/api/core/ai/sandbox/download',
       filename: 'logs.csv',
-      body: { appId: 'app-id' }
+      body: { appId: 'app-id', chatId: 'chat-1', path: 'logs.csv' }
     }).catch((error: unknown) => error);
 
     expect(error).toBeInstanceOf(Error);
@@ -87,20 +87,20 @@ describe('downloadFetch', () => {
     fetchMock.mockResolvedValueOnce(response);
 
     await downloadFetch({
-      url: '/api/core/app/logs/exportLogs',
+      url: '/api/core/ai/sandbox/download',
       filename: 'logs.csv',
-      body: { appId: 'app-id' }
+      body: { appId: 'app-id', chatId: 'chat-1', path: 'logs.csv' }
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining('/api/core/app/logs/exportLogs'),
+      expect.stringContaining('/api/core/ai/sandbox/download'),
       {
         method: 'POST',
         headers: expect.objectContaining({
           'Content-Type': 'application/json',
           [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
         }),
-        body: JSON.stringify({ appId: 'app-id' })
+        body: JSON.stringify({ appId: 'app-id', chatId: 'chat-1', path: 'logs.csv' })
       }
     );
     expect(await createObjectURL.mock.calls[0]?.[0].text()).toBe('title,content');

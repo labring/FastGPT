@@ -1,12 +1,11 @@
-import { XLSX_CONTENT_TYPE } from '../../../../common/file/constants';
-import { XlsxDownloadResponseSchema } from '../../../api';
+import { createExportPaths, exportPaths } from '../../../download';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
   DatasetSynonymMutationResponseSchema,
   DeleteDatasetSynonymQuerySchema,
   DeleteDatasetSynonymResponseSchema,
-  DownloadDatasetSynonymQuerySchema,
+  DownloadDatasetSynonymBodySchema,
   GetDatasetSynonymDetailQuerySchema,
   GetDatasetSynonymDetailResponseSchema,
   SearchDatasetSynonymMappingsBodySchema,
@@ -116,20 +115,13 @@ export const DatasetSynonymPath: OpenAPIPath = {
       }
     }
   },
-  '/core/dataset/synonym/download': {
-    get: {
-      summary: '下载知识库同义词文件',
-      description: '校验知识库读取权限后，根据当前生效的同义词映射生成 XLSX',
-      tags: [DevApiTagsMap.datasetSynonym],
-      requestParams: { query: DownloadDatasetSynonymQuerySchema },
-      responses: {
-        200: {
-          description: '流式返回同义词 XLSX 文件',
-          content: { [XLSX_CONTENT_TYPE]: { schema: XlsxDownloadResponseSchema } }
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.synonym,
+    summary: '下载知识库同义词文件',
+    description: '校验知识库读取权限后，根据当前生效的同义词映射生成 XLSX',
+    tags: [DevApiTagsMap.datasetSynonym],
+    body: DownloadDatasetSynonymBodySchema
+  }),
   '/core/dataset/synonym/mappings': {
     post: {
       summary: '分页搜索当前同义词 mappings',

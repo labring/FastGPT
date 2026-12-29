@@ -2,9 +2,11 @@ import { ChatIdSchema, ChatSourceTypeSchema } from '../../../../core/chat/schema
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import z from 'zod';
 import {
+  createChatTargetInputSchema,
+  createChatTargetQuerySchema,
   createOutLinkChatTargetInputSchema,
-  createOutLinkChatTargetQuerySchema,
-  transformChatAuthTargetInput
+  transformChatAuthTargetInput,
+  transformChatTargetInput
 } from '../../chat/api';
 import { SandboxUnavailableReasonReadSchema } from '../../../../core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '../../../../core/chat/constants';
@@ -107,16 +109,29 @@ export const SandboxVerifyTicketResponseSchema = z.object({
 });
 export type SandboxVerifyTicketResponse = z.infer<typeof SandboxVerifyTicketResponseSchema>;
 
-const SandboxBaseShape = {
+const SandboxChatShape = {
   chatId: ChatIdSchema.meta({
     example: 'bEdzC6PNupZrr1RoVutMF2DL',
     description: '对话 ID'
-  }),
+  })
+};
+
+const SandboxWriteChatShape = {
+  ...SandboxChatShape,
+  // v4.18.4 已声明该字段；写接口显式拒绝外链入参，避免与 appId/skillId 混传时被 Zod 静默剔除。
+  outLinkAuthData: z.never().optional().meta({
+    deprecated: true,
+    description: '已弃用：沙盒写接口不支持外链鉴权，显式传入将被拒绝'
+  })
+};
+
+const SandboxBaseShape = {
+  ...SandboxChatShape,
   outLinkAuthData: OutLinkChatAuthSchema.optional().describe('外链鉴权数据')
 };
 
 /**
- * 下载文件或目录 - 请求体（响应为文件流或 ZIP）
+ * 单文件下载和目录签票共用目标路径，服务端分别校验文件类型。
  */
 export const SandboxDownloadBodyRawSchema = createOutLinkChatTargetInputSchema({
   ...SandboxBaseShape,
@@ -130,7 +145,7 @@ export type SandboxDownloadRuntimeBody = z.output<typeof SandboxDownloadBodySche
 
 export const SandboxDownloadResponseSchema = z
   .string()
-  .meta({ format: 'binary', description: '文件流或 ZIP 包' });
+  .meta({ format: 'binary', description: '单文件字节流' });
 
 /* ============================================================================
  * API: 上传文件到沙盒工作区
@@ -139,16 +154,18 @@ export const SandboxDownloadResponseSchema = z
  * Description: 通过原始二进制请求流上传文件到当前 Chat Session
  * Tags: ['Sandbox', 'Write']
  * ============================================================================ */
-export const SandboxUploadQueryRawSchema = createOutLinkChatTargetQuerySchema({
-  ...SandboxBaseShape,
-  path: z.string().meta({
-    example: 'src/main.py',
-    description: '目标文件路径，相对于当前 Chat Session 目录'
-  })
-});
-export const SandboxUploadQuerySchema = SandboxUploadQueryRawSchema.transform(
-  transformChatAuthTargetInput
+export const SandboxUploadQueryRawSchema = createChatTargetQuerySchema(
+  {
+    ...SandboxWriteChatShape,
+    path: z.string().meta({
+      example: 'src/main.py',
+      description: '目标文件路径，相对于当前 Chat Session 目录'
+    })
+  },
+  { allowAppApiKey: false }
 );
+export const SandboxUploadQuerySchema =
+  SandboxUploadQueryRawSchema.transform(transformChatTargetInput);
 export const SandboxUploadFileSchema = z.string().meta({
   format: 'binary',
   description: '文件原始二进制内容'
@@ -296,13 +313,15 @@ export const SandboxExtractZipPathSchema = z
     description: '待解压的相对当前会话根目录的 .zip 文件路径'
   });
 
-export const SandboxExtractZipBodyRawSchema = createOutLinkChatTargetInputSchema({
-  ...SandboxBaseShape,
-  path: SandboxExtractZipPathSchema
-});
-export const SandboxExtractZipBodySchema = SandboxExtractZipBodyRawSchema.transform(
-  transformChatAuthTargetInput
+export const SandboxExtractZipBodyRawSchema = createChatTargetInputSchema(
+  {
+    ...SandboxWriteChatShape,
+    path: SandboxExtractZipPathSchema
+  },
+  { allowAppApiKey: false }
 );
+export const SandboxExtractZipBodySchema =
+  SandboxExtractZipBodyRawSchema.transform(transformChatTargetInput);
 export const SandboxExtractZipResponseSchema = z.object({
   targetDirPath: z.string().min(1).meta({
     example: 'uploads/demo',

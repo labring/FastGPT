@@ -56,6 +56,7 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Validate trigger and CLI version
@@ -114,7 +115,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-          cache: 'pnpm'
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -150,6 +150,7 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Validate trigger and TypeScript SDK version
@@ -214,7 +215,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-          cache: 'pnpm'
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -252,6 +252,7 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Validate trigger and Python SDK version
@@ -343,6 +344,7 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: source
           fetch-depth: 1
 
@@ -439,6 +441,7 @@ jobs:
       - name: Checkout mirror repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: ${{ env.TARGET_REPO }}
           ref: ${{ env.TARGET_BRANCH }}
           token: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
@@ -447,6 +450,10 @@ jobs:
 
       - name: Sync sdk/go and push mirror repository
         env:
+          GH_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!gh auth git-credential'
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_REPO: ${{ github.repository }}
@@ -522,6 +529,7 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Validate trigger, release version, and Maven Central secrets
@@ -600,8 +608,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-          cache-dependency-path: sdk/java/**
 
       - name: Verify Java SDK
         working-directory: sdk/java

@@ -1,7 +1,22 @@
+import { getRootUser } from '@test/datas/users';
 import { readXlsxRows } from '@test/utils/xlsx';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import exportLogs from '@/pages/api/core/app/logs/exportLogs';
+import { withDownloadTicket } from '@test/utils/exportDownload';
+import signExport from '@/pages/api/core/app/logs/exportLogs/getDownloadTicket';
+import downloadExport from '@/pages/api/core/app/logs/exportLogs';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
+import {
+  AuthUserTypeEnum,
+  PerResourceTypeEnum,
+  ReadRoleVal
+} from '@fastgpt/global/support/permission/constant';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
+import { processError } from '@fastgpt/service/common/response';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
@@ -47,6 +62,8 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+
+const exportLogs = withDownloadTicket(signExport, downloadExport);
 
 vi.unmock('@fastgpt/service/common/response');
 const chatRepoOverrides = vi.hoisted((): Partial<ChatRepository> => ({}));
@@ -146,6 +163,74 @@ describe('logs list API - errorFilter', () => {
       tmbId: testTmbId,
       isRoot: false
     };
+  });
+
+  it('跨团队 root 导出日志时按应用所属团队补齐授权成员名', async () => {
+    const root = await getRootUser();
+    expect(root.teamId).not.toBe(testTeamId);
+    await insertChatDoc({
+      appId: testAppId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online,
+      chatId: 'cross-team-export',
+      title: 'cross-team',
+      updateTime: new Date()
+    });
+    const result = await StreamCall(exportLogs, {
+      auth: root,
+      headers: {},
+      body: {
+        appId: testAppId,
+        dateStart: '2020-01-01',
+        dateEnd: '2099-01-01',
+        title: '授权人',
+        sourcesMap: {},
+        logKeys: [AppLogKeysEnum.AUTH_USER]
+      }
+    });
+    expect(result.code, String(result.error)).toBe(200);
+    expect(readXlsxRows(result.buffer)[1][0]).toBe(`${testTmbId}:Test Member Logs List`);
+  });
+
+  it('断开连接使游标提前结束时不再为最后一批日志查询积分', async () => {
+    const closed = Promise.withResolvers<void>();
+    const close = vi.fn(async () => closed.resolve());
+    const sumPoints = vi.fn().mockResolvedValue(new Map());
+    chatItemResponseRepoOverrides.sumPointsByChatIds = sumPoints;
+    try {
+      await StreamCall(
+        (req, res) => {
+          chatRepoOverrides.openAppLogExportStream = () => ({
+            close,
+            async *[Symbol.asyncIterator]() {
+              yield { _id: testAppId, chatId: 'partial', source: ChatSourceEnum.online };
+              res.destroy();
+              await closed.promise;
+            }
+          });
+          return exportLogs(req, res);
+        },
+        {
+          auth: authUser,
+          headers: {},
+          body: {
+            appId: testAppId,
+            dateStart: '2020-01-01',
+            dateEnd: '2099-01-01',
+            title: '积分',
+            sourcesMap: {},
+            logKeys: [AppLogKeysEnum.POINTS]
+          }
+        }
+      );
+      expect(close).toHaveBeenCalled();
+      expect(sumPoints).not.toHaveBeenCalled();
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+      resetDalRepoOverrides(chatItemResponseRepoOverrides);
+    }
   });
 
   it('历史日志按游标翻页、列表计数与导出保留同一批有效记录', async () => {
@@ -1833,5 +1918,149 @@ describe('logs list API - errorFilter', () => {
     expect(annotations.get(newChatId)).toMatchObject([
       { feedback: { dataId: newFeedbackId, feedbackDataId: newFeedbackId, collectionId } }
     ]);
+  });
+
+  it('exportLogs rejects both app API keys and personal API keys, while allowing logged-in members with AppReadChatLogPerVal', async () => {
+    const now = new Date();
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId: 'export-auth-chat-1',
+      source: ChatSourceEnum.online,
+      title: 'Export Auth Chat',
+      updateTime: now
+    });
+
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    await openApiRepo.create({
+      data: {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: testAppId,
+        apiKey: 'export-logs-app-key'
+      }
+    });
+    await openApiRepo.create({
+      data: {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'export-logs-personal-key'
+      }
+    });
+
+    const exportBody = {
+      appId: testAppId,
+      dateStart: '2020-01-01',
+      dateEnd: '2099-01-01',
+      title: 'Session',
+      sourcesMap: {},
+      logKeys: [AppLogKeysEnum.SESSION_ID]
+    };
+
+    const actualAuthCommon = await vi.importActual<
+      typeof import('@fastgpt/service/support/permission/auth/common')
+    >('@fastgpt/service/support/permission/auth/common');
+    const mockParseHeaderCert = vi.mocked(parseHeaderCert);
+    const originalImpl = mockParseHeaderCert.getMockImplementation();
+    mockParseHeaderCert.mockImplementation(actualAuthCommon.parseHeaderCert);
+    try {
+      // 1. 单应用 Key 省略 appId 在入参校验阶段即被拒绝。
+      const { appId: _omitted, ...bodyWithoutAppId } = exportBody;
+      const missingAppIdRes = await StreamCall(exportLogs, {
+        headers: { authorization: 'Bearer export-logs-app-key' },
+        body: bodyWithoutAppId
+      });
+      expect(missingAppIdRes.error).toBeInstanceOf(ApiRequestInputParseError);
+
+      // 2. 单应用 Key 与个人 Key 即使携带 appId，也被仅登录态校验拒绝（HTTP 401）。
+      for (const apiKey of ['export-logs-app-key', 'export-logs-personal-key']) {
+        const denied = await StreamCall(exportLogs, {
+          headers: { authorization: `Bearer ${apiKey}` },
+          body: exportBody
+        });
+        expect(denied.error).toBeInstanceOf(Error);
+        expect(denied.error instanceof Error ? denied.error.message : undefined).toBe(
+          SessionErrEnum.accessMissing
+        );
+        expect(processError({ error: denied.error }).httpStatus).toBe(401);
+        expect(denied.buffer.length).toBe(0);
+      }
+    } finally {
+      if (originalImpl) {
+        mockParseHeaderCert.mockImplementation(originalImpl);
+      }
+    }
+
+    // 3. 登录态成员：仅具 ReadRoleVal 被拒绝，具备 AppReadChatLogRoleVal 正常导出 XLSX。
+    const memberUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-log-viewer-export',
+        password: 'test-password'
+      }
+    });
+    const memberTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(memberUser._id),
+        name: 'Log Viewer',
+        nameSortKey: buildTeamMemberNameSortKey('Log Viewer'),
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
+    });
+    const memberAuth = {
+      userId: String(memberUser._id),
+      teamId: testTeamId,
+      tmbId: String(memberTmb._id),
+      appId: '',
+      authType: AuthUserTypeEnum.token,
+      sourceName: undefined,
+      apikey: '',
+      isRoot: false,
+      sessionId: ''
+    };
+    const resourcePerRepo = injectRepo(ResourcePermissionRepoToken);
+    await resourcePerRepo.upsertCollaborator({
+      teamId: testTeamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: testAppId,
+      collaborator: { tmbId: String(memberTmb._id) },
+      permission: ReadRoleVal
+    });
+    const readOnlyDenied = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: exportBody
+    });
+    expect(readOnlyDenied.error).toBe(AppErrEnum.unAuthApp);
+
+    await resourcePerRepo.upsertCollaborator({
+      teamId: testTeamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: testAppId,
+      collaborator: { tmbId: String(memberTmb._id) },
+      permission: AppReadChatLogRoleVal
+    });
+    // 4. 参数层校验与规范化：非法 appId 返回 400；大写合法 ObjectId 规范化并复用鉴权返回的 appId 正常导出。
+    const invalidAppIdRes = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: { ...exportBody, appId: 'invalid' }
+    });
+    expect(invalidAppIdRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    expect(invalidAppIdRes.buffer.length).toBe(0);
+
+    const allowed = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: { ...exportBody, appId: testAppId.toUpperCase() }
+    });
+    expect(allowed.code, String(allowed.error)).toBe(200);
+    const rows = readXlsxRows(allowed.buffer);
+    expect(rows.slice(1).map((row) => row[0])).toEqual(['export-auth-chat-1']);
   });
 });

@@ -514,6 +514,13 @@ export const ChatFailRoundGenerationGuardSchema = z.object({
   genEpoch: z.number().int().nonnegative()
 });
 
+/** 外置转正父会话写锁守卫：匹配当前活跃轮次且未终态收口（`genEpoch` 可选以兼容仅传 `runId` 的入口）。 */
+export const ChatPersistRoundGuardSchema = z.object({
+  genRunId: z.string().min(1),
+  genEpoch: z.number().int().nonnegative().optional()
+});
+export type ChatPersistRoundGuard = z.infer<typeof ChatPersistRoundGuardSchema>;
+
 export const ChatGenerationStateReadSchema = z
   .object({
     genRunId: optionalNullToUndefined(z.string()),
@@ -750,6 +757,14 @@ export type ChatRepository = {
 
   /** 在活跃事务内锁住目标父会话行，串行化同一会话的反馈读取、写入、聚合与标志同步。 */
   lockForFeedbackUpdate: (params: ChatRecordScope & { tx: DbSession }) => Promise<boolean>;
+
+  /** 在活跃事务内条件触碰未标删的活跃父会话（单调推进 `updateTime >= 1ms` 触发真实写冲突），与父会话清理/换代原子互斥。 */
+  touchActiveRoundForPersist?: (
+    params: ChatRecordScope & {
+      generationGuard?: ChatPersistRoundGuard;
+      tx: DbSession;
+    }
+  ) => Promise<boolean>;
 
   syncFeedbackFlags: (
     params: ChatRecordScope & {

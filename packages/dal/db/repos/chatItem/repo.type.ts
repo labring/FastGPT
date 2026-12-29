@@ -203,6 +203,7 @@ export const ChatItemLogPushReadSchema = z
     obj: ChatItemRoleSchema,
     dataId: optionalNullToUndefined(z.string()),
     value: nullishToDefault(z.array(z.unknown()), () => []),
+    durationSeconds: z.number().optional().catch(undefined),
     userGoodFeedback: z.string().nullish().catch(undefined),
     userBadFeedback: z.string().nullish().catch(undefined),
     time: PersistedDateSchema.optional().catch(undefined)

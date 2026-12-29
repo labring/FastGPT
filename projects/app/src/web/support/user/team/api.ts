@@ -213,8 +213,6 @@ export const deleteMemberPermission = (id: DeletePermissionQuery) =>
   DELETE({ url: '/proApi/support/user/team/collaborator/delete', data: id });
 
 /* team limit */
-export const checkTeamExportDatasetLimit = (datasetId: string) =>
-  GET({ url: `/support/user/team/limit/exportDatasetLimit`, params: { datasetId } });
 export const checkTeamWebSyncLimit = () => GET({ url: `/support/user/team/limit/webSyncLimit` });
 export const checkTeamDatasetSizeLimit = (size: number) =>
   GET({ url: `/support/user/team/limit/datasetSizeLimit`, params: { size } });

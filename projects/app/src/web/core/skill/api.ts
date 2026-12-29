@@ -11,7 +11,7 @@ import {
 import { normalizeSourceMember } from '@/web/support/user/team/readBoundary';
 import { fetchWithSession } from '@fastgpt/web/common/auth/session';
 import { streamFetch, type StreamResponseType } from '@/web/common/api/fetch';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { EventStreamContentType, fetchEventSource } from '@fortaine/fetch-event-source';
 import { getLanguageRequestHeaders } from '@fastgpt/web/i18n/utils';
@@ -241,19 +241,6 @@ export const getSkillFolderPath = async (
     await GET<GetSkillFolderPathResponse>({ url: '/core/ai/skill/folder/path', params: data }),
     (item) => normalizeFolderAccessModeItem(item, 'skill folder path item')
   );
-
-/** 导出当前 Skill 编辑沙盒工作区压缩包（触发浏览器下载） */
-export const exportSkill = (skillId: string, skillName: string) => {
-  const { setLoading } = useSystemStore.getState();
-  setLoading(true);
-  return downloadFetch({
-    url: `/api/core/ai/skill/export?skillId=${encodeURIComponent(skillId)}`,
-    filename: `${skillName}.zip`,
-    waitResponse: true
-  }).finally(() => {
-    setLoading(false);
-  });
-};
 
 /** 获取 Skill 历史版本列表（支持分页滚动加载） */
 export const getSkillVersionList = async (

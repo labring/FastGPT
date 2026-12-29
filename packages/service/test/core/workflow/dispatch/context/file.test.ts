@@ -4,7 +4,22 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { prepareChatFiles, type ChatFileInput } from '@fastgpt/service/core/chat/file/service';
 import { Readable } from 'node:stream';
-import { resolveFileSourceExtension } from '@fastgpt/service/common/file/read/source';
+import {
+  AuthorizedFileManifestItemSchema,
+  type AuthorizedFileManifestItem
+} from '@fastgpt/dal/redis/workflow/runPayload';
+import { axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
+import {
+  resolveFileSourceDeclaredExtension,
+  resolveFileSourceExtension
+} from '@fastgpt/service/common/file/read/source';
+import { readFileContentBySource } from '@fastgpt/service/common/file/read/utils';
+import { s3AccessLinkService } from '@fastgpt/service/common/s3/accessLink/accessLinkService';
+import { formatAIChatUserQueryWithFiles } from '@fastgpt/service/core/chat/fileContext';
+import { parseWorkflowAIInputFiles } from '@fastgpt/service/core/workflow/dispatch/ai/fileContext';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { runWithTestWorkflowContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ChatFileTypeEnum,
@@ -14,6 +29,7 @@ import {
 import type {
   ChatItemMiniType,
   HistoricalChatItemType,
+  UserChatItemFileItemType,
   UserChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
@@ -35,7 +51,12 @@ vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
   };
 });
 
-import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
+import {
+  exportAuthorizedManifest,
+  fromAuthorizedManifest,
+  prepareWorkflowFileContext,
+  type WorkflowFileContext
+} from '@fastgpt/service/core/workflow/dispatch/context/file';
 const scope = {
   sourceType: ChatSourceTypeEnum.app,
   sourceId: 'app-1',
@@ -472,7 +493,7 @@ describe('prepareWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 20,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     expect(fileContext.limits).toEqual({
@@ -539,7 +560,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('does not belong to the current workflow');
   });
@@ -572,7 +593,7 @@ describe('prepareWorkflowFileContext', () => {
       scope,
       maxFileAmount: 5,
       maxBytesPerFile: 512,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     expect(fileContext.resolve(queryFile.file!.url)?.source).toEqual({
@@ -844,7 +865,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('Invalid workflow file URL');
 
@@ -858,7 +879,7 @@ describe('prepareWorkflowFileContext', () => {
         histories: [],
         scope,
         maxFileAmount: 20,
-        getPreviewUrl: vi.fn()
+        getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
       })
     ).rejects.toThrow('Invalid workflow file URL');
   });
@@ -1077,7 +1098,7 @@ describe('prepareWorkflowFileContext', () => {
       scope,
       maxFileAmount: 20,
       maxBytesPerFile: 5,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
     const ref = fileContext.resolve('https://cdn.example.com/report.pdf')!;
     axiosGetMock.mockResolvedValueOnce({
@@ -1136,7 +1157,7 @@ describe('prepareWorkflowFileContext', () => {
       histories: [],
       scope,
       maxFileAmount: 20,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
     await expect(
@@ -1255,7 +1276,7 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
       histories: [],
       scope,
       maxFileAmount,
-      getPreviewUrl: vi.fn()
+      getPreviewUrl: vi.fn<chatS3SourceModule.S3ChatFilePreviewUrlGetter>()
     });
 
   it.each(['variable', 'query', 'child'] as const)(
@@ -1425,5 +1446,316 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
     );
     expect(result.query).toHaveLength(maxFileAmount);
     expect(axiosHeadMock).toHaveBeenCalledTimes(maxFileAmount);
+  });
+});
+
+describe('exportAuthorizedManifest / fromAuthorizedManifest — 未决类型探测与兼容', () => {
+  const { unknown, file: legacyFile, document, image, audio, video } = ChatFileTypeEnum;
+  const alias = 'v2-R7mQG0Yh2kVxP9Za-200000-4k9LmN2pQrStUvWxYz12Ab';
+  const sUrl = `https://files.example.com/api/system/file/d/${alias}`;
+  const longUrl = `https://example.com/report?tracking=${'a'.repeat(300)}`;
+  const pdfBuf = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+  const pngBuf = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const octet = { headers: { 'content-type': 'application/octet-stream' } };
+  const streamOf = (b: Buffer) => ({ status: 200, data: Readable.from([b]), ...octet });
+  const roundTrip = (m: AuthorizedFileManifestItem[]) =>
+    AuthorizedFileManifestItemSchema.array().parse(JSON.parse(JSON.stringify(m)));
+  const exportRt = (p: Omit<Parameters<typeof exportAuthorizedManifest>[0], 'scope'>) =>
+    roundTrip(exportAuthorizedManifest({ scope, ...p }));
+  const ext = (
+    url: string,
+    extra: { name?: string; filename?: string; fileType?: ChatFileTypeEnum } = {}
+  ): AuthorizedFileManifestItem => ({ sourceType: 'externalHttp', url, ...extra });
+  const prepareWith = (p: Partial<Parameters<typeof prepareWorkflowFileContext>[0]>) =>
+    prepareWorkflowFileContext({ query: [], histories: [], scope, maxFileAmount: 5, ...p });
+  const parseAI = (fileContext: WorkflowFileContext, file: UserChatItemFileItemType) =>
+    runWithTestWorkflowContext(
+      { checkIsStopping: () => false, mcpClientMemory: {}, fileContext },
+      () => parseWorkflowAIInputFiles({ files: [file], maxFileAmount: 5 })
+    );
+  const limits = { maxFileAmount: 5, maxBytesPerFile: 1e6 };
+  const runVarState = (ctx: WorkflowFileContext, file: unknown) =>
+    WorkflowVariableState.create({
+      ...scope,
+      timezone: 'Asia/Shanghai',
+      runningAppInfo: { ...scope, teamId: 't', tmbId: 'm', name: 'a' },
+      variablesConfig: [{ key: 's', label: 's', description: '', type: VariableInputEnum.file }],
+      inputVariables: { s: [file] },
+      resolveInputFile: async (f) => (await ctx.register({ file: f, source: 'variable' }))?.modelUrl
+    });
+  const counts = () => [axiosHeadMock.mock.calls.length, axiosGetMock.mock.calls.length];
+  const extOf = resolveFileSourceDeclaredExtension;
+
+  let savedEnv: typeof global.systemInstanceConfig;
+  beforeEach(() => {
+    savedEnv = global.systemInstanceConfig;
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+    axiosHeadMock.mockReset();
+    axiosGetMock.mockReset();
+  });
+  afterEach(() => {
+    global.systemInstanceConfig = savedEnv;
+    vi.restoreAllMocks();
+  });
+
+  it('V1/V5/V6: 导出保留无 name 未决外链、过滤非文件对象并维持 strict 拦截', () => {
+    const [q, v, i, c] = ['q', 'v', 'i', 'c'].map((k) => `https://cdn.example.com/${k}`);
+    expect(
+      exportRt({
+        query: [createFile({ url: q, name: '报告', type: unknown })],
+        variables: {
+          unnamed: [{ url: v, type: legacyFile }],
+          nonFile: { key: 'region', url: 'https://example.org/service' }
+        },
+        interruptAnswers: [{ payload: { file: { url: i, type: unknown } } }],
+        checkpoint: { saved: { url: c, type: legacyFile } }
+      })
+    ).toEqual([ext(q, { name: '报告' }), ext(v), ext(i), ext(c)]);
+    const key = 'other/stolen.pdf';
+    const stolen = { key, type: legacyFile };
+    for (const p of [
+      ...[legacyFile, unknown].flatMap((type) => [
+        { variables: { f: { key, type } } },
+        { interruptAnswers: [{ payload: { key, type } }] }
+      ]),
+      // histories（strict: false）先扫到越权 key 不入表，不掩盖后续 variables（strict: true）fail-fast。
+      { histories: [{ obj: ChatRoleEnum.Human, value: [{ file: stolen }] }], variables: { stolen } }
+    ])
+      expect(() => exportAuthorizedManifest({ scope, ...p })).toThrow('does not belong');
+  });
+
+  it.each([undefined, unknown, legacyFile] as const)(
+    'V1/V2/V4: fileType=%s 放行探测无后缀 PDF/PNG，恢复增强解析、AI Chat 识别与无名长链 basename',
+    async (manifestFileType) => {
+      const [p, i, pad] = ['https://a.com/p', 'https://a.com/i', ` ${longUrl} `];
+      const isNew = manifestFileType === undefined;
+      const type = manifestFileType ?? unknown;
+      const base = [
+        createFile({ url: p, name: '报告', type }),
+        createFile({ url: i, name: '截图', type })
+      ];
+      axiosHeadMock.mockResolvedValue(octet);
+      axiosGetMock.mockImplementation(async (u: string) => streamOf(u === i ? pngBuf : pdfBuf));
+      const m = isNew
+        ? exportRt({ query: [...base, createFile({ url: longUrl, name: '', type })] })
+        : // 带点号别名，核实放行探测仅传 file.name，不被 manifestItem.name 误绕过。
+          roundTrip([p, i].map((u) => ext(u, { name: 'a.b', fileType: manifestFileType })));
+      const qIn = isNew ? [...base, createFile({ url: pad, name: '', type })] : base;
+      const { fileContext: ctx, query } = await prepareWith({ query: qIn, authorizedManifest: m });
+      const n = qIn.length;
+      expect(counts()).toEqual([n, n]);
+      expect(query).toEqual([
+        createFile({ url: p, name: '报告', type: document }),
+        createFile({ url: i, name: '截图', type: image }),
+        ...(isNew ? [createFile({ url: longUrl, name: 'report', type: document })] : [])
+      ]);
+      expect([ctx.resolve(p), ctx.resolve(i)]).toMatchObject([
+        { name: '报告', filename: 'p.pdf', type: document },
+        { name: '截图', filename: 'i.png', type: image }
+      ]);
+      if (!isNew) return;
+      const longRef = ctx.resolve(longUrl);
+      const baseLong = { name: 'report', filename: 'report.pdf', type: document };
+      expect(m).toEqual([ext(p, { name: '报告' }), ext(i, { name: '截图' }), ext(longUrl)]);
+      expect(longRef).toEqual({
+        ...baseLong,
+        modelUrl: longUrl,
+        source: { type: 'externalHttp', url: longUrl }
+      });
+      expect(ctx.resolve(pad)).toBe(longRef);
+      expect(await parseAI(ctx, query[2]!.file!)).toEqual([{ ...baseLong, url: longUrl }]);
+      const dp = getTestInstanceConfig().providers.documentParse;
+      dp.provider = 'customPdf';
+      Object.assign(dp.customPdf, { url: 'https://pdf-parser.internal/parse', key: 'k' });
+      const post = vi
+        .spyOn(axiosWithoutSSRF, 'post')
+        .mockResolvedValueOnce({ data: { pages: 1, markdown: '# PDF' } });
+      const onPdfParseUsage = vi.fn();
+      const { source } = await ctx.getSource(p);
+      const { rawText } = await readFileContentBySource({
+        teamId: 't',
+        tmbId: 'm',
+        source,
+        customPdfParse: true,
+        onPdfParseUsage
+      });
+      const fn = vi.fn(async (u: string[]) =>
+        u.map((url) => ({ name: '报告', url, content: '摘要' }))
+      );
+      const fmt = await formatAIChatUserQueryWithFiles({ userQuery: query, parseFileFn: fn });
+      expect([extOf(source.metadata), rawText, counts()]).toEqual(['pdf', '# PDF', [n, n + 1]]);
+      expect([post, onPdfParseUsage].map((s) => s.mock.calls.length)).toEqual([1, 1]);
+      expect(fn).toHaveBeenCalledExactlyOnceWith([p, longUrl]);
+      expect([
+        fmt.some((x) => x.text?.content.includes('摘要')),
+        fmt.some((x) => x.file?.url === i)
+      ]).toEqual([true, true]);
+    }
+  );
+
+  it.each([undefined, unknown, legacyFile] as const)(
+    'V3/V4: fileType=%s 无 key 本实例短链走本地验签且不提权',
+    async (manifestFileType) => {
+      getTestInstanceConfig().site.publicUrl = 'https://files.example.com';
+      const fn = 'annual-report.pdf';
+      const verifySpy = vi.spyOn(s3AccessLinkService, 'verifyDownloadAlias').mockResolvedValue({
+        bucketName: S3Buckets.private,
+        objectKey: privateKey,
+        filename: fn,
+        responseContentType: 'application/pdf',
+        expiresAt: new Date(Date.now() + 60_000)
+      });
+      const isNew = manifestFileType === undefined;
+      const manifest = isNew
+        ? exportRt({ variables: { s: [{ url: sUrl, type: legacyFile }] } })
+        : roundTrip([ext(sUrl, { fileType: manifestFileType })]);
+      if (isNew) expect(manifest).toEqual([ext(sUrl)]);
+      const cases = isNew ? [sUrl, '自定义报告', undefined] : [sUrl];
+      const t = manifestFileType ?? legacyFile;
+      for (const name of cases) {
+        const ctx = fromAuthorizedManifest({ manifest, scope, limits }).fileContext;
+        if (name !== undefined) {
+          await ctx.register({ file: { url: sUrl, name, type: t }, source: 'variable' });
+        } else {
+          // 真实变量归一化链路：无 name 短链被 normalizeChatFileStoreValue 补上短链别名后，仍应还原真实文件名。
+          const s = await runVarState(ctx, { url: sUrl, type: legacyFile });
+          expect(s.getStoreValue('s')).toEqual([{ url: sUrl, name: alias, type: unknown }]);
+          expect(await parseAI(ctx, { type: legacyFile, url: sUrl })).toEqual([
+            { name: fn, filename: fn, type: document, url: sUrl }
+          ]);
+        }
+        const { source, sourceKind } = await ctx.getSource(sUrl);
+        expect(ctx.resolve(sUrl)).toEqual({
+          name: name ?? fn,
+          filename: fn,
+          type: document,
+          modelUrl: sUrl,
+          source: { type: 'externalHttp', url: sUrl }
+        });
+        expect([sourceKind, extOf(source.metadata)]).toEqual(['external', 'pdf']);
+      }
+      expect(verifySpy).toHaveBeenCalledTimes(cases.length);
+      expect(verifySpy).toHaveBeenLastCalledWith(alias);
+      expect(counts()).toEqual([0, 0]);
+    }
+  );
+
+  it('已登记私有 chatObject 重登无 key 签名 URL（含空白/fragment/逆序升级/并发竞态）绝不降级', async () => {
+    const u = 'https://files.example.com/signed/opaque?sig=1';
+    const [pad, frag, id] = [` ${u} `, `${u}#p2`, `chat:${privateKey}`];
+    const getPreviewUrl: chatS3SourceModule.S3ChatFilePreviewUrlGetter = async () => u;
+    const mkCtx = () => fromAuthorizedManifest({ scope, limits, getPreviewUrl }).fileContext;
+    const regKey = (c: WorkflowFileContext) =>
+      c.register({ file: { key: privateKey, name: 'report.pdf', type: unknown }, source: 'query' });
+    const regUrl = (c: WorkflowFileContext, url: string) =>
+      c.register({ file: { url, type: unknown }, source: 'variable' });
+    vi.spyOn(global.s3BucketMap[S3Buckets.private].client, 'getObjectMetadata').mockResolvedValue({
+      bucket: S3Buckets.private,
+      key: privateKey,
+      contentLength: 5,
+      contentType: 'application/pdf',
+      metadata: { originFilename: 'report.pdf' }
+    });
+    const c1 = mkCtx();
+    const p1 = await regKey(c1);
+    await runVarState(c1, { url: u, type: legacyFile });
+    const [padRef, fragRef] = [await regUrl(c1, pad), await regUrl(c1, frag)];
+    const src1 = await c1.getSource(u);
+    expect([padRef, fragRef, c1.resolve(pad), c1.resolve(frag)]).toEqual([p1, p1, p1, p1]);
+    expect([c1.getIdentity(u), c1.getIdentity(pad)]).toEqual([id, id]);
+    expect([src1.sourceKind, src1.source.kind, counts()]).toEqual(['internal', 's3', [0, 0]]);
+    // 逆序 url -> key -> url（含 fragment）升级后不回退陈旧 external Ref 且不重复探测。
+    axiosHeadMock.mockResolvedValue(octet);
+    axiosGetMock.mockImplementation(async () => streamOf(pdfBuf));
+    const c2 = mkCtx();
+    const extRef = await regUrl(c2, u);
+    const p2 = await regKey(c2);
+    const [a1, a2] = [await regUrl(c2, u), await regUrl(c2, frag)];
+    expect([extRef?.source.type, a1, a2, c2.getIdentity(u)]).toEqual(['externalHttp', p2, p2, id]);
+    expect([(await c2.getSource(u)).sourceKind, counts()]).toEqual(['internal', [1, 1]]);
+    // 并发竞态：无 key 探测进行中时同 URL 被 key 登记为私有文件，探测返回后不覆写降级。
+    let releaseHead!: () => void;
+    axiosHeadMock.mockImplementationOnce(() => new Promise((r) => (releaseHead = () => r(octet))));
+    const c3 = mkCtx();
+    const pending = regUrl(c3, u);
+    await vi.waitFor(() => expect(releaseHead).toBeTypeOf('function'));
+    const p3 = await regKey(c3);
+    releaseHead();
+    expect([await pending, c3.resolve(u), c3.getIdentity(u)]).toEqual([p3, p3, id]);
+  });
+
+  it('V4: 已决类型往返后短路复用、零外部探测及短路显示名边界', async () => {
+    const fns = { [image]: 'a.png', [audio]: 'a.mp3', [video]: 'a.mp4', [document]: 'a.pdf' };
+    for (const t of [image, audio, video, document] as const) {
+      const filename = fns[t];
+      const url = `https://a.com/r-${t}`;
+      const m = exportRt({ variables: { f: { url, name: '名', filename, type: t } } });
+      const { fileContext: ctx, query } = await prepareWith({
+        query: [createFile({ url, name: '名', type: unknown })],
+        authorizedManifest: m
+      });
+      const ref = ctx.resolve(url);
+      expect(m).toEqual([ext(url, { name: '名', filename, fileType: t })]);
+      expect([counts(), (await ctx.derive([url])).resolve(url)]).toEqual([[0, 0], ref]);
+      expect(query).toEqual([createFile({ url, name: '名', type: t })]);
+      expect(ref).toMatchObject({ name: '名', filename, type: t });
+    }
+    // 短路分支：纯空白 manifestItem.name 不吞 file.name；长查询串 URL manifestItem.name 被过滤；纯空白路径段回退 parsedFilename。
+    const [u, b] = ['https://a.com/r-doc', 'https://a.com/%20'];
+    const e = await prepareWith({
+      query: [
+        createFile({ url: u, name: '报告.png', type: unknown }),
+        createFile({ url: longUrl, name: '', type: unknown }),
+        createFile({ url: b, name: '', type: unknown })
+      ],
+      authorizedManifest: roundTrip([
+        ext(u, { name: '   ', fileType: image }),
+        ext(longUrl, { name: longUrl, filename: 'report.pdf', fileType: document }),
+        ext(b, { filename: 'space.pdf', fileType: document })
+      ])
+    });
+    expect(counts()).toEqual([0, 0]);
+    expect(e.query.map((i) => i.file?.name)).toEqual(['报告.png', 'report', 'space.pdf']);
+    expect(await parseAI(e.fileContext, e.query[1]!.file!)).toEqual([
+      { name: 'report', filename: 'report.pdf', type: document, url: longUrl }
+    ]);
+  });
+
+  it('V6: 未决在前不覆写且并发单次探测，已决在前短路', async () => {
+    const [u1, u2] = ['https://a.com/u', 'https://a.com/r'];
+    axiosHeadMock.mockResolvedValue(octet);
+    axiosGetMock.mockImplementation(async () => streamOf(pdfBuf));
+    const f1 = createFile({ url: u1, name: '报告', type: unknown });
+    const query = [f1, f1, createFile({ url: u2, name: '封面', type: image })];
+    const hVal = [
+      createFile({ url: u1, name: '报告', type: document }),
+      createFile({ url: u2, name: '封面', type: unknown })
+    ];
+    const histories: HistoricalChatItemType[] = [{ obj: ChatRoleEnum.Human, value: hVal }];
+    const m = exportRt({ query, histories });
+    const r = await prepareWith({ query, authorizedManifest: m, histories });
+    const c = r.fileContext;
+    expect(m).toEqual([ext(u1, { name: '报告' }), ext(u2, { name: '封面', fileType: image })]);
+    expect([counts(), r.query[0]?.file?.type]).toEqual([[1, 1], document]);
+    expect([c.resolve(u1)?.filename, c.resolve(u2)?.type]).toEqual(['u.pdf', image]);
+  });
+
+  const axErr = <T extends object>(o: T) => ({ isAxiosError: true, ...o });
+  it.each([
+    ['HEAD 404', 0, axErr({ response: { status: 404 } }), undefined],
+    ['HEAD 超时回退 GET 失败', 1, axErr({ code: 'ECONNABORTED' }), axErr({ code: 'ETIMEDOUT' })],
+    ['未知二进制字节', 1, octet, streamOf(Buffer.from([0, 1, 2, 3, 255]))]
+  ] as const)('V7: 探测 %s 时优雅降级为 unknown', async (_label, expectedGet, headRes, getRes) => {
+    if ('isAxiosError' in headRes) axiosHeadMock.mockRejectedValueOnce(headRes);
+    else axiosHeadMock.mockResolvedValueOnce(headRes);
+    if (getRes && 'isAxiosError' in getRes) axiosGetMock.mockRejectedValueOnce(getRes);
+    else if (getRes) axiosGetMock.mockResolvedValueOnce(getRes);
+    const url = 'https://a.com/u';
+    const query = [createFile({ url, name: '附件', type: unknown })];
+    const r = await prepareWith({ query, authorizedManifest: exportRt({ query }) });
+    const ref = r.fileContext.resolve(url);
+    expect([counts(), r.query]).toEqual([[1, expectedGet], query]);
+    expect(ref).toMatchObject({ name: '附件', type: unknown });
+    expect(ref?.source).toEqual({ type: 'externalHttp', url });
   });
 });

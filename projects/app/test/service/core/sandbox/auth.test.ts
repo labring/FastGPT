@@ -74,18 +74,25 @@ describe('authSandboxSession', () => {
     vi.clearAllMocks();
   });
 
-  it('keeps the already checked proxy write permission without re-authenticating the key creator', async () => {
-    vi.mocked(authChatTargetCrud).mockResolvedValue({
+  it('keeps proxy write permission check and propagates denial when proxied member lacks write ACL', async () => {
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app',
       teamId: 'team',
       tmbId: 'member-B',
       uid: 'member-B',
-      isProxy: true
-    } as any);
+      isRoot: false,
+      canWrite: true,
+      isProxy: true,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      canDownloadSource: false
+    });
     await expect(
       authSandboxSession({
-        req: {} as any,
+        req: createNextHttpContext().req,
         sourceType: ChatSourceTypeEnum.app,
         sourceId: 'app',
         chatId: 'chat',
@@ -93,12 +100,27 @@ describe('authSandboxSession', () => {
         per: WritePermissionVal
       })
     ).resolves.toMatchObject({ uid: 'member-B' });
-    expect(authChatTargetCrud).toHaveBeenCalledWith(
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
       expect.objectContaining({ per: WritePermissionVal, authProxy: { tmbId: 'member-B' } })
+    );
+
+    vi.mocked(authChatTargetCrud).mockRejectedValueOnce(AppErrEnum.unAuthApp);
+    await expect(
+      authSandboxSession({
+        req: createNextHttpContext().req,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app',
+        chatId: 'chat',
+        authProxy: { tmbId: 'member-readonly' },
+        per: WritePermissionVal
+      })
+    ).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ per: WritePermissionVal, authProxy: { tmbId: 'member-readonly' } })
     );
   });
 
-  it('distinguishes app API key sandbox file writes from personal/outLink/non-write permissions', async () => {
+  it('forwards per directly and restricts sandbox writes to writable internal credentials while allowing read-only app keys and outLinks', async () => {
     const base = {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'bound-app',
@@ -113,7 +135,7 @@ describe('authSandboxSession', () => {
       showFullText: false,
       canDownloadSource: false
     };
-    const callWrite = (per = WritePermissionVal) =>
+    const callSandbox = (per = WritePermissionVal) =>
       authSandboxSession({
         req: createNextHttpContext().req,
         sourceType: ChatSourceTypeEnum.app,
@@ -122,33 +144,65 @@ describe('authSandboxSession', () => {
         per
       });
 
-    // 单应用 Key 沙盒文件写按 ReadPermissionVal 鉴权放行；具备写权限的个人 Key 放行。
+    // 具备写权限的个人 Key 与登录态放行，且 authChatTargetCrud 直接收到 WritePermissionVal（不再降级为 ReadPermissionVal）。
     for (const auth of [
-      { ...base, authType: AuthUserTypeEnum.apikey, apiKeyType: ApiKeyTypeEnum.app },
       {
         ...base,
         authType: AuthUserTypeEnum.apikey,
         apiKeyType: ApiKeyTypeEnum.personal,
         canWrite: true
+      },
+      {
+        ...base,
+        authType: AuthUserTypeEnum.token,
+        canWrite: true
       }
     ]) {
       vi.mocked(authChatTargetCrud).mockResolvedValueOnce(auth);
-      await expect(callWrite()).resolves.toMatchObject({ sourceId: 'bound-app', uid: 'api-user' });
+      await expect(callSandbox(WritePermissionVal)).resolves.toMatchObject({
+        sourceId: 'bound-app',
+        uid: 'api-user'
+      });
+      expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+        expect.objectContaining({ per: WritePermissionVal })
+      );
+    }
+
+    // 非外链凭据的写拒绝由 authChatTargetCrud 透传 per: WritePermissionVal 直接抛出 AppErrEnum.unAuthApp；
+    // 外链分支在 authChatTargetCrud 内不校验 per，由后置守卫独立拦截。
+    vi.mocked(authChatTargetCrud).mockRejectedValueOnce(AppErrEnum.unAuthApp);
+    await expect(callSandbox(WritePermissionVal)).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ per: WritePermissionVal })
+    );
+
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      ...base,
+      authType: AuthUserTypeEnum.outLink,
+      canWrite: true
+    });
+    await expect(callSandbox(WritePermissionVal)).rejects.toBe(AppErrEnum.unAuthApp);
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ per: WritePermissionVal })
+    );
+
+    // ReadPermissionVal 放行单应用 Key 与外链。
+    for (const readable of [
+      { ...base, authType: AuthUserTypeEnum.apikey, apiKeyType: ApiKeyTypeEnum.app },
+      { ...base, authType: AuthUserTypeEnum.outLink }
+    ]) {
+      vi.mocked(authChatTargetCrud).mockResolvedValueOnce(readable);
+      await expect(callSandbox(ReadPermissionVal)).resolves.toMatchObject({
+        sourceId: 'bound-app',
+        uid: 'api-user'
+      });
       expect(authChatTargetCrud).toHaveBeenLastCalledWith(
         expect.objectContaining({ per: ReadPermissionVal })
       );
     }
 
-    // 无写权限个人 Key（仅触发 !canWrite）与外链写（canWrite: true 独立触发 outLink 拦截）均拒绝；非文件写权限原样透传。
-    for (const denied of [
-      { ...base, authType: AuthUserTypeEnum.apikey, apiKeyType: ApiKeyTypeEnum.personal },
-      { ...base, authType: AuthUserTypeEnum.outLink, canWrite: true }
-    ]) {
-      vi.mocked(authChatTargetCrud).mockResolvedValueOnce(denied);
-      await expect(callWrite()).rejects.toBe(AppErrEnum.unAuthApp);
-    }
     vi.mocked(authChatTargetCrud).mockRejectedValueOnce(AppErrEnum.unAuthApp);
-    await expect(callWrite(ManagePermissionVal)).rejects.toBe(AppErrEnum.unAuthApp);
+    await expect(callSandbox(ManagePermissionVal)).rejects.toBe(AppErrEnum.unAuthApp);
     expect(authChatTargetCrud).toHaveBeenLastCalledWith(
       expect.objectContaining({ per: ManagePermissionVal })
     );
@@ -198,6 +252,58 @@ describe('authSandboxSession', () => {
         },
         chatId: 'chat-1'
       })
+    );
+  });
+
+  it('requires an existing shared chat for directories independently of quote downloads', async () => {
+    const shared = {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-1',
+      teamId: 'team',
+      tmbId: 'publisher',
+      uid: 'visitor',
+      isRoot: false,
+      canWrite: false,
+      showCite: true,
+      showRunningStatus: true,
+      showSkillReferences: false,
+      showFullText: false,
+      authType: AuthUserTypeEnum.outLink,
+      canDownloadSource: false
+    };
+    const params = {
+      req: createNextHttpContext().req,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: shared.sourceId,
+      chatId: 'chat',
+      exportDirectory: true
+    };
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      ...shared,
+      chat: {
+        _id: 'chat-id',
+        chatId: params.chatId,
+        teamId: shared.teamId,
+        sourceType: shared.sourceType,
+        sourceId: shared.sourceId,
+        outLinkUid: shared.uid
+      }
+    });
+    await expect(
+      authSandboxSession({
+        ...params,
+        outLinkAuthData: { shareId: 'share', outLinkUid: 'raw-uid' }
+      })
+    ).resolves.toMatchObject({ uid: shared.uid, tmbId: shared.tmbId });
+
+    const verifiedShare = { shareId: 'share', uid: shared.uid };
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({ ...shared, canDownloadSource: true });
+    await expect(authSandboxSession({ ...params, verifiedShare })).rejects.toBe(
+      AppErrEnum.unAuthApp
+    );
+    expect(authChatTargetCrud).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: 'chat' }),
+      { verifiedShare }
     );
   });
 

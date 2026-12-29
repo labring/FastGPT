@@ -37,6 +37,10 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  buildChatResponseOffloadKey,
+  getS3ChatResponseOffloadSource
+} from '@fastgpt/service/common/s3/sources/chatResponseOffload';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
@@ -847,6 +851,76 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
         expect(memos[0]?.outputPayload).toMatchObject({ data: { text: 'e2-ok' } });
         expect([memos.length, memos[0]?.nodeResponseId]).toEqual([1, undefined]);
       }
+    }
+
+    const readSpy = vi.spyOn(getS3ChatResponseOffloadSource(), 'readPayload');
+    const runOffload = async (opts: {
+      stream: boolean;
+      shareId?: string;
+      failS3: boolean;
+      e1Id?: string;
+    }) => {
+      const [tid, aid, id, rowId] = [0, 1, 2, 3].map(createEntityId);
+      const scope = { teamId: tid, sourceType: ChatSourceTypeEnum.app, sourceId: aid, chatId: id };
+      const key = buildChatResponseOffloadKey({ ...scope, kind: 'response', rowId });
+      const data = {
+        id: opts.e1Id ?? 'memo-e1',
+        ...meta,
+        moduleType: FlowNodeTypeEnum.pluginModule,
+        runId: id,
+        runEpoch: 1
+      };
+      const row = { _id: rowId, ...scope, chatItemDataId: id, offloadKey: key, data };
+      await respRepo.createMany({ items: [row] });
+      if (opts.failS3) readSpy.mockRejectedValue(new Error('s3 down'));
+      else readSpy.mockResolvedValue({ ...data, httpResult: { h: 1 }, pluginOutput: { p: 1 } });
+      mocks.pushResult2Remote.mockClear();
+      mocks.addOutLinkUsage.mockClear();
+      const e2 = [{ id: 'e2-node', ...meta, textOutput: 'e2-live' }];
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        ...base,
+        flowUsages: [{ totalPoints: 5 }],
+        workflowRuntimeSummary: { errorCount: 0, totalPoints: 5 },
+        flatNodeResponses: e2
+      });
+      const ids = { runId: id, epoch: 2, teamId: tid, tmbId: tid, appId: aid, chatId: id };
+      return runAppChat(
+        { ...ids, responseChatItemId: id, detail: true, ...opts },
+        { isRecovery: true }
+      );
+    };
+    try {
+      const okFlows = (await runOffload({ stream: false, failS3: false })).setResult.mock
+        .calls[0]?.[0]?.flowResponses;
+      expect(okFlows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'memo-e1', httpResult: { h: 1 }, pluginOutput: { p: 1 } }),
+          expect.objectContaining({ id: 'e2-node', textOutput: 'e2-live' })
+        ])
+      );
+
+      const failOut = (await runOffload({ stream: false, failS3: true })).setResult.mock
+        .calls[0]?.[0];
+      expect([failOut?.status, failOut?.flowResponses]).toEqual(['completed', undefined]);
+
+      const st = await runOffload({ stream: true, shareId: 'share-1', failS3: true });
+      expect(JSON.stringify(st.frames.filter((f) => f.kind === 'sse'))).toContain('finish_reason');
+      expect(st.frames.at(-1)).toMatchObject({
+        kind: 'terminal',
+        payload: { status: 'completed', doneEvent: SseResponseEventEnum.answer }
+      });
+      expect(mocks.addOutLinkUsage).toHaveBeenCalledWith({ shareId: 'share-1', totalPoints: 5 });
+      const remoteFlows = mocks.pushResult2Remote.mock.calls[0]?.[0]?.flowResponses;
+      expect(remoteFlows).toEqual([expect.objectContaining({ id: 'e2-node' })]);
+
+      // 被 E2 内存行覆盖的废弃 E1 外置对象失效，不触发 backfillFailed / 503
+      const supOut = (await runOffload({ stream: false, failS3: true, e1Id: 'e2-node' })).setResult
+        .mock.calls[0]?.[0];
+      expect(supOut?.flowResponses).toEqual([
+        expect.objectContaining({ id: 'e2-node', textOutput: 'e2-live' })
+      ]);
+    } finally {
+      readSpy.mockRestore();
     }
   });
 

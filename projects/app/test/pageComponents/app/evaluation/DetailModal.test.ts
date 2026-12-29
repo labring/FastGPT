@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   detail: vi.fn(),
+  post: vi.fn(),
   items: [] as listEvalItemsItem[],
   pollingIntervals: [] as Array<number | undefined>,
   getData: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn()
 }));
 vi.mock('@/web/core/ai/model/useModelSummary', () => ({ useModelSummary: mocks.detail }));
+vi.mock('@/web/common/system/utils', () => ({ fetchApiResponse: mocks.post }));
 vi.mock('@/web/core/app/api/evaluation', () => ({
   deleteEvalItem: mocks.deleteEvalItem,
   getEvalItemsList: vi.fn(),
@@ -102,6 +104,41 @@ describe('evaluation model display', () => {
         fetchEvalList: vi.fn()
       })
     );
+  it('handles a rejected export once and restores the button for retry', async () => {
+    const dom = new JSDOM('<main></main>', { pretendToBeVisual: true });
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.querySelector('main')!);
+    mocks.post.mockRejectedValueOnce(new Error('denied'));
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(DetailModal, {
+            evalDetail: buildEvalDetail(),
+            onClose: vi.fn(),
+            fetchEvalList: vi.fn()
+          })
+        );
+      });
+      const button = Array.from(document.querySelectorAll('button')).find((item) =>
+        item.textContent?.includes('dashboard_evaluation:export')
+      )!;
+      await act(async () => button.click());
+      expect(mocks.post).toHaveBeenCalledExactlyOnceWith({
+        url: '/api/proApi/core/app/evaluation/exportItems/getDownloadTicket',
+        body: expect.objectContaining({ evalId: 'eval' })
+      });
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({ status: 'error', title: 'denied' });
+      expect(document.querySelector('iframe')).toBeNull();
+      expect(button.disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      dom.window.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows unconfigured instead of looking up a default or legacy model', () => {
     const html = render();
     expect(mocks.detail).toHaveBeenCalledWith({ modelId: undefined });

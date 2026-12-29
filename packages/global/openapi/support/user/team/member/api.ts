@@ -88,20 +88,6 @@ export const ForbidTeamMemberBodySchema = z.object({
 export type ForbidTeamMemberBodyType = z.infer<typeof ForbidTeamMemberBodySchema>;
 
 /* ============================================================================
- * API: 导出团队成员
- * Route: GET /api/proApi/support/user/team/member/export
- * Method: GET
- * Description: 将当前团队成员信息导出为 XLSX 文件。
- * Tags: ['成员管理', '团队管理', 'Read']
- * ============================================================================ */
-
-export const ExportTeamMembersResponseSchema = z.string().meta({
-  description: '导出的团队成员 XLSX 文件',
-  format: 'binary'
-});
-export type ExportTeamMembersResponseType = z.infer<typeof ExportTeamMembersResponseSchema>;
-
-/* ============================================================================
  * API: 离开团队
  * Route: DELETE /api/proApi/support/user/team/member/leave
  * Method: DELETE

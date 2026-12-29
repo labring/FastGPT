@@ -23,6 +23,8 @@ type ChatRecordContextType = {
   refreshChatRecords: () => Promise<ChatSiteItemType[]>;
   truncateChatRecords: (dataId: string) => Promise<ChatSiteItemType[]>;
   isChatRecordsLoaded: boolean;
+  /** 最近一次成功完成列表加载的会话 ID，供插件详情按需懒加载校验归属、防跨会话错发请求。 */
+  loadedChatId?: string;
   totalRecordsCount: number;
   scrollProps: ScrollProps;
   itemRefs: React.MutableRefObject<Map<string, HTMLElement | null>>;
@@ -38,6 +40,7 @@ export const ChatRecordContext = createContext<ChatRecordContextType>({
   refreshChatRecords: async () => [],
   truncateChatRecords: async () => [],
   isChatRecordsLoaded: false,
+  loadedChatId: undefined,
 
   scrollProps: {},
   totalRecordsCount: 0,
@@ -59,7 +62,9 @@ const ChatRecordContextProvider = ({
   showPrevLoading?: boolean;
 }) => {
   const [isChatRecordsLoaded, setIsChatRecordsLoaded] = useState(false);
+  const [loadedChatId, setLoadedChatId] = useState<string | undefined>(undefined);
   const [totalRecordsCount, setTotalRecordsCount] = useState(0);
+  const requestSeqRef = React.useRef(0);
 
   // 恢复待确认方案时对齐卡片顶部，避免分页列表的初始定位覆盖 ChatBox 的阅读起点。
   const getScrollTarget = useMemoizedFn(
@@ -80,23 +85,49 @@ const ChatRecordContextProvider = ({
     loadInitData
   } = useLinkedScroll<ChatSiteItemType, string>(
     async (position, controller) => {
-      if (!hasChatAuthTargetInput(params)) return { list: [], prevCursor: null, nextCursor: null };
-      const data = GetRecordsV2BodyRawSchema.parse({ ...params, ...getRecordPosition(position) });
-      if (position.direction === 'initial') setIsChatRecordsLoaded(false);
-      const res = await getChatRecords(data, controller).finally(() => {
-        if (!controller.signal.aborted && position.direction === 'initial')
-          setIsChatRecordsLoaded(true);
+      const seq = ++requestSeqRef.current;
+      const targetChatId = typeof params.chatId === 'string' ? params.chatId : undefined;
+      if (!hasChatAuthTargetInput(params)) {
+        setLoadedChatId(undefined);
+        setTotalRecordsCount(0);
+        return { list: [], prevCursor: null, nextCursor: null };
+      }
+
+      const data = GetRecordsV2BodyRawSchema.parse({
+        responseDetailMode: 'preview',
+        ...params,
+        ...getRecordPosition(position)
       });
-      if (!controller.signal.aborted) setTotalRecordsCount(res.total);
-      return {
-        list: res.list.map(({ id: _deprecatedId, ...item }) => ({
-          ...item,
-          status: ChatStatusEnum.finish
-        })),
-        prevCursor: res.prevCursor,
-        nextCursor: res.nextCursor,
-        total: res.total
-      };
+      if (position.direction === 'initial') {
+        setIsChatRecordsLoaded(false);
+        setLoadedChatId((prev) => (prev === targetChatId ? prev : undefined));
+      }
+
+      try {
+        const res = await getChatRecords(data, controller);
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          setLoadedChatId(targetChatId);
+          setTotalRecordsCount(res.total);
+          if (position.direction === 'initial') setIsChatRecordsLoaded(true);
+        }
+        return {
+          list: res.list.map(({ id: _deprecatedId, ...item }) => ({
+            ...item,
+            status: ChatStatusEnum.finish
+          })),
+          prevCursor: res.prevCursor,
+          nextCursor: res.nextCursor,
+          total: res.total
+        };
+      } catch (err) {
+        if (!controller.signal.aborted && seq === requestSeqRef.current) {
+          if (position.direction === 'initial') {
+            setLoadedChatId(undefined);
+            setIsChatRecordsLoaded(true);
+          }
+        }
+        throw err;
+      }
     },
     {
       queryKey: params,
@@ -140,6 +171,7 @@ const ChatRecordContextProvider = ({
       truncateChatRecords,
       scrollProps,
       isChatRecordsLoaded,
+      loadedChatId,
       totalRecordsCount,
       itemRefs
     };
@@ -152,7 +184,8 @@ const ChatRecordContextProvider = ({
     truncateChatRecords,
     totalRecordsCount,
     scrollProps,
-    isChatRecordsLoaded
+    isChatRecordsLoaded,
+    loadedChatId
   ]);
   return <ChatRecordContext.Provider value={contextValue}>{children}</ChatRecordContext.Provider>;
 };

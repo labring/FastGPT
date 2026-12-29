@@ -15,6 +15,7 @@ import {
   AppLogTimespanWriteSchema
 } from '../../../../core/app/logs/type';
 import { SourceMemberSchema } from '../../../../support/user/type';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
 
 /** 保留 offset/page 两种分页方式，并为每种方式提供应用 Key 免 appId 分支。 */
@@ -261,46 +262,43 @@ export const SearchAppChatLogsResponseSchema = z
   .meta({ example: { list: [], nextCursor: undefined }, description: '应用对话日志搜索结果' });
 export type SearchAppChatLogsResponse = z.infer<typeof SearchAppChatLogsResponseSchema>;
 
-export const ExportChatLogsResponseSchema = z.string().meta({
-  format: 'binary',
-  description:
-    '导出的 XLSX 文件；鉴权者及回落到 tmbId 的使用者以 id:成员名 展示，无成员名时仅展示 ID；outLinkUid 保留原值；IP及属地列显示 属地: IP，缺失 IP 时显示 -'
-});
-export type exportChatLogsResponseType = z.infer<typeof ExportChatLogsResponseSchema>;
-
 /* Export chat log */
-export const ExportChatLogsBodySchema = createAppApiKeyInputSchema(
-  AppChatLogsFilterSchema.safeExtend({
-    chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
-      description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
-      example: 'chat123'
-    }),
-    searchType: AppChatLogSearchTypeSchema,
-    title: z.string().meta({
-      example: 'chat logs',
-      description: '标题'
-    }),
-    sourcesMap: z
-      .record(
-        z.string(),
-        z.object({
-          label: z.string().meta({
-            example: 'API',
-            description: '来源在导出文件中的展示名称'
-          })
+/** 导出应用日志的签票请求体。POST /api/core/app/logs/exportLogs/getDownloadTicket */
+export const ExportChatLogsBodySchema = AppChatLogsFilterSchema.safeExtend({
+  appId: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '应用 ID'
+  }),
+  chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
+    description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
+    example: 'chat123'
+  }),
+  searchType: AppChatLogSearchTypeSchema,
+  title: z.string().meta({
+    example: 'chat logs',
+    description: '标题'
+  }),
+  sourcesMap: z
+    .record(
+      z.string(),
+      z.object({
+        label: z.string().meta({
+          example: 'API',
+          description: '来源在导出文件中的展示名称'
         })
-      )
-      .meta({
-        example: { api: { label: 'API' }, online: { label: '在线' } },
-        description: '来源映射'
-      }),
-    logKeys: z.array(AppLogKeyWriteSchema).meta({
-      example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
-      description: '日志键'
-    })
+      })
+    )
+    .meta({
+      example: { api: { label: 'API' }, online: { label: '在线' } },
+      description: '来源映射'
+    }),
+  logKeys: z.array(AppLogKeyWriteSchema).meta({
+    example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
+    description: '日志键'
   })
-);
+});
 
+export type ExportChatLogsBody = z.infer<typeof ExportChatLogsBodySchema>;
 /* Get chart data */
 // Get Chart Data Request Body (based on getChartDataBody)
 export const GetChartDataBodySchema = createAppApiKeyInputSchema(

@@ -2,10 +2,9 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   isToolExecutionResponse,
-  sanitizeNodeResponseQuotes,
-  stripInternalQuoteFieldsFromNodeResponses,
-  stripModerationRecordsFromNodeResponses
+  stripInternalQuoteFieldsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import {
   childrenResponseFields,
@@ -17,7 +16,7 @@ import {
   createWorkflowNodeResponseWriter,
   type WorkflowNodeResponseWriter
 } from '../../../chat/nodeResponseStorage';
-import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { isSkipSaveChatId, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { WorkflowNodeResponseWriteConfig } from '../utils/entry';
 import type { WorkflowRuntimeSummaryType } from '../type';
 import { createWorkflowRuntimeSummary, updateWorkflowRuntimeSummary } from '../utils/summary';
@@ -123,6 +122,8 @@ export const createWorkflowEntryNodeResponseSink = (
     responseDetail?: boolean;
     showFullText?: boolean;
     isPublicShare?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   } & (
       | { writer: WorkflowNodeResponseWriterLike }
       | { output: WorkflowNodeResponseOutputLike }
@@ -148,14 +149,18 @@ export const createWorkflowEntryNodeResponseSink = (
     const writer = (() => {
       if ('writer' in props && props.writer) return props.writer;
       if ('nodeResponseWriteConfig' in props) {
+        const persistToDb = props.nodeResponseWriteConfig.persistToDb;
         return createWorkflowNodeResponseWriter({
           teamId: props.teamId,
           sourceType: props.sourceType,
           sourceId: props.sourceId,
           chatId: props.chatId,
           chatItemDataId: props.chatItemDataId,
-          persistToDb: props.nodeResponseWriteConfig.persistToDb,
+          persistToDb,
           retainInMemory: props.nodeResponseWriteConfig.retainInMemory,
+          guardParentChat:
+            props.nodeResponseWriteConfig.guardParentChat ??
+            (Boolean(props.chatId) && persistToDb && !isSkipSaveChatId(props.chatId)),
           runId: props.runId,
           runEpoch: props.runEpoch
         });
@@ -344,7 +349,8 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
   private readonly showFullText?: boolean;
-  private readonly isPublicShare: boolean;
+  private readonly isOutLink: boolean;
+  private readonly isPlugin: boolean;
   private closed = false;
 
   constructor({
@@ -353,7 +359,9 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     responseAllData = true,
     responseDetail = true,
     showFullText,
-    isPublicShare = false
+    isPublicShare = false,
+    isOutLink = false,
+    isPlugin = false
   }: {
     writer: WorkflowNodeResponseWriterLike;
     apiVersion?: 'v1' | 'v2';
@@ -361,41 +369,16 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     responseDetail?: boolean;
     showFullText?: boolean;
     isPublicShare?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   }) {
     this.writer = writer;
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
     this.showFullText = showFullText;
-    this.isPublicShare = isPublicShare;
-  }
-
-  /**
-   * V2 SSE 实时发布与跨代恢复备忘回放的统一出站投影：
-   * - 非完整响应（普通分享）仅当显式 `showFullText === true` 时随帧带出白名单引用，其余一律 fail-closed 不提前下发引用与候选；
-   * - 工具分享（`responseAllData && isPublicShare`）保留工具链路结构，但剥离审核记录并按 `showCite && showFullText === true` 裁剪引用；
-   * - 已鉴权内部响应仅剥离内部目标指纹 `externalTargetFingerprint`。
-   */
-  private projectLiveVisibleResponses(
-    responses: ChatHistoryItemResType[]
-  ): ChatHistoryItemResType[] {
-    const allowLiveQuotes = this.responseDetail && this.showFullText === true;
-    if (this.responseAllData) {
-      return this.isPublicShare
-        ? sanitizeNodeResponseQuotes({
-            nodeResponses: stripModerationRecordsFromNodeResponses(responses),
-            isPublicShare: true,
-            showCite: allowLiveQuotes,
-            showFullText: this.showFullText
-          })
-        : stripInternalQuoteFieldsFromNodeResponses(responses);
-    }
-
-    return filterNodeResponseTreeData({
-      nodeResponses: responses,
-      responseDetail: allowLiveQuotes,
-      showFullText: allowLiveQuotes ? true : false
-    });
+    this.isOutLink = Boolean(isOutLink || isPublicShare);
+    this.isPlugin = isPlugin;
   }
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
@@ -426,9 +409,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
 
       const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
-      const visibleResponses = this.projectLiveVisibleResponses(responsesToEmit);
-
-      visibleResponses.forEach((response) => {
+      this.filterVisibleResponses(responsesToEmit).forEach((response) => {
         workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
       });
     };
@@ -462,6 +443,36 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return this.closed;
   }
 
+  /**
+   * V2 SSE 实时发布与跨代恢复备忘回放的统一出站投影：
+   * - 外链工具（`isOutLink && isPlugin`）经 `filterOutLinkPluginNodeResponseData` 剥离排障字段、审核记录并脱敏错误；
+   * - 外链/公开分享仅在显式 `showFullText === true` 时随实时帧带出白名单引用，否则 fail-closed 留待终态补丁帧按实际引用 ID 裁剪；
+   * - 已鉴权内部完整响应仅剥离内部目标指纹 `externalTargetFingerprint`。
+   */
+  private filterVisibleResponses(responses: ChatHistoryItemResType[]): ChatHistoryItemResType[] {
+    const allowLiveQuotes = this.responseDetail && this.showFullText === true;
+    if (this.isOutLink && this.isPlugin) {
+      return filterOutLinkPluginNodeResponseData({
+        nodeResponses: responses,
+        responseDetail: allowLiveQuotes,
+        showFullText: allowLiveQuotes ? true : false
+      });
+    }
+    if (this.responseAllData && !this.isOutLink) {
+      return stripInternalQuoteFieldsFromNodeResponses(responses);
+    }
+    return filterNodeResponseTreeData({
+      nodeResponses: responses,
+      responseDetail: this.isOutLink ? allowLiveQuotes : this.responseDetail,
+      ...(this.isOutLink
+        ? { showFullText: allowLiveQuotes ? true : false }
+        : this.showFullText !== undefined
+          ? { showFullText: this.showFullText }
+          : {}),
+      isOutLink: this.isOutLink
+    });
+  }
+
   emitOnly(responses: ChatHistoryItemResType[]): void {
     if (this.closed || responses.length === 0 || this.apiVersion !== 'v2') {
       return;
@@ -470,8 +481,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     if (!workflowStreamResponse) {
       return;
     }
-    const visibleResponses = this.projectLiveVisibleResponses(responses);
-    visibleResponses.forEach((response) => {
+    this.filterVisibleResponses(responses).forEach((response) => {
       workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
     });
   }

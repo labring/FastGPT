@@ -1,8 +1,9 @@
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   findFailedResponseNode,
-  sanitizeNodeResponseQuotes,
+  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
 import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
@@ -90,7 +91,9 @@ export const filterWorkflowFinalResponseData = ({
   canReadModerationRecords = false,
   isPublicShare = false,
   showFullText,
-  aiResponseValue
+  aiResponseValue,
+  isOutLink = false,
+  isPlugin = false
 }: {
   responseData: ChatHistoryItemResType[];
   responseAllData?: boolean;
@@ -99,24 +102,30 @@ export const filterWorkflowFinalResponseData = ({
   isPublicShare?: boolean;
   showFullText?: boolean;
   aiResponseValue?: readonly unknown[];
+  isOutLink?: boolean;
+  isPlugin?: boolean;
 }) => {
-  if (responseAllData) {
-    const moderationSanitized = canReadModerationRecords
-      ? responseData
-      : stripModerationRecordsFromNodeResponses(responseData);
-    return sanitizeNodeResponseQuotes({
-      nodeResponses: moderationSanitized,
-      isPublicShare,
-      showCite: Boolean(responseDetail),
+  const effectiveIsOutLink = Boolean(isOutLink || isPublicShare);
+  if (effectiveIsOutLink && isPlugin) {
+    return filterOutLinkPluginNodeResponseData({
+      nodeResponses: responseData,
+      responseDetail,
       showFullText,
       aiResponseValue
     });
+  }
+  if (responseAllData && !effectiveIsOutLink) {
+    const moderationSanitized = canReadModerationRecords
+      ? responseData
+      : stripModerationRecordsFromNodeResponses(responseData);
+    return stripInternalQuoteFieldsFromNodeResponses(moderationSanitized);
   }
   return filterNodeResponseTreeData({
     nodeResponses: responseData,
     responseDetail,
     showFullText,
-    aiResponseValue
+    aiResponseValue,
+    isOutLink: effectiveIsOutLink
   });
 };
 

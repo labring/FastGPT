@@ -1,5 +1,5 @@
 import z from 'zod';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../chat/nodeResponseStorage';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -822,6 +822,15 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     const outputAssistantResponses = finalOutput.assistantResponses;
     const agentMemories = buildAgentMemories();
 
+    if (
+      coreResult.status === 'error' &&
+      isUnrecoverableWorkflowPersistenceError(coreResult.error)
+    ) {
+      throw coreResult.error;
+    }
+
+    await nodeResponseCollector.flush();
+
     // 4.1 暂停或尚有同批次未恢复的兄弟暂停工具：将私有状态写入 checkpointContext.nodeState，向上仅返回轻量 PendingInterruptEntry[]。
     const allQueuedPausedTools: AgentQueuedPausedTool[] = [
       ...rePausedToolsFromBatch,
@@ -946,7 +955,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
 
     // 异常与错误分支输出必须同时返回，空错误文本也不能让节点走成功分支。
     if (coreResult.status === 'error') {
-      if (isDbTransactionOutcomeUnknownError(coreResult.error)) throw coreResult.error;
+      if (isUnrecoverableWorkflowPersistenceError(coreResult.error)) throw coreResult.error;
       return buildAgentErrorResult({
         rawError: coreResult.error,
         errorText: outputSummary.errorText ?? '',
@@ -972,7 +981,10 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       ...(doneNodeResponse ? { [DispatchNodeResponseKeyEnum.nodeResponse]: doneNodeResponse } : {})
     };
   } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) throw error;
+    if (isUnrecoverableWorkflowPersistenceError(error)) {
+      await nodeResponseCollector.flush().catch(() => undefined);
+      throw error;
+    }
     // dispatch 层兜底：异常时清理当前节点的暂停恢复状态；内部详情已经由 sink 发布。
     if (!isWorkflowStopping(workflowContext)) {
       checkpointContext?.clearScope();
@@ -985,6 +997,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       errorText: getErrText(error)
     });
   } finally {
-    await nodeResponseCollector.flush();
+    await nodeResponseCollector.flush().catch(() => undefined);
   }
 };

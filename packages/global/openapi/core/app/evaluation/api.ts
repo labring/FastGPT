@@ -92,18 +92,14 @@ export type DeleteEvaluationItemQueryType = z.infer<typeof DeleteEvaluationItemQ
 
 /* ==========================================================================
  * API: 导出应用评测项
- * Route: POST /api/proApi/core/app/evaluation/exportItems
+ * Route: POST /api/proApi/core/app/evaluation/exportItems/getDownloadTicket
  * Method: POST
  * Description: 将评测任务的评测项导出为 XLSX 文件。
  * Tags: ['应用评测']
  * ========================================================================== */
 
-export const ExportEvaluationItemsQuerySchema = z.object({
-  evalId: EvaluationIdSchema
-});
-export type ExportEvaluationItemsQueryType = z.infer<typeof ExportEvaluationItemsQuerySchema>;
-
 export const ExportEvaluationItemsBodySchema = z.object({
+  evalId: EvaluationIdSchema,
   title: z.string().min(1).meta({
     example: '问题,期望答案,实际答案,状态,得分',
     description: '固定列标题，使用英文逗号分隔'
@@ -119,12 +115,6 @@ export const ExportEvaluationItemsBodySchema = z.object({
   )
 });
 export type ExportEvaluationItemsBodyType = z.infer<typeof ExportEvaluationItemsBodySchema>;
-
-export const ExportEvaluationItemsResponseSchema = z.string().meta({
-  description: '导出的 XLSX 文件',
-  format: 'binary'
-});
-export type ExportEvaluationItemsResponseType = z.infer<typeof ExportEvaluationItemsResponseSchema>;
 
 /* ==========================================================================
  * API: 获取应用评测列表

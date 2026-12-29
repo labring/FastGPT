@@ -7,11 +7,7 @@ on:
   issue_comment:
     types: [created]
 
-permissions:
-  contents: read
-  actions: read
-  pull-requests: write
-  issues: write
+permissions: {}
 
 jobs:
   prepare:
@@ -25,7 +21,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-      issues: write
     outputs:
       should_publish: ${{ steps.prepare.outputs.should_publish }}
       number: ${{ steps.prepare.outputs.number }}
@@ -95,18 +90,23 @@ jobs:
               }
             };
 
-            const findBuildRun = async (sha) => {
+            const matchesBuild = (run, pullRequest) =>
+              run.event === 'pull_request' && run.conclusion === 'success' &&
+              run.head_sha === pullRequest.head.sha && run.head_branch === pullRequest.head.ref &&
+              !!run.head_repository?.id && run.head_repository.id === pullRequest.head.repo?.id;
+
+            const findBuildRun = async (pullRequest) => {
               const workflowRuns = await github.paginate(github.rest.actions.listWorkflowRuns, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 workflow_id: 'preview-fastgpt-build.yml',
                 event: 'pull_request',
-                head_sha: sha,
+                head_sha: pullRequest.head.sha,
                 status: 'success',
                 per_page: 100
               });
               for (const run of workflowRuns) {
-                if (run.head_sha !== sha || run.conclusion !== 'success') continue;
+                if (!matchesBuild(run, pullRequest)) continue;
                 const images = await getArtifacts(run.id);
                 if (images.length) return { id: run.id, images };
               }
@@ -133,7 +133,7 @@ jobs:
 
             if (context.eventName === 'workflow_run') {
               const workflowRun = context.payload.workflow_run;
-              if (workflowRun.conclusion !== 'success') {
+              if (workflowRun.event !== 'pull_request' || workflowRun.conclusion !== 'success') {
                 core.info(`Build workflow concluded with ${workflowRun.conclusion}; skipping preview publish.`);
                 return;
               }
@@ -157,7 +157,7 @@ jobs:
                     state: 'open',
                     head: `${headOwner}:${headBranch}`
                   });
-                  const matchedPullRequest = pullRequests.find((pullRequest) => pullRequest.head.sha === sha) ?? pullRequests[0];
+                  const matchedPullRequest = pullRequests.find((pullRequest) => pullRequest.head.sha === sha);
                   prNumber = matchedPullRequest?.number;
                 }
               }
@@ -172,7 +172,7 @@ jobs:
                 repo: context.repo.repo,
                 pull_number: prNumber
               });
-              if (pullRequest.state !== 'open' || pullRequest.head.sha !== sha) {
+              if (pullRequest.state !== 'open' || !matchesBuild(workflowRun, pullRequest)) {
                 core.info(`Skipping stale preview build ${sha}; the current PR head is ${pullRequest.head.sha}.`);
                 return;
               }
@@ -209,7 +209,7 @@ jobs:
               });
               if (pullRequest.state !== 'open') return;
               sha = pullRequest.head.sha;
-              const buildRun = await findBuildRun(sha);
+              const buildRun = await findBuildRun(pullRequest);
 
               if (!buildRun) {
                 await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
@@ -242,7 +242,6 @@ jobs:
       contents: read
       packages: write
       pull-requests: write
-      issues: write
       actions: read
     strategy:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
@@ -386,9 +387,10 @@ describe('resolveSandboxRuntimePath', () => {
 describe('resolveSandboxDownloadTarget', () => {
   it.each([
     { path: 'src', isDirectory: true, size: undefined },
+    { path: './src/', isDirectory: true, size: undefined },
     { path: 'main.py', isDirectory: false, size: 42 }
   ])('根据 provider 信息解析 $path 的类型与体积', async ({ path, isDirectory, size }) => {
-    const providerPath = resolveSessionPath(path);
+    const providerPath = resolveSessionPath(path.replace(/\/$/, ''));
     const getFileInfo = vi
       .fn()
       .mockResolvedValue(makeFileInfoMap(providerPath, { isDirectory, size }));
@@ -402,15 +404,14 @@ describe('resolveSandboxDownloadTarget', () => {
     expect(getFileInfo).toHaveBeenCalledWith([providerPath]);
   });
 
-  it('fileInfo 不存在时按路径形态兜底判断目录', async () => {
+  it('取不到元数据时不根据路径猜测类型，避免签发失效的目录票据', async () => {
     const sandbox = makeSandbox({
       getFileInfo: vi.fn().mockResolvedValue(new Map())
     });
 
-    expect((await resolveSandboxDownloadTarget(sandbox, '.')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, '')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'workspace/')).isDirectory).toBe(true);
-    expect((await resolveSandboxDownloadTarget(sandbox, 'main.py')).isDirectory).toBe(false);
+    for (const path of ['.', '', 'workspace/', 'main.py']) {
+      expect((await resolveSandboxDownloadTarget(sandbox, path)).isDirectory).toBeUndefined();
+    }
   });
 
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {
@@ -481,10 +482,13 @@ describe('resolveSandboxDownloadTarget', () => {
 
 describe('addDirectoryToArchive', () => {
   function makeArchive(): ArchiveTarget {
-    const partial: Partial<ArchiveTarget> = {
-      append: vi.fn<ArchiveTarget['append']>().mockReturnThis()
-    };
-    return partial as ArchiveTarget;
+    const events = new EventEmitter();
+    return Object.assign(events, {
+      append: vi.fn<ArchiveTarget['append']>().mockImplementation((source) => {
+        source.once('end', () => events.emit('entry'));
+        source.resume();
+      })
+    });
   }
 
   it('逐文件把 provider download stream 交给 archive', async () => {
@@ -506,6 +510,43 @@ describe('addDirectoryToArchive', () => {
     expect(archive.append).toHaveBeenCalledTimes(2);
     expect(archive.append).toHaveBeenCalledWith(expect.anything(), { name: 'ok.py' });
     expect(readFileStream).toHaveBeenCalledWith('/workspace/ok.py');
+  });
+
+  it('下游暂停时不打开下一份文件，断连后关闭当前读取', async () => {
+    const abort = new AbortController();
+    const entries = ['one', 'two'].map((name) =>
+      makeDirectoryEntry(name, { path: '/workspace/' + name })
+    );
+    const readFileStream = vi.fn(async function* () {
+      yield new Uint8Array(1024);
+    });
+    const sandbox = makeSandbox({
+      listDirectory: vi.fn().mockResolvedValue(entries),
+      readFileStream
+    });
+    let capture!: (stream: Readable) => void;
+    const first = new Promise<Readable>((resolve) => {
+      capture = resolve;
+    });
+    const run = addDirectoryToArchive({
+      sandbox,
+      archive: Object.assign(new EventEmitter(), {
+        append: (source: Readable) => {
+          capture(source);
+          source.resume();
+        }
+      }),
+      dirPath: '/workspace',
+      archivePath: '',
+      signal: abort.signal
+    });
+    const stream = await first;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readFileStream).toHaveBeenCalledTimes(1);
+    abort.abort();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    expect(stream.destroyed).toBe(true);
+    expect(readFileStream).toHaveBeenCalledTimes(1);
   });
 
   it('深层嵌套目录递归正确', async () => {

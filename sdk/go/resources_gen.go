@@ -267,7 +267,7 @@ var chatRecordsListSpec = operationSpec{
 	IdentityCarrier:    carrierBody,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"offset", "appId", "pageSize", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "pageNum", "customUid", "authProxy"},
+	BodyParams:         []string{"offset", "appId", "pageSize", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "responseDetailMode", "pageNum", "customUid", "authProxy"},
 }
 
 var chatRecordsListByAnchorSpec = operationSpec{
@@ -281,7 +281,7 @@ var chatRecordsListByAnchorSpec = operationSpec{
 	IdentityCarrier:    carrierBody,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"appId", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "customUid", "authProxy", "pageSize", "anchor", "prevId", "nextId", "initialId"},
+	BodyParams:         []string{"appId", "chatId", "loadCustomFeedbacks", "type", "includeDeleted", "responseDetailMode", "customUid", "authProxy", "pageSize", "anchor", "prevId", "nextId", "initialId"},
 }
 
 var chatStopSpec = operationSpec{

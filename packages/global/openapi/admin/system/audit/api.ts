@@ -102,7 +102,7 @@ export type AdminAuditListResponseType = z.infer<typeof AdminAuditListResponseSc
 
 /* ============================================================================
  * API: 导出管理员审计日志
- * Route: POST /api/proApi/admin/system/audit/export
+ * Route: POST /api/proApi/admin/system/audit/export/getDownloadTicket
  * Method: POST
  * Description: 按当前筛选导出最多 50,000 条管理员审计日志，超量拒绝，分页不影响导出。
  * Tags: ['审计日志']
@@ -122,8 +122,3 @@ export const AdminAuditExportBodySchema = z
   })
   .superRefine(validateAdminAuditRange);
 export type AdminAuditExportBodyType = z.infer<typeof AdminAuditExportBodySchema>;
-export const AdminAuditExportResponseSchema = z.string().meta({
-  description: '管理员审计日志 XLSX 文件流',
-  format: 'binary'
-});
-export type AdminAuditExportResponseType = z.infer<typeof AdminAuditExportResponseSchema>;

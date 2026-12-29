@@ -5,7 +5,7 @@
 | 用例 | 完整脚本执行项 | 其他项 |
 | --- | --- | --- |
 | FG-INTEGRATION-OPENAPI-001 | C1–C8 | 无 |
-| FG-CHAT-HISTORY-FEEDBACK-001 | C3、C4、C6 | C1、C2、C5 仍需实际 UI、hover、刷新与页面 CSV 下载 |
+| FG-CHAT-HISTORY-FEEDBACK-001 | C3、C4、C6 | C1、C2、C5 仍需实际 UI、hover、刷新与页面 XLSX 下载 |
 | FG-CHAT-CONVERSATION-001 | C1-API、C2 | C1-ENTRY 及 C3–C5 按原用例执行；不将普通 API 的结果覆盖 Pro/Skill/MCP/定时入口 |
 
 ## 配置与凭证

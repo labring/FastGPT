@@ -1,5 +1,6 @@
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
 import {
   runWithTestWorkflowContext,
   createTestWorkflowFileContext
@@ -296,6 +297,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       sourceId: '67e0d5535c02d1d5cdede721',
       chatId: 'c1',
       chatItemDataId: 'i1',
+      guardParentChat: false,
       repo: { createMany }
     });
     const sinkOpts = { writer, apiVersion: 'v2' as const, activity: act, defaultParentId: 'p1' };
@@ -314,7 +316,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       const p = errRes('p1', { ...ok, childrenResponses: [errRes('err-5')] });
       expect((await child.publish([{ response: p }]))[0].childrenResponses).toBeUndefined();
     });
-    await sink.close();
+    await expect(sink.close()).rejects.toBe(unknownErr);
     expect([createMany.mock.calls.length, act.hasPublishedErrorResponse]).toEqual([1, true]);
     expect(sink.workflowRuntimeSummary).toMatchObject({ errorCount: 1, errorText: 'err' });
     const errIds = sse.mock.calls.flatMap(([e]) => (e.data?.errorText ? [e.data.id] : []));
@@ -614,6 +616,43 @@ describe('createWorkflowEntryNodeResponseSink', () => {
             runningTime: 1
           }
         });
+
+        const w = createWorkflowNodeResponseWriter({
+          teamId: '654a4107c32f3bf5f998452f',
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: '67e0d5535c02d1d5cdede721',
+          chatId: 'c1',
+          chatItemDataId: 'i1',
+          persistToDb: false
+        });
+        const emitOutLink = (
+          opts: { isPlugin: boolean; responseAllData: boolean },
+          item: ChatHistoryItemResType
+        ) => {
+          createWorkflowEntryNodeResponseSink({
+            writer: w,
+            apiVersion: 'v2',
+            responseDetail: false,
+            isOutLink: true,
+            ...opts
+          }).emitOnly([item]);
+          return workflowStreamResponse.mock.calls.at(-1)?.[0]?.data;
+        };
+        const base = { id: 'r1', nodeId: 'n1', moduleName: 'M', runningTime: 1 };
+        const pItem = { ...base, moduleType: FlowNodeTypeEnum.pluginModule };
+        expect(
+          emitOutLink(
+            { isPlugin: true, responseAllData: false },
+            { ...pItem, pluginOutput: { a: 1 }, httpResult: { s: 1 }, errorText: 'secret' }
+          )
+        ).toEqual({ ...pItem, pluginOutput: { a: 1 }, errorText: PUBLIC_OUTLINK_ERROR_TEXT });
+        const dItem = { ...base, moduleType: FlowNodeTypeEnum.datasetSearchNode };
+        expect(
+          emitOutLink(
+            { isPlugin: false, responseAllData: true },
+            { ...dItem, toolInput: { s: 1 }, errorText: 'secret' }
+          )
+        ).toEqual({ ...dItem, errorText: PUBLIC_OUTLINK_ERROR_TEXT });
       }
     );
   });

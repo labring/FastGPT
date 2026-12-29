@@ -49,6 +49,46 @@ export class MongoDatasetSynonymMappingRepository
     });
   }
 
+  /** 同一团队、知识库及版本内，标准化术语已有唯一索引。 */
+  async findExportPage({
+    teamId,
+    datasetId,
+    fileVersion,
+    cursor,
+    tx
+  }: {
+    teamId: string;
+    datasetId: string;
+    fileVersion: number;
+    cursor?: string;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (!teamOid || !datasetOid) throw new RangeError('Invalid dataset');
+    return this.findKeysetPage({
+      filter: {
+        teamId: teamOid,
+        datasetId: datasetOid,
+        fileVersion,
+        ...(cursor !== undefined ? { normalizedStandardizedTerm: { $gt: cursor } } : {})
+      },
+      projection: { _id: 0, normalizedStandardizedTerm: 1, standardizedTerm: 1, synonymTerms: 1 },
+      sort: { normalizedStandardizedTerm: 1 },
+      defaultLimit: 250,
+      maxLimit: 250,
+      cursorSchema: DatasetSynonymMappingDomainReadSchema.pick({
+        normalizedStandardizedTerm: true
+      }).transform((row) => row.normalizedStandardizedTerm),
+      readSchema: DatasetSynonymMappingDomainReadSchema.pick({
+        standardizedTerm: true,
+        synonymTerms: true
+      }),
+      readOpts
+    });
+  }
+
   async listByVersion({
     teamId,
     datasetId,

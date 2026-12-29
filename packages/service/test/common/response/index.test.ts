@@ -321,6 +321,7 @@ describe('jsonRes HTTP status mapping', () => {
     [ModelErrEnum.unConfigured, 500],
     [AppErrEnum.unAuthApp, 403],
     [DatasetErrEnum.unExist, 404],
+    [DatasetErrEnum.unExistData, 404],
     [DatasetErrEnum.externalChunkNotConfigured, 503],
     [ChatErrEnum.chatIsGenerating, 409],
     [UserErrEnum.invalidVerificationCode, 400],
@@ -404,6 +405,38 @@ describe('jsonRes HTTP status mapping', () => {
       FASTGPT_ERROR_RETRYABLE_HEADER,
       expect.anything()
     );
+  });
+
+  it('logs unExistData at info level and responds with HTTP 404 without System unexpected error', () => {
+    logger.info.mockClear();
+    logger.error.mockClear();
+    const res = createResponse();
+
+    jsonRes(res, {
+      code: 500,
+      url: '/api/core/dataset/data/detail',
+      error: DatasetErrEnum.unExistData
+    });
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 501034,
+        statusText: DatasetErrEnum.unExistData,
+        message: ERROR_RESPONSE[DatasetErrEnum.unExistData].message,
+        data: null
+      })
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      'API response error',
+      expect.objectContaining({
+        url: '/api/core/dataset/data/detail',
+        code: 501034,
+        statusText: DatasetErrEnum.unExistData,
+        message: ERROR_RESPONSE[DatasetErrEnum.unExistData].message
+      })
+    );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('logs verifiedAccountMismatch at info level and responds with HTTP 403', () => {

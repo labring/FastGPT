@@ -94,7 +94,7 @@ const TeamMemberMongoSchema = new Schema(
 );
 
 /**
- * `team_members` MongoDB 集合声明（原地冻结 3 条既有索引，不重命名、不新增墓碑）。
+ * `team_members` MongoDB 集合声明（保留原有索引，导出按团队内的主键顺序分页）。
  */
 export const teamMemberMongoCollection = defineMongoCollection<TeamMemberMongoDoc>({
   name: TeamMemberCollectionName,
@@ -112,6 +112,10 @@ export const teamMemberMongoCollection = defineMongoCollection<TeamMemberMongoDo
     {
       key: { teamId: 1, status: 1, nameSortKey: 1, _id: 1 },
       options: { name: 'fg_team_member_status_sort', background: true }
+    },
+    {
+      key: { teamId: 1, _id: 1 },
+      options: { name: 'fg_team_member_export', background: true }
     }
   ]
 });

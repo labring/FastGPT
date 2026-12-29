@@ -13,6 +13,8 @@ export type ChatItemResponseMongoDoc = {
   chatId: string;
   chatItemDataId: string;
   data?: Record<string, unknown>;
+  /** 本行完整 `data` 直卸 S3 后登记的单个对象键指针，供回读校验与删前精准回收。 */
+  offloadKey?: string;
   time?: Date;
 };
 
@@ -44,6 +46,10 @@ const ChatItemResponseMongoSchema = new Schema<ChatItemResponseMongoDoc>(
     data: {
       type: Schema.Types.Mixed,
       default: () => ({})
+    },
+    offloadKey: {
+      type: String,
+      default: undefined
     },
     time: {
       type: Date,

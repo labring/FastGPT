@@ -26,7 +26,7 @@ vi.mock('use-context-selector', async (importOriginal) => ({
   ...(await importOriginal<typeof import('use-context-selector')>()),
   useContextSelector: () => 'App'
 }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
+vi.mock('@/web/common/system/useExportDownload', () => ({ useExportDownload: () => vi.fn() }));
 vi.mock('@/web/core/app/api/log', () => ({
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
   searchAppChatLogs: vi.fn(),

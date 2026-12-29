@@ -100,7 +100,6 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
     { ...chat, filename: 'file.txt' }
   ],
   ['/core/ai/sandbox/download', sandbox.SandboxDownloadBodySchema, chat],
-  ['/core/ai/sandbox/upload', sandbox.SandboxUploadQuerySchema, { ...chat, path: 'file.txt' }],
   ['/core/ai/sandbox/checkExist', sandbox.SandboxCheckExistBodySchema, chat],
   ['/core/ai/sandbox/getTicket', sandbox.SandboxGetTicketBodySchema, { ...chat, channel: 'fs' }],
   [
@@ -111,15 +110,14 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['/core/ai/agent/v2/createQuestionGuide', CreateQuestionGuideV2BodySchema, chat],
   ['/core/chat/inputGuide/query', QueryChatInputGuideBodySchema, { searchKey: '' }],
   ['/core/dataset/collection/read', ReadCollectionSourceBodySchema, { ...quote, collectionId: id }],
-  ['/core/dataset/collection/export', ExportCollectionBodySchema, { ...quote, collectionId: id }],
+  [
+    '/core/dataset/collection/export/getDownloadTicket',
+    ExportCollectionBodySchema,
+    { ...quote, collectionId: id }
+  ],
   ['/core/dataset/data/getQuoteData', GetQuoteDataBodySchema, { ...quote, id }],
   ['/core/app/logs/list', log.GetAppChatLogsBodySchema, dates],
   ['/core/app/logs/search', log.SearchAppChatLogsBodySchema, dates],
-  [
-    '/core/app/logs/exportLogs',
-    log.ExportChatLogsBodySchema,
-    { ...dates, title: 'logs', sourcesMap: {}, logKeys: [] }
-  ],
   ['/core/app/logs/getUsers', log.GetLogUsersBodySchema, dates],
   ['/proApi/core/app/logs/getTotalData', log.GetTotalDataQuerySchema, {}],
   [
@@ -238,7 +236,7 @@ describe('application API key targets across dialogue APIs', () => {
     ).toMatchObject({ source: ChatSourceEnum.online });
   });
 
-  it('retains invalid-target guards and keeps draft/editor uploads explicit', () => {
+  it('retains invalid-target guards and keeps draft, log export, and sandbox writes explicit', () => {
     const draft = openAPIDocument.paths?.['/core/chat/file/presignDraftChatFilePostUrl']?.post;
     expect(JSON.stringify(draft?.requestBody)).toContain('"authProxy":');
     expect(JSON.stringify(draft?.requestBody)).not.toContain('"customUid":');
@@ -256,5 +254,87 @@ describe('application API key targets across dialogue APIs', () => {
         fileSelectConfig: {}
       }).success
     ).toBe(false);
+
+    // exportLogs 仅限控制台登录态，必须显式提供合法实体 ID，并规范化大写 hex，不暴露应用 API Key 免 appId 分支。
+    const exportInput = { ...dates, title: 'logs', sourcesMap: {}, logKeys: [] };
+    expect(log.ExportChatLogsBodySchema.safeParse({ ...exportInput, appId: id }).success).toBe(
+      true
+    );
+    expect(
+      log.ExportChatLogsBodySchema.parse({ ...exportInput, appId: id.toUpperCase() }).appId
+    ).toBe(id);
+    expect(
+      log.ExportChatLogsBodySchema.safeParse({ ...exportInput, appId: 'invalid' }).success
+    ).toBe(false);
+    expect(log.ExportChatLogsBodySchema.safeParse(exportInput).success).toBe(false);
+    const exportBody =
+      openAPIDocument.paths?.['/core/app/logs/exportLogs/getDownloadTicket']?.post?.requestBody;
+    expect(exportBody).toBeDefined();
+    expect(JSON.stringify(exportBody)).not.toMatch(/API Key（无需 appId/);
+
+    // 沙盒写接口（upload / extractZip）仅允许显式内部目标，显式拒绝已弃用的 outLinkAuthData（含混传 appId/skillId）；getTicket 保留只读外链契约。
+    const shareAuth = { shareId: 'share-1', outLinkUid: 'user-1' };
+    const shareAuthQuery = JSON.stringify(shareAuth);
+    expect(
+      sandbox.SandboxUploadQuerySchema.safeParse({ ...chat, appId: id, path: 'file.txt' }).success
+    ).toBe(true);
+    expect(
+      sandbox.SandboxUploadQuerySchema.safeParse({ ...chat, skillId: id, path: 'file.txt' }).success
+    ).toBe(true);
+    for (const invalidUpload of [
+      { ...chat, path: 'file.txt' },
+      { ...chat, path: 'file.txt', outLinkAuthData: shareAuthQuery },
+      { ...chat, appId: id, path: 'file.txt', outLinkAuthData: shareAuthQuery },
+      { ...chat, skillId: id, path: 'file.txt', outLinkAuthData: shareAuthQuery },
+      { ...chat, appId: id, path: 'file.txt', outLinkAuthData: '' }
+    ]) {
+      expect(sandbox.SandboxUploadQuerySchema.safeParse(invalidUpload).success).toBe(false);
+    }
+
+    expect(
+      sandbox.SandboxExtractZipBodySchema.safeParse({ ...chat, appId: id, path: 'demo.zip' })
+        .success
+    ).toBe(true);
+    expect(
+      sandbox.SandboxExtractZipBodySchema.safeParse({ ...chat, skillId: id, path: 'demo.zip' })
+        .success
+    ).toBe(true);
+    for (const invalidExtract of [
+      { ...chat, path: 'demo.zip' },
+      { ...chat, path: 'demo.zip', outLinkAuthData: shareAuth },
+      { ...chat, appId: id, path: 'demo.zip', outLinkAuthData: shareAuth },
+      { ...chat, skillId: id, path: 'demo.zip', outLinkAuthData: shareAuth },
+      { ...chat, appId: id, path: 'demo.zip', outLinkAuthData: null }
+    ]) {
+      expect(sandbox.SandboxExtractZipBodySchema.safeParse(invalidExtract).success).toBe(false);
+    }
+
+    expect(
+      sandbox.SandboxUploadQueryRawSchema.options[1].shape.outLinkAuthData.meta()
+    ).toMatchObject({ deprecated: true });
+    expect(
+      sandbox.SandboxExtractZipBodyRawSchema.options[1].shape.outLinkAuthData.meta()
+    ).toMatchObject({ deprecated: true });
+
+    const sandboxWriteDocs: Array<[string, 'parameters' | 'requestBody']> = [
+      ['/core/ai/sandbox/upload', 'parameters'],
+      ['/core/ai/sandbox/extractZip', 'requestBody']
+    ];
+    for (const [docPath, field] of sandboxWriteDocs) {
+      const serialized = JSON.stringify(openAPIDocument.paths?.[docPath]?.post?.[field]);
+      expect(serialized, docPath).toContain('"authProxy":');
+      expect(serialized, docPath).not.toContain('"customUid":');
+      expect(serialized, docPath).not.toContain('"outLinkAuthData":');
+      expect(serialized, docPath).not.toContain('外链会话');
+      expect(serialized, docPath).not.toMatch(/API Key（无需 appId/);
+    }
+
+    expect(
+      sandbox.SandboxGetTicketBodySchema.safeParse({
+        ...chat,
+        channel: 'fs',
+        outLinkAuthData: shareAuth
+      }).success
+    ).toBe(true);
   });
 });

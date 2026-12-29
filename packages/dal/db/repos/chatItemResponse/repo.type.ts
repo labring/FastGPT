@@ -23,7 +23,7 @@ import {
   DispatchHistoryPreviewListReadSchema
 } from '@fastgpt/global/core/workflow/runtime/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbReadOptions, DbWriteOptions } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 单批写入与 `$in` 查询/删除分片上限（供 `WorkflowNodeResponseWriter` 按单分片边界隔离重试）。 */
 export const CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE = 500;
@@ -339,26 +339,34 @@ const ChatItemResponseBaseReadSchema = z.object({
   chatId: z.string(),
   chatItemDataId: z.string(),
   data: optionalNullToUndefined(ChatItemResponseReadDataSchema),
+  // undefined/null 视为非外置（省略键）；显式空白串或非字符串保留为损坏字符串哨兵，供读侧 hydrate* 统一 fail-closed 503。
+  offloadKey: z.preprocess(
+    (v) => (v === undefined || v === null ? undefined : typeof v === 'string' ? v : ''),
+    z.string().optional()
+  ),
   time: optionalNullToUndefined(PersistedDateSchema)
 });
 
 export const ChatItemResponseReadSchema = ChatItemResponseBaseReadSchema.transform(
-  ({ data, time, ...rest }) => ({
+  ({ data, offloadKey, time, ...rest }) => ({
     ...rest,
     ...(data !== undefined ? { data } : {}),
+    ...(offloadKey !== undefined ? { offloadKey } : {}),
     ...(time !== undefined ? { time } : {})
   })
 );
 export type ChatItemResponseDTO = z.infer<typeof ChatItemResponseReadSchema>;
 
-/** 节点响应完整读取窄视图（`mode: 'full'` 仅消费 `_id`/`chatItemDataId` 与稀疏 `data`，隔离无关历史脏字段）。 */
+/** 节点响应完整读取窄视图（`mode: 'full'` 仅消费 `_id`/`chatItemDataId`/`data`/`offloadKey`，隔离无关历史脏字段）。 */
 export const ChatItemResponseItemReadSchema = ChatItemResponseBaseReadSchema.pick({
   _id: true,
   chatItemDataId: true,
-  data: true
-}).transform(({ data, ...rest }) => ({
+  data: true,
+  offloadKey: true
+}).transform(({ data, offloadKey, ...rest }) => ({
   ...rest,
-  ...(data !== undefined ? { data } : {})
+  ...(data !== undefined ? { data } : {}),
+  ...(offloadKey !== undefined ? { offloadKey } : {})
 }));
 export type ChatItemResponseItemDTO = z.infer<typeof ChatItemResponseItemReadSchema>;
 
@@ -509,6 +517,11 @@ export const CreateChatItemResponseWriteSchema = z.object({
   chatId: ChatIdSchema.min(1),
   chatItemDataId: z.string().min(1),
   data: ChatItemResponseWriteDataSchema,
+  offloadKey: z
+    .string()
+    .min(1)
+    .refine((v) => v.trim().length > 0)
+    .optional(),
   time: PersistedDateSchema.optional()
 });
 export type CreateChatItemResponseWriteInput = z.input<typeof CreateChatItemResponseWriteSchema>;
@@ -604,6 +617,21 @@ export type ChatItemResponseRepository = {
       chatIds?: readonly string[];
     } & DbWriteOptions
   ) => Promise<number>;
+
+  /** 可选单行写入体积预判（仅 Mongo 等存在单文档字节上限的引擎实现，超限时返回 `true`）。 */
+  exceedsWriteRowSizeLimit?: (item: CreateChatItemResponseWriteInput) => boolean;
+
+  /**
+   * 强事务分页删前轻量投影（仅选 `_id` 与 `offloadKey`，不读 `data`）并同事务删除：
+   * 必须在活跃事务 `tx` 内调用；`chatIds: []` 严格 no-op；单批 `limit` 上限 2,000。
+   */
+  deleteBySourceWithOffloadKeys?: (
+    params: ChatItemResponseSourceScope & {
+      limit: number;
+      chatIds?: readonly string[];
+      tx: DbSession;
+    }
+  ) => Promise<{ deletedCount: number; keys: string[] }>;
 
   /** 在外链 `resetChat` 事务内将历史节点响应记录原子改绑至新的 `chatId`。 */
   rebindChatId: (

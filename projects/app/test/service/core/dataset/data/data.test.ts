@@ -1344,7 +1344,7 @@ describe('Dataset data service', () => {
           indexes: [],
           model: embeddingModel
         })
-      ).rejects.toBe('Data not found');
+      ).rejects.toBe(DatasetErrEnum.unExistData);
     });
 
     it('should rebuild image embedding indexes from data content when image index is enabled', async () => {
@@ -2237,7 +2237,7 @@ describe('Dataset data service', () => {
           q: 'question',
           model: embeddingModel
         })
-      ).rejects.toBe('Data not found');
+      ).rejects.toBe(DatasetErrEnum.unExistData);
     });
 
     it('normalizes string ids for vector insert and swallows post-write collection update rejection', async () => {

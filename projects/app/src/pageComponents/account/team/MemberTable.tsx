@@ -1,3 +1,5 @@
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import {
@@ -42,7 +44,7 @@ import { format } from 'date-fns/format';
 import OrgTags from '@/components/support/user/team/OrgTags';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { useCallback, useState, useMemo } from 'react';
-import { downloadFetch, getIsMemberSyncMode } from '@/web/common/system/utils';
+import { getIsMemberSyncMode } from '@/web/common/system/utils';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
@@ -140,6 +142,8 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
     member: MemberTransferTarget;
   } | null>(null);
 
+  const download = useExportDownload(exportPaths.member, userInfo?.team?.teamId);
+  const { run: exportMembers, loading: exporting } = useRequest(() => download());
   const { runAsync: onSyncMember, loading: isSyncing } = useRequest(postSyncMembers, {
     onSuccess: onRefreshMembers,
     successToast: t('account_team:sync_member_success'),
@@ -318,12 +322,8 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
               size="md"
               borderRadius={'md'}
               leftIcon={<MyIcon name="export" w={'16px'} />}
-              onClick={() => {
-                downloadFetch({
-                  url: '/api/proApi/support/user/team/member/export',
-                  filename: `${userInfo.team.teamName}-${format(new Date(), 'yyyyMMddHHmmss')}.xlsx`
-                });
-              }}
+              isLoading={exporting}
+              onClick={() => exportMembers()}
             >
               {t('account_team:export_members')}
             </Button>
