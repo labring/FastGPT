@@ -42,7 +42,6 @@ jobs:
     outputs:
       should_build: ${{ steps.preview_matrix.outputs.should_build }}
       matrix: ${{ steps.preview_matrix.outputs.matrix }}
-      head_pro_sha: ${{ steps.pr_files.outputs.head_pro_sha }}
 
     steps:
       - name: Inspect PR files
@@ -57,20 +56,6 @@ jobs:
               pull_number: pr.number,
               per_page: 100
             });
-            // 授权绑定当前 PR 提交。其他人代推或重跑时，额外确认其拥有主仓协作权限。
-            const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
-            if (current.state !== 'open' || current.head.sha !== pr.head.sha || !current.head.repo ||
-                current.head.repo.id !== pr.head.repo?.id ||
-                !['MEMBER', 'COLLABORATOR', 'OWNER'].includes(current.author_association)) {
-              throw new Error('PR is no longer eligible for Pro CI.');
-            }
-            for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
-              if (username === current.user.login) continue;
-              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
-              if (!['admin', 'maintain', 'write', 'read'].includes(data.permission)) {
-                throw new Error('Pro CI requires a trusted actor.');
-              }
-            }
             // 列表截断时检查实际的 Pro gitlink，并保守构建依赖主仓的镜像。
             const incomplete = Number.isInteger(pr.changed_files)
               ? changedFiles.length !== pr.changed_files
@@ -103,32 +88,61 @@ jobs:
             const proEntry = changedFiles.find((file) => file.filename === 'pro');
             const hasProChange = incomplete || Boolean(proEntry);
 
-            const getProSha = async (ref) => {
-              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: ref });
+            // 常规 diff 使用 PR 合并基线的指针，缺少 patch 时沿用目标分支快照兜底。
+            let baseProSha = proEntry?.patch?.match(/^-Subproject commit ([0-9a-f]{40})$/m)?.[1] || '';
+            if (hasProChange && !baseProSha) {
+              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: pr.base.sha });
               const entry = data.tree.find(({ path }) => path === 'pro');
               if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
-                throw new Error('Expected a Pro gitlink at the selected commit.');
+                throw new Error('Expected a Pro gitlink at the base commit.');
               }
-              return entry.sha;
-            };
-            const headProSha = await getProSha(pr.head.sha);
-            // 常规 diff 使用 PR 合并基线的指针，缺少 patch 时沿用目标分支快照兜底。
-            const baseProSha = hasProChange
-              ? proEntry?.patch?.match(/^-Subproject commit ([0-9a-f]{40})$/m)?.[1] || await getProSha(pr.base.sha)
-              : '';
+              baseProSha = entry.sha;
+            }
 
             core.setOutput('has_admin_main_change', hasAdminMainChange ? 'true' : 'false');
             core.setOutput('has_volume_main_change', hasVolumeMainChange ? 'true' : 'false');
             core.setOutput('has_pro_change', hasProChange ? 'true' : 'false');
             core.setOutput('base_pro_sha', baseProSha);
-            core.setOutput('head_pro_sha', headProSha);
+
+      - &verify-source
+        name: Verify source and resolve Pro gitlink
+        id: source
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (context.eventName === 'pull_request_target') {
+              // 授权绑定当前 PR 提交。其他人代推或重跑时，额外确认其拥有主仓协作权限。
+              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              if (current.state !== 'open' || current.head.sha !== pr.head.sha || !current.head.repo ||
+                  current.head.repo.id !== pr.head.repo?.id ||
+                  !['MEMBER', 'COLLABORATOR', 'OWNER'].includes(current.author_association)) {
+                throw new Error('PR is no longer eligible for Pro CI.');
+              }
+              for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+                if (username === current.user.login) continue;
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+                if (!['admin', 'maintain', 'write', 'read'].includes(data.permission)) {
+                  throw new Error('Pro CI requires a trusted actor.');
+                }
+              }
+            }
+            const { data } = await github.rest.git.getTree({
+              ...context.repo,
+              tree_sha: pr?.head.sha || context.sha
+            });
+            const entry = data.tree.find(({ path }) => path === 'pro');
+            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+              throw new Error('Expected a Pro gitlink at the selected commit.');
+            }
+            core.setOutput('head_pro_sha', entry.sha);
 
       - name: Diff pro submodule changes
         if: steps.pr_files.outputs.has_pro_change == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           BASE_PRO_SHA: ${{ steps.pr_files.outputs.base_pro_sha }}
-          HEAD_PRO_SHA: ${{ steps.pr_files.outputs.head_pro_sha }}
+          HEAD_PRO_SHA: ${{ steps.source.outputs.head_pro_sha }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
@@ -233,6 +247,9 @@ jobs:
       max-parallel: 4
 
     steps:
+      # 单独重跑失败任务会沿用上游输出，每个任务都要重新验证当前 PR 和本次触发者。
+      - *verify-source
+
       - name: Checkout PR code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -246,7 +263,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: labring/fastgpt-pro
-          ref: ${{ needs.detect_changes.outputs.head_pro_sha }}
+          ref: ${{ steps.source.outputs.head_pro_sha }}
           path: pro
           token: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           persist-credentials: false

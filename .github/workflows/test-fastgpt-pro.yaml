@@ -71,10 +71,10 @@ jobs:
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
       run_pro_lint_diff: ${{ steps.plan.outputs.run_pro_lint_diff }}
       base_sha: ${{ steps.base.outputs.base_sha }}
-      head_pro_sha: ${{ steps.source.outputs.head_pro_sha }}
 
     steps:
-      - name: Verify source and resolve Pro gitlink
+      - &verify-source
+        name: Verify source and resolve Pro gitlink
         id: source
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
@@ -96,15 +96,15 @@ jobs:
                 }
               }
             }
-            const getProSha = async (ref) => {
-              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: ref });
-              const entry = data.tree.find(({ path }) => path === 'pro');
-              if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
-                throw new Error('Expected a Pro gitlink at the selected commit.');
-              }
-              return entry.sha;
-            };
-            core.setOutput('head_pro_sha', await getProSha(pr?.head.sha || context.sha));
+            const { data } = await github.rest.git.getTree({
+              ...context.repo,
+              tree_sha: pr?.head.sha || context.sha
+            });
+            const entry = data.tree.find(({ path }) => path === 'pro');
+            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+              throw new Error('Expected a Pro gitlink at the selected commit.');
+            }
+            core.setOutput('head_pro_sha', entry.sha);
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -239,8 +239,12 @@ jobs:
 
     permissions:
       contents: read
+      pull-requests: read
 
     steps:
+      # 单独重跑失败任务会沿用上游输出，每个任务都要重新验证当前 PR 和本次触发者。
+      - *verify-source
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event_name == 'pull_request_target' &&
@@ -277,7 +281,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: labring/fastgpt-pro
-          ref: ${{ needs.detect-changes.outputs.head_pro_sha }}
+          ref: ${{ steps.source.outputs.head_pro_sha }}
           path: pro
           token: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           persist-credentials: false
