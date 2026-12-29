@@ -5,7 +5,7 @@ import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatFileUploadSchema } from '@fastgpt/service/common/s3/sources/chat/type';
 
-const { S3ChatSource } = await vi.importActual<
+const { S3ChatSource, createChatFilePreviewUrlGetter } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/chat')
 >('@fastgpt/service/common/s3/sources/chat');
 
@@ -124,10 +124,18 @@ describe('S3ChatSource.createGetChatFileURL', () => {
     });
   });
 
-  it('skips S3 metadata lookup when filename or key already provides a known extension, and degrades cleanly on metadata failure', async () => {
+  it('checks object existence even when filename and key already have a known extension, skips redundant fallbackExtension, and degrades cleanly on transient S3 failure', async () => {
     const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
     const createExternalUrl = vi.fn().mockResolvedValue({ url: 'https://files.test/signed' });
-    const getFileMetadata = vi.fn().mockRejectedValue(new Error('s3 unavailable'));
+    const getFileMetadata = vi
+      .fn()
+      .mockResolvedValueOnce({
+        filename: 'origin.png',
+        extension: 'png',
+        contentType: 'image/jpeg',
+        contentLength: 10
+      })
+      .mockRejectedValueOnce(new Error('s3 unavailable'));
     Object.assign(source, { createExternalUrl, getFileMetadata });
 
     await source.createGetChatFileURL({
@@ -135,14 +143,19 @@ describe('S3ChatSource.createGetChatFileURL', () => {
       external: true,
       filename: 'photo.png'
     });
-    expect(getFileMetadata).not.toHaveBeenCalled();
+    expect(getFileMetadata).toHaveBeenCalledTimes(1);
+    expect(createExternalUrl).toHaveBeenNthCalledWith(1, {
+      key: 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.png',
+      expiredHours: 1,
+      filename: 'photo.png'
+    });
 
     await source.createGetChatFileURL({
       key: 'chat/app/app-1/user-1/chat-1/legacy-cover',
       external: true,
       filename: 'cover'
     });
-    expect(getFileMetadata).toHaveBeenCalledTimes(1);
+    expect(getFileMetadata).toHaveBeenCalledTimes(2);
     expect(createExternalUrl).toHaveBeenLastCalledWith({
       key: 'chat/app/app-1/user-1/chat-1/legacy-cover',
       expiredHours: 1,
@@ -216,26 +229,89 @@ describe('S3ChatSource.createGetChatFileURL', () => {
     expect(getFileMetadata).toHaveBeenCalledTimes(3);
   });
 
-  it('rejects with chatFileExpired without writing a download alias when the S3 object is missing', async () => {
+  it('rejects with chatFileExpired without writing a download alias when the S3 object is missing (with or without filename)', async () => {
     const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
-    const key = 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.docx';
+    const key = 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.pdf';
     const createExternalUrl = vi.fn();
     const getFileMetadata = vi.fn().mockRejectedValue(CommonErrEnum.fileNotFound);
     Object.assign(source, { createExternalUrl, getFileMetadata });
 
-    let caughtError: unknown;
-    try {
-      await source.createGetChatFileURL({
-        key,
-        external: true
+    for (const filename of [undefined, 'report.pdf']) {
+      let caughtError: unknown;
+      try {
+        await source.createGetChatFileURL({
+          key,
+          external: true,
+          ...(filename ? { filename } : {})
+        });
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(caughtError).toBeInstanceOf(UserError);
+      expect(caughtError).toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
       });
-    } catch (error) {
-      caughtError = error;
+      expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
     }
 
-    expect(caughtError).toBeInstanceOf(UserError);
-    expect((caughtError as UserError).message).toBe(ChatErrEnum.chatFileExpired);
-    expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
+    expect(getFileMetadata).toHaveBeenCalledTimes(2);
     expect(createExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('reuses per-key S3 existence checks inside createChatFilePreviewUrlGetter across different filenames', async () => {
+    const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    const existingKey = 'chat/app/app-1/user-1/chat-1/file/11111111111111111111111111111111.pdf';
+    const missingKey = 'chat/app/app-1/user-1/chat-1/file/22222222222222222222222222222222.pdf';
+    const createExternalUrl = vi.fn(
+      async ({ key, filename }: { key: string; filename?: string }) => ({
+        url: `https://files.test/${encodeURIComponent(filename ?? 'file')}?key=${encodeURIComponent(key)}`
+      })
+    );
+    const getFileMetadata = vi.fn(async (key: string) => {
+      if (key === missingKey) {
+        throw CommonErrEnum.fileNotFound;
+      }
+      return {
+        filename: 'origin-report.pdf',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        contentLength: 100
+      };
+    });
+    Object.assign(source, { createExternalUrl, getFileMetadata });
+
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = source;
+    try {
+      const getter = createChatFilePreviewUrlGetter();
+
+      // 同一存在的 key 分别带文件名和不带文件名调用，仅执行 1 次 HEAD 检查。
+      const [urlWithName, urlWithoutName, cachedUrlWithName] = await Promise.all([
+        getter(existingKey, 'report.pdf'),
+        getter(existingKey),
+        getter(existingKey, 'report.pdf')
+      ]);
+      expect(urlWithName).toContain('report.pdf');
+      expect(cachedUrlWithName).toBe(urlWithName);
+      expect(urlWithoutName).toContain('origin-report.pdf');
+      expect(getFileMetadata).toHaveBeenCalledTimes(1);
+      expect(createExternalUrl).toHaveBeenCalledTimes(2);
+
+      // 同一缺失的 key 分别带文件名和不带文件名调用，仅执行 1 次 HEAD 检查且零次签发。
+      await expect(getter(missingKey, 'report.pdf')).rejects.toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      await expect(getter(missingKey)).rejects.toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      expect(getFileMetadata).toHaveBeenCalledTimes(2);
+      expect(createExternalUrl).toHaveBeenCalledTimes(2);
+    } finally {
+      global.chatBucket = originalChatBucket;
+    }
   });
 });

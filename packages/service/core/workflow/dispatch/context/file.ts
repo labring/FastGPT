@@ -1,9 +1,6 @@
 import type { AuthorizedFileManifestItem } from '@fastgpt/dal/redis/workflow/runPayload';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import {
-  createChatFileExpiredError,
-  isChatFileExpiredError
-} from '@fastgpt/global/core/chat/error';
+import { isChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import {
   ChatFileTypeEnum,
   ChatRoleEnum,
@@ -42,12 +39,12 @@ import {
   parseChatFileS3Key
 } from '../../../../common/s3/sources/chat/key';
 import { isSignedDownloadAliasFilename } from '../../../../common/s3/accessLink/url';
-import { isFileNotFoundError } from '../../../../common/s3/utils/assert';
 import { validateFileUrlDomain } from '../../../../common/security/fileUrlValidator';
 import type { RawChatFileValue } from '../../../chat/fileStoreValue';
 import {
   parseUrlToChatFileType,
   prepareChatFiles,
+  rethrowChatFileReadError,
   type ChatFileInput,
   type PreparedChatFile
 } from '../../../chat/file/service';
@@ -697,12 +694,9 @@ export const fromAuthorizedManifest = ({
       if (!bucket) throw new Error('Private S3 bucket is not initialized');
       const objectKey = ref.source.objectKey;
 
-      const metadata = await bucket.client.getObjectMetadata({ key: objectKey }).catch((error) => {
-        if (isFileNotFoundError(error)) {
-          throw createChatFileExpiredError(error);
-        }
-        throw error;
-      });
+      const metadata = await bucket.client
+        .getObjectMetadata({ key: objectKey })
+        .catch(rethrowChatFileReadError);
       const sizeBytes = metadata?.contentLength;
       if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
         throw new Error('Workflow file object has invalid metadata');
@@ -725,12 +719,7 @@ export const fromAuthorizedManifest = ({
                 key: objectKey,
                 abortSignal: signal
               })
-              .catch((error) => {
-                if (isFileNotFoundError(error)) {
-                  throw createChatFileExpiredError(error);
-                }
-                throw error;
-              });
+              .catch(rethrowChatFileReadError);
             if (!response.body) throw new Error('Workflow file object has no body');
             return response.body;
           }

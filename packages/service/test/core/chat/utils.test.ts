@@ -11,21 +11,13 @@ import {
   addPreviewUrlToChatItems,
   presignVariablesFileUrls
 } from '@fastgpt/service/core/chat/utils';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
 
-const { mockCreateGetChatFileURL } = vi.hoisted(() => ({
-  mockCreateGetChatFileURL: vi.fn()
-}));
-
-type MockCreatePreviewOptions = {
-  expiredHours?: number;
-};
-
-vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
-  getS3ChatSource: () => ({
-    createGetChatFileURL: mockCreateGetChatFileURL
-  }),
-  createChatFilePreviewUrlGetter:
-    (options?: MockCreatePreviewOptions) => async (key: string, filename?: string) => {
+const { mockCreateGetChatFileURL, mockCreateChatFilePreviewUrlGetter } = vi.hoisted(() => {
+  const mockCreateGetChatFileURL = vi.fn();
+  const mockCreateChatFilePreviewUrlGetter = vi.fn(
+    (options?: { expiredHours?: number }) => async (key: string, filename?: string) => {
       const { url } = await mockCreateGetChatFileURL({
         key,
         external: true,
@@ -34,6 +26,16 @@ vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
       });
       return url;
     }
+  );
+  return { mockCreateGetChatFileURL, mockCreateChatFilePreviewUrlGetter };
+});
+
+vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
+  getS3ChatSource: () => ({
+    createGetChatFileURL: mockCreateGetChatFileURL
+  }),
+  createChatFilePreviewUrlGetter: (options?: { expiredHours?: number }) =>
+    mockCreateChatFilePreviewUrlGetter(options)
 }));
 
 describe('presignVariablesFileUrls', () => {
@@ -649,5 +651,147 @@ describe('addPreviewUrlToChatItems', () => {
       getPreviewUrl.mock.calls.filter(([key]) => key === 'chat/app/app-1/u-1/c-1/chart.png')
     ).toHaveLength(1);
     expect(histories).toEqual(originalHistories);
+  });
+
+  it('带文件名的真实签发路径在 S3 对象缺失时按 key 复用 HEAD 检查、跳过失效历史、保留变量元数据且不写新下载别名', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+
+    const expiredKey = 'chat/app/app-1/u-1/c-1/file/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf';
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const notFoundError = Object.assign(new Error('UnknownError'), {
+      name: 'NotFound',
+      $metadata: { httpStatusCode: 404 }
+    });
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockRejectedValue(notFoundError);
+    const createAliasManySpy = vi.spyOn(s3DownloadAliasService, 'createMany');
+
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    chatSource.createExternalUrl = S3BaseBucket.prototype.createExternalUrl.bind(chatSource);
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    mockCreateChatFilePreviewUrlGetter.mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    try {
+      // 1. 刷新历史记录：Human.file 带 report.pdf 且 AI.inputContext 同 key 不带文件名 -> 仅 1 次 HEAD、0 条新别名、历史可正常加载。
+      const histories: HistoricalChatItemType[] = [
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'report.pdf',
+                key: expiredKey,
+                url: ''
+              }
+            },
+            { text: { content: '请总结这份报告' } }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: {
+                content: [
+                  {
+                    type: 'file_url',
+                    key: expiredKey,
+                    url: 'https://old.example.com/expired.pdf',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  { type: 'text', text: '请总结这份报告' }
+                ]
+              },
+              text: { content: '已收到' }
+            }
+          ]
+        }
+      ];
+
+      const refreshedHistories = await addPreviewUrlToChatItems({
+        histories,
+        type: 'chatFlow'
+      });
+      expect(refreshedHistories).toEqual([
+        {
+          obj: ChatRoleEnum.Human,
+          value: [{ file: undefined }, { text: { content: '请总结这份报告' } }]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: {
+                content: [{ type: 'text', text: '请总结这份报告' }]
+              },
+              text: { content: '已收到' }
+            }
+          ]
+        }
+      ]);
+      expect(headSpy).toHaveBeenCalledTimes(1);
+      expect(createAliasManySpy).not.toHaveBeenCalled();
+
+      // 2. 初始化文件变量：两处引用同一缺失 key 且带 report.pdf -> 仅 1 次 HEAD、0 条新别名、保留原始元数据且不注入 url。
+      headSpy.mockClear();
+      const variables = {
+        docs: [
+          {
+            key: expiredKey,
+            name: 'report.pdf',
+            type: ChatFileTypeEnum.file
+          },
+          {
+            key: expiredKey,
+            name: 'report.pdf',
+            type: ChatFileTypeEnum.file
+          }
+        ]
+      };
+      const refreshedVars = await presignVariablesFileUrls({
+        variables,
+        variableConfig: [
+          {
+            key: 'docs',
+            label: '文档',
+            description: '',
+            type: VariableInputEnum.file,
+            valueType: WorkflowIOValueTypeEnum.arrayString
+          }
+        ]
+      });
+      expect(refreshedVars?.docs).toEqual(variables.docs);
+      expect(headSpy).toHaveBeenCalledTimes(1);
+      expect(createAliasManySpy).not.toHaveBeenCalled();
+    } finally {
+      headSpy.mockRestore();
+      createAliasManySpy.mockRestore();
+      global.chatBucket = originalChatBucket;
+      mockCreateChatFilePreviewUrlGetter.mockImplementation(
+        (options?: { expiredHours?: number }) => async (key: string, filename?: string) => {
+          const { url } = await mockCreateGetChatFileURL({
+            key,
+            external: true,
+            ...(filename ? { filename } : {}),
+            ...options
+          });
+          return url;
+        }
+      );
+    }
   });
 });

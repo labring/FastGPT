@@ -936,7 +936,7 @@ describe('prepareWorkflowFileContext', () => {
     });
   });
 
-  it('reuses preview signer S3 metadata once for unnamed opaque images and skips metadata for non-opaque keys', async () => {
+  it('reuses preview signer S3 metadata once for unnamed opaque images and verifies non-opaque keys without overriding explicit names', async () => {
     const [
       { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
       { S3BaseBucket }
@@ -963,6 +963,15 @@ describe('prepareWorkflowFileContext', () => {
             contentLength: 12,
             contentType: 'image/png',
             metadata: { originFilename: encodeURIComponent('设计稿 logo.png') }
+          };
+        }
+        if (key === legacyNamedKey) {
+          return {
+            bucket: S3Buckets.private,
+            key,
+            contentLength: 24,
+            contentType: 'application/zip',
+            metadata: { originFilename: encodeURIComponent('server-side-name.zip') }
           };
         }
         throw new Error('metadata unavailable');
@@ -999,9 +1008,10 @@ describe('prepareWorkflowFileContext', () => {
       ).toBe('设计稿 logo.png');
       expect(query[1]?.file?.name).toBe('fedcba9876543210fedcba9876543210.png');
       expect(query[2]?.file?.name).toBe('demo.zip');
-      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(2);
+      expect(getObjectMetadataSpy).toHaveBeenCalledTimes(3);
       expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(1, { key: opaqueImageKey });
       expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(2, { key: fallbackImageKey });
+      expect(getObjectMetadataSpy).toHaveBeenNthCalledWith(3, { key: legacyNamedKey });
     } finally {
       global.chatBucket = originalChatBucket;
     }
@@ -1850,7 +1860,10 @@ describe('prepareWorkflowFileContext & getSource — expired/missing chat S3 obj
       }
 
       expect(caughtError).toBeInstanceOf(UserError);
-      expect((caughtError as UserError).message).toBe(ChatErrEnum.chatFileExpired);
+      expect(caughtError).toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
       expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
       expect(createExternalUrlSpy).not.toHaveBeenCalled();
     } finally {

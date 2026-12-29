@@ -17,11 +17,9 @@ import { readFileContentBySource } from '../../common/file/read/utils';
 import { addDays } from 'date-fns';
 import { replaceS3KeyToPreviewUrl } from '../../common/s3/utils/preview';
 import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
-import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { getUserFilesPrompt, injectUserQueryPrompt } from '../ai/llm/prompt';
 import { verifyS3DownloadAccess, type VerifiedS3DownloadAccess } from '../../common/s3/accessLink';
 import { resolveS3DownloadAliasFromUrl } from '../../common/s3/accessLink/url';
-import { isFileNotFoundError } from '../../common/s3/utils/assert';
 import { getFileMaxSize } from '../../common/file/utils';
 import { validateFileUrlDomain } from '../../common/security/fileUrlValidator';
 import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
@@ -33,6 +31,7 @@ import { createExternalHttpFileSource, createS3FileSource } from '../../common/f
 import {
   prepareChatFiles,
   parseUrlToChatFileType,
+  rethrowChatFileReadError,
   validateChatFileInput,
   type FilePreparationContext
 } from './file/service';
@@ -450,12 +449,7 @@ export const getFileInfoFromUrl = async ({
       .getObjectMetadata({
         key: shortDownloadAccess.objectKey
       })
-      .catch((error) => {
-        if (isFileNotFoundError(error)) {
-          throw createChatFileExpiredError(error);
-        }
-        throw error;
-      });
+      .catch(rethrowChatFileReadError);
     const sizeBytes = metadata?.contentLength;
     if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
       throw new Error('Chat file object has invalid metadata');
@@ -477,12 +471,7 @@ export const getFileInfoFromUrl = async ({
               key: shortDownloadAccess.objectKey,
               abortSignal: signal
             })
-            .catch((error) => {
-              if (isFileNotFoundError(error)) {
-                throw createChatFileExpiredError(error);
-              }
-              throw error;
-            });
+            .catch(rethrowChatFileReadError);
           if (!response.body) throw new Error('Chat file object has no body');
           return response.body;
         }

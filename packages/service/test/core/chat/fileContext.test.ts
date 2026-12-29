@@ -1380,13 +1380,19 @@ describe('getFileInfoFromUrl', () => {
 
   it('私有短链对应的 S3 对象返回 404 时映射为 chatFileExpired 而非透出 UnknownError', async () => {
     const savedConfig = global.systemInstanceConfig;
-    const savedBuckets = global.s3BucketMap;
     global.systemInstanceConfig = createDefaultInstanceConfig();
     getTestInstanceConfig().storage.fileDomain = 'https://files.example.com';
     const notFoundError = Object.assign(new Error('UnknownError'), {
       name: 'NotFound',
       $metadata: { httpStatusCode: 404 }
     });
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockRejectedValueOnce(notFoundError);
+    const downloadSpy = vi
+      .spyOn(privateBucket.client, 'downloadObject')
+      .mockRejectedValueOnce(notFoundError);
     try {
       const signedAlias = 'v2-R7mQG0Yh2kVxP9Za-200000-4k9LmN2pQrStUvWxYz12Ab.docx';
       const shortUrl = `https://files.example.com/api/system/file/d/${signedAlias}`;
@@ -1395,23 +1401,18 @@ describe('getFileInfoFromUrl', () => {
         objectKey: 'chat/app/app-1/u-1/c-1/file/opaque-id.docx',
         filename: 'expired.docx'
       });
-      const getObjectMetadata = vi.fn().mockRejectedValueOnce(notFoundError);
-      const downloadObject = vi.fn().mockRejectedValueOnce(notFoundError);
-      global.s3BucketMap = {
-        [S3Buckets.private]: {
-          client: {
-            getObjectMetadata,
-            downloadObject
-          }
-        }
-      } as any;
 
       await expect(getFileInfoFromUrl({ url: shortUrl, teamId: 'team-1' })).rejects.toMatchObject({
         name: 'UserError',
         message: ChatErrEnum.chatFileExpired
       });
 
-      getObjectMetadata.mockResolvedValueOnce({ contentLength: 8 });
+      headSpy.mockResolvedValueOnce({
+        bucket: S3Buckets.private,
+        key: 'chat/app/app-1/u-1/c-1/file/opaque-id.docx',
+        contentLength: 8,
+        metadata: {}
+      });
       const info = await getFileInfoFromUrl({ url: shortUrl, teamId: 'team-1' });
       let streamError: unknown;
       try {
@@ -1425,8 +1426,9 @@ describe('getFileInfoFromUrl', () => {
       });
       expect(getErrText(streamError)).toBe('chat:file_expired_reupload');
     } finally {
+      headSpy.mockRestore();
+      downloadSpy.mockRestore();
       global.systemInstanceConfig = savedConfig;
-      global.s3BucketMap = savedBuckets;
     }
   });
 });
