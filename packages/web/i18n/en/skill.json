@@ -22,7 +22,6 @@
   "empty_state_tip": "Tell AI how to modify the Skill,\nor let AI run the Skill to see the effect",
   "export_config": "Export Config",
   "export_failed": "Export failed",
-  "export_success": "Exported successfully",
   "export_sandbox_wait": "Please wait for the sandbox to be ready before exporting the skill.",
   "history_versions": "History Versions",
   "import_existing_skill": "Import existing Skill",

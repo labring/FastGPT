@@ -23,3 +23,35 @@ export async function writeXlsxResponse({
   setXlsxDownloadHeaders(res, filename);
   await writeXlsx({ sheets: [sheet], destination: res });
 }
+
+/** 优先按导出游标读。仓储尚未提供该能力时沿用有界列表分页，全部支持游标后移除偏移分支。 */
+export async function* iterateExportPages<T>({
+  byCursor,
+  byOffset,
+  pageSize,
+  checkConnection
+}: {
+  byCursor?: (cursor?: string) => Promise<{ items: T[]; nextCursor?: string }>;
+  byOffset: (offset: number, limit: number) => Promise<{ items: T[]; total: number }>;
+  pageSize: number;
+  checkConnection: () => void;
+}) {
+  if (byCursor) {
+    let cursor: string | undefined;
+    do {
+      checkConnection();
+      const page = await byCursor(cursor);
+      yield page.items;
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return;
+  }
+
+  // 仓储可能过滤损坏行，偏移量按实际查询窗口推进，避免重读或在空页提前结束。
+  for (let offset = 0; ; offset += pageSize) {
+    checkConnection();
+    const { items, total } = await byOffset(offset, pageSize);
+    yield items;
+    if (offset + pageSize >= total) return;
+  }
+}

@@ -410,10 +410,11 @@ export const GetSkillFolderPathResponseSchema = z.array(
 );
 export type GetSkillFolderPathResponse = z.infer<typeof GetSkillFolderPathResponseSchema>;
 
-export const ExportSkillQuerySchema = z.object({
+/** 导出技能编辑区的签票请求体。POST /api/core/ai/skill/export/getDownloadTicket */
+export const ExportSkillBodySchema = z.object({
   skillId: IdSchema
 });
-export type ExportSkillQuery = z.infer<typeof ExportSkillQuerySchema>;
+export type ExportSkillBody = z.infer<typeof ExportSkillBodySchema>;
 
 export const ListSkillVersionsBodySchema = OffsetPaginationParamsSchema.extend({
   skillId: IdSchema,

@@ -262,14 +262,8 @@ export const SearchAppChatLogsResponseSchema = z
   .meta({ example: { list: [], nextCursor: undefined }, description: '应用对话日志搜索结果' });
 export type SearchAppChatLogsResponse = z.infer<typeof SearchAppChatLogsResponseSchema>;
 
-export const ExportChatLogsResponseSchema = z.string().meta({
-  format: 'binary',
-  description:
-    '导出的 XLSX 文件；鉴权者及回落到 tmbId 的使用者以 id:成员名 展示，无成员名时仅展示 ID；outLinkUid 保留原值；IP及属地列显示 属地: IP，缺失 IP 时显示 -'
-});
-export type exportChatLogsResponseType = z.infer<typeof ExportChatLogsResponseSchema>;
-
 /* Export chat log */
+/** 导出应用日志的签票请求体。POST /api/core/app/logs/exportLogs/getDownloadTicket */
 export const ExportChatLogsBodySchema = AppChatLogsFilterSchema.safeExtend({
   appId: EntityIdStringSchema.meta({
     example: '68ad85a7463006c963799a05',
@@ -304,6 +298,7 @@ export const ExportChatLogsBodySchema = AppChatLogsFilterSchema.safeExtend({
   })
 });
 
+export type ExportChatLogsBody = z.infer<typeof ExportChatLogsBodySchema>;
 /* Get chart data */
 // Get Chart Data Request Body (based on getChartDataBody)
 export const GetChartDataBodySchema = createAppApiKeyInputSchema(

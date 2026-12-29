@@ -723,7 +723,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     await skillClient.exec('rm -f link.md');
 
     // 4. 校验实时导出流 streamSkillEditWorkspaceZip
-    const zip = new JSZip();
+    const archiveFiles = new JSZip();
     const outStream = new PassThrough();
     const zipBufferPromise = buffer(outStream);
     let readyCalled = false;
@@ -738,11 +738,17 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
         const archive = new PassThrough();
         return Object.assign(archive, {
           append(source: Buffer | Readable, data: { name: string }) {
-            zip.file(data.name, source);
+            void Promise.resolve(Buffer.isBuffer(source) ? source : buffer(source)).then(
+              (bytes) => {
+                archiveFiles.file(data.name, bytes);
+                archive.emit('entry');
+              },
+              (error) => archive.destroy(error)
+            );
           },
           symlink() {},
           finalize: async () => {
-            archive.end(await zip.generateAsync({ type: 'nodebuffer' }));
+            archive.end(await archiveFiles.generateAsync({ type: 'nodebuffer' }));
           }
         });
       }

@@ -19,10 +19,14 @@ export type AuthSandboxSessionParams = {
   authProxy?: ChatAuthProxy;
   outLinkAuthData?: OutLinkChatAuthProps;
   per?: number;
+  exportDirectory?: boolean;
+  verifiedShare?: { shareId: string; uid: string };
 };
 
 export type SandboxSessionAuthResult = {
   uid?: string;
+  tmbId?: string;
+  shareId?: string;
   teamId: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -42,25 +46,32 @@ export async function authSandboxSession({
   customUid,
   authProxy,
   outLinkAuthData,
+  exportDirectory,
+  verifiedShare,
   per = ReadPermissionVal
 }: AuthSandboxSessionParams): Promise<SandboxSessionAuthResult> {
   if (sourceType === ChatSourceTypeEnum.skillEdit && chatId !== EDIT_DEBUG_SANDBOX_CHAT_ID) {
     throw new Error('Skill edit sandbox only supports edit-debug chat');
   }
 
-  const authResult = await authChatTargetCrud({
-    allowMissingChat: true,
-    req,
-    authToken: true,
-    authApiKey: true,
-    sourceType,
-    sourceId,
-    chatId,
-    customUid,
-    authProxy,
-    outLinkAuthData,
-    per
-  });
+  const authResult = await authChatTargetCrud(
+    {
+      allowMissingChat: true,
+      req,
+      authToken: true,
+      authApiKey: true,
+      sourceType,
+      sourceId,
+      chatId,
+      customUid,
+      authProxy,
+      outLinkAuthData,
+      per
+    },
+    ...(exportDirectory ? [{ verifiedShare }] : [])
+  );
+  if (exportDirectory && authResult.authType === AuthUserTypeEnum.outLink && !authResult.chat)
+    throw AppErrEnum.unAuthApp;
 
   // authChatTargetCrud 的外链分支不校验 per；普通 App 非读操作在此拒绝外链。
   if (
@@ -72,6 +83,7 @@ export async function authSandboxSession({
   }
 
   return {
+    ...(exportDirectory ? { tmbId: authResult.tmbId, shareId: authResult.publishSource?.id } : {}),
     uid: authResult.uid,
     teamId: authResult.teamId,
     sourceType: authResult.sourceType,

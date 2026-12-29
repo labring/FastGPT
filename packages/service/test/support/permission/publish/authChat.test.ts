@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
@@ -6,6 +7,7 @@ import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/au
 import { authOutLinkInit, authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 import {
   authOutLink,
+  recheckExportShare,
   authOutLinkChatStart
 } from '@fastgpt/service/support/permission/publish/authChat';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
@@ -13,6 +15,7 @@ import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   OutLinkCreateBodySchema,
   ShareOutLinkEditSchema
@@ -89,6 +92,57 @@ describe('authOutLink', () => {
 
   afterEach(() => {
     resetDalRepoOverrides(teamMemberRepoOverrides);
+  });
+
+  it('rechecks shared exports without replaying visitor credentials and rejects revoked links', async () => {
+    const { req } = createNextHttpContext({ method: 'GET' });
+    const share = { shareId: 'share-id', uid: 'verified-uid' };
+    await expect(recheckExportShare(req, share)).resolves.toMatchObject({ uid: share.uid });
+    vi.mocked(authOutLinkValid).mockRejectedValueOnce(OutLinkErrEnum.linkUnInvalid);
+    await expect(recheckExportShare(req, share)).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    expect(authOutLinkValid).toHaveBeenCalledTimes(2);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
+    expect(parseHeaderCert).not.toHaveBeenCalled();
+  });
+
+  it('rechecks login and link-team membership on protected downloads without replaying the hook', async () => {
+    const { req } = createNextHttpContext({ method: 'GET' });
+    const share = { shareId: 'share-id', uid: 'link-team-member-id' };
+    const link = await authOutLinkValid(share);
+    vi.mocked(authOutLinkValid).mockResolvedValue({
+      ...link,
+      outLinkConfig: { ...link.outLinkConfig, allowAnonymous: false }
+    });
+    await expect(recheckExportShare(req, share)).resolves.toMatchObject({ uid: share.uid });
+    vi.mocked(parseHeaderCert).mockRejectedValueOnce(SessionErrEnum.accessExpired);
+    await expect(recheckExportShare(req, share)).rejects.toBe(SessionErrEnum.accessExpired);
+    vi.mocked(teamMemberRepoOverrides.findActiveIdByTeamAndUser!).mockResolvedValueOnce('other');
+    await expect(recheckExportShare(req, share)).rejects.toBe(OutLinkErrEnum.unAuthUser);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
+  });
+
+  it('refuses an expired export share before invoking the visitor hook and when consuming a ticket', async () => {
+    const { req } = createNextHttpContext({ method: 'POST' });
+    const expired = await authOutLinkValid({ shareId: 'share-id' });
+    vi.mocked(authOutLinkValid).mockResolvedValue({
+      ...expired,
+      outLinkConfig: {
+        ...expired.outLinkConfig,
+        limit: { ...expired.outLinkConfig.limit, expiredTime: new Date(0) }
+      }
+    });
+    await expect(
+      authOutLink({
+        req,
+        shareId: 'share-id',
+        outLinkUid: 'raw-uid',
+        checkExpiry: true
+      })
+    ).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    await expect(
+      recheckExportShare(req, { shareId: 'share-id', uid: 'verified-uid' })
+    ).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
   });
 
   it('keeps anonymous links accessible without a login', async () => {

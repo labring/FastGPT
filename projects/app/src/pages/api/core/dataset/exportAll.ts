@@ -1,5 +1,14 @@
+import {
+  assertExportScope,
+  createExportTicket,
+  type ExportDownloadContext,
+  nativeDownloadOptions
+} from '@fastgpt/service/common/http/exportTicket';
+import { exportPaths } from '@fastgpt/global/openapi/download';
+import { z } from 'zod';
+import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -29,8 +38,15 @@ import { writeXlsx } from '@fastgpt/global/common/file/xlsx/write-xlsx';
 import { getDatasetDataExternalIndexes } from '@fastgpt/global/core/dataset/data/utils';
 import { getMultipartFileSizeLimitBytes } from '@fastgpt/service/common/file/multerCore';
 import { setXlsxDownloadHeaders } from '@fastgpt/service/common/file/xlsx/response';
-import { readRawContentFromSource } from '@fastgpt/service/worker/function';
-import { ExportDatasetQuerySchema } from '@fastgpt/global/openapi/core/dataset/api';
+import { validateDatasetBackupFile } from '@fastgpt/service/worker/readFile/extension/xlsx';
+import {
+  assertMemberRateLimit,
+  MemberRateLimitPolicy
+} from '@fastgpt/service/common/rateLimit/interface/member';
+import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
+import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { ExportDatasetBodySchema } from '@fastgpt/global/openapi/core/dataset/api';
 import { isDisableSuperAdmin } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -38,11 +54,14 @@ const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
 const maxBackupDataRows = 50_000;
 
-async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
-  const { datasetId } = parseApiInput({ req, querySchema: ExportDatasetQuerySchema }).query;
-
+// null 表示全库可读，空数组则仅能导出表头。票据缺少授权范围时拒绝消费。
+const schema = ExportDatasetBodySchema.extend({
+  readableCollectionIds: z.array(EntityIdStringSchema).nullable()
+});
+const ticket = createExportTicket({ path: exportPaths.exportAll, schema });
+async function authorize(req: NextApiRequest, datasetId: string) {
   // 凭证校验
-  const { tmbId, dataset, isRoot } = await authDataset({
+  const { tmbId, dataset, isRoot, teamId } = await authDataset({
     req,
     authToken: true,
     datasetId,
@@ -62,22 +81,70 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
     limitMinutes: resource.exportDatasetLimitMinutes
   });
 
-  // 文件级权限：只导出当前成员可读的 Collection；undefined 表示无需过滤（团队 owner /
-  // 未启用 collection 权限）。
-  // root 可读全部 Collection（与列表、collection 鉴权短路一致），这里返回的 isRoot 已按
-  // 全局开关 DISABLE_APIDATASET_SUPER_ADMIN 折成有效值，开关开启时 root 仍必须走文件 ACL。
-  // 该开关下团队 owner 也必须按文件 ACL 收敛，否则导出会成为绕过文件权限的旁路。
-  const readableCollectionIds = isRoot
-    ? undefined
-    : await resolveReadableCollectionIds({
-        teamId: datasetTeamId,
-        datasetIds: [String(dataset._id)],
-        tmbId: String(tmbId),
-        ignoreTeamOwner: isDisableSuperAdmin(dataset.apiDatasetServer)
-      });
+  return {
+    scope: [teamId, tmbId, datasetTeamId],
+    dataset,
+    datasetTeamId,
+    tmbId,
+    isRoot,
+    resource,
+    teamId
+  };
+}
+/** 两次都按资源团队检查文件权限。受外部 ACL 限制的知识库不能让团队 Owner 短路。 */
+async function resolveAccess({
+  dataset,
+  datasetTeamId,
+  tmbId,
+  isRoot
+}: Awaited<ReturnType<typeof authorize>>) {
+  if (isRoot) return null;
+  const ids = await resolveReadableCollectionIds({
+    teamId: datasetTeamId,
+    datasetIds: [String(dataset._id)],
+    tmbId,
+    ignoreTeamOwner: isDisableSuperAdmin(dataset.apiDatasetServer)
+  });
+  return ids ?? null;
+}
+
+export const getDownloadTicket = ticket.sign(async (req: NextApiRequest) => {
+  const { body } = parseApiInput({ req, bodySchema: ExportDatasetBodySchema });
+  const current = await authorize(req, body.datasetId);
+  const { scope, dataset, teamId, tmbId } = current;
+  await assertMemberRateLimit({
+    policy: MemberRateLimitPolicy.ExportDataset,
+    memberId: String(tmbId)
+  });
+  const readableCollectionIds = await resolveAccess(current);
+  await addAuditLog({
+    tmbId,
+    teamId,
+    event: AuditEventEnum.EXPORT_DATASET,
+    resources: [buildDatasetAuditResource(dataset)],
+    params: { datasetName: dataset.name, datasetType: getI18nDatasetType(dataset.type) }
+  });
+  return { scope, data: { ...body, readableCollectionIds } };
+});
+async function handler({
+  req,
+  res,
+  scope,
+  data: { datasetId, readableCollectionIds: signedIds }
+}: ExportDownloadContext<NextApiRequest, NextApiResponse, z.output<typeof schema>>) {
+  const current = await authorize(req, datasetId);
+  assertExportScope(scope, current.scope);
+  const { dataset, datasetTeamId, resource } = current;
+  const currentIds = await resolveAccess(current);
+  // 取两次授权交集，既排除已撤权的集合，也不扩大签票时的范围。
+  const readableIds = (() => {
+    if (signedIds === null) return currentIds ?? undefined;
+    if (currentIds === null) return signedIds;
+    const allowed = new Set(currentIds);
+    return signedIds.filter((id) => allowed.has(id));
+  })();
 
   const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-  const readableIds = readableCollectionIds?.map(String);
   // 全库导出可跳过文件 ACL，仍需排除后台清理中的集合；ACL、清理态与音视频过滤均在备份读取层按有界批次执行。
   const deletingCollectionIds = await collectionRepo.listDeletingIds({
     teamId: datasetTeamId,
@@ -159,7 +226,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
           void file.writeFile(chunk).then(() => done(), done);
         }
       });
-      void updateExportDatasetLimit(datasetTeamId);
+      await updateExportDatasetLimit(datasetTeamId);
       await writeXlsx({
         destination,
         sheets: [{ name: 'Dataset', rows, omitEmptyCells: true }],
@@ -170,23 +237,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
     }
 
     signal.throwIfAborted();
-    const metadata = { extension: 'xlsx', encoding: 'utf-8' };
-    await readRawContentFromSource({
-      caller: 'dataset_export',
-      signal,
-      sparseXlsxRows: true,
-      source: {
-        kind: 'localFile',
-        sizeBytes: fileSizeBytes,
-        metadata,
-        materialize: async ({ signal }) => ({
-          buffer: await readFile(filePath, { signal }),
-          metadata
-        })
-      }
-    });
+    await validateDatasetBackupFile({ filePath, sizeBytes: fileSizeBytes, signal });
     signal.throwIfAborted();
-    setXlsxDownloadHeaders(res, `${dataset.name}-backup.xlsx`);
+    setXlsxDownloadHeaders(res, `${dataset.name}.xlsx`);
     res.setHeader('Content-Length', fileSizeBytes);
     await pipeline(createReadStream(filePath), res, { signal });
   } catch (error) {
@@ -206,7 +259,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
   }
 }
 
-export default NextAPI(handler);
+export default NextAPI(ticket.download(handler), nativeDownloadOptions);
 
 export const config = {
   api: {

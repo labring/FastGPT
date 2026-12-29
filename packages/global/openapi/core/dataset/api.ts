@@ -802,17 +802,16 @@ export const SearchDatasetTestResponseSchema = z.object({
 export type SearchDatasetTestResponse = z.infer<typeof SearchDatasetTestResponseSchema>;
 
 /* ============================================================================
- * API: 导出知识库全部数据
- * Route: GET /api/core/dataset/exportAll
- * Description: 流式输出 XLSX 文件
+ * API: 申请知识库全部数据的下载凭证
+ * Route: POST /api/core/dataset/exportAll/getDownloadTicket
  * ============================================================================ */
-export const ExportDatasetQuerySchema = z.object({
+export const ExportDatasetBodySchema = z.object({
   datasetId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a05',
     description: '知识库 ID'
   })
 });
-export type ExportDatasetQuery = z.infer<typeof ExportDatasetQuerySchema>;
+export type ExportDatasetBody = z.infer<typeof ExportDatasetBodySchema>;
 
 /* ============================================================================
  * API: 获取知识库引用权限

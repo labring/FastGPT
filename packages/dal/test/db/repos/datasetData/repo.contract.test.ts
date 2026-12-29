@@ -2150,6 +2150,62 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
     expect(secondPage).toEqual(expected.slice(2));
   });
 
+  it.runIf(backend.dialect === 'mongo')(
+    'exports the cited version of edited chunks in stable order without changing ordinary exports',
+    async () => {
+      const scope = {
+        teamId: createEntityId(),
+        datasetId: createEntityId(),
+        collectionId: createEntityId()
+      };
+      const tmbId = createEntityId();
+      const past = new Date('2026-01-01T00:00:00Z');
+      const chatTime = new Date('2026-01-02T00:00:00Z');
+      const future = new Date('2026-01-03T00:00:00Z');
+      const first = new Types.ObjectId();
+      const second = new Types.ObjectId();
+      await seedRawDoc({
+        ...scope,
+        tmbId,
+        _id: second,
+        chunkIndex: 1,
+        q: 'unchanged',
+        updateTime: past
+      });
+      await seedRawDoc({
+        ...scope,
+        tmbId,
+        _id: first,
+        chunkIndex: 1,
+        q: 'edited',
+        a: 'later answer',
+        updateTime: future,
+        history: [
+          { q: 'later revision', updateTime: future },
+          { q: 'cited', a: 'original', updateTime: past },
+          { q: 'older', updateTime: new Date(0) }
+        ]
+      });
+      await seedRawDoc({ ...scope, tmbId, chunkIndex: 2, q: 'new', updateTime: future });
+      const read = async (beforeUpdateTime?: Date) => {
+        const rows = [];
+        for await (const row of repo.iterateCollectionExportRows({
+          ...scope,
+          beforeUpdateTime,
+          batchSize: 1
+        }))
+          rows.push(row);
+        return rows;
+      };
+      expect(await read(chatTime)).toEqual([{ q: 'cited', a: 'original' }, { q: 'unchanged' }]);
+      expect(await read()).toEqual([
+        { q: 'edited', a: 'later answer' },
+        { q: 'unchanged' },
+        { q: 'new' }
+      ]);
+    }
+  );
+
   it('supports quote window pagination, listPage search, and AbortSignal cursor cancellation', async () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -5198,6 +5254,23 @@ describe.each(backends)('DatasetDataRepository contract ($name)', (backend) => {
       expect(explainChatMediaTimeline.explain.usesIndex('fg_dataset_data_media_timeline')).toBe(
         true
       );
+
+      for (const beforeUpdateTime of [undefined, new Date(timelineBaseMs + 500 * 1000)]) {
+        const { result, explain } = await explainMongooseFindWithLimit(async () => {
+          let total = 0;
+          for await (const _ of repoInstance.iterateCollectionExportRows({
+            teamId: timelineTeamId,
+            datasetId: timelineDatasetId,
+            collectionId: timelineColId,
+            beforeUpdateTime
+          }))
+            total++;
+          return total;
+        });
+        expect(result).toBe(beforeUpdateTime ? 500 : 650);
+        expect(explain.usesIndex('fg_dataset_data_media_timeline')).toBe(true);
+        expect(explain.hasSort).toBe(false);
+      }
 
       // 多团队交错数据 + 尾部数据场景下验证全库备份游标索引首页与续页：无 COLLSCAN、无阻塞 SORT、零回表且只扫单批索引键
       const multiTeamTargetId = createEntityId();

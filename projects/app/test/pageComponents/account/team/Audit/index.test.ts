@@ -24,7 +24,9 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   })
 }));
 vi.mock('@/web/support/user/team/operantionLog/api', () => ({ getOperationLogs: mocks.getLogs }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.download }));
+vi.mock('@/web/common/system/useExportDownload', () => ({
+  useExportDownload: () => mocks.download
+}));
 vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
   default: (props: Record<string, any>) => {
     mocks.date = props;
@@ -222,10 +224,7 @@ describe('audit filters and export interactions', () => {
       'account_team:audit_export_confirm_tip:{"total":326}'
     );
     await act(async () => exportConfirmButton().click());
-    expect(mocks.download.mock.calls[0][0].filename).toBe(
-      'account_team:audit_export_filename_2020-01-01_2020-01-02_2026-01-03_12-30-45.xlsx'
-    );
-    const downloadBody = mocks.download.mock.calls[0][0].body;
+    const downloadBody = mocks.download.mock.calls[0][0];
     expect(downloadBody).toMatchObject({
       dateStart: expect.stringContaining('2020-01-01'),
       dateEnd: expect.stringContaining('2020-01-02'),

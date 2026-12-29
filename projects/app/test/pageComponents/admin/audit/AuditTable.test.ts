@@ -119,7 +119,9 @@ vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
     );
   }
 }));
-vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.downloadFetch }));
+vi.mock('@/web/common/system/useExportDownload', () => ({
+  useExportDownload: () => mocks.downloadFetch
+}));
 vi.mock('@/components/support/user/audit/AuditResourceLink', () => ({
   default: ({ resource }: { resource: { name: string } }) =>
     React.createElement('span', null, resource.name)
@@ -438,7 +440,7 @@ describe('AuditTable member pagination', () => {
     );
     expect(mocks.downloadFetch).toHaveBeenCalledWith(
       expect.objectContaining({
-        url: '/api/proApi/admin/system/audit/export'
+        locale: expect.any(String)
       })
     );
   });

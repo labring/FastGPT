@@ -22,7 +22,6 @@
   "empty_state_tip": "AI에게 스킬을 어떻게 수정할지 알려주거나,\nAI가 스킬을 실행하여 효과를 확인하게 하세요",
   "export_config": "설정 내보내기",
   "export_failed": "내보내기 실패",
-  "export_success": "내보내기 성공",
   "export_sandbox_wait": "샌드박스가 준비된 후 스킬을 내보내세요.",
   "history_versions": "버전 기록",
   "import_existing_skill": "기존 스킬 가져오기",

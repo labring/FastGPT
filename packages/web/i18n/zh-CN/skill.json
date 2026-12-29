@@ -22,7 +22,6 @@
   "empty_state_tip": "告诉 AI 如何修改技能，\n或让 AI 运行技能查看效果",
   "export_config": "导出配置",
   "export_failed": "导出失败",
-  "export_success": "导出成功",
   "export_sandbox_wait": "请等待沙盒就绪后再导出技能",
   "history_versions": "历史版本",
   "import_existing_skill": "导入已有技能",

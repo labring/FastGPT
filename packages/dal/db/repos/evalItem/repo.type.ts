@@ -195,6 +195,13 @@ export const ResetEvalItemForRetryWriteSchema = z.object({
 export type ResetEvalItemForRetryWriteInput = z.input<typeof ResetEvalItemForRetryWriteSchema>;
 
 export type EvalItemRepository = {
+  /** 按导出的 _id 升序分页仅读取变量名，空页返回空列表，非法评测或游标 ID 抛错。 */
+  findExportKeysByEvalId?: (params: {
+    evalId: string;
+    cursor?: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<{ items: { keys: string[] }[]; nextCursor?: string }>;
   createMany: (params: {
     items: readonly CreateEvalItemWriteInput[];
     tx?: DbSession;

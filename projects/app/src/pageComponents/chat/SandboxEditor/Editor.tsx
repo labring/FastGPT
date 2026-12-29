@@ -218,6 +218,7 @@ const SandboxEditor = ({
     const fileTreeComponent = (
       <FileTree
         width={fileTreeWidth}
+        fileTree={fileTree}
         filteredTree={filteredTree}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}

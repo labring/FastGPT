@@ -1,4 +1,5 @@
 {
+  "download_started": "已开始下载",
   "not_set": "不设置",
   "share_brand": "显示{{systemName}}标识",
   "share_brand_control": "控制是否展示免登录品牌标识",
@@ -473,7 +474,6 @@
   "core.dataset.Query extension intro": "开启问题优化功能，可以提高提高连续对话时，知识库搜索的精度。开启该功能后，在进行知识库搜索时，会根据对话记录，利用 AI 补全问题缺失的信息。",
   "core.dataset.Quote Length": "引用内容长度",
   "core.dataset.Set Website Config": "开始配置",
-  "core.dataset.Start export": "已开始导出",
   "core.dataset.Text collection": "文本数据集",
   "core.dataset.apiFile": "API 文件",
   "core.dataset.collection.Click top config website": "点击配置网站",

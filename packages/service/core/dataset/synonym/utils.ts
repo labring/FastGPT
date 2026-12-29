@@ -372,14 +372,18 @@ export const serializeSynonymMappingsToCsv = (
 
 /** 同一标准词的别名超过 XLSX 列上限时拆行，回导会按标准词合并。 */
 export function* getSynonymExportRows(
-  mappings: Array<Pick<NormalizedSynonymMappingType, 'standardizedTerm' | 'synonymTerms'>>
+  mappings: Array<Pick<NormalizedSynonymMappingType, 'standardizedTerm' | 'synonymTerms'>>,
+  headerWidth?: number
 ) {
   const maxSynonymsPerRow = XLSX_MAX_COLUMNS - 1;
-  const maxSynonymCount = mappings.reduce(
-    (count, mapping) => Math.max(count, Math.min(mapping.synonymTerms.length, maxSynonymsPerRow)),
-    1
-  );
-  yield ['标准术语', ...Array.from({ length: maxSynonymCount }, () => '同义词')];
+  const maxSynonymCount =
+    headerWidth ??
+    mappings.reduce(
+      (count, mapping) => Math.max(count, Math.min(mapping.synonymTerms.length, maxSynonymsPerRow)),
+      1
+    );
+  if (maxSynonymCount)
+    yield ['标准术语', ...Array.from({ length: maxSynonymCount }, () => '同义词')];
   for (const mapping of mappings) {
     for (
       let offset = 0;

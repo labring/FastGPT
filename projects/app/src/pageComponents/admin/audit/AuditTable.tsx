@@ -1,4 +1,7 @@
 'use client';
+
+import { useExportDownload } from '@/web/common/system/useExportDownload';
+import { exportPaths } from '@fastgpt/global/openapi/download';
 import PaginationFooter from '@fastgpt/web/components/common/Pagination/Footer';
 import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -29,7 +32,7 @@ import DateRangePicker, {
   type DateRangeType
 } from '@fastgpt/web/components/common/DateRangePicker';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import { downloadFetch } from '@/web/common/system/utils';
+
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import {
   formatAdminAuditSummary,
@@ -38,7 +41,6 @@ import {
 import AuditExportButton from '@/components/support/user/audit/AuditExportButton';
 import AuditResourceLink from '@/components/support/user/audit/AuditResourceLink';
 import { accountTitleTextStyles } from '@/pageComponents/account/styles';
-import dayjs from 'dayjs';
 
 /** 最近七个本地自然日含今天，与团队审计日志保持一致。 */
 const getDefaultAuditDateRange = (now = new Date()): DateRangeType => {
@@ -88,12 +90,9 @@ const AuditTable = () => {
     scrollContainerRef
   });
 
+  const download = useExportDownload(exportPaths.adminAudit);
   const exportLogs = async () => {
-    await downloadFetch({
-      url: '/api/proApi/admin/system/audit/export',
-      filename: `${t('account_team:audit_export_filename')}_${dayjs(dateRange.from).format('YYYY-MM-DD')}_${dayjs(dateRange.to).format('YYYY-MM-DD')}_${dayjs().format('YYYY-MM-DD_HH-mm-ss')}.xlsx`,
-      body: { ...apiParams, locale: parseLocale(i18n.language) ?? 'en' }
-    });
+    await download({ ...apiParams, locale: parseLocale(i18n.language) ?? 'en' });
   };
 
   return (

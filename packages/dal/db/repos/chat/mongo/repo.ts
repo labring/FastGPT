@@ -1784,9 +1784,13 @@ export class MongoChatRepository
           ...(needVariables ? { variables: 1 } : {}),
           ...(needVersionName ? { appVersionId: 1 } : {})
         },
-        withLocalReplicaReadOpts(readOpts, useReadReplica)
+        {
+          ...withLocalReplicaReadOpts(readOpts, useReadReplica),
+          // 反馈等筛选索引缺少 _id，导出必须按现有游标索引顺序流式读取，避免阻塞排序。
+          hint: { appId: 1, updateTime: -1, _id: -1 }
+        }
       )
-      .sort({ updateTime: -1 })
+      .sort({ updateTime: -1, _id: -1 })
       .limit(safeLimit)
       .lean()
       .cursor({ batchSize: safeBatchSize });

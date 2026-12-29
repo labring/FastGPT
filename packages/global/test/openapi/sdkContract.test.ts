@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { openAPIDocument } from '../../openapi/provider/devapi';
+import { exportPaths } from '../../openapi/download';
 import { openAPIPaths } from '../../openapi/path';
 import { SystemOpenApiTagMap } from '../../openapi/tag';
 import { FastGptSdkMetaSchema } from '../../openapi/type';
@@ -74,11 +76,10 @@ const collectSystemOpenApiOperations = (): CollectedSystemOperation[] => {
       const tags = operation.tags ?? [];
       if (!tags.some((tag) => systemTags.has(tag))) continue;
 
-      const response200 = (
-        operation.responses as Record<string, { content?: Record<string, unknown> }> | undefined
-      )?.['200'];
+      const response200 = operation.responses?.['200'];
       const hasSuccessContent =
         response200 !== undefined &&
+        'content' in response200 &&
         response200.content !== undefined &&
         Object.keys(response200.content).length > 0;
 
@@ -269,4 +270,34 @@ describe('System OpenAPI & SDK contract governance', () => {
 
     expect(unexpectedSdkRoutes).toEqual([]);
   });
+});
+
+it('keeps eleven internal ticket pairs out of System OpenAPI and preserves archive SDK operations', () => {
+  const paths = openAPIDocument.paths!;
+  expect(new Set(Object.values(exportPaths)).size).toBe(11);
+  for (const path of Object.values(exportPaths)) {
+    const sign = path + '/getDownloadTicket';
+    expect(paths[sign]?.post?.responses?.[200]).toBeDefined();
+    expect(paths[path]?.post).toBeUndefined();
+    expect(paths[path]?.get?.parameters).toMatchObject([
+      { name: 'ticket', in: 'query', required: true }
+    ]);
+    expect(paths[path]?.get?.responses?.[410]).toBeDefined();
+    for (const route of [path, sign]) {
+      expect(apiDocOpenAPIDocument.paths?.[route]).toBeUndefined();
+      expect(JSON.stringify(paths[route])).not.toContain('x-fastgpt-sdk');
+    }
+  }
+  expect(paths[exportPaths.exportUsage]?.get?.responses?.[409]).toBeDefined();
+  expect(
+    paths[exportPaths.exportUsage + '/getDownloadTicket']?.post?.responses?.[409]
+  ).toBeDefined();
+  expect(paths['/support/user/team/limit/exportDatasetLimit']).toBeUndefined();
+  expect(paths['/core/ai/sandbox/download']?.post).toBeDefined();
+  expect(
+    apiDocOpenAPIDocument.paths?.['/core/dataset/collection/getDownloadTicket']?.post
+  ).toBeDefined();
+  expect(
+    apiDocOpenAPIDocument.paths?.['/core/dataset/collection/batchDownload']?.get
+  ).toBeDefined();
 });

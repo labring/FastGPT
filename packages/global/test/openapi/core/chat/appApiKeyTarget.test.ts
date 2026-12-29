@@ -110,7 +110,11 @@ const cases: [string, z.ZodType, Record<string, unknown>][] = [
   ['/core/ai/agent/v2/createQuestionGuide', CreateQuestionGuideV2BodySchema, chat],
   ['/core/chat/inputGuide/query', QueryChatInputGuideBodySchema, { searchKey: '' }],
   ['/core/dataset/collection/read', ReadCollectionSourceBodySchema, { ...quote, collectionId: id }],
-  ['/core/dataset/collection/export', ExportCollectionBodySchema, { ...quote, collectionId: id }],
+  [
+    '/core/dataset/collection/export/getDownloadTicket',
+    ExportCollectionBodySchema,
+    { ...quote, collectionId: id }
+  ],
   ['/core/dataset/data/getQuoteData', GetQuoteDataBodySchema, { ...quote, id }],
   ['/core/app/logs/list', log.GetAppChatLogsBodySchema, dates],
   ['/core/app/logs/search', log.SearchAppChatLogsBodySchema, dates],
@@ -263,9 +267,10 @@ describe('application API key targets across dialogue APIs', () => {
       log.ExportChatLogsBodySchema.safeParse({ ...exportInput, appId: 'invalid' }).success
     ).toBe(false);
     expect(log.ExportChatLogsBodySchema.safeParse(exportInput).success).toBe(false);
-    expect(
-      JSON.stringify(openAPIDocument.paths?.['/core/app/logs/exportLogs']?.post?.requestBody)
-    ).not.toMatch(/API Key（无需 appId/);
+    const exportBody =
+      openAPIDocument.paths?.['/core/app/logs/exportLogs/getDownloadTicket']?.post?.requestBody;
+    expect(exportBody).toBeDefined();
+    expect(JSON.stringify(exportBody)).not.toMatch(/API Key（无需 appId/);
 
     // 沙盒写接口（upload / extractZip）仅允许显式内部目标，显式拒绝已弃用的 outLinkAuthData（含混传 appId/skillId）；getTicket 保留只读外链契约。
     const shareAuth = { shareId: 'share-1', outLinkUid: 'user-1' };

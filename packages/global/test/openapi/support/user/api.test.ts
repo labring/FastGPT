@@ -67,7 +67,7 @@ describe('support user OpenAPI contracts', () => {
   it('registers all requested Pro user routes', () => {
     expect(openAPIDocument.paths?.['/proApi/support/user/team/audit/list']?.post).toBeDefined();
     expect(
-      openAPIDocument.paths?.['/proApi/support/user/team/audit/export']?.post?.responses?.[200]
+      openAPIDocument.paths?.['/proApi/support/user/team/audit/export']?.get?.responses?.[200]
         ?.content?.['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']?.schema
     ).toMatchObject({ type: 'string', format: 'binary' });
     expect(openAPIDocument.paths?.['/proApi/support/user/inform/list']?.post).toBeDefined();

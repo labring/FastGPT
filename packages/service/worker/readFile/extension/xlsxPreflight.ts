@@ -15,6 +15,7 @@ type Range = {
 
 export type XlsxPreflightLimits = {
   maxRows: number;
+  maxBackupDataCells?: number;
   maxColumns: number;
   maxMergedCells: number;
   maxUncompressedBytes: number;
@@ -255,6 +256,7 @@ const createWorksheetInspector = ({
   let mergeRange: Range | undefined;
   let rowElementCount = 0;
   let cellElementCount = 0;
+  let dataCells = 0;
   let mergedCellCount = 0;
   let currentRow = -1;
   let currentColumn = -1;
@@ -325,6 +327,16 @@ const createWorksheetInspector = ({
             c: currentColumn + 1
           };
         })();
+        // 本站备份 writer 省略空格且首行固定为表头，每个后续 c 都是实际数据。
+        if (
+          limits.maxBackupDataCells !== undefined &&
+          coordinate.r > 0 &&
+          ++dataCells > limits.maxBackupDataCells
+        ) {
+          throw new RangeError(
+            `XLSX workbook exceeds the maximum data cell limit of ${limits.maxBackupDataCells}`
+          );
+        }
         currentRow = coordinate.r;
         currentColumn = coordinate.c;
         validateRangeCoordinates({ range: { s: coordinate, e: coordinate }, path, limits });
@@ -430,9 +442,11 @@ const createWorksheetInspector = ({
  */
 export const preflightXlsx = async ({
   buffer,
+  signal,
   limits
 }: {
-  buffer: Buffer;
+  buffer: Buffer | string;
+  signal?: AbortSignal;
   limits: XlsxPreflightLimits;
 }): Promise<XlsxPreflightResult> => {
   const maxCellElements = limits.maxCellElements ?? limits.maxCells;
@@ -443,6 +457,7 @@ export const preflightXlsx = async ({
 
   const summary = await preflightZipArchive({
     buffer,
+    signal,
     maxEntries: maxXlsxEntries,
     maxUncompressedBytes: limits.maxUncompressedBytes,
     createEntryError: (kind, limit) =>

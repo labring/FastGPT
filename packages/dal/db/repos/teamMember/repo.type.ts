@@ -341,6 +341,10 @@ export type FindTeamMemberPageResult = {
 
 /** 团队成员领域仓储公开契约（Phase 1A Mongo 先行收口）。 */
 export type TeamMemberRepository = {
+  /** 指定团队全部状态的成员按 _id 升序每页 500 条，空页返回空列表，非法团队或游标 ID 抛错。 */
+  findExportPage?: (
+    params: { teamId: string; cursor?: string } & DbReadOptions
+  ) => Promise<{ items: TeamMemberListItemDTO[]; nextCursor?: string }>;
   /** 查询指定团队内处于 `active` 状态的 `userId -> tmbId` 映射；非法 ID 自动忽略。 */
   findActiveTeamMemberIdsByUserIds: (
     params: {

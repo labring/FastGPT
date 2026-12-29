@@ -27,6 +27,7 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseExplainCapture,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import {
@@ -1367,6 +1368,11 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
       for (const badTx of [foreignDialectTx.session, foreignLogTx.session]) {
         const expectedPattern =
           badTx === foreignDialectTx.session ? /dialect mismatch/i : /datasource mismatch/i;
+        if (ctx.dialect === 'mongo') {
+          await expect(repo.findExportPage!({ teamId: 'invalid', tx: badTx })).rejects.toThrow(
+            expectedPattern
+          );
+        }
         await expect(
           repo.findActiveTeamMemberIds({ teamId: 'invalid', tmbIds: [], tx: badTx })
         ).rejects.toThrow(expectedPattern);
@@ -2278,6 +2284,61 @@ describe.each(backends)('TeamMemberRepository contract ($name)', (backend) => {
 });
 
 describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
+  it('pages members by ID within the requested team and preserves legacy defaults', async () => {
+    const harness = await createMongoTestHarness({ collections: [teamMemberMongoCollection] });
+    try {
+      const page = injectRepo(TeamMemberRepoToken).findExportPage!;
+      const model = harness.getModel(teamMemberMongoCollection);
+      const teamId = createEntityId();
+      await expect(page({ teamId: '' })).rejects.toThrow('Invalid team');
+      await expect(page({ teamId, cursor: '' })).rejects.toThrow('Invalid keyset cursor id');
+      expect(await page({ teamId })).toEqual({ items: [] });
+      // 交错写入其他团队，避免全局 _id 顺序扫描在单团队样本上看起来与复合索引等价。
+      const teams = [
+        new Types.ObjectId(teamId),
+        ...Array.from({ length: 20 }, () => new Types.ObjectId())
+      ];
+      const docs = Array.from({ length: 2000 }, () =>
+        teams.map((teamId) => ({ _id: new Types.ObjectId(), teamId, userId: new Types.ObjectId() }))
+      );
+      await model.collection.insertMany(docs.flat());
+
+      const find = vi.spyOn(model, 'find');
+      try {
+        let cursor: string | undefined;
+        for (let start = 0; start < docs.length; start += 500) {
+          const result = await page({ teamId, cursor });
+          const expected = docs.slice(start, start + 500).map(([member]) => String(member._id));
+          expect(result.items.map((member) => member._id)).toEqual(expected);
+          expect(result.items[0]).toMatchObject({ name: 'Member', createTime: new Date(0) });
+          cursor = result.nextCursor;
+          expect(cursor).toBe(start + 500 < docs.length ? expected.at(-1) : undefined);
+        }
+        expect(find).toHaveBeenCalledTimes(4);
+
+        // 直接复用仓储的投影、排序和多读一行的分页上限，分别验证首页和续页。
+        for (const result of find.mock.results.slice(0, 2)) {
+          if (result.type !== 'return') throw new Error('Missing member export query');
+          const query = result.value;
+          expect(query.getOptions().limit).toBe(501);
+          expect(query.projection()).toMatchObject({ userId: 1, name: 1, status: 1 });
+          const plan = inspectMongoExplainResult(await query.clone().explain('executionStats'));
+          const stats = plan.explain.executionStats;
+          expect(plan.usesIndex('fg_team_member_export')).toBe(true);
+          expect(plan.hasCollscan).toBe(false);
+          expect(plan.hasSort).toBe(false);
+          expect(stats.nReturned).toBe(501);
+          expect(stats.totalKeysExamined).toBeLessThanOrEqual(501);
+          expect(stats.totalDocsExamined).toBeLessThanOrEqual(501);
+        }
+      } finally {
+        find.mockRestore();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('hits fg_team_member_status_sort with zero COLLSCAN and upgrades legacy indexes in-place', async () => {
     const harness = await createMongoTestHarness({
       collections: [teamMemberMongoCollection]
@@ -2311,6 +2372,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       expect(
         displayExplain.explain.usesIndex('_id_') ||
           displayExplain.explain.usesIndex('teamId_1') ||
+          displayExplain.explain.usesIndex('fg_team_member_export') ||
           displayExplain.explain.usesIndex('fg_team_member_status_sort') ||
           displayExplain.explain.hasStage('IDHACK')
       ).toBe(true);
@@ -2336,6 +2398,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       });
       expect(
         adminListExplain.explain.usesIndex('teamId_1') ||
+          adminListExplain.explain.usesIndex('fg_team_member_export') ||
           adminListExplain.explain.usesIndex('fg_team_member_status_sort')
       ).toBe(true);
       expect(adminListExplain.explain.hasCollscan).toBe(false);
@@ -2377,6 +2440,7 @@ describe('TeamMemberRepository MongoDB explain & index upgrade', () => {
       await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: teamMemberMongoCollection,
+        expectedCreatedIndexNames: ['fg_team_member_export'],
         legacyIndexes: [
           { key: { teamId: 1 }, options: { background: true } },
           { key: { userId: 1, teamId: 1 }, options: { unique: true, background: true } },

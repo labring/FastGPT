@@ -1,5 +1,4 @@
-import { XLSX_CONTENT_TYPE } from '../../../common/file/constants';
-import { XlsxDownloadResponseSchema } from '../../api';
+import { createExportPaths, exportPaths } from '../../download';
 import type { OpenAPIPath } from '../../type';
 import { DevApiTagsMap, SystemOpenApiTagMap } from '../../tag';
 import { DatasetDataPath } from './data';
@@ -32,7 +31,7 @@ import {
   CreateDatasetFolderBodySchema,
   SearchDatasetTestBodySchema,
   SearchDatasetTestResponseSchema,
-  ExportDatasetQuerySchema,
+  ExportDatasetBodySchema,
   GetDatasetPermissionQuerySchema,
   ChangeDatasetOwnerBodySchema,
   ChangeDatasetOwnerResponseSchema,
@@ -431,25 +430,13 @@ export const DatasetPath: OpenAPIPath = {
       }
     }
   },
-  '/core/dataset/exportAll': {
-    get: {
-      summary: '导出知识库全部数据',
-      description: '以流式 XLSX 格式导出单个知识库的数据；目录不支持导出',
-      tags: [DevApiTagsMap.datasetCommon],
-      requestParams: {
-        query: ExportDatasetQuerySchema
-      },
-      responses: {
-        200: {
-          description: '流式返回 XLSX 文件',
-          content: { [XLSX_CONTENT_TYPE]: { schema: XlsxDownloadResponseSchema } }
-        },
-        400: {
-          description: '目标为目录，或备份超过当前回导限制'
-        }
-      }
-    }
-  },
+  ...createExportPaths({
+    path: exportPaths.exportAll,
+    summary: '导出知识库全部数据',
+    description: '以流式 XLSX 格式导出单个知识库的数据；目录不支持导出',
+    tags: [DevApiTagsMap.datasetCommon],
+    body: ExportDatasetBodySchema
+  }),
   '/core/dataset/getPermission': {
     get: {
       summary: '获取知识库引用权限',
