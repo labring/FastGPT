@@ -103,5 +103,9 @@
   "migrations.20261203_backfill_user_external_accounts.description": "啟動後於背景獨立分批掃描存量外部驗證使用者（微信、GitHub、Google、Microsoft 及可明確歸屬的 SaaS 企業微信），依歷史規則與目前實例設定回填至 user_external_accounts 綁定表；不改寫原 username，支援斷點續跑、略過通用 SSO 與無權威標籤的企微前綴交由登入或同步自動補齊，並在結束後全量驗證綁定完整性。",
   "migrations.20261203_backfill_user_external_accounts.users": "回填外部身分綁定",
   "migrations.20261203_backfill_user_external_accounts.validation": "驗證外部身分綁定完整性",
-  "migrations.20261203_backfill_user_external_accounts.result": "已掃描 {{scannedCount}} 位使用者，回填 {{backfilledCount}} 筆外部身分綁定，略過 {{skippedAmbiguousWecomCount}} 個待登入或同步自動識別的企微前綴帳號。"
+  "migrations.20261203_backfill_user_external_accounts.result": "已掃描 {{scannedCount}} 位使用者，回填 {{backfilledCount}} 筆外部身分綁定，略過 {{skippedAmbiguousWecomCount}} 個待登入或同步自動識別的企微前綴帳號。",
+  "migrations.20261229_cleanup_legacy_data.name": "舊髒資料清理",
+  "migrations.20261229_cleanup_legacy_data.description": "備份後，確認所有 App、Pro 和其他寫入程序已升級重啟，舊寫入全部結束，再到「版本升級」點選「執行遷移」。系統設定、標準方案和團隊訂閱的單一檔案大小（MB）與每次上傳數量四捨五入。系統最低為 1，方案和訂閱的 0 表示繼承。",
+  "migrations.20261229_cleanup_legacy_data.uploadLimits": "檔案上傳限制設定處理",
+  "migrations.20261229_cleanup_legacy_data.result": "已檢查 {{scanned}} 筆記錄，更新 {{updated}} 筆。"
 }

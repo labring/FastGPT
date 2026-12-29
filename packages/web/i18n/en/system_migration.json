@@ -103,5 +103,9 @@
   "migrations.20261203_backfill_user_external_accounts.description": "Runs independently in the background after startup to scan existing external-auth users (WeChat, GitHub, Google, Microsoft, and definitively identified SaaS WeCom) in batches and backfill user_external_accounts bindings without modifying usernames. Generic SSO and ambiguous wecom- accounts are skipped for automatic backfill on login or sync, followed by full binding validation.",
   "migrations.20261203_backfill_user_external_accounts.users": "Backfill external identity bindings",
   "migrations.20261203_backfill_user_external_accounts.validation": "Validate external identity bindings",
-  "migrations.20261203_backfill_user_external_accounts.result": "Scanned {{scannedCount}} users, backfilled {{backfilledCount}} external identity bindings, and skipped {{skippedAmbiguousWecomCount}} ambiguous wecom- accounts pending login or sync."
+  "migrations.20261203_backfill_user_external_accounts.result": "Scanned {{scannedCount}} users, backfilled {{backfilledCount}} external identity bindings, and skipped {{skippedAmbiguousWecomCount}} ambiguous wecom- accounts pending login or sync.",
+  "migrations.20261229_cleanup_legacy_data.name": "Clean up invalid legacy data",
+  "migrations.20261229_cleanup_legacy_data.description": "Back up the database, upgrade and restart all App, Pro and other writers, then wait for previous writes to finish. Run the migration under Version Upgrade. Round file size (MB) and file count per upload in system settings, plans and team subscriptions. The system minimum is 1. Plans and subscriptions inherit limits at 0.",
+  "migrations.20261229_cleanup_legacy_data.uploadLimits": "Update file upload limits",
+  "migrations.20261229_cleanup_legacy_data.result": "Checked {{scanned}} records and updated {{updated}}."
 }
