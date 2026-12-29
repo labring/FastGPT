@@ -311,11 +311,6 @@ export type AIModelRepository = {
     params: { modelIds: readonly string[] } & DbReadOptions
   ) => Promise<AIModelIdentifierDTO[]>;
 
-  /** 跨作用域按模型 ID 列表窄投影回表 `_id/name`（供下架通知模板使用）。 */
-  listDisplayNamesByIds: (
-    params: { modelIds: readonly string[] } & DbReadOptions
-  ) => Promise<AIModelDisplayNameDTO[]>;
-
   /** 按模型 ID 列表读取未删除系统模型的启停、预警和下架日期，跳过非法 ID。 */
   listSystemDeprecationConfigsByIds: (params: {
     modelIds: readonly string[];

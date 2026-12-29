@@ -12,7 +12,6 @@ import {
   AIModelConfigPatchSchema,
   AIModelDefaultCheckReadSchema,
   AIModelDeprecationConfigReadSchema,
-  AIModelDisplayNameReadSchema,
   AIModelDomainReadSchema,
   AIModelIdentifierReadSchema,
   AIModelIdentityReadSchema,
@@ -31,7 +30,6 @@ import {
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
   type AIModelDeprecationConfigDTO,
-  type AIModelDisplayNameDTO,
   type AIModelDomainDTO,
   type AIModelIdentifierDTO,
   type AIModelIdentityDTO,
@@ -112,11 +110,6 @@ const AI_MODEL_SORT_ORDER_PROJECTION = {
 const AI_MODEL_IDENTIFIER_PROJECTION = {
   _id: 1,
   model: 1
-} as const;
-
-const AI_MODEL_DISPLAY_NAME_PROJECTION = {
-  _id: 1,
-  name: 1
 } as const;
 
 const AI_MODEL_DEPRECATION_CONFIG_PROJECTION = {
@@ -468,26 +461,6 @@ export class MongoAIModelRepository
     });
   }
 
-  async listDisplayNamesByIds({
-    modelIds,
-    tx,
-    useReadReplica
-  }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelDisplayNameDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const oids = this.validUniqueOids(modelIds);
-    if (oids.length === 0) {
-      return [];
-    }
-
-    return this.findManyByInChunks({
-      values: oids,
-      buildFilter: (idFilter) => ({ _id: idFilter }),
-      projection: AI_MODEL_DISPLAY_NAME_PROJECTION,
-      readSchema: AIModelDisplayNameReadSchema,
-      readOpts
-    });
-  }
-
   async listSystemDeprecationConfigsByIds({
     modelIds,
     tx
@@ -521,6 +494,7 @@ export class MongoAIModelRepository
     after,
     through
   }: Parameters<NonNullable<AIModelRepository['iterateScheduledSystemModels']>>[0]) {
+    const readOpts = this.readOpts({ forcePrimary: true });
     const cursor = this.model
       .find(
         {
@@ -534,7 +508,7 @@ export class MongoAIModelRepository
           }
         },
         { _id: 1, name: 1, plannedDeprecationAt: 1, isUpcomingDeprecation: 1 },
-        this.readOpts({ forcePrimary: true })
+        readOpts
       )
       .lean()
       .cursor({ batchSize: 100 });

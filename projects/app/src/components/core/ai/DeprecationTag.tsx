@@ -48,7 +48,7 @@ export const ModelTableStatusTag = ({
 }) => {
   const { t } = useTranslation();
   if (model.scope === ModelScopeEnum.system) {
-    if (model.isActive === false) {
+    if (!model.isActive) {
       return (
         <MyTag colorSchema="gray" fontSize="10px">
           {t('config_model:replace_inactive')}
