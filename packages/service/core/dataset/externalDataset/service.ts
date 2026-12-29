@@ -529,15 +529,15 @@ export const resolveExternalDatasetPluginDisplayMap = async ({
 };
 
 /** 统计活跃且引用指定第三方知识库插件的知识库数量（停用/卸载前提醒，绝不级联删除）。 */
-export const countExternalDatasetsByPluginId = async (pluginId: string): Promise<number> => {
-  if (!pluginId) return 0;
+export const countExternalDatasetsByPluginIds = async (pluginIds: readonly string[]) => {
+  if (!pluginIds.length) return new Map<string, number>();
   const datasetRepo = injectRepo(DatasetRepoToken);
-  if (!datasetRepo.countActiveByExternalPluginId) {
+  if (!datasetRepo.countActiveByExternalPluginIds) {
     throw new DbConfigurationError(
-      'DatasetRepository.countActiveByExternalPluginId is not implemented for current dialect'
+      'DatasetRepository.countActiveByExternalPluginIds is not implemented for current dialect'
     );
   }
-  return datasetRepo.countActiveByExternalPluginId({ pluginId });
+  return datasetRepo.countActiveByExternalPluginIds({ pluginIds });
 };
 
 /** 断言目标知识库非只读第三方知识库，防止写操作 API 绕过前端拦截。 */
@@ -610,6 +610,45 @@ const loadExternalDatasetRuntime = async ({
   };
 };
 
+const loadExternalDocumentRuntime = async ({
+  teamId,
+  datasetId,
+  expectedTargetFingerprint,
+  event
+}: {
+  teamId: string;
+  datasetId: string;
+  expectedTargetFingerprint?: string;
+  event: 'getDocument' | 'downloadDocument';
+}) => {
+  const unsupported =
+    event === 'getDocument'
+      ? i18nT('dataset:external_dataset_source_unsupported')
+      : i18nT('dataset:external_dataset_download_unsupported');
+  const fingerprint = expectedTargetFingerprint?.trim();
+  if (!fingerprint) {
+    throw new UserConfigError(
+      'External quote snapshot is missing target identity binding',
+      unsupported
+    );
+  }
+
+  const runtime = await loadExternalDatasetRuntime({ teamId, datasetId });
+  if (runtime.currentTargetFingerprint !== fingerprint) {
+    throw new UserConfigError(
+      'External dataset target configuration has changed since this citation was recorded',
+      unsupported
+    );
+  }
+  if (!runtime.pluginDetail.supportedEvents.includes(event)) {
+    throw new UserConfigError(
+      `External dataset plugin "${runtime.config.pluginId}" does not support ${event}`,
+      unsupported
+    );
+  }
+  return runtime;
+};
+
 /**
  * 服务端按需代理拉取外部知识库原文（仅用于已鉴权且命中当前消息引用白名单的文档）：
  * 1. 加载团队内活跃外部知识库并实时复核插件可用性与 `getDocument` 能力声明；
@@ -640,33 +679,12 @@ export const getExternalDatasetSourceDocument = async ({
   pageSize?: number;
   signal?: AbortSignal;
 }): Promise<GetExternalQuoteSourceResponseType> => {
-  const normalizedExpectedFingerprint = expectedTargetFingerprint?.trim();
-  if (!normalizedExpectedFingerprint) {
-    throw new UserConfigError(
-      'External quote snapshot is missing target identity binding',
-      i18nT('dataset:external_dataset_source_unsupported')
-    );
-  }
-
-  const { config, pluginSource, pluginDetail, currentTargetFingerprint, decryptedSecrets } =
-    await loadExternalDatasetRuntime({
-      teamId,
-      datasetId
-    });
-
-  if (currentTargetFingerprint !== normalizedExpectedFingerprint) {
-    throw new UserConfigError(
-      'External dataset target configuration has changed since this citation was recorded',
-      i18nT('dataset:external_dataset_source_unsupported')
-    );
-  }
-
-  if (!pluginDetail.supportedEvents.includes('getDocument')) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" does not support getDocument`,
-      i18nT('dataset:external_dataset_source_unsupported')
-    );
-  }
+  const { config, pluginSource, decryptedSecrets } = await loadExternalDocumentRuntime({
+    teamId,
+    datasetId,
+    expectedTargetFingerprint,
+    event: 'getDocument'
+  });
 
   const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_DOWNLOAD_TIMEOUT_MS);
   const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
@@ -958,33 +976,12 @@ export const downloadExternalDatasetSourceDocument = async ({
   mimeType: string;
   buffer: Buffer;
 }> => {
-  const normalizedExpectedFingerprint = expectedTargetFingerprint?.trim();
-  if (!normalizedExpectedFingerprint) {
-    throw new UserConfigError(
-      'External quote snapshot is missing target identity binding',
-      i18nT('dataset:external_dataset_download_unsupported')
-    );
-  }
-
-  const { config, pluginSource, pluginDetail, currentTargetFingerprint, decryptedSecrets } =
-    await loadExternalDatasetRuntime({
-      teamId,
-      datasetId
-    });
-
-  if (currentTargetFingerprint !== normalizedExpectedFingerprint) {
-    throw new UserConfigError(
-      'External dataset target configuration has changed since this citation was recorded',
-      i18nT('dataset:external_dataset_download_unsupported')
-    );
-  }
-
-  if (!pluginDetail.supportedEvents.includes('downloadDocument')) {
-    throw new UserConfigError(
-      `External dataset plugin "${config.pluginId}" does not support downloadDocument`,
-      i18nT('dataset:external_dataset_download_unsupported')
-    );
-  }
+  const { config, pluginSource, decryptedSecrets } = await loadExternalDocumentRuntime({
+    teamId,
+    datasetId,
+    expectedTargetFingerprint,
+    event: 'downloadDocument'
+  });
 
   const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_DOWNLOAD_TIMEOUT_MS);
   const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;

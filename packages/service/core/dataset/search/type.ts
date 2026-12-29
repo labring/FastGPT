@@ -133,14 +133,8 @@ export type SearchDatasetDataProps = {
   datasetIds: string[];
   /** 多 Embedding 模型联合检索时，按知识库指定各自的已校验 Embedding 模型；缺省时全部沿用 `model`。 */
   datasetModels?: DatasetSearchModelTarget[];
-  /** 参与本次联合召回的外部只读知识库列表；与原生库或其它外部库同轨并行召回并在统一精排阶段融合。 */
-  externalDatasets?: ExternalDatasetSearchTarget[];
-  /** 仅用于外部知识库的结构化过滤条件（当插件声明支持 `filter` 时透传，否则按能力门禁拒绝）。 */
-  externalFilter?: Record<string, unknown>;
   /** 仅用于单外部知识库未开启本地重排时透传给插件的相似度阈值；工作流/Agent 场景传 `undefined` 以沿用上游默认阈值。 */
   externalSimilarity?: number;
-  /** true（默认，开放检索 API）：插件不支持图片时显式拒绝；false（对话/工作流多模态）：存在文本或原生库时忽略外部库图片门禁。 */
-  strictExternalImageGate?: boolean;
   reRankQuery: string;
   // 工作流入口归一化后的文本 query。
   textQueries: string[];
@@ -240,6 +234,12 @@ export type SearchDatasetDataResponse = {
 };
 
 export type DefaultSearchDatasetDataProps = Omit<SearchDatasetDataProps, 'reRankQuery'> & {
+  /** 参与本次联合召回的外部只读知识库列表；与原生库或其它外部库同轨并行召回并在统一精排阶段融合。 */
+  externalDatasets?: ExternalDatasetSearchTarget[];
+  /** 仅用于外部知识库的结构化过滤条件（当插件声明支持 `filter` 时透传，否则按能力门禁拒绝）。 */
+  externalFilter?: Record<string, unknown>;
+  /** true（默认，开放检索 API）：插件不支持图片时显式拒绝；false（对话/工作流多模态）：存在文本或原生库时忽略外部库图片门禁。 */
+  strictExternalImageGate?: boolean;
   [NodeInputKeyEnum.datasetSearchUsingExtensionQuery]?: boolean;
   [NodeInputKeyEnum.datasetSearchExtensionModel]?: LLMModelDataType;
   [NodeInputKeyEnum.datasetSearchExtensionBg]?: string;

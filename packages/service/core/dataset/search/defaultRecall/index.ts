@@ -10,7 +10,6 @@ import type {
   SearchDatasetDataResponse
 } from '../type';
 import {
-  prepareExternalDatasetSearchTargets,
   recallPreparedExternalDatasets,
   truncateExternalChunksByTokenLimit,
   type PreparedExternalDatasetTarget
@@ -68,11 +67,8 @@ export async function searchDatasetData(
     rerankCandidateNum,
     datasetIds = [],
     datasetModels,
-    externalDatasets = [],
-    externalFilter,
     externalSimilarity,
-    strictExternalImageGate = true,
-    preparedExternalTargets,
+    preparedExternalTargets = [],
     collectionFilterMatch,
     metadataFilterEnabled,
     readableCollectionIdList,
@@ -110,7 +106,7 @@ export async function searchDatasetData(
     return buildAbortedSearchResponse();
   }
 
-  // Stage 0: 外部目标未预检时先执行能力门禁与凭据准备，避免触发无效图片描述或向量检索。
+  // 入口已在查询扩展前完成外部目标预检。
   const nativeGroupSpecs =
     datasetIds.length > 0 && model
       ? buildNativeRecallGroupSpecs({
@@ -121,22 +117,9 @@ export async function searchDatasetData(
         })
       : [];
   const nativeDatasetIds = Array.from(new Set(nativeGroupSpecs.flatMap((spec) => spec.datasetIds)));
-  const resolvedExternalTargets =
-    preparedExternalTargets ??
-    (externalDatasets.length > 0
-      ? await prepareExternalDatasetSearchTargets({
-          datasets: externalDatasets,
-          textQueries,
-          imageQueries,
-          filter: externalFilter,
-          strictImageGate: strictExternalImageGate,
-          hasNativeDatasets: nativeDatasetIds.length > 0
-        })
-      : []);
-
-  const totalSourceCount = nativeGroupSpecs.length + resolvedExternalTargets.length;
+  const totalSourceCount = nativeGroupSpecs.length + preparedExternalTargets.length;
   const isMultiSource = totalSourceCount >= 2;
-  const hasExternalDatasets = resolvedExternalTargets.length > 0;
+  const hasExternalDatasets = preparedExternalTargets.length > 0;
   const isPureExternal = nativeDatasetIds.length === 0 && hasExternalDatasets;
   // 多源（多 Embedding / 多外部库 / 原生 + 外部）文本检索强制要求重排模型，禁止静默降级为未重排结果。
   if (isMultiSource && reRankQuery && (!inputUsingReRank || !rerankModel)) {
@@ -184,8 +167,8 @@ export async function searchDatasetData(
   // Stage 2: 同轨并行执行原生多组召回与外部知识库插件召回；任一分支报错立即中止另一分支。
   const { embeddingLimit, fullTextLimit } = countRecallLimit(searchMode);
   const hasNativeTask = nativeGroupSpecs.length > 0 && nativeDatasetIds.length > 0;
-  const hasExternalTask = resolvedExternalTargets.length > 0;
-  const stageAbortController = hasNativeTask && hasExternalTask ? new AbortController() : undefined;
+  const stageAbortController =
+    hasNativeTask && hasExternalDatasets ? new AbortController() : undefined;
   const stageSignal = stageAbortController?.signal ?? stopSignal;
   const onExternalAbort = () => stageAbortController?.abort(stopSignal?.reason);
   if (stageAbortController && stopSignal) {
@@ -258,12 +241,12 @@ export async function searchDatasetData(
     );
   }
 
-  if (hasExternalTask) {
+  if (hasExternalDatasets) {
     stageTasks.push(
       (async () => {
         try {
           const externalRes = await recallPreparedExternalDatasets({
-            targets: resolvedExternalTargets,
+            targets: preparedExternalTargets,
             teamId,
             tmbId,
             query: externalQueryText,

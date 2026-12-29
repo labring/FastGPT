@@ -192,7 +192,7 @@ export const search = async ({
       datasetIds: nativeDatasetIds,
       datasetModels,
       externalDatasets,
-      externalFilter: hasFilter ? (filter as Record<string, unknown>) : undefined,
+      externalFilter: hasFilter ? filter : undefined,
       externalSimilarity: input.result.similarity,
       strictExternalImageGate: true,
       textQueries: input.query.text ? [input.query.text] : [],

@@ -14,7 +14,7 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { countExternalDatasetsByPluginId } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { countExternalDatasetsByPluginIds } from '@fastgpt/service/core/dataset/externalDataset/service';
 import {
   addAuditLog,
   resolvePersistentAdminAuditTmbId
@@ -47,7 +47,8 @@ export async function handler(
     );
   }
 
-  const referencedDatasetCount = await countExternalDatasetsByPluginId(pluginId);
+  const counts = await countExternalDatasetsByPluginIds([pluginId]);
+  const referencedDatasetCount = counts.get(pluginId) ?? 0;
   await disableSystemPlugin(pluginId);
 
   if (authResult.tmbId) {

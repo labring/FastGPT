@@ -1093,7 +1093,9 @@ export type DatasetRepository = {
   ) => Promise<DatasetIndexModelRefDTO[]>;
 
   /** 统计未软删除且引用指定第三方知识库插件的知识库数量（用于停用/卸载前提示；独立 OceanBase 适配前仅 Mongo 实现）。 */
-  countActiveByExternalPluginId?: (params: { pluginId: string } & DbReadOptions) => Promise<number>;
+  countActiveByExternalPluginIds?: (
+    params: { pluginIds: readonly string[] } & DbReadOptions
+  ) => Promise<Map<string, number>>;
 
   /** 读取切换向量模型所需的知识库窄快照（支持按批量替换模式控制是否投影历史模型名字段）。 */
   findActiveForEmbeddingSwitch: (

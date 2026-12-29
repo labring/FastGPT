@@ -27,6 +27,8 @@ import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dis
 const createWriter = () => ({
   record: vi.fn(async (responses: ChatHistoryItemResType[]) => responses),
   close: vi.fn(),
+  flush: vi.fn(async () => {}),
+  getFailedFlushCount: vi.fn(() => 0),
   getFlatNodeResponses: vi.fn(() => [])
 });
 
@@ -198,6 +200,12 @@ describe('createWorkflowEntryNodeResponseSink', () => {
 
     await view.publish([{ response: errRes('same-err') }]);
     expect(activity.hasPublishedErrorResponse).toBe(true);
+
+    // 子作用域使用同一个 writer，必须向队列传递刷盘故障。
+    writer.getFailedFlushCount.mockReturnValue(1);
+    await child.flush();
+    expect(writer.flush).toHaveBeenCalledOnce();
+    expect(entry.getFailedFlushCount()).toBe(1);
 
     // Child 无权关闭共享 writer，只有入口可以读取结果并执行收尾。
     expect(entry.getFlatNodeResponses()).toEqual([]);

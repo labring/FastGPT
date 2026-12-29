@@ -19,12 +19,14 @@ export const defaultSearchDatasetData = async ({
   datasetSearchUsingExtensionQuery,
   datasetSearchExtensionModel,
   datasetSearchExtensionBg,
+  externalDatasets = [],
+  externalFilter,
+  strictExternalImageGate,
   userKey,
   ...props
 }: DefaultSearchDatasetDataProps): Promise<SearchDatasetDataResponse> => {
   const teamId = normalizeEntityId(String(props.teamId));
   const nativeDatasetIds = toUniqueNormalizedIds(props.datasetIds);
-  const externalDatasets = props.externalDatasets ?? [];
   const allDatasetIds = toUniqueNormalizedIds([
     ...nativeDatasetIds,
     ...externalDatasets.map((item) => String(item._id))
@@ -69,17 +71,14 @@ export const defaultSearchDatasetData = async ({
     },
     async () => {
       // 在 Query Extension 之前完成外部插件可用性与显式 filter/image 能力门禁预检（本地 collectionFilterMatch 仅作用于原生库）。
-      const preparedExternalTargets =
-        externalDatasets.length > 0
-          ? await prepareExternalDatasetSearchTargets({
-              datasets: externalDatasets,
-              textQueries,
-              imageQueries: props.imageQueries,
-              filter: props.externalFilter,
-              strictImageGate: props.strictExternalImageGate,
-              hasNativeDatasets: nativeDatasetIds.length > 0
-            })
-          : [];
+      const preparedExternalTargets = await prepareExternalDatasetSearchTargets({
+        datasets: externalDatasets,
+        textQueries,
+        imageQueries: props.imageQueries,
+        filter: externalFilter,
+        strictImageGate: strictExternalImageGate,
+        hasNativeDatasets: nativeDatasetIds.length > 0
+      });
 
       const { searchQueries, reRankQuery, aiExtensionResult } = query
         ? await datasetSearchQueryExtension({
@@ -123,7 +122,6 @@ export const defaultSearchDatasetData = async ({
         ...props,
         teamId,
         datasetIds: nativeDatasetIds,
-        externalDatasets,
         preparedExternalTargets,
         userKey,
         reRankQuery,

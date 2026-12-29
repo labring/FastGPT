@@ -8,7 +8,7 @@ import { createNextHttpContext } from '@test/utils/httpFixture';
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
   listExternalDatasetPlugins: vi.fn(),
-  countExternalDatasetsByPluginId: vi.fn(),
+  countExternalDatasetsByPluginIds: vi.fn(),
   getExternalDatasetPluginOrder: vi.fn(),
   sortExternalDatasetPlugins: vi.fn(),
   saveExternalDatasetPluginOrder: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/externalDataset/service', () => ({
-  countExternalDatasetsByPluginId: mocks.countExternalDatasetsByPluginId,
+  countExternalDatasetsByPluginIds: mocks.countExternalDatasetsByPluginIds,
   getExternalDatasetPluginOrder: mocks.getExternalDatasetPluginOrder,
   sortExternalDatasetPlugins: mocks.sortExternalDatasetPlugins,
   saveExternalDatasetPluginOrder: mocks.saveExternalDatasetPluginOrder
@@ -66,7 +66,7 @@ describe('admin externalDataset disable / restore audit anchoring', () => {
         name: { en: 'Dify KB', 'zh-CN': 'Dify 知识库' }
       }
     ]);
-    mocks.countExternalDatasetsByPluginId.mockResolvedValue(3);
+    mocks.countExternalDatasetsByPluginIds.mockResolvedValue(new Map([['dify-dataset', 3]]));
     mocks.getExternalDatasetPluginOrder.mockResolvedValue(['dify-dataset', 'ragflow-dataset']);
     mocks.sortExternalDatasetPlugins.mockImplementation((plugins: unknown[]) => plugins);
     mocks.saveExternalDatasetPluginOrder.mockImplementation(
@@ -89,6 +89,9 @@ describe('admin externalDataset disable / restore audit anchoring', () => {
       pluginId: 'dify-dataset',
       referencedDatasetCount: 3
     });
+    expect(mocks.countExternalDatasetsByPluginIds).toHaveBeenCalledExactlyOnceWith([
+      'dify-dataset'
+    ]);
     expect(mocks.disableSystemPlugin).toHaveBeenCalledWith('dify-dataset');
     expect(mocks.resolvePersistentAdminAuditTmbId).toHaveBeenCalledWith({
       userId: '507f1f77bcf86cd799439003',
@@ -121,7 +124,7 @@ describe('admin externalDataset disable / restore audit anchoring', () => {
   });
 
   it('returns version and etag for installed external dataset plugins in list API', async () => {
-    mocks.countExternalDatasetsByPluginId.mockResolvedValue(2);
+    mocks.countExternalDatasetsByPluginIds.mockResolvedValue(new Map([['dify-dataset', 2]]));
     mocks.listExternalDatasetPlugins.mockResolvedValue([
       {
         pluginId: 'dify-dataset',
@@ -146,6 +149,10 @@ describe('admin externalDataset disable / restore audit anchoring', () => {
     });
 
     const result = await listHandler(req);
+    expect(mocks.countExternalDatasetsByPluginIds).toHaveBeenCalledExactlyOnceWith([
+      'dify-dataset',
+      'ragflow-dataset'
+    ]);
 
     expect(result).toEqual([
       {
@@ -166,7 +173,7 @@ describe('admin externalDataset disable / restore audit anchoring', () => {
         description: undefined,
         avatar: undefined,
         installationStatus: 'disabled',
-        referencedDatasetCount: 2
+        referencedDatasetCount: 0
       }
     ]);
   });

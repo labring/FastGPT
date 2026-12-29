@@ -3282,20 +3282,30 @@ export class MongoDatasetRepository
     });
   }
 
-  async countActiveByExternalPluginId({
-    pluginId,
+  async countActiveByExternalPluginIds({
+    pluginIds,
     tx,
     useReadReplica
-  }: { pluginId: string } & DbReadOptions): Promise<number> {
+  }: { pluginIds: readonly string[] } & DbReadOptions): Promise<Map<string, number>> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!pluginId) return 0;
-    return this.model.countDocuments(
-      {
-        type: DatasetTypeEnum.externalDataset,
-        'externalDatasetConfig.pluginId': pluginId,
-        deleteTime: null
-      },
-      readOpts
-    );
+    const counts = new Map<string, number>();
+    const ids = Array.from(new Set(pluginIds.filter(Boolean)));
+    for (const batch of this.chunkBatch(ids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
+      const rows = await this.model.aggregate<{ _id: string; count: number }>(
+        [
+          {
+            $match: {
+              type: DatasetTypeEnum.externalDataset,
+              'externalDatasetConfig.pluginId': buildEqOrInFilter(batch),
+              deleteTime: null
+            }
+          },
+          { $group: { _id: '$externalDatasetConfig.pluginId', count: { $sum: 1 } } }
+        ],
+        readOpts
+      );
+      for (const row of rows) counts.set(row._id, row.count);
+    }
+    return counts;
   }
 }

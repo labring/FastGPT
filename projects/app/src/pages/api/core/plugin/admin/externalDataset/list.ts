@@ -6,7 +6,7 @@ import {
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import {
-  countExternalDatasetsByPluginId,
+  countExternalDatasetsByPluginIds,
   getExternalDatasetPluginOrder,
   sortExternalDatasetPlugins
 } from '@fastgpt/service/core/dataset/externalDataset/service';
@@ -25,18 +25,19 @@ export async function handler(
   ]);
   const orderedPlugins = sortExternalDatasetPlugins(plugins, pluginOrder);
 
-  const list = await Promise.all(
-    orderedPlugins.map(async (plugin) => ({
-      pluginId: plugin.pluginId,
-      version: plugin.version,
-      etag: plugin.etag,
-      name: plugin.name,
-      description: plugin.description,
-      avatar: 'icon' in plugin ? (plugin as { icon?: string }).icon : undefined,
-      installationStatus: plugin.installationStatus,
-      referencedDatasetCount: await countExternalDatasetsByPluginId(plugin.pluginId)
-    }))
+  const counts = await countExternalDatasetsByPluginIds(
+    orderedPlugins.map((plugin) => plugin.pluginId)
   );
+  const list = orderedPlugins.map((plugin) => ({
+    pluginId: plugin.pluginId,
+    version: plugin.version,
+    etag: plugin.etag,
+    name: plugin.name,
+    description: plugin.description,
+    avatar: 'icon' in plugin ? (plugin as { icon?: string }).icon : undefined,
+    installationStatus: plugin.installationStatus,
+    referencedDatasetCount: counts.get(plugin.pluginId) ?? 0
+  }));
 
   return GetAdminExternalDatasetPluginListResponseSchema.parse(list);
 }

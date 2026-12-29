@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createDatasetCiteStreamFilter,
   parseJsonArgs,
   parseLLMStreamResponse,
   computedMaxToken,
@@ -9,6 +10,37 @@ import {
 import type { CompletionFinishReason } from '@fastgpt/global/core/ai/llm/type';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+
+describe('streaming citation candidates', () => {
+  it('releases ordinary bracketed text as soon as it cannot be a citation', () => {
+    const stream = createDatasetCiteStreamFilter();
+    const frames = ['请看【', '使用说明', '】', '。[docs]', '(https://example.com)'];
+    expect(frames.map((text) => stream.feed({ text, retainDatasetCite: false }))).toEqual([
+      '请看',
+      '【使用说明',
+      '】',
+      '。[docs]',
+      '(https://example.com)'
+    ]);
+  });
+
+  it.each([
+    '[ext-01234567-0123456789abcdef](CITE)',
+    '【ext-abcdef01-1111222233334444】(quote)',
+    '[6f9619ff-8b86-d011-b42d-00cf4fc964ff](CITE)',
+    '[a1b2c3d4e5f67890](QUOTE)',
+    '[507f1f77bcf86cd799439011](CITE)',
+    '[507f1f77bcf86cd799439011](https://example.com/a/long/source)',
+    '[507f1f77bcf86cd799439011](doc[id])',
+    '[id](CITE)'
+  ])('keeps %s hidden at every split', (marker) => {
+    const stream = createDatasetCiteStreamFilter();
+    for (const text of marker) {
+      expect(stream.feed({ text, retainDatasetCite: false })).toBe('');
+    }
+    expect(stream.feed({ text: 'end', isStreamEnd: true, retainDatasetCite: false })).toBe('end');
+  });
+});
 
 const mockModel = (maxResponse: number, maxTemperature?: number) =>
   ({

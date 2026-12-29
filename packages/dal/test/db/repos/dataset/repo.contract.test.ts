@@ -24,6 +24,7 @@ import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
+  inspectMongoExplainResult,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -2150,7 +2151,7 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
       expect(explainParent.explain.hasCollscan).toBe(false);
       expect(explainParent.explain.usesIndex('teamId_1_parentId_1')).toBe(true);
 
-      // 第三方只读知识库：验证 countActiveByExternalPluginId 语义与 fg_datasets_external_plugin_id 部分索引命中
+      // 第三方只读知识库：验证 countActiveByExternalPluginIds 语义与 fg_datasets_external_plugin_id 部分索引命中
       const extActive = await repo.create({
         data: {
           teamId,
@@ -2181,9 +2182,44 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
       });
       await repo.markDeleted({ teamId, datasetIds: [extDeleted._id] });
 
-      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify' })).toBe(1);
-      expect(await repo.countActiveByExternalPluginId?.({ pluginId: '' })).toBe(0);
-      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify ' })).toBe(0);
+      const countActiveByExternalPluginIds = repo.countActiveByExternalPluginIds!;
+      expect(await countActiveByExternalPluginIds({ pluginIds: [] })).toEqual(new Map());
+      // 另一个团队含多个引用，确保聚合跨团队计数，且插件索引比只按 type 筛选更有选择性。
+      const otherTeam = new Types.ObjectId();
+      await model.collection.insertMany(
+        Array.from({ length: 40 }, (_, index) => ({
+          teamId: otherTeam,
+          type: DatasetTypeEnum.externalDataset,
+          externalDatasetConfig: { pluginId: index < 2 ? 'maxkb' : 'another' }
+        }))
+      );
+      const aggSpy = vi.spyOn(model, 'aggregate');
+      try {
+        const counts = await countActiveByExternalPluginIds({
+          pluginIds: ['dify', 'maxkb', 'ragflow', 'dify', '']
+        });
+        expect(counts).toEqual(
+          new Map([
+            ['dify', 1],
+            ['maxkb', 2]
+          ])
+        );
+        expect(aggSpy).toHaveBeenCalledOnce();
+        expect(await countActiveByExternalPluginIds({ pluginIds: ['dify'] })).toEqual(
+          new Map([['dify', 1]])
+        );
+        expect(aggSpy).toHaveBeenCalledTimes(2);
+        for (const [pipeline] of aggSpy.mock.calls.slice()) {
+          const plan = inspectMongoExplainResult(
+            await model.aggregate(pipeline).explain('executionStats')
+          );
+          expect(plan.hasCollscan).toBe(false);
+          expect(plan.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
+        }
+      } finally {
+        aggSpy.mockRestore();
+        await model.collection.deleteMany({ teamId: otherTeam });
+      }
       const foundExt = await repo.findById({ id: extActive._id, teamId });
       expect(foundExt?.externalDatasetConfig?.pluginId).toBe('dify');
       expect(foundExt?.externalDatasetConfig?.remoteDatasetId).toBe('remote-1');
@@ -2218,19 +2254,8 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
         nativeTx: {}
       }).session;
       await expect(
-        repo.countActiveByExternalPluginId?.({ pluginId: '', tx: foreignTx })
+        countActiveByExternalPluginIds({ pluginIds: [], tx: foreignTx })
       ).rejects.toThrow(DbConfigurationError);
-
-      const countActiveByExternalPluginId = repo.countActiveByExternalPluginId!;
-      expect(countActiveByExternalPluginId).toBeTypeOf('function');
-
-      const explainExternalPlugin = await captureAndExplainMongoQuery({
-        model,
-        method: 'countDocuments',
-        run: () => countActiveByExternalPluginId({ pluginId: 'dify' })
-      });
-      expect(explainExternalPlugin.explain.hasCollscan).toBe(false);
-      expect(explainExternalPlugin.explain.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
 
       expect(
         await repo.updateConfigById({
@@ -2246,8 +2271,9 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
           }
         })
       ).toBe(true);
-      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'dify' })).toBe(0);
-      expect(await repo.countActiveByExternalPluginId?.({ pluginId: 'ragflow' })).toBe(1);
+      expect(await countActiveByExternalPluginIds({ pluginIds: ['dify', 'ragflow'] })).toEqual(
+        new Map([['ragflow', 1]])
+      );
 
       // DAL I1 读兼容回归：窄引用视图对未知/缺省/null type 降级为 undefined，不阻断已有知识库读取
       const nativeRefTarget = await repo.create({

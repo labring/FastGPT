@@ -679,6 +679,7 @@ describe('MySelect menu width', () => {
             null,
             React.createElement(MySelect, {
               value: 'user',
+              valueLabel: 'Custom user',
               list: [
                 {
                   label: 'User',
@@ -697,6 +698,11 @@ describe('MySelect menu width', () => {
       });
 
       const trigger = host.querySelector('button')!;
+      const label = Array.from(trigger.querySelectorAll('div')).find(
+        (el) => el.textContent === 'Custom user' && !el.childElementCount
+      );
+      expect(label).toBeDefined();
+      expect(getComputedStyle(label!).textOverflow).not.toBe('ellipsis');
       await act(async () => trigger.click());
 
       const menuList = host.querySelector<HTMLElement>('[role="menu"]')!;
@@ -1008,6 +1014,11 @@ describe('MySelect menu width', () => {
       const trigger = host.querySelector('button')!;
       expect(trigger.hasAttribute('matchTriggerWidth')).toBe(false);
       expect(trigger.hasAttribute('menuMaxH')).toBe(false);
+      const label = Array.from(trigger.querySelectorAll('div')).find(
+        (el) => el.textContent === 'Selected Dataset' && !el.childElementCount
+      );
+      expect(label).toBeDefined();
+      expect(getComputedStyle(label!).textOverflow).toBe('ellipsis');
 
       await act(async () => trigger.click());
 

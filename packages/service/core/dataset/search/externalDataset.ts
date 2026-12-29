@@ -8,6 +8,7 @@ import type {
   InternalSearchDataResponseItemType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
+import { DatasetSearchFilterSchema } from '@fastgpt/global/core/dataset/search/type';
 import type { ExternalDatasetChunkType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { decryptSecret } from '../../../common/secret/aes256gcm';
 import { countPromptTokens } from '../../../common/string/tiktoken';
@@ -21,7 +22,6 @@ import {
   getExternalDatasetSecretKeys,
   getExternalDatasetSupportedInputKeys
 } from '../externalDataset/config';
-import { parseExternalDatasetSearchFilter } from './externalDatasetFilter';
 
 const DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS = 30_000;
 const MAX_EXTERNAL_RECALL_CONCURRENCY = 4;
@@ -63,7 +63,7 @@ export const filterExternalSearchDatasets = <T extends { type: DatasetTypeEnum }
  * 为外部知识库分块生成带知识库身份隔离、长度固定（29 字符）且对 Markdown `[id](CITE)` 安全的稳定引用 ID：
  * - 同一知识库内相同 `rawChunkId` 映射为同一 ID，保留库内去重语义；
  * - 不同外部知识库返回相同 `rawChunkId`（如 `"1"`）时互不冲突，避免多节点引用合并丢块或预览串台；
- * - 仅含 `[a-z0-9-]`，避免破坏 Markdown 语法并远低于流式引用缓冲上限（80 字符）。
+ * - 仅含 `[a-z0-9-]`，避免破坏 Markdown 语法并可由流式引用过滤器完整识别。
  */
 export const buildExternalDatasetChunkId = ({
   datasetId,
@@ -216,6 +216,25 @@ export const truncateExternalChunksByTokenLimit = async ({
   return kept;
 };
 
+// 公开过滤协议仅允许透传可跨库表达的条件，拒绝本地集合和迁移标记。
+const resolveExternalFilter = (filter?: Record<string, unknown>) => {
+  if (!filter) return;
+  const parsed = DatasetSearchFilterSchema.safeParse(filter);
+  if (
+    !parsed.success ||
+    parsed.data.collectionIds ||
+    parsed.data.tags?.and?.some(({ tag }) => tag === '$fromMigration') ||
+    parsed.data.tags?.or?.some(({ tag }) => tag === '$fromMigration')
+  ) {
+    throw new UserConfigError(
+      'Unsupported external dataset filter',
+      i18nT('dataset:external_dataset_filter_unsupported')
+    );
+  }
+  const { tags, createTime } = parsed.data;
+  if (tags || createTime) return parsed.data;
+};
+
 /**
  * 召回前置校验与插件凭据准备（在 Query Extension 和原生向量化之前执行，确保停用插件或不支持显式 filter 立即 fail-fast）：
  * 1. 并行解析每个外部知识库当前激活的插件详情并检查可用性；
@@ -240,7 +259,9 @@ export const prepareExternalDatasetSearchTargets = async ({
 }): Promise<PreparedExternalDatasetTarget[]> => {
   if (datasets.length === 0) return [];
 
-  const resolvedFilter = parseExternalDatasetSearchFilter(filter);
+  const resolvedFilter = resolveExternalFilter(filter);
+  // 同次检索复用同源插件的在途详情请求，密钥、目标与引用指纹仍按库解析。
+  const details = new Map<string, ReturnType<typeof getExternalDatasetPluginDetail>>();
   const rawQuery = textQueries
     .map((q) => q.trim())
     .filter(Boolean)
@@ -259,11 +280,16 @@ export const prepareExternalDatasetSearchTargets = async ({
       const pluginSource = config.source || 'system';
       let pluginDetail;
       try {
-        pluginDetail = await getExternalDatasetPluginDetail({
-          pluginId: config.pluginId,
-          source: pluginSource,
-          fallbackLatestVersion: true
-        });
+        const key = JSON.stringify([pluginSource, config.pluginId]);
+        const pending =
+          details.get(key) ??
+          getExternalDatasetPluginDetail({
+            pluginId: config.pluginId,
+            source: pluginSource,
+            fallbackLatestVersion: true
+          });
+        details.set(key, pending);
+        pluginDetail = await pending;
       } catch (err) {
         throw new UserConfigError(
           `External dataset plugin "${config.pluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,

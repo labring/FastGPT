@@ -208,7 +208,6 @@ const MenuItem = ({
     <Box
       px={3}
       py={2}
-      color={'myGray.900'}
       cursor={item.disabled ? 'not-allowed' : 'pointer'}
       opacity={item.disabled ? 0.6 : 1}
       borderRadius="md"
@@ -294,7 +293,6 @@ const MultipleMenu = (props: Props) => {
         return (
           <Box
             bg="white"
-            w={width === 'auto' ? undefined : '100%'}
             maxW="300px"
             p="6px"
             border={'1px solid #fff'}

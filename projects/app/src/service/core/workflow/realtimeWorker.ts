@@ -37,8 +37,6 @@ import type {
   HistoricalChatItemType
 } from '@fastgpt/global/core/chat/type';
 import {
-  filterNodeResponseTreeData,
-  filterOutLinkPluginNodeResponseData,
   removeEmptyUserInput,
   sanitizeNodeResponseQuotes,
   stripModerationRecordsFromNodeResponses
@@ -112,6 +110,7 @@ import { updateApiKeyUsageById } from '@fastgpt/service/support/openapi/tools';
 import { addOutLinkUsage, pushResult2Remote } from '@fastgpt/service/support/outLink/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import {
+  filterWorkflowFinalResponseData,
   getWorkflowFinalResponseData,
   getWorkflowFinalResponseError,
   shouldRetainWorkflowNodeResponses
@@ -751,45 +750,38 @@ export const executeAppChatRealtimeRun = async ({
       }
 
       const isPublicShare = input.authType === AuthUserTypeEnum.outLink || Boolean(input.shareId);
-      const isPluginApp = app.type === AppTypeEnum.workflowTool;
-      // v2 受限分享（showCite=true 且 showFullText!==true）在实时帧与跨代备忘回放阶段未提前下发 quoteList；
-      // 终态 AI 正文就绪后基于已归并跨代持久化节点的 finalResponseData 按实际引用 ID 补发白名单预览补丁帧（省略累计型数值字段避免前端合并重复累加）。
-      const patchSourceResponses =
-        finalResponseData.length > 0
-          ? flattenNodeResponsesForQuotePatch(finalResponseData)
-          : (dispatchRes.flatNodeResponses ?? []);
-      const citedQuotePatchFrames =
-        input.stream &&
-        input.apiVersion === 'v2' &&
-        isPublicShare &&
-        input.showCite &&
-        input.showFullText !== true &&
-        !scheduleFailure
-          ? (isPluginApp
-              ? filterOutLinkPluginNodeResponseData({
-                  nodeResponses: patchSourceResponses,
-                  responseDetail: true,
-                  showFullText: false,
-                  aiResponseValue: dispatchRes.assistantResponses
-                })
-              : filterNodeResponseTreeData({
-                  nodeResponses: patchSourceResponses,
-                  responseDetail: true,
-                  showFullText: false,
-                  aiResponseValue: dispatchRes.assistantResponses,
-                  isOutLink: true
-                })
-            )
-              .filter((node) => Array.isArray(node.quoteList) && node.quoteList.length > 0)
-              .map((node) => ({
-                id: node.id,
-                ...(node.parentId !== undefined ? { parentId: node.parentId } : {}),
-                nodeId: node.nodeId,
-                moduleName: node.moduleName,
-                moduleType: node.moduleType,
-                quoteList: node.quoteList
-              }))
-          : [];
+      // 仅受限 v2 分享流需按最终回答补发引用。跨代恢复使用已归并的节点树。
+      const citedQuotePatchFrames = (() => {
+        if (
+          !input.stream ||
+          input.apiVersion !== 'v2' ||
+          !isPublicShare ||
+          !input.showCite ||
+          input.showFullText === true ||
+          scheduleFailure
+        )
+          return [];
+        return filterWorkflowFinalResponseData({
+          responseData:
+            finalResponseData.length > 0
+              ? flattenNodeResponsesForQuotePatch(finalResponseData)
+              : (dispatchRes.flatNodeResponses ?? []),
+          responseDetail: true,
+          showFullText: false,
+          isPublicShare,
+          isPlugin: app.type === AppTypeEnum.workflowTool,
+          aiResponseValue: dispatchRes.assistantResponses
+        })
+          .filter((node) => Array.isArray(node.quoteList) && node.quoteList.length > 0)
+          .map((node) => ({
+            id: node.id,
+            ...(node.parentId !== undefined ? { parentId: node.parentId } : {}),
+            nodeId: node.nodeId,
+            moduleName: node.moduleName,
+            moduleType: node.moduleType,
+            quoteList: node.quoteList
+          }));
+      })();
       return {
         writeBeforeTerminal:
           input.stream && !scheduleFailure

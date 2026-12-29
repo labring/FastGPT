@@ -289,6 +289,30 @@ describe('externalDataset search production orchestration', () => {
     }
   });
 
+  it('shares plugin details only within the same request and source, never credentials or targets', async () => {
+    const datasets = ['system', 'system', 'other'].map((source, i) => ({
+      ...baseDataset,
+      _id: String(i),
+      externalDatasetConfig: {
+        ...baseDataset.externalDatasetConfig,
+        source,
+        remoteDatasetId: 'remote-' + i,
+        secrets: { apiKey: { secret: 'enc:key-' + i } }
+      }
+    }));
+    const prepare = () => prepareExternalDatasetSearchTargets({ datasets, textQueries: ['hello'] });
+    const targets = await prepare();
+    expect(mocks.getExternalDatasetPluginDetail).toHaveBeenCalledTimes(2);
+    expect(targets.map((t) => [t.remoteDatasetId, t.decryptedSecrets?.apiKey])).toEqual([
+      ['remote-0', 'key-0'],
+      ['remote-1', 'key-1'],
+      ['remote-2', 'key-2']
+    ]);
+    expect(targets[0].targetFingerprint).not.toBe(targets[1].targetFingerprint);
+    await prepare();
+    expect(mocks.getExternalDatasetPluginDetail).toHaveBeenCalledTimes(4);
+  });
+
   it('normalizes chunks without fabricating scores, binds target fingerprint, and strips invalid URLs', () => {
     const fingerprint = buildExternalDatasetTargetFingerprint({
       config: baseDataset.externalDatasetConfig,
@@ -523,50 +547,30 @@ describe('externalDataset search production orchestration', () => {
       }
     });
 
-    await expect(
-      defaultSearchDatasetData({
-        teamId,
-        histories: [],
-        datasetIds: [nativeDatasetId],
-        model: embeddingModel,
-        externalDatasets: [baseDataset],
-        externalFilter: { collectionIds: ['68ad85a7463006c963799a06'] },
-        textQueries: ['hello'],
-        searchMode: DatasetSearchModeEnum.embedding,
-        usingReRank: true,
-        rerankModel,
-        limit: 1000,
-        metadataFilterEnabled: true
-      })
-    ).rejects.toThrow(UserConfigError);
-
-    await expect(
-      defaultSearchDatasetData({
-        teamId,
-        histories: [],
-        datasetIds: [],
-        externalDatasets: [baseDataset],
-        externalFilter: {
-          tags: { and: [{ tag: '$fromMigration', op: '$contains', value: 'finance' }] }
-        },
-        textQueries: ['hello'],
-        limit: 1000,
-        metadataFilterEnabled: true
-      })
-    ).rejects.toThrow(UserConfigError);
-
-    await expect(
-      defaultSearchDatasetData({
-        teamId,
-        histories: [],
-        datasetIds: [],
-        externalDatasets: [baseDataset],
-        externalFilter: { localOnlyField: 'nope' },
-        textQueries: ['hello'],
-        limit: 1000,
-        metadataFilterEnabled: true
-      })
-    ).rejects.toThrow(UserConfigError);
+    mocks.getExternalDatasetPluginDetail.mockClear();
+    for (const externalFilter of [
+      { collectionIds: ['68ad85a7463006c963799a06'] },
+      { tags: { and: [{ tag: '$fromMigration', op: '$contains', value: 'finance' }] } },
+      { tags: { or: [{ tag: ' $fromMigration ', op: '$eq', value: 'legacy' }] } },
+      { localOnlyField: 'nope' },
+      { tags: { $and: [{ dept: { $eq: 'ops' } }] } },
+      { createTime: { $gte: '2026-01-01T00:00:00Z' } }
+    ]) {
+      await expect(
+        defaultSearchDatasetData({
+          teamId,
+          histories: [],
+          datasetIds: [nativeDatasetId],
+          model: embeddingModel,
+          externalDatasets: [baseDataset],
+          externalFilter,
+          textQueries: ['hello'],
+          limit: 1000,
+          metadataFilterEnabled: true
+        })
+      ).rejects.toThrow('Unsupported external dataset filter');
+    }
+    expect(mocks.getExternalDatasetPluginDetail).not.toHaveBeenCalled();
 
     await expect(
       defaultSearchDatasetData({

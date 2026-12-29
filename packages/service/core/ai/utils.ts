@@ -8,7 +8,7 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMDefaultUsage, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createMediaCiteTagStreamFilter } from '@fastgpt/global/core/dataset/mediaCitation';
-import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
+import { isDatasetCiteId, removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
 import json5 from 'json5';
 import { sliceJsonStr } from '@fastgpt/global/common/string/tools';
 import { jsonrepair } from 'jsonrepair';
@@ -179,56 +179,33 @@ const createThinkTagStreamParser = ({
   return { feed };
 };
 
-const INCOMPLETE_OBJECT_ID_CITE_REG = /^[\[【][a-f0-9]{0,24}$/;
-const INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG = /^[\[【][a-f0-9]{24}[\]】](?:\([^\)]*)?$/;
-const INCOMPLETE_LITERAL_ID_CITE_REG = /^[\[【](?:i|id|id[\]】](?:\((?:C|CI|CIT|CITE)?)?)?$/;
+// 只缓冲可能补全的引用，普通括号文本立即输出。
+const findIncompleteDatasetCiteStart = (text: string): number => {
+  // 原生引用允许任意链接后缀（包括方括号），保留原先小于 80 字符的缓冲范围。
+  const window = text.slice(-79);
+  const offset = text.length - window.length;
+  const nativeLink = window.search(/[\[【][a-f0-9]{24}[\]】]\([^)]*$/);
+  if (nativeLink !== -1) return offset + nativeLink;
 
-/** 判断片段是否仍可能补全为外部知识库非 ObjectId 引用 `[chunkId](CITE|QUOTE)`。 */
-const isIncompleteExternalDatasetCite = (tail: string, maxCiteBufferLength: number): boolean => {
-  if (!tail || tail.length >= maxCiteBufferLength) return false;
-  const openChar = tail[0];
-  if (openChar !== '[' && openChar !== '【') return false;
-
-  const closeIdx = tail.search(/[\]】]/);
-  if (closeIdx === -1) {
-    return !/[\s()[\]【】]/.test(tail.slice(1));
+  const open = Math.max(window.lastIndexOf('['), window.lastIndexOf('【'));
+  if (open === -1) return -1;
+  const start = offset + open;
+  const tail = window.slice(open + 1);
+  const close = tail.search(/[\]】]/);
+  if (close < 0) {
+    return /^(?:i|id|ex|ext|ext-[0-9a-f]{0,8}(?:-[0-9a-f]{0,16})?|[0-9a-f]{0,24}|[0-9a-f]{8}-[0-9a-f-]{0,27})$/i.test(
+      tail
+    )
+      ? start
+      : -1;
   }
 
-  const innerId = tail.slice(1, closeIdx);
-  if (!innerId || /[\s()[\]【】]/.test(innerId)) return false;
-
-  const afterClose = tail.slice(closeIdx + 1);
-  if (afterClose === '') return true;
-  if (!afterClose.startsWith('(')) return false;
-
-  const parenBody = afterClose.slice(1);
-  if (parenBody.includes(')')) return false;
-
-  const upperBody = parenBody.toUpperCase();
-  return 'CITE'.startsWith(upperBody) || 'QUOTE'.startsWith(upperBody);
-};
-
-/**
- * 返回文本末尾仍可能补全为知识库引用（`[24位hex](CITE)`、`[id](CITE)` 或外部知识库 `[chunkId](CITE|QUOTE)`）的最早候选起点；
- * 无候选时返回 -1。长度上限从该候选起点计算，避免前面已闭合的普通括号（如 `【资料】`）挤占缓冲空间。
- */
-const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: number): number => {
-  const searchFrom = Math.max(0, text.length - maxCiteBufferLength + 1);
-  for (let i = searchFrom; i < text.length; i++) {
-    const ch = text[i];
-    if (ch !== '[' && ch !== '【') continue;
-    const tail = text.slice(i);
-    if (
-      tail.length < maxCiteBufferLength &&
-      (INCOMPLETE_OBJECT_ID_CITE_REG.test(tail) ||
-        INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG.test(tail) ||
-        INCOMPLETE_LITERAL_ID_CITE_REG.test(tail) ||
-        isIncompleteExternalDatasetCite(tail, maxCiteBufferLength))
-    ) {
-      return i;
-    }
-  }
-  return -1;
+  const id = tail.slice(0, close);
+  if (!isDatasetCiteId(id)) return -1;
+  const suffix = tail.slice(close + 1);
+  if (suffix.endsWith(')')) return -1;
+  const upper = suffix.toUpperCase();
+  return '(CITE)'.startsWith(upper) || '(QUOTE)'.startsWith(upper) ? start : -1;
 };
 
 /**
@@ -239,7 +216,6 @@ const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: numbe
 export const createDatasetCiteStreamFilter = () => {
   const mediaCiteFilter = createMediaCiteTagStreamFilter();
   let citeBuffer = '';
-  const maxCiteBufferLength = 80; // 覆盖 24 位 ObjectId、36 位 UUID 及常见外部知识库分块 ID + ](CITE|QUOTE)
 
   const feed = ({
     text,
@@ -266,7 +242,7 @@ export const createDatasetCiteStreamFilter = () => {
       return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
-    const candidateStart = findIncompleteDatasetCiteStart(combined, maxCiteBufferLength);
+    const candidateStart = findIncompleteDatasetCiteStart(combined);
     if (candidateStart === -1) {
       citeBuffer = '';
       return removeDatasetCiteText(combined, retainDatasetCite);

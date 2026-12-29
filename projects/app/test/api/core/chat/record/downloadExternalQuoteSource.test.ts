@@ -1,7 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
-import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
-import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { mocks, teamId, tmbId, appId, baseSecretSchema } from './externalQuote.fixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -12,86 +10,10 @@ import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { buildExternalDatasetTargetFingerprint } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
-const repoOverrides = vi.hoisted(() => ({
-  chatItem: {} as Partial<ChatItemRepository>,
-  chatItemResponse: {} as Partial<ChatItemResponseRepository>,
-  dataset: {} as Partial<DatasetRepository>
-}));
-
-const mocks = vi.hoisted(() => ({
-  authChatTargetCrud: vi.fn(),
-  findChatItemByDataId: vi.fn(),
-  listChatItemResponseByDataIds: vi.fn(),
-  findActiveSearchTargetById: vi.fn(),
-  getExternalDatasetPluginDetail: vi.fn(),
-  downloadExternalDatasetDocument: vi.fn(),
-  decryptSecret: vi.fn((cipher: string) => cipher.replace(/^enc:/, ''))
-}));
-
-vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
-  return {
-    ...actual,
-    injectRepo: <TRepo extends object>(
-      token: import('@fastgpt/dal/db/container').RepoToken<TRepo>
-    ): TRepo => {
-      const realRepo = actual.injectRepo(token);
-      const overrideBag =
-        token.name === 'ChatItemRepository'
-          ? repoOverrides.chatItem
-          : token.name === 'ChatItemResponseRepository'
-            ? repoOverrides.chatItemResponse
-            : token.name === 'DatasetRepository'
-              ? repoOverrides.dataset
-              : undefined;
-      if (!overrideBag) return realRepo;
-      return new Proxy(realRepo, {
-        get(target, prop, receiver) {
-          for (const [key, value] of Object.entries(overrideBag)) {
-            if (key === prop && value !== undefined) {
-              return value;
-            }
-          }
-          return Reflect.get(target, prop, receiver);
-        }
-      });
-    }
-  };
-});
-
-vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (fn: unknown) => fn
-}));
-
-vi.mock('@fastgpt/service/core/chat/auth', () => ({
-  authChatTargetCrud: mocks.authChatTargetCrud
-}));
-
-vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
-  getExternalDatasetPluginDetail: mocks.getExternalDatasetPluginDetail,
-  downloadExternalDatasetDocument: mocks.downloadExternalDatasetDocument
-}));
-
-vi.mock('@fastgpt/service/common/secret/aes256gcm', () => ({
-  decryptSecret: mocks.decryptSecret
-}));
-
 import handler from '@/pages/api/core/chat/record/downloadExternalQuoteSource';
 
-const teamId = '68ad85a7463006c963799a00';
-const tmbId = '68ad85a7463006c963799a02';
-const appId = '68ad85a7463006c963799a01';
 const datasetId = '68ad85a7463006c963799a05';
 const quoteId = 'ext-12345678-abcdef0123456789';
-
-const baseSecretSchema = {
-  type: 'object',
-  required: ['baseUrl', 'apiKey'],
-  properties: {
-    baseUrl: { type: 'string' },
-    apiKey: { type: 'string', isSecret: true }
-  }
-};
 
 const baseDatasetConfig = {
   pluginId: 'dify-dataset',
@@ -125,9 +47,6 @@ const buildHttpContext = (overrides: Record<string, unknown> = {}) =>
 describe('POST /api/core/chat/record/downloadExternalQuoteSource', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    repoOverrides.chatItem.findByDataId = mocks.findChatItemByDataId;
-    repoOverrides.chatItemResponse.listByChatItemDataIds = mocks.listChatItemResponseByDataIds;
-    repoOverrides.dataset.findActiveSearchTargetById = mocks.findActiveSearchTargetById;
 
     mocks.authChatTargetCrud.mockResolvedValue({
       teamId,
@@ -188,12 +107,6 @@ describe('POST /api/core/chat/record/downloadExternalQuoteSource', () => {
       mimeType: 'application/pdf',
       contentBase64: Buffer.from('%PDF-1.7 sample').toString('base64')
     });
-  });
-
-  afterEach(() => {
-    delete repoOverrides.chatItem.findByDataId;
-    delete repoOverrides.chatItemResponse.listByChatItemDataIds;
-    delete repoOverrides.dataset.findActiveSearchTargetById;
   });
 
   it.each([

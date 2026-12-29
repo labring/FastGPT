@@ -270,35 +270,21 @@ export const assertCitedQuotesInChatItem = async ({
   return includeTime && chatItemTime !== undefined ? { chatItemTime } : {};
 };
 
-/**
- * 校验外部知识库原文代理请求中的 `(datasetId, documentId, quoteId)` 是否确属该条 AI 消息实际向用户展示的引用，
- * 防止客户端伪造任意 `documentId` 越权拉取未被引用的外部知识库原文（Anti-IDOR）。
- */
-export const assertExternalQuoteInChatItem = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  chatItemDataId,
-  datasetId,
-  documentId,
-  quoteId
-}: {
+type ExternalQuoteMessage = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
-  datasetId: string;
-  documentId: string;
-  quoteId?: string;
-}): Promise<{
-  externalTargetFingerprint: string;
-  remoteChunkId?: string;
-  chunkIndex?: number;
-  sourceName?: string;
-}> => {
+};
+
+// 外部引用只认同一条 AI 消息的独立响应记录，不回退读取历史内联数据。
+const loadExternalQuoteMessage = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  chatItemDataId
+}: ExternalQuoteMessage) => {
   const normalizedSourceId = normalizeEntityId(String(sourceId));
-  const normalizedDatasetId = normalizeEntityId(String(datasetId));
-  const normalizedQuoteId = quoteId ? normalizeEntityId(quoteId) : undefined;
   const chatItemRepo = injectRepo(ChatItemRepoToken);
 
   const [chatData, responseRows] = await Promise.all([
@@ -324,11 +310,39 @@ export const assertExternalQuoteInChatItem = async ({
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const flowResponses = composeChatItemResponseData({ rows: responseRows });
-  const citedQuotes = getCitedQuotesFromResponses({
+  return {
     value: chatData.value,
-    responseData: flowResponses
-  });
+    responseData: composeChatItemResponseData({ rows: responseRows })
+  };
+};
+
+const getRemoteChunkId = ({ metadata }: SearchDataResponseQuoteListItemType) =>
+  isPlainRecord(metadata) && typeof metadata.remoteChunkId === 'string'
+    ? metadata.remoteChunkId.trim() || undefined
+    : undefined;
+
+/**
+ * 校验外部知识库原文代理请求中的 `(datasetId, documentId, quoteId)` 是否确属该条 AI 消息实际向用户展示的引用，
+ * 防止客户端伪造任意 `documentId` 越权拉取未被引用的外部知识库原文（Anti-IDOR）。
+ */
+export const assertExternalQuoteInChatItem = async ({
+  datasetId,
+  documentId,
+  quoteId,
+  ...message
+}: ExternalQuoteMessage & {
+  datasetId: string;
+  documentId: string;
+  quoteId?: string;
+}): Promise<{
+  externalTargetFingerprint: string;
+  remoteChunkId?: string;
+  chunkIndex?: number;
+  sourceName?: string;
+}> => {
+  const normalizedDatasetId = normalizeEntityId(String(datasetId));
+  const normalizedQuoteId = quoteId ? normalizeEntityId(quoteId) : undefined;
+  const citedQuotes = getCitedQuotesFromResponses(await loadExternalQuoteMessage(message));
 
   const matched = citedQuotes.find((quote) => {
     if (!quote.isExternalDataset) return false;
@@ -347,18 +361,9 @@ export const assertExternalQuoteInChatItem = async ({
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const metadata =
-    matched.metadata && typeof matched.metadata === 'object'
-      ? (matched.metadata as Record<string, unknown>)
-      : undefined;
-  const remoteChunkId =
-    typeof metadata?.remoteChunkId === 'string' && metadata.remoteChunkId.trim()
-      ? metadata.remoteChunkId.trim()
-      : undefined;
-
   return {
     externalTargetFingerprint,
-    remoteChunkId,
+    remoteChunkId: getRemoteChunkId(matched),
     chunkIndex: matched.chunkIndex,
     sourceName: matched.sourceName
   };
@@ -383,59 +388,23 @@ export type VerifiedExternalQuoteChunkLocator = {
  *   不信任客户端提交的任何远端标识（Anti-IDOR）。
  */
 export const assertExternalQuotesForChunksInChatItem = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  chatItemDataId,
   quoteIds,
-  allowAllQuoteList
-}: {
-  sourceType: ChatSourceTypeEnum;
-  sourceId: string;
-  chatId: string;
-  chatItemDataId: string;
+  allowAllQuoteList,
+  ...message
+}: ExternalQuoteMessage & {
   quoteIds: readonly string[];
   allowAllQuoteList: boolean;
 }): Promise<VerifiedExternalQuoteChunkLocator[]> => {
   if (quoteIds.length === 0) return [];
 
-  const normalizedSourceId = normalizeEntityId(String(sourceId));
-  const chatItemRepo = injectRepo(ChatItemRepoToken);
-
-  const [chatData, responseRows] = await Promise.all([
-    chatItemRepo.findByDataId({
-      sourceType,
-      sourceId: normalizedSourceId,
-      chatId,
-      dataId: chatItemDataId,
-      obj: ChatRoleEnum.AI,
-      includeDeleted: true,
-      fields: ['obj', 'value']
-    }),
-    getChatItemResponseRows({
-      sourceType,
-      sourceId: normalizedSourceId,
-      chatId,
-      chatItemDataId,
-      mode: 'quoteAuth'
-    })
-  ]);
-
-  if (chatData?.obj !== ChatRoleEnum.AI || responseRows.length === 0) {
-    return Promise.reject(ChatErrEnum.unAuthChat);
-  }
-
-  const flowResponses = composeChatItemResponseData({ rows: responseRows });
+  const response = await loadExternalQuoteMessage(message);
   const candidateQuotes: SearchDataResponseQuoteListItemType[] = allowAllQuoteList
-    ? getFlatAppResponses(flowResponses).flatMap((node) =>
+    ? getFlatAppResponses(response.responseData).flatMap((node) =>
         node.moduleType === FlowNodeTypeEnum.datasetSearchNode && Array.isArray(node.quoteList)
           ? node.quoteList
           : []
       )
-    : getCitedQuotesFromResponses({
-        value: chatData.value,
-        responseData: flowResponses
-      });
+    : getCitedQuotesFromResponses(response);
 
   const allowedExternalMap = new Map<string, SearchDataResponseQuoteListItemType>();
   for (const quote of candidateQuotes) {
@@ -454,23 +423,15 @@ export const assertExternalQuotesForChunksInChatItem = async ({
       return Promise.reject(ChatErrEnum.unAuthChat);
     }
 
-    const metadata =
-      matched.metadata && typeof matched.metadata === 'object'
-        ? (matched.metadata as Record<string, unknown>)
-        : undefined;
-    const remoteChunkId =
-      typeof metadata?.remoteChunkId === 'string' && metadata.remoteChunkId.trim()
-        ? metadata.remoteChunkId.trim()
-        : undefined;
+    const remoteChunkId = getRemoteChunkId(matched);
+    const expectedTargetFingerprint = getExternalTargetFingerprint(matched);
 
     verified.push({
       quoteId: rawQuoteId,
       datasetId: normalizeEntityId(String(matched.datasetId)),
       ...(matched.remoteDocumentId ? { documentId: matched.remoteDocumentId } : {}),
       ...(remoteChunkId ? { remoteChunkId } : {}),
-      ...(getExternalTargetFingerprint(matched)
-        ? { expectedTargetFingerprint: getExternalTargetFingerprint(matched) }
-        : {}),
+      ...(expectedTargetFingerprint ? { expectedTargetFingerprint } : {}),
       chunkIndex: matched.chunkIndex,
       sourceName: matched.sourceName
     });

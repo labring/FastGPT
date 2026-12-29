@@ -86,6 +86,7 @@ export const menuItemStyles: MenuItemProps = {
 };
 
 type SelectButtonContentProps = {
+  matchTriggerWidth?: boolean;
   isSelecting: boolean;
   isDisabled?: boolean;
   valueLabel?: string | React.ReactNode;
@@ -94,20 +95,22 @@ type SelectButtonContentProps = {
 };
 
 const SelectButtonContent = React.memo(function SelectButtonContent({
+  matchTriggerWidth,
   isSelecting,
   isDisabled,
   valueLabel,
   selectItem,
   placeholder
 }: SelectButtonContentProps) {
-  const displayText = selectItem?.alias || selectItem?.label || placeholder;
+  const customText = matchTriggerWidth && typeof valueLabel === 'string' ? valueLabel : undefined;
+  const displayText = customText || selectItem?.alias || selectItem?.label || placeholder;
   const textNode = (
     <Box
       flex="1 1 auto"
       minW={0}
       isTruncated
       wordBreak="normal"
-      {...(!selectItem
+      {...(!selectItem && !customText
         ? {
             color: 'myGray.500'
           }
@@ -127,19 +130,11 @@ const SelectButtonContent = React.memo(function SelectButtonContent({
       pointerEvents={isDisabled ? undefined : 'auto'}
     >
       {isSelecting && <MyIcon mr={2} name="common/loading" w="1rem" />}
-      {valueLabel ? (
-        typeof valueLabel === 'string' && valueLabel.length > 0 ? (
-          <MyTooltip label={valueLabel} showOnlyWhenOverflow shouldWrapChildren={false}>
-            <Box flex="1 1 auto" minW={0} isTruncated wordBreak="normal">
-              {valueLabel}
-            </Box>
-          </MyTooltip>
-        ) : (
-          <>{valueLabel}</>
-        )
+      {valueLabel && !customText ? (
+        valueLabel
       ) : (
         <>
-          {selectItem?.icon && (
+          {!customText && selectItem?.icon && (
             <Avatar mr={2} src={selectItem.icon} w={selectItem.iconSize ?? '1rem'} flexShrink={0} />
           )}
           {typeof displayText === 'string' && displayText.length > 0 ? (
@@ -408,13 +403,13 @@ const SelectMenu = React.memo(function SelectMenu({
                 mb={0.5}
                 {...(matchTriggerWidth ? { w: '100%', overflow: 'hidden' } : {})}
               >
-                <Flex alignItems="center" minW={0}>
+                <Flex alignItems="center" minW={matchTriggerWidth ? 0 : undefined}>
                   {item.icon && (
                     <Avatar
                       mr={2}
                       src={item.icon as any}
                       w={item.iconSize ?? '1rem'}
-                      flexShrink={0}
+                      flexShrink={matchTriggerWidth ? 0 : undefined}
                     />
                   )}
                   {matchTriggerWidth ? (
@@ -486,6 +481,7 @@ const SelectMenu = React.memo(function SelectMenu({
   const isTriggerDisabled = Boolean(isDisabled || props.disabled);
   const buttonContent = (
     <SelectButtonContent
+      matchTriggerWidth={matchTriggerWidth}
       isSelecting={isSelecting}
       isDisabled={isTriggerDisabled}
       valueLabel={valueLabel}

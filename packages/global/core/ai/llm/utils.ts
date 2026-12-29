@@ -3,6 +3,12 @@ import type { DatasetCiteMode, ReasoningEffort } from './type';
 import type { LLMModelDataType, ReasoningEffortLevel } from '../model/schema';
 import { ChatCompletionRequestMessageRoleEnum, REASONING_EFFORT_LEVELS } from '../constants';
 
+// 实时与最终文本共用引用 ID 范围：原生 ObjectId、占位 id、平台 ext- ID 和历史 UUID / 16、20 位十六进制。
+export const isDatasetCiteId = (id: string): boolean =>
+  /^(?:id|(?:[a-f0-9]{4}){4,6}|ext-[a-f0-9]{8}-[a-f0-9]{16}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(
+    id
+  );
+
 export const removeDatasetCiteText = (text: string, retainDatasetCite: DatasetCiteMode) => {
   const content = retainDatasetCite === false ? stripMediaCiteTags(text) : text;
   const visible =
@@ -10,7 +16,9 @@ export const removeDatasetCiteText = (text: string, retainDatasetCite: DatasetCi
       ? content
       : content
           .replace(/[\[【]([a-f0-9]{24})[\]】](?:\([^\)]*\)?)?/g, '')
-          .replace(/[\[【][^\[\]【】()\s]+[\]】]\((?:CITE|QUOTE)\)/gi, '');
+          .replace(/[\[【]([^\[\]【】()\s]+)[\]】]\((?:CITE|QUOTE)\)/gi, (marker, id: string) =>
+            isDatasetCiteId(id) ? '' : marker
+          );
   return visible.replace(/[\[【]id[\]】]\(CITE\)/g, '');
 };
 

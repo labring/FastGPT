@@ -77,11 +77,10 @@ const removePublishedChildren = (
   }, response);
 
 /** 请求级输出 Adapter；只在入口构建时注入，不直接放进节点的运行 Context。 */
-export type WorkflowNodeResponseWriterLike = Pick<
+type WorkflowNodeResponseWriterLike = Pick<
   WorkflowNodeResponseWriter,
-  'record' | 'close' | 'getFlatNodeResponses'
-> &
-  Partial<Pick<WorkflowNodeResponseWriter, 'flush' | 'getFailedFlushCount'>>;
+  'record' | 'close' | 'getFlatNodeResponses' | 'flush' | 'getFailedFlushCount'
+>;
 
 export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
@@ -488,11 +487,11 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
 
   async flush() {
     if (this.closed) return;
-    await this.writer.flush?.();
+    await this.writer.flush();
   }
 
   getFailedFlushCount(): number {
-    return this.writer.getFailedFlushCount?.() ?? 0;
+    return this.writer.getFailedFlushCount();
   }
 
   async close() {
