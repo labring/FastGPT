@@ -255,6 +255,7 @@ const C = {
   surfaceLow: '#F7F8FA', // light/general/surface-low
   onSurface: '#111824',
   onSurfaceLow: '#667085', // light/general/on-surface-lowest
+  listText: '#485264', // light/general/on-surface-low (unselected task name)
   label: '#24282C', // Gray modern/900
   primary: '#3370FF',
   primaryText: '#2B5FD9',
@@ -1208,7 +1209,8 @@ const ScheduledTaskModal = ({
         minW={0}
         fontSize={'14px'}
         fontWeight={500}
-        color={selected ? C.primary : 'myGray.900'}
+        lineHeight={'21px'}
+        color={selected ? C.primary : C.listText}
         overflow={'hidden'}
         whiteSpace={'nowrap'}
         textOverflow={'ellipsis'}
@@ -1286,7 +1288,7 @@ const ScheduledTaskModal = ({
           borderRightColor={C.outline}
           display={'flex'}
           flexDirection={'column'}
-          gap={'10px'}
+          gap={'4px'}
         >
           <Box
             h={'36px'}
@@ -1318,7 +1320,8 @@ const ScheduledTaskModal = ({
                   gap={'6px'}
                   px={'14px'}
                   py={'8px'}
-                  h={'20px'}
+                  h={'32px'}
+                  minH={'32px'}
                   borderRadius={'6px'}
                   fontSize={'12px'}
                   lineHeight={'16px'}
@@ -1348,7 +1351,14 @@ const ScheduledTaskModal = ({
             </MyTooltip>
           </Box>
 
-          <Box flex={'1 1 0'} minH={0} overflowY={'auto'}>
+          <Box
+            flex={'1 1 0'}
+            minH={0}
+            overflowY={'auto'}
+            display={'flex'}
+            flexDirection={'column'}
+            gap={'4px'}
+          >
             {draft &&
               renderTaskRow({
                 key: 'draft',
@@ -1467,7 +1477,12 @@ const ScheduledTaskModal = ({
               {/* 执行计划 */}
               <Section title={t('app:scheduled_task_rule_label')} required gap={'12px'}>
                 {/* 摘要段落必须内联在一个块级元素里：flex 子项会裁掉段间空格（「每天 未选时间」）。 */}
-                <Text fontSize={'16px'} lineHeight={'24px'} whiteSpace={'nowrap'}>
+                <Text
+                  fontSize={'16px'}
+                  lineHeight={'24px'}
+                  letterSpacing={'0.5px'}
+                  whiteSpace={'nowrap'}
+                >
                   {summarySegments.map((segment, index) => (
                     <Text key={index} as={'span'} color={segment.error ? C.error : C.onSurface}>
                       {segment.text}
@@ -1492,7 +1507,8 @@ const ScheduledTaskModal = ({
               {/* 全局变量 */}
               {appVariables.length > 0 && (
                 <Section title={t('app:scheduled_task_global_vars')} gap={'13px'}>
-                  <Flex flexDirection={'column'} gap={'16px'}>
+                  {/* Figma：全局变量字段之间也是 13px（不是嵌套 Flex 的 16px）。 */}
+                  <Flex flexDirection={'column'} gap={'13px'}>
                     {appVariables.map((variable) => {
                       const bound = editing.globalVariables.find((v) => v.key === variable.key);
                       const value = bound?.value ?? String(variable.defaultValue ?? '');
