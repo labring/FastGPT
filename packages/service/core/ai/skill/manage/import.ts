@@ -12,13 +12,11 @@ import type {
   SkillPackageType
 } from '@fastgpt/global/core/ai/skill/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 import { getS3AvatarSource } from '../../../../common/s3/sources/avatar';
 import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
 import {
-  assertActiveMemberInTx,
-  withMemberResourceWriteBarrier,
+  runMemberResourceWriteTransaction,
   type MemberWriteBarrierCheckMode
 } from '../../../../support/user/memberWriteBarrier';
 import { removeSkillPackageTTL, uploadSkillPackageStream } from '../package/storage';
@@ -80,83 +78,73 @@ export async function importSkill({
   });
 
   // 写屏障仅包裹落库事务，不包住上方慢速 ZIP 流式上传，避免长占位拖慢成员离职排空。
-  return withMemberResourceWriteBarrier({
+  return runMemberResourceWriteTransaction({
     teamId,
     tmbId,
-    fn: (barrier) =>
-      runInTransaction(
-        async (tx) => {
-          await assertActiveMemberInTx({
-            teamId,
-            tmbId,
-            tx,
-            mode: memberWriteCheckMode
-          });
-
-          const now = new Date();
-          await skillRepo.create({
-            data: {
-              id: newSkillId,
-              parentId: parentId || null,
-              type: AgentSkillTypeEnum.skill,
-              source: AgentSkillSourceEnum.personal,
-              name: skill.name,
-              description: skill.description,
-              category: skill.category,
-              ...(skill.avatar !== undefined ? { avatar: skill.avatar } : {}),
-              teamId,
-              tmbId,
-              createTime: now,
-              updateTime: now
-            },
-            tx
-          });
-
-          await resourcePermissionService.createResourcePermissions({
-            resource: {
-              _id: newSkillId,
-              type: AgentSkillTypeEnum.skill,
-              teamId,
-              ...(parentId ? { parentId } : {})
-            },
-            tmbId,
-            resourceType: PerResourceTypeEnum.agentSkill,
-            tx
-          });
-
-          await updateCurrentVersion({
-            skillId: newSkillId,
-            currentVersionId: versionId,
-            runtimeSkills,
-            tx
-          });
-
-          await injectRepo(AgentSkillsVersionRepoToken).create({
-            data: {
-              id: versionId,
-              skillId: newSkillId,
-              tmbId,
-              versionName: 'Initial import',
-              storageKey: storageInfo.key,
-              runtimeSkills
-            },
-            tx
-          });
-          await removeSkillPackageTTL(storageInfo.key, tx);
-          await getS3AvatarSource().refreshAvatar(skill.avatar, undefined, tx);
-          await barrier.verifyValid();
-
-          return newSkillId;
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
+      const now = new Date();
+      await skillRepo.create({
+        data: {
+          id: newSkillId,
+          parentId: parentId || null,
+          type: AgentSkillTypeEnum.skill,
+          source: AgentSkillSourceEnum.personal,
+          name: skill.name,
+          description: skill.description,
+          category: skill.category,
+          ...(skill.avatar !== undefined ? { avatar: skill.avatar } : {}),
+          teamId,
+          tmbId,
+          createTime: now,
+          updateTime: now
         },
-        {
-          repos: [
-            TeamMemberRepoToken,
-            AgentSkillRepoToken,
-            AgentSkillsVersionRepoToken,
-            ResourcePermissionRepoToken,
-            S3TtlRepoToken
-          ]
-        }
-      )
+        tx
+      });
+
+      await resourcePermissionService.createResourcePermissions({
+        resource: {
+          _id: newSkillId,
+          type: AgentSkillTypeEnum.skill,
+          teamId,
+          ...(parentId ? { parentId } : {})
+        },
+        tmbId,
+        resourceType: PerResourceTypeEnum.agentSkill,
+        tx
+      });
+
+      await updateCurrentVersion({
+        skillId: newSkillId,
+        currentVersionId: versionId,
+        runtimeSkills,
+        tx
+      });
+
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          id: versionId,
+          skillId: newSkillId,
+          tmbId,
+          versionName: 'Initial import',
+          storageKey: storageInfo.key,
+          runtimeSkills
+        },
+        tx
+      });
+      await removeSkillPackageTTL(storageInfo.key, tx);
+      await getS3AvatarSource().refreshAvatar(skill.avatar, undefined, tx);
+
+      return newSkillId;
+    },
+    options: {
+      repos: [
+        TeamMemberRepoToken,
+        AgentSkillRepoToken,
+        AgentSkillsVersionRepoToken,
+        ResourcePermissionRepoToken,
+        S3TtlRepoToken
+      ]
+    }
   });
 }

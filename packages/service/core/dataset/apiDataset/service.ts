@@ -55,8 +55,7 @@ import {
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import {
-  assertActiveMemberInTx,
-  withMemberResourceWriteBarrier,
+  runMemberResourceWriteTransaction,
   type MemberWriteBarrierCheckMode
 } from '../../../support/user/memberWriteBarrier';
 
@@ -693,44 +692,34 @@ export const createApiDatasetCollection = async ({
     });
     let createdCollectionIds: string[] = [];
     try {
-      const result = await withMemberResourceWriteBarrier({
+      const result = await runMemberResourceWriteTransaction({
         teamId,
         tmbId,
-        fn: (barrier) =>
-          runInTransaction(
-            async (tx) => {
-              const batchRes = await createApiFileCollectionsBatch({
-                dataset,
-                files: writable.map(({ record, parentId }) => ({
-                  name: record.name,
-                  apiFileId: record.apiFileId,
-                  // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
-                  apiFileParentId: record.apiFileParentId ?? undefined,
-                  parentId: parentId ?? undefined,
-                  inheritPermission: inheritPermissionOf(record),
-                  permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
-                  metadata: { relatedImgId: record.apiFileId }
-                })),
-                createCollectionParams: batchCreateCollectionParams,
-                modelAuthContext,
-                prepared: preparedBatch,
-                tx
-              });
-              await assertActiveMemberInTx({
-                teamId,
-                tmbId,
-                tx,
-                mode: memberWriteCheckMode
-              });
-              await barrier.verifyValid();
-              return batchRes;
-            },
-            // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-            {
-              ...withMongoCommitTimeout(txRepos),
-              timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
-            }
-          )
+        mode: memberWriteCheckMode,
+        checkAt: 'beforeCommit',
+        write: (tx) =>
+          createApiFileCollectionsBatch({
+            dataset,
+            files: writable.map(({ record, parentId }) => ({
+              name: record.name,
+              apiFileId: record.apiFileId,
+              // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
+              apiFileParentId: record.apiFileParentId ?? undefined,
+              parentId: parentId ?? undefined,
+              inheritPermission: inheritPermissionOf(record),
+              permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
+              metadata: { relatedImgId: record.apiFileId }
+            })),
+            createCollectionParams: batchCreateCollectionParams,
+            modelAuthContext,
+            prepared: preparedBatch,
+            tx
+          }),
+        // 整批（4w 量级）一个事务，默认 60s 提交上限不够
+        options: {
+          ...withMongoCommitTimeout(txRepos),
+          timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
+        }
       });
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;

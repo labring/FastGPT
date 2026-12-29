@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { runInTransaction, type RunInTransactionOptions } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   memberWriteBarrier,
@@ -119,6 +120,40 @@ export const withMemberResourceWriteBarrier = async <T>({
     throw error;
   }
 };
+
+/**
+ * 单成员、无需额外锁的写事务。重试时重新检查成员，提交前实时核验写槽。
+ * 有配额锁或团队锁时，仍由调用方在屏障内先取锁再开事务。
+ */
+export const runMemberResourceWriteTransaction = <T>({
+  teamId,
+  tmbId,
+  mode,
+  checkAt = 'beforeWrite',
+  write,
+  options
+}: {
+  teamId: string;
+  tmbId: string;
+  mode?: MemberWriteBarrierCheckMode;
+  /** 集合先校验知识库和父目录，再在提交前校验成员，保留原有错误优先级。 */
+  checkAt?: 'beforeWrite' | 'beforeCommit';
+  write: (tx: DbSession) => Promise<T>;
+  options: RunInTransactionOptions;
+}): Promise<T> =>
+  withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      runInTransaction(async (tx) => {
+        const checkMember = () => assertActiveMemberInTx({ teamId, tmbId, mode, tx });
+        if (checkAt !== 'beforeCommit') await checkMember();
+        const result = await write(tx);
+        if (checkAt === 'beforeCommit') await checkMember();
+        await barrier.verifyValid();
+        return result;
+      }, options)
+  });
 
 /**
  * 成员离职排空栅栏（严格位于 `withTeamLock` 与数据库事务之外）：

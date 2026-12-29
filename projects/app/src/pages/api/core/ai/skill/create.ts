@@ -1,6 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
@@ -30,9 +29,8 @@ import {
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import {
-  assertActiveMemberInTx,
   resolveMemberWriteCheckModeFromAuthType,
-  withMemberResourceWriteBarrier
+  runMemberResourceWriteTransaction
 } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -95,61 +93,46 @@ async function handler(req: ApiRequestProps<CreateSkillBody>): Promise<CreateSki
   // Create a visible pending skill first. The slow package generation is handled by BullMQ.
   // E11000 from concurrent duplicate creation propagates as-is (409-like conflict)
   const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
-  const skillId = await withMemberResourceWriteBarrier({
+  const skillId = await runMemberResourceWriteTransaction({
     teamId,
     tmbId,
-    fn: (barrier) =>
-      runInTransaction(
-        async (tx) => {
-          await assertActiveMemberInTx({
-            teamId,
-            tmbId,
-            tx,
-            mode: memberWriteCheckMode
-          });
-
-          const newSkillId = await createSkill(
-            {
-              parentId: parentId || null,
-              name: requestedName,
-              description: requestedDescription,
-              category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
-              avatar,
-              teamId,
-              tmbId,
-              inheritPermission: inheritPermissionValue,
-              creationStatus: AgentSkillCreationStatusEnum.creating
-            },
-            tx
-          );
-
-          await resourcePermissionService.createResourcePermissions({
-            resource: {
-              _id: newSkillId,
-              type: AgentSkillTypeEnum.skill,
-              teamId,
-              inheritPermission: inheritPermissionValue,
-              ...(parentId ? { parentId } : {})
-            },
-            tmbId,
-            resourceType: PerResourceTypeEnum.agentSkill,
-            tx
-          });
-
-          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
-          await barrier.verifyValid();
-
-          return newSkillId;
-        },
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
+      const newSkillId = await createSkill(
         {
-          repos: [
-            TeamMemberRepoToken,
-            AgentSkillRepoToken,
-            ResourcePermissionRepoToken,
-            S3TtlRepoToken
-          ]
-        }
-      )
+          parentId: parentId || null,
+          name: requestedName,
+          description: requestedDescription,
+          category: category.length > 0 ? category : [AgentSkillCategoryEnum.other],
+          avatar,
+          teamId,
+          tmbId,
+          inheritPermission: inheritPermissionValue,
+          creationStatus: AgentSkillCreationStatusEnum.creating
+        },
+        tx
+      );
+
+      await resourcePermissionService.createResourcePermissions({
+        resource: {
+          _id: newSkillId,
+          type: AgentSkillTypeEnum.skill,
+          teamId,
+          inheritPermission: inheritPermissionValue,
+          ...(parentId ? { parentId } : {})
+        },
+        tmbId,
+        resourceType: PerResourceTypeEnum.agentSkill,
+        tx
+      });
+
+      await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+
+      return newSkillId;
+    },
+    options: {
+      repos: [TeamMemberRepoToken, AgentSkillRepoToken, ResourcePermissionRepoToken, S3TtlRepoToken]
+    }
   });
 
   updateParentFoldersUpdateTime({ parentId });

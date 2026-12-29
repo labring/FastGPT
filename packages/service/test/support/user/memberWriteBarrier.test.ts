@@ -47,6 +47,7 @@ import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import {
   assertActiveMemberInTx,
   resolveMemberWriteCheckModeFromAuthType,
+  runMemberResourceWriteTransaction,
   withMemberLeaveWriteFence,
   withMemberResourceWriteBarrier
 } from '@fastgpt/service/support/user/memberWriteBarrier';
@@ -346,34 +347,29 @@ describe('memberWriteBarrier service orchestration', () => {
 
     // 1. 事务中途抛出业务异常回滚后，资源与 ACL 均不残留，且写槽位已释放。
     await expect(
-      withMemberResourceWriteBarrier({
+      runMemberResourceWriteTransaction({
         teamId,
         tmbId: member.tmbId,
-        fn: (barrier) =>
-          runInTransaction(
-            async (tx) => {
-              await assertActiveMemberInTx({ teamId, tmbId: member.tmbId, tx });
-              const app = await injectRepo(AppRepoToken).create({
-                data: {
-                  teamId,
-                  tmbId: member.tmbId,
-                  name: 'Rolled Back App',
-                  type: AppTypeEnum.simple,
-                  version: 'v2'
-                },
-                tx
-              });
-              await createResourceDefaultCollaborators({
-                resource: app,
-                resourceType: PerResourceTypeEnum.app,
-                tmbId: member.tmbId,
-                tx
-              });
-              await barrier.verifyValid();
-              throw new Error('simulated-tx-rollback');
+        write: async (tx) => {
+          const app = await injectRepo(AppRepoToken).create({
+            data: {
+              teamId,
+              tmbId: member.tmbId,
+              name: 'Rolled Back App',
+              type: AppTypeEnum.simple,
+              version: 'v2'
             },
-            { repos: [TeamMemberRepoToken, AppRepoToken, ResourcePermissionRepoToken] }
-          )
+            tx
+          });
+          await createResourceDefaultCollaborators({
+            resource: app,
+            resourceType: PerResourceTypeEnum.app,
+            tmbId: member.tmbId,
+            tx
+          });
+          throw new Error('simulated-tx-rollback');
+        },
+        options: { repos: [TeamMemberRepoToken, AppRepoToken, ResourcePermissionRepoToken] }
       })
     ).rejects.toThrow('simulated-tx-rollback');
 
@@ -412,60 +408,55 @@ describe('memberWriteBarrier service orchestration', () => {
     );
 
     await expect(
-      withMemberResourceWriteBarrier({
+      runMemberResourceWriteTransaction({
         teamId,
         tmbId: member.tmbId,
-        fn: (barrier) =>
-          runInTransaction(
-            async (tx) => {
-              await assertActiveMemberInTx({ teamId, tmbId: member.tmbId, tx });
-              const created = await injectRepo(AgentSkillRepoToken).create({
-                data: {
-                  id: preallocatedSkillId,
-                  teamId,
-                  tmbId: member.tmbId,
-                  name: 'Lease Lost Skill',
-                  description: 'desc',
-                  type: AgentSkillTypeEnum.skill,
-                  source: AgentSkillSourceEnum.personal,
-                  category: [AgentSkillCategoryEnum.other]
-                },
-                tx
-              });
-              expect(created._id).toBe(preallocatedSkillId);
-              await injectRepo(AgentSkillsVersionRepoToken).create({
-                data: {
-                  skillId: created._id,
-                  versionName: 'v0',
-                  storageKey: `agent-skills/${teamId}/lost.zip`,
-                  tmbId: member.tmbId,
-                  createdAt: new Date()
-                },
-                tx
-              });
-              await createResourceDefaultCollaborators({
-                resource: {
-                  _id: created._id,
-                  teamId,
-                  parentId: created.parentId,
-                  inheritPermission: created.inheritPermission,
-                  type: AgentSkillTypeEnum.skill
-                },
-                resourceType: PerResourceTypeEnum.agentSkill,
-                tmbId: member.tmbId,
-                tx
-              });
-              await barrier.verifyValid();
+        write: async (tx) => {
+          const created = await injectRepo(AgentSkillRepoToken).create({
+            data: {
+              id: preallocatedSkillId,
+              teamId,
+              tmbId: member.tmbId,
+              name: 'Lease Lost Skill',
+              description: 'desc',
+              type: AgentSkillTypeEnum.skill,
+              source: AgentSkillSourceEnum.personal,
+              category: [AgentSkillCategoryEnum.other]
             },
-            {
-              repos: [
-                TeamMemberRepoToken,
-                AgentSkillRepoToken,
-                AgentSkillsVersionRepoToken,
-                ResourcePermissionRepoToken
-              ]
-            }
-          )
+            tx
+          });
+          expect(created._id).toBe(preallocatedSkillId);
+          await injectRepo(AgentSkillsVersionRepoToken).create({
+            data: {
+              skillId: created._id,
+              versionName: 'v0',
+              storageKey: `agent-skills/${teamId}/lost.zip`,
+              tmbId: member.tmbId,
+              createdAt: new Date()
+            },
+            tx
+          });
+          await createResourceDefaultCollaborators({
+            resource: {
+              _id: created._id,
+              teamId,
+              parentId: created.parentId,
+              inheritPermission: created.inheritPermission,
+              type: AgentSkillTypeEnum.skill
+            },
+            resourceType: PerResourceTypeEnum.agentSkill,
+            tmbId: member.tmbId,
+            tx
+          });
+        },
+        options: {
+          repos: [
+            TeamMemberRepoToken,
+            AgentSkillRepoToken,
+            AgentSkillsVersionRepoToken,
+            ResourcePermissionRepoToken
+          ]
+        }
       })
     ).rejects.toBeInstanceOf(RedisLeaseLostError);
 

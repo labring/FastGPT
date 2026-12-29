@@ -617,29 +617,18 @@ export class MemberWriteBarrier {
     let leaseLostError: RedisLeaseLostError | undefined;
     let leaseExpiresAt = initialExpiresAt;
     let active = true;
-    let renewalInFlight = false;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     let renewTimer: ReturnType<typeof setTimeout> | undefined;
     const abortController = new AbortController();
 
-    const clearExpiryTimer = () => {
-      if (expiryTimer !== undefined) {
-        clearTimeout(expiryTimer);
-        expiryTimer = undefined;
-      }
-    };
-
-    const clearRenewTimer = () => {
-      if (renewTimer !== undefined) {
-        clearTimeout(renewTimer);
-        renewTimer = undefined;
-      }
+    const stopTimers = () => {
+      clearTimeout(expiryTimer);
+      clearTimeout(renewTimer);
     };
 
     const markLeaseLost = () => {
       leaseLostError ??= new RedisLeaseLostError({ key, label });
-      clearExpiryTimer();
-      clearRenewTimer();
+      stopTimers();
       if (!abortController.signal.aborted) {
         abortController.abort(leaseLostError);
       }
@@ -655,9 +644,32 @@ export class MemberWriteBarrier {
       if (leaseLostError) throw leaseLostError;
     };
 
+    const scheduleExpiryCheck = () => {
+      clearTimeout(expiryTimer);
+      if (!active || leaseLostError) return;
+      const remainingMs = leaseExpiresAt - nowMs();
+      if (remainingMs <= 0) {
+        markLeaseLost();
+        return;
+      }
+      expiryTimer = setTimeout(scheduleExpiryCheck, Math.min(remainingMs, MAX_TIMER_DELAY_MS));
+      expiryTimer.unref?.();
+    };
+
+    // 并行的心跳与提交前核验可能乱序返回，较早发出的续约不能缩短有效期。
+    const recordRenewal = (startedAt: number) => {
+      const expiresAt = startedAt + ttlMs;
+      if (nowMs() >= expiresAt) {
+        markLeaseLost();
+        return;
+      }
+      leaseExpiresAt = Math.max(leaseExpiresAt, expiresAt);
+      scheduleExpiryCheck();
+    };
+
     const verifyValid = async () => {
       assertValid();
-      const verifyStartedAt = nowMs();
+      const startedAt = nowMs();
       let verified: boolean;
       try {
         verified = await renew();
@@ -674,62 +686,18 @@ export class MemberWriteBarrier {
         );
         throw lost;
       }
-      if (leaseLostError) {
-        throw leaseLostError;
-      }
-      const nextExpiresAt = verifyStartedAt + ttlMs;
-      if (nowMs() >= nextExpiresAt) {
-        throw markLeaseLost();
-      }
-      leaseExpiresAt = Math.max(leaseExpiresAt, nextExpiresAt);
-      scheduleExpiryCheck();
+      if (leaseLostError) throw leaseLostError;
+      recordRenewal(startedAt);
+      assertValid();
     };
 
-    const scheduleExpiryCheck = () => {
-      clearExpiryTimer();
-      if (!active || leaseLostError) return;
-
-      const remainingMs = leaseExpiresAt - nowMs();
-      if (remainingMs <= 0) {
-        markLeaseLost();
-        return;
-      }
-
-      expiryTimer = setTimeout(
-        () => {
-          expiryTimer = undefined;
-          if (!active || leaseLostError) return;
-          if (nowMs() >= leaseExpiresAt) {
-            markLeaseLost();
-          } else {
-            scheduleExpiryCheck();
-          }
-        },
-        Math.max(0, Math.min(remainingMs, MAX_TIMER_DELAY_MS))
-      );
-      expiryTimer.unref?.();
-    };
-
+    // 心跳仅在上次执行结束后再调度。临时网络异常允许在租期内重试，提交前核验则必须成功。
     const runRenewal = async () => {
-      if (!active || leaseLostError || renewalInFlight) return;
-
-      renewalInFlight = true;
-      const renewStartedAt = nowMs();
+      const startedAt = nowMs();
       try {
         const renewed = await renew();
         if (!active || leaseLostError) return;
-
-        if (renewed) {
-          const nextExpiresAt = renewStartedAt + ttlMs;
-          if (nowMs() >= nextExpiresAt) {
-            markLeaseLost();
-            return;
-          }
-          leaseExpiresAt = Math.max(leaseExpiresAt, nextExpiresAt);
-          scheduleExpiryCheck();
-          return;
-        }
-
+        if (renewed) return recordRenewal(startedAt);
         markLeaseLost();
         this.getLogger().warn('Member write barrier renew failed because token no longer matches', {
           key,
@@ -737,16 +705,11 @@ export class MemberWriteBarrier {
         });
       } catch (error) {
         this.getLogger().warn('Member write barrier renew failed', { key, label, error });
-        if (nowMs() >= leaseExpiresAt) {
-          markLeaseLost();
-        }
-      } finally {
-        renewalInFlight = false;
+        if (nowMs() >= leaseExpiresAt) markLeaseLost();
       }
     };
 
     const scheduleRenewal = (remainingMs = renewIntervalMs) => {
-      clearRenewTimer();
       if (!active || leaseLostError) return;
 
       const delayMs = Math.min(remainingMs, MAX_TIMER_DELAY_MS);
@@ -798,8 +761,7 @@ export class MemberWriteBarrier {
       throw error;
     } finally {
       active = false;
-      clearRenewTimer();
-      clearExpiryTimer();
+      stopTimers();
       try {
         await release();
       } catch (error) {
