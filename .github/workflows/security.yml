@@ -23,6 +23,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# Only Secrets can fail the workflow on a pull request. On pushes, scheduled runs
+# and manual runs, any job that runs can fail the workflow.
 jobs:
   secrets:
     name: Secrets
@@ -97,11 +99,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # The rules are pinned and the code changes only through a pull request or a push, so the
-    # weekly run is left to the checks whose findings change while the code does not.
     if: ${{ github.event_name != 'schedule' }}
-    # A finding fails this job. On a pull request the workflow stays green, so that this job
-    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout
@@ -110,7 +108,7 @@ jobs:
           persist-credentials: false
       # A finding fails this job; the report names what and where.
       - name: Scan the manifests, charts, and Dockerfiles
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -126,7 +124,7 @@ jobs:
       # The same scan again, as a report for code scanning. That mode never fails the job.
       - name: Collect the findings
         if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -156,8 +154,6 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # A finding fails this job. On a pull request the workflow stays green, so that this job
-    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout
@@ -166,7 +162,7 @@ jobs:
           persist-credentials: false
       # A finding fails this job; the report names what and where.
       - name: Scan the dependencies for known vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -183,7 +179,7 @@ jobs:
       # The same scan again, as a report for code scanning. That mode never fails the job.
       - name: Collect the findings
         if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -214,11 +210,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # The rules are pinned and the code changes only through a pull request or a push, so the
-    # weekly run is left to the checks whose findings change while the code does not.
     if: ${{ github.event_name != 'schedule' }}
-    # A finding fails this job. On a pull request the workflow stays green, so that this job
-    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout
@@ -243,16 +235,13 @@ jobs:
 
   dependency-review:
     name: Dependency review
-    # Only a pull request has a change of dependencies to review.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
-      # To add what it found as a comment to the pull request.
+      # Only failed reviews can post a summary, and fork PRs may lack write access.
       pull-requests: write
-    # A vulnerable dependency that the change adds fails this job, and the
-    # workflow stays green, as it does for the other jobs on a pull request.
     continue-on-error: true
     steps:
       - name: Review the dependencies the change adds or updates
@@ -266,8 +255,6 @@ jobs:
     name: ${{ matrix.module.dir == '.' && 'govulncheck' || format('govulncheck ({0})', matrix.module.dir) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # A finding fails this job. On a pull request the workflow stays green, so that this job
-    # does not stand in the way of merging; on a push and on the weekly run it fails with it.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
