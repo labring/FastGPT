@@ -1,4 +1,4 @@
-import type { ClientSession, Connection } from 'mongoose';
+import { mongo, type ClientSession, type Connection } from 'mongoose';
 import {
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
@@ -69,53 +69,104 @@ const isMongoTimeoutError = (error: unknown): boolean =>
         hasMongoTimeoutSignal(node.writeConcernError))
   );
 
-const CSOT_GET_MORE_GUARDED_SYMBOL = Symbol.for('@fastgpt/dal/mongo-csot-getmore-guarded');
+type MongoTransactionOptions = NonNullable<Parameters<ClientSession['startTransaction']>[0]>;
 
 /**
- * 规避 mongodb@6.20.0 在 `session.withTransaction({ timeoutMS })` CSOT 模式下的上游缺陷：
- * `AbstractCursor.cursorInit` 仅按 `cursorOptions.timeoutMS` 设置 `omitMaxTimeMS`，导致事务内超过 101 条
- * 触发 `getMore` 的查询被注入 `maxTimeMS` 并被 MongoDB 服务端以
- * "cannot set maxTimeMS on getMore command for a non-awaitData cursor" 拒绝。
- * 仅对当前会话的 `timeoutContext` 实例跳过非 awaitData `getMore` 命令的 `maxTimeMS` 注入，
- * 完整保留 CSOT 剩余预算对全部读写、`socketTimeout` 与提交重试的约束。
+ * 驱动 6.22 / 7.8 起忽略 timeoutMS。用 Core API 在每次重试和提交前检查同一截止时间。
+ * 对外超时后仍由原任务串行回滚、结束会话，避免并发操作 session 或让迟到的写入落到事务外。
  */
-const guardCsotGetMoreOnTimeoutContext = (timeoutContext: unknown): void => {
-  if (timeoutContext === null || typeof timeoutContext !== 'object') {
-    return;
-  }
-  if (
-    CSOT_GET_MORE_GUARDED_SYMBOL in timeoutContext &&
-    timeoutContext[CSOT_GET_MORE_GUARDED_SYMBOL] === true
-  ) {
-    return;
-  }
-  if (!('addMaxTimeMSToCommand' in timeoutContext)) {
-    return;
-  }
-  const origAddMaxTimeMS = timeoutContext.addMaxTimeMSToCommand;
-  if (typeof origAddMaxTimeMS !== 'function') {
-    return;
-  }
-  Object.defineProperty(timeoutContext, 'addMaxTimeMSToCommand', {
-    configurable: true,
-    writable: true,
-    value: function (this: unknown, command: unknown, options: unknown): void {
-      if (
-        command !== null &&
-        typeof command === 'object' &&
-        'getMore' in command &&
-        command.getMore !== undefined
-      ) {
+const runWithDeadline = async <T>({
+  session,
+  execute,
+  options,
+  timeoutMs
+}: {
+  session: ClientSession;
+  execute: (session: ClientSession) => Promise<T>;
+  options: MongoTransactionOptions;
+  timeoutMs: number;
+}): Promise<T> => {
+  const deadline = performance.now() + timeoutMs;
+  let committing = false;
+  let expired = false;
+  const timeoutError = () => {
+    const error = new mongo.MongoOperationTimeoutError('MongoDB transaction deadline exceeded');
+    return committing ? new DbTransactionOutcomeUnknownError(error) : error;
+  };
+  const checkDeadline = () => {
+    if (expired || performance.now() >= deadline) throw timeoutError();
+  };
+
+  const run = async (): Promise<T> => {
+    while (true) {
+      checkDeadline();
+      session.startTransaction(options);
+      let result: T;
+      try {
+        result = await execute(session);
+        checkDeadline();
+      } catch (error) {
+        if (session.inTransaction()) await session.abortTransaction();
+        if (
+          error instanceof mongo.MongoError &&
+          error.hasErrorLabel('TransientTransactionError') &&
+          !isDbTransactionOutcomeUnknownError(error)
+        ) {
+          continue;
+        }
+        throw error;
+      }
+
+      // 提交结果不明确时只重试同一次提交。只有明确可重放的瞬态失败才能重新执行业务。
+      committing = true;
+      while (true) {
+        try {
+          await session.commitTransaction();
+          return result;
+        } catch (error) {
+          if (isMongoTimeoutError(error)) throw new DbTransactionOutcomeUnknownError(error);
+          if (
+            error instanceof mongo.MongoError &&
+            error.hasErrorLabel('UnknownTransactionCommitResult')
+          ) {
+            checkDeadline();
+            continue;
+          }
+          if (isDbTransactionOutcomeUnknownError(error)) {
+            throw new DbTransactionOutcomeUnknownError(error);
+          }
+          if (
+            error instanceof mongo.MongoError &&
+            error.hasErrorLabel('TransientTransactionError')
+          ) {
+            committing = false;
+            break;
+          }
+          throw error;
+        }
+      }
+    }
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    // 超过 Node 定时器上限的预算分段等待，避免溢出后立即触发。
+    const schedule = () => {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining > 0) {
+        timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647));
         return;
       }
-      Reflect.apply(origAddMaxTimeMS, this, [command, options]);
-    }
+      expired = true;
+      reject(timeoutError());
+    };
+    schedule();
   });
-  Object.defineProperty(timeoutContext, CSOT_GET_MORE_GUARDED_SYMBOL, {
-    configurable: true,
-    writable: true,
-    value: true
+  const work = run().finally(() => {
+    clearTimeout(timer);
+    return session.endSession();
   });
+  return Promise.race([work, timeout]);
 };
 
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供 `mongo/runtime.ts` 与启动入口注入 `configureDbRuntime`。 */
@@ -139,42 +190,37 @@ export const createMongoTransactionRunner = ({
       throw new DbConfigurationError('Separate log Mongo client is not configured');
     }
 
-    // `'commit'` 仅向 Mongo 事务下发 `maxCommitTimeMS`（沿用原 `mongoSessionRun` 仅限提交语义），
-    // `'transaction'`（默认）使用 CSOT `timeoutMS` 约束整笔事务预算。两者互斥透传。
-    const txOptions: NonNullable<Parameters<ClientSession['withTransaction']>[1]> = {
-      ...(timeoutScope === 'commit' ? { maxCommitTimeMS: timeoutMs } : { timeoutMS: timeoutMs }),
+    const options: MongoTransactionOptions = {
+      maxCommitTimeMS: Math.ceil(timeoutMs),
       readPreference: 'primary',
       ...(readConsistency === 'snapshot' ? { readConcern: { level: 'snapshot' } } : {}),
       ...(writeDurability === 'majority' ? { writeConcern: { w: 'majority' } } : {})
     };
 
     const session = await client.startSession();
+    if (timeoutScope === 'transaction') {
+      return runWithDeadline({ session, execute, options, timeoutMs });
+    }
+
+    // 兼容原 mongoSessionRun，仅限制提交，继续由驱动处理事务重试。
+    let executeCompleted = false;
     try {
-      let txResult!: Awaited<ReturnType<typeof execute>>;
-      let executeCompleted = false;
-      try {
-        await session.withTransaction(async () => {
-          if ('timeoutContext' in session) {
-            guardCsotGetMoreOnTimeoutContext(session.timeoutContext);
-          }
-          executeCompleted = false;
-          txResult = await execute(session);
-          executeCompleted = true;
-        }, txOptions);
-      } catch (error) {
-        // 业务回调已执行完毕并在 commitTransaction 阶段超时时，服务端提交结果不可判定，
-        // 强制归一化为 DbTransactionOutcomeUnknownError 以禁止外层盲目重放。
-        if (
-          executeCompleted &&
-          (isDbTransactionOutcomeUnknownError(error) || isMongoTimeoutError(error))
-        ) {
-          throw error instanceof DbTransactionOutcomeUnknownError
-            ? error
-            : new DbTransactionOutcomeUnknownError(error);
-        }
-        throw error;
+      return await session.withTransaction(async () => {
+        executeCompleted = false;
+        const result = await execute(session);
+        executeCompleted = true;
+        return result;
+      }, options);
+    } catch (error) {
+      if (
+        executeCompleted &&
+        (isDbTransactionOutcomeUnknownError(error) || isMongoTimeoutError(error))
+      ) {
+        throw error instanceof DbTransactionOutcomeUnknownError
+          ? error
+          : new DbTransactionOutcomeUnknownError(error);
       }
-      return txResult;
+      throw error;
     } finally {
       await session.endSession();
     }
