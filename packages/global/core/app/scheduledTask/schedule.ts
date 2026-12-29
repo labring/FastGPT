@@ -17,6 +17,23 @@ export const ruleToCron = (rule: ScheduledRuleType): string | null => {
   return null;
 };
 
+/** 某时刻在给定时区里所在整点的起点（分钟、秒、毫秒归零）。 */
+const startOfHourInTimezone = (date: Date, timezone: string): number => {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      hour12: false,
+      minute: 'numeric',
+      second: 'numeric'
+    }).formatToParts(date);
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+    const second = Number(parts.find((p) => p.type === 'second')?.value ?? 0);
+    return date.getTime() - (minute * 60 + second) * 1000 - date.getMilliseconds();
+  } catch {
+    return Math.floor(date.getTime() / 3600000) * 3600000;
+  }
+};
+
 const nextByCron = (cron: string, timezone: string, from: Date): Date | null => {
   try {
     const interval = CronExpressionParser.parse(cron, { currentDate: from, tz: timezone });
@@ -44,18 +61,12 @@ export const nextRunAt = (
   }
 
   if (rule.type === 'interval') {
+    // Figma annotation「下个小时0点执行」：间隔规则按下一个整点（时区内的 0 分）对齐，
+    // 之后每 intervalValue 个 intervalUnit 执行一次。
     const intervalMs = rule.intervalValue * UNIT_MINUTES[rule.intervalUnit] * 60 * 1000;
-    const startMs = Date.parse(rule.startAt);
-    const endMs = rule.endAt === undefined ? null : Date.parse(rule.endAt);
-    if (Number.isNaN(startMs)) return null;
-    if (endMs !== null && (Number.isNaN(endMs) || endMs <= fromMs)) return null;
-    if (fromMs < startMs) {
-      return endMs !== null && startMs > endMs ? null : new Date(startMs);
-    }
-    const steps = Math.floor((fromMs - startMs) / intervalMs) + 1;
-    const next = startMs + steps * intervalMs;
-    if (endMs !== null && next > endMs) return null;
-    return new Date(next);
+    const hourStartMs = startOfHourInTimezone(from, rule.timezone);
+    const steps = Math.floor((fromMs - hourStartMs) / intervalMs) + 1;
+    return new Date(hourStartMs + steps * intervalMs);
   }
 
   const cron = ruleToCron(rule);

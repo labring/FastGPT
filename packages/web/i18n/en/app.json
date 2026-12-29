@@ -683,7 +683,7 @@
   "scheduled_task_rule_type_weekly": "Weekly",
   "scheduled_task_rule_type_interval": "Interval",
   "scheduled_task_rule_type_once": "Once",
-  "scheduled_task_rule_type_cron": "Cron",
+  "scheduled_task_rule_type_cron": "Custom",
   "scheduled_task_time": "Execution time",
   "scheduled_task_weekdays": "Repeat on",
   "scheduled_task_weekdays_required": "Select at least 1 day",
@@ -694,7 +694,7 @@
   "scheduled_task_weekday_4": "Thu",
   "scheduled_task_weekday_5": "Fri",
   "scheduled_task_weekday_6": "Sat",
-  "scheduled_task_interval_label": "Interval",
+  "scheduled_task_interval_label": "Every",
   "scheduled_task_interval_invalid": "Interval must be an integer (minute 1-59 / hour 1-23 / day 1-30)",
   "scheduled_task_interval_unit_minute": "minute(s)",
   "scheduled_task_interval_unit_hour": "hour(s)",
@@ -705,7 +705,7 @@
   "scheduled_task_end_at_invalid": "End time must be later than start time",
   "scheduled_task_once_time_invalid": "One-off execution time cannot be in the past",
   "scheduled_task_cron_label": "Cron expression",
-  "scheduled_task_cron_helper": "Standard Linux crontab, 5 fields only (minute hour day month weekday); no seconds or year",
+  "scheduled_task_cron_helper": "Standard Linux crontab, 5 fields: minute hour day month weekday; no seconds or year",
   "scheduled_task_cron_invalid": "Invalid cron expression (5 fields: minute hour day month weekday)",
   "scheduled_task_global_vars": "Global variables",
   "scheduled_task_global_vars_required": "Required global variables must be filled",
@@ -737,5 +737,10 @@
   "scheduled_task_empty_new": "No scheduled tasks yet",
   "scheduled_task_time_unselected": "Time not selected",
   "scheduled_task_upload": "Click or drag files here to upload",
-  "scheduled_task_file_upload": "File upload"
+  "scheduled_task_file_upload": "File upload",
+  "scheduled_task_interval_unselected": "Interval not selected",
+  "scheduled_task_interval_placeholder": "Select interval",
+  "scheduled_task_cron_empty_hint": "Cron expression cannot be empty",
+  "scheduled_task_cron_invalid_summary": "Invalid expression",
+  "scheduled_task_cron_placeholder": "e.g. 0 9 * * *"
 }

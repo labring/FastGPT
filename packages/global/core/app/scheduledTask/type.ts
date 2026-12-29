@@ -46,10 +46,7 @@ export const ScheduledRuleSchema = z.discriminatedUnion('type', [
     // 写路径协议强校验边界：interval 单位是持久化规则协议字段，不可静默降级。
     intervalUnit: strictEnum(['minute', 'hour', 'day'] as const, {
       reason: 'scheduled task interval unit is a persisted rule protocol field'
-    }),
-    startAt: IsoDatetime,
-    /** 缺省 = 不结束 */
-    endAt: IsoDatetime.optional()
+    })
   }),
   z.object({
     type: z.literal('once'),
@@ -87,9 +84,7 @@ export const ScheduledRuleDraftSchema = z.discriminatedUnion('type', [
     // interval 单位是持久化规则协议字段，不可静默降级。
     intervalUnit: strictEnum(['minute', 'hour', 'day'] as const, {
       reason: 'scheduled task interval unit is a persisted rule protocol field'
-    }),
-    startAt: z.string(),
-    endAt: z.string().optional()
+    })
   }),
   z.object({
     type: z.literal('once'),

@@ -684,7 +684,7 @@
   "scheduled_task_rule_type_weekly": "Haftalık",
   "scheduled_task_rule_type_interval": "Aralık",
   "scheduled_task_rule_type_once": "Tek sefer",
-  "scheduled_task_rule_type_cron": "Cron",
+  "scheduled_task_rule_type_cron": "Özel",
   "scheduled_task_time": "Yürütme zamanı",
   "scheduled_task_weekdays": "Tekrar günleri",
   "scheduled_task_weekdays_required": "En az 1 gün seçin",
@@ -695,7 +695,7 @@
   "scheduled_task_weekday_4": "Per",
   "scheduled_task_weekday_5": "Cum",
   "scheduled_task_weekday_6": "Cmt",
-  "scheduled_task_interval_label": "Yürütme aralığı",
+  "scheduled_task_interval_label": "Her",
   "scheduled_task_interval_invalid": "Aralık tam sayı olmalıdır (dakika 1-59 / saat 1-23 / gün 1-30)",
   "scheduled_task_interval_unit_minute": "dakika",
   "scheduled_task_interval_unit_hour": "saat",
@@ -706,7 +706,7 @@
   "scheduled_task_end_at_invalid": "Bitiş zamanı başlangıç zamanından sonra olmalıdır",
   "scheduled_task_once_time_invalid": "Tek seferlik yürütme zamanı geçmişte olamaz",
   "scheduled_task_cron_label": "Cron ifadesi",
-  "scheduled_task_cron_helper": "Standart Linux crontab, yalnızca 5 alan (dakika saat gün ay haftanın günü); saniye ve yıl desteklenmez",
+  "scheduled_task_cron_helper": "Standart Linux crontab, 5 alan: dakika saat gün ay haftanın günü; saniye ve yıl yok",
   "scheduled_task_cron_invalid": "Geçersiz cron ifadesi (5 alan: dakika saat gün ay haftanın günü)",
   "scheduled_task_global_vars": "Genel değişkenler",
   "scheduled_task_global_vars_required": "Zorunlu genel değişkenler doldurulmalıdır",
@@ -732,5 +732,10 @@
   "scheduled_task_weekdays_short": "Tekrar günleri",
   "scheduled_task_every_day": "Her gün",
   "scheduled_task_every_week": "Her hafta",
-  "scheduled_task_every_interval": "Her"
+  "scheduled_task_every_interval": "Her",
+  "scheduled_task_interval_unselected": "Aralık seçilmedi",
+  "scheduled_task_interval_placeholder": "Lütfen aralık seçin",
+  "scheduled_task_cron_empty_hint": "Cron ifadesi boş olamaz",
+  "scheduled_task_cron_invalid_summary": "Geçersiz ifade",
+  "scheduled_task_cron_placeholder": "örn. 0 9 * * *"
 }

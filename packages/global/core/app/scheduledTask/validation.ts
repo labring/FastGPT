@@ -34,18 +34,6 @@ export const validateScheduledRule = (
         message: `间隔必须为整数（分钟 1-59 / 小时 1-23 / 天 1-30）`
       });
     }
-    const start = Date.parse(rule.startAt);
-    if (Number.isNaN(start)) {
-      issues.push({ path: 'rule.startAt', message: '请选择开始时间' });
-    }
-    if (rule.endAt !== undefined) {
-      const end = Date.parse(rule.endAt);
-      if (Number.isNaN(end) || end <= start) {
-        issues.push({ path: 'rule.endAt', message: '结束时间必须晚于开始时间' });
-      } else if (end <= now.getTime()) {
-        issues.push({ path: 'rule.endAt', message: '结束时间已过' });
-      }
-    }
   }
 
   if (rule.type === 'once') {

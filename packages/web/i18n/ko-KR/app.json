@@ -684,7 +684,7 @@
   "scheduled_task_rule_type_weekly": "매주",
   "scheduled_task_rule_type_interval": "간격",
   "scheduled_task_rule_type_once": "일회성",
-  "scheduled_task_rule_type_cron": "Cron",
+  "scheduled_task_rule_type_cron": "사용자 지정",
   "scheduled_task_time": "실행 시간",
   "scheduled_task_weekdays": "반복 요일",
   "scheduled_task_weekdays_required": "요일을 1개 이상 선택하세요",
@@ -695,7 +695,7 @@
   "scheduled_task_weekday_4": "목",
   "scheduled_task_weekday_5": "금",
   "scheduled_task_weekday_6": "토",
-  "scheduled_task_interval_label": "실행 간격",
+  "scheduled_task_interval_label": "매",
   "scheduled_task_interval_invalid": "간격은 정수여야 합니다(분 1-59 / 시 1-23 / 일 1-30)",
   "scheduled_task_interval_unit_minute": "분",
   "scheduled_task_interval_unit_hour": "시간",
@@ -706,7 +706,7 @@
   "scheduled_task_end_at_invalid": "종료 시간은 시작 시간보다 이후여야 합니다",
   "scheduled_task_once_time_invalid": "일회성 실행 시간은 과거일 수 없습니다",
   "scheduled_task_cron_label": "Cron 표현식",
-  "scheduled_task_cron_helper": "표준 Linux crontab 5필드(분 시 일 월 요일)만 지원하며 초와 연도는 지원하지 않습니다",
+  "scheduled_task_cron_helper": "표준 Linux crontab 5필드(분 시 일 월 요일), 초와 연도 없음",
   "scheduled_task_cron_invalid": "잘못된 cron 표현식입니다(5필드: 분 시 일 월 요일)",
   "scheduled_task_global_vars": "전역 변수",
   "scheduled_task_global_vars_required": "필수 전역 변수를 입력해 주세요",
@@ -732,5 +732,10 @@
   "scheduled_task_weekdays_short": "반복 요일",
   "scheduled_task_every_day": "매일",
   "scheduled_task_every_week": "매주",
-  "scheduled_task_every_interval": "매"
+  "scheduled_task_every_interval": "매",
+  "scheduled_task_interval_unselected": "간격 미선택",
+  "scheduled_task_interval_placeholder": "간격을 선택하세요",
+  "scheduled_task_cron_empty_hint": "Cron 표현식은 비워둘 수 없습니다",
+  "scheduled_task_cron_invalid_summary": "잘못된 표현식",
+  "scheduled_task_cron_placeholder": "예: 0 9 * * *"
 }

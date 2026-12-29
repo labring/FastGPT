@@ -167,16 +167,6 @@ const validateRuleOnly = (
         message: t('app:scheduled_task_interval_invalid')
       });
     }
-    const start = Date.parse(rule.startAt);
-    if (Number.isNaN(start)) {
-      issues.push({ path: 'rule.startAt', message: t('app:scheduled_task_start_at_invalid') });
-    }
-    if (rule.endAt !== undefined) {
-      const end = Date.parse(rule.endAt);
-      if (Number.isNaN(end) || (!Number.isNaN(start) && end <= start)) {
-        issues.push({ path: 'rule.endAt', message: t('app:scheduled_task_end_at_invalid') });
-      }
-    }
   }
 
   if (rule.type === 'once') {
@@ -290,6 +280,7 @@ const ICON = {
   checkCircle: '/imgs/scheduled-task/check-circle.svg',
   close: '/imgs/scheduled-task/close.svg',
   upload: '/imgs/scheduled-task/upload.svg',
+  help: '/imgs/scheduled-task/help.svg',
   emptyBox: '/imgs/scheduled-task/empty-box.png',
   emptyInbox: '/imgs/scheduled-task/empty-inbox.svg'
 } as const;
@@ -420,7 +411,6 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
     { value: 'daily', label: t('app:scheduled_task_rule_type_daily') },
     { value: 'weekly', label: t('app:scheduled_task_rule_type_weekly') },
     { value: 'interval', label: t('app:scheduled_task_rule_type_interval') },
-    { value: 'once', label: t('app:scheduled_task_rule_type_once') },
     { value: 'cron', label: t('app:scheduled_task_rule_type_cron') }
   ];
 
@@ -439,8 +429,7 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
           type: 'interval',
           timezone,
           intervalValue: 0,
-          intervalUnit: 'minute',
-          startAt: ''
+          intervalUnit: 'hour'
         });
         break;
       case 'once':
@@ -457,10 +446,22 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
   const timeInvalid = isTimeOfDayRule && !rule.time;
   const timeHint =
     ruleError('time') ?? (timeInvalid ? t('app:scheduled_task_time_unselected') : undefined);
+  const intervalBound = rule.type === 'interval' ? INTERVAL_UNIT_BOUNDS[rule.intervalUnit] : 0;
+  const intervalInvalid =
+    rule.type === 'interval' &&
+    (!Number.isInteger(rule.intervalValue) ||
+      rule.intervalValue < 1 ||
+      rule.intervalValue > intervalBound);
+  const intervalHint =
+    ruleError('intervalValue') ??
+    (intervalInvalid ? t('app:scheduled_task_interval_unselected') : undefined);
+  const cronEmpty = rule.type === 'cron' && rule.cronString.trim() === '';
+  const cronHint =
+    ruleError('cronString') ?? (cronEmpty ? t('app:scheduled_task_cron_empty_hint') : undefined);
 
   return (
     <>
-      {/* 标签栏: 5 equal tabs, active = white card + check icon */}
+      {/* 标签栏: 4 equal tabs, active = white card + check icon */}
       <Flex
         bg={C.surfaceLow}
         border={'1px solid'}
@@ -506,21 +507,23 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
       </Flex>
 
       <Grid templateColumns={'1fr 1fr'} gap={'13px'} w={'100%'}>
-        <Field label={timezoneLabel} required>
-          <Select
-            w={'100%'}
-            {...controlStyle}
-            sx={{ paddingLeft: '12px' }}
-            value={rule.timezone}
-            onChange={(e) => onChange({ ...rule, timezone: e.target.value })}
-          >
-            {timezoneOptions(rule.timezone).map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {rule.type !== 'interval' && (
+          <Field label={timezoneLabel} required>
+            <Select
+              w={'100%'}
+              {...controlStyle}
+              sx={{ paddingLeft: '12px' }}
+              value={rule.timezone}
+              onChange={(e) => onChange({ ...rule, timezone: e.target.value })}
+            >
+              {timezoneOptions(rule.timezone).map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         {(rule.type === 'daily' || rule.type === 'weekly') && (
           <Field label={timeLabel} required hint={timeHint}>
@@ -566,22 +569,24 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
         )}
 
         {rule.type === 'interval' && (
-          <>
-            <Field label={t('app:scheduled_task_interval_label')} required>
-              <Flex gap={'8px'}>
+          <Box gridColumn={'1 / -1'}>
+            <Field label={t('app:scheduled_task_interval_label')} required hint={intervalHint}>
+              <Flex gap={'12px'}>
                 <Input
                   id={'st-rule-interval'}
                   type={'number'}
                   min={1}
                   flex={1}
-                  placeholder={t('app:scheduled_task_input_placeholder')}
+                  placeholder={t('app:scheduled_task_interval_placeholder')}
                   {...controlStyle}
+                  borderColor={intervalHint ? C.error : C.outline}
+                  boxShadow={intervalHint ? `0 0 0 2.4px ${C.errorRing}` : undefined}
                   value={rule.intervalValue > 0 ? rule.intervalValue : ''}
                   onChange={(e) =>
                     onChange({ ...rule, intervalValue: Number(e.target.value) || 0 })
                   }
                 />
-                <Box w={'110px'}>
+                <Box w={'248px'}>
                   <Select
                     w={'100%'}
                     {...controlStyle}
@@ -601,56 +606,7 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
                 </Box>
               </Flex>
             </Field>
-
-            <Field label={t('app:scheduled_task_start_at')} required>
-              <Input
-                id={'st-rule-start'}
-                type={'datetime-local'}
-                {...controlStyle}
-                value={rule.startAt ? rule.startAt.slice(0, 16) : ''}
-                onChange={(e) => {
-                  if (!e.target.value) return;
-                  onChange({ ...rule, startAt: new Date(e.target.value).toISOString() });
-                }}
-              />
-            </Field>
-
-            <Box gridColumn={'1 / -1'}>
-              <Checkbox
-                isChecked={rule.endAt === undefined}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    onChange({ ...rule, endAt: undefined });
-                  } else {
-                    const base = rule.startAt ? Date.parse(rule.startAt) : Date.now();
-                    onChange({
-                      ...rule,
-                      endAt: new Date(base + 24 * 60 * 60 * 1000).toISOString()
-                    });
-                  }
-                }}
-              >
-                {t('app:scheduled_task_no_end')}
-              </Checkbox>
-            </Box>
-
-            {rule.endAt !== undefined && (
-              <Box gridColumn={'1 / -1'}>
-                <Field label={t('app:scheduled_task_end_at')} required>
-                  <Input
-                    id={'st-rule-end'}
-                    type={'datetime-local'}
-                    {...controlStyle}
-                    value={rule.endAt ? rule.endAt.slice(0, 16) : ''}
-                    onChange={(e) => {
-                      if (!e.target.value) return;
-                      onChange({ ...rule, endAt: new Date(e.target.value).toISOString() });
-                    }}
-                  />
-                </Field>
-              </Box>
-            )}
-          </>
+          </Box>
         )}
 
         {rule.type === 'once' && (
@@ -684,15 +640,24 @@ const RuleEditor = ({ rule, onChange, issues, t }: RuleEditorProps) => {
         {rule.type === 'cron' && (
           <Box gridColumn={'1 / -1'}>
             <Field
-              label={t('app:scheduled_task_cron_label')}
+              label={
+                <Flex as={'span'} display={'inline-flex'} alignItems={'center'} gap={'4px'}>
+                  <Box as={'span'}>{t('app:scheduled_task_cron_label')}</Box>
+                  <MyTooltip label={t('app:scheduled_task_cron_helper')}>
+                    <Image src={ICON.help} alt={''} width={16} height={16} />
+                  </MyTooltip>
+                </Flex>
+              }
               required
-              hint={ruleError('cronString')}
+              hint={cronHint}
             >
               <Input
                 id={'st-rule-cron'}
                 {...controlStyle}
+                borderColor={cronHint ? C.error : C.outline}
+                boxShadow={cronHint ? `0 0 0 2.4px ${C.errorRing}` : undefined}
                 value={rule.cronString}
-                placeholder={'0 9 * * *'}
+                placeholder={t('app:scheduled_task_cron_placeholder')}
                 onChange={(e) => onChange({ ...rule, cronString: e.target.value })}
               />
             </Field>
@@ -938,9 +903,21 @@ const ScheduledTaskModal = ({
     }
   };
 
+  /**
+   * Figma annotation (每天 10:00 摘要): 编辑过的任务校验不通过时，摘要仍显示当前正在执行的时间
+   * （已保存的规则），直到编辑的校验通过才更新；新建任务没有已保存的规则，直接显示草稿。
+   */
+  const summaryRule = (() => {
+    if (!editing) return null;
+    if (!isCreating && baseline && validateRuleOnly(editing.rule, t).length > 0) {
+      return baseline.rule;
+    }
+    return editing.rule;
+  })();
+
   const summarySegments = (() => {
-    if (!editing) return [] as Array<{ text: string; error?: boolean }>;
-    const rule = editing.rule;
+    if (!summaryRule) return [] as Array<{ text: string; error?: boolean }>;
+    const rule = summaryRule;
     const tz = `${rule.timezone}，${formatOffset(rule.timezone)}`;
     const unset = t('app:scheduled_task_unset');
     const unselectedTime = t('app:scheduled_task_time_unselected');
@@ -972,11 +949,18 @@ const ScheduledTaskModal = ({
       ];
     }
     if (rule.type === 'interval') {
+      const bound = INTERVAL_UNIT_BOUNDS[rule.intervalUnit];
+      const valid =
+        Number.isInteger(rule.intervalValue) &&
+        rule.intervalValue >= 1 &&
+        rule.intervalValue <= bound;
       const unit = intervalUnitLabels[rule.intervalUnit];
       return [
-        text(`${t('app:scheduled_task_every_interval')} `),
-        text(rule.intervalValue > 0 ? String(rule.intervalValue) : unset, rule.intervalValue <= 0),
-        text(` ${unit} （${tz}）`)
+        text(`${t('app:scheduled_task_every_interval')} · `),
+        text(
+          valid ? `${rule.intervalValue} ${unit}` : t('app:scheduled_task_interval_unselected'),
+          !valid
+        )
       ];
     }
     if (rule.type === 'once') {
@@ -989,7 +973,16 @@ const ScheduledTaskModal = ({
         text(` （${tz}）`)
       ];
     }
-    return [text('Cron '), text(rule.cronString || unset, !rule.cronString), text(` （${tz}）`)];
+    // Cron（自定义）：空 →「未设置」；格式错误 →「表达式无效」（Figma annotation）
+    const cronValue = rule.cronString.trim();
+    if (!cronValue) {
+      return [text('Cron · '), text(unset, true)];
+    }
+    const fields = cronValue.split(/\s+/).filter(Boolean);
+    if (fields.length !== 5) {
+      return [text('Cron · '), text(t('app:scheduled_task_cron_invalid_summary'), true)];
+    }
+    return [text('Cron · '), text(cronValue)];
   })();
 
   /** 红点：仅启用任务配置不完整时展示（必填字段缺失、引用已不存在的全局变量、必填变量为空）。 */

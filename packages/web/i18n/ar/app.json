@@ -704,7 +704,7 @@
   "scheduled_task_rule_type_weekly": "أسبوعي",
   "scheduled_task_rule_type_interval": "فترة",
   "scheduled_task_rule_type_once": "مرة واحدة",
-  "scheduled_task_rule_type_cron": "Cron",
+  "scheduled_task_rule_type_cron": "مخصص",
   "scheduled_task_time": "وقت التنفيذ",
   "scheduled_task_weekdays": "أيام التكرار",
   "scheduled_task_weekdays_required": "حدد يومًا واحدًا على الأقل",
@@ -715,7 +715,7 @@
   "scheduled_task_weekday_4": "الخميس",
   "scheduled_task_weekday_5": "الجمعة",
   "scheduled_task_weekday_6": "السبت",
-  "scheduled_task_interval_label": "فترة التنفيذ",
+  "scheduled_task_interval_label": "كل",
   "scheduled_task_interval_invalid": "يجب أن تكون الفترة عددًا صحيحًا (دقيقة 1-59 / ساعة 1-23 / يوم 1-30)",
   "scheduled_task_interval_unit_minute": "دقيقة",
   "scheduled_task_interval_unit_hour": "ساعة",
@@ -726,7 +726,7 @@
   "scheduled_task_end_at_invalid": "يجب أن يكون وقت الانتهاء لاحقًا لوقت البدء",
   "scheduled_task_once_time_invalid": "لا يمكن أن يكون وقت التنفيذ لمرة واحدة في الماضي",
   "scheduled_task_cron_label": "تعبير Cron",
-  "scheduled_task_cron_helper": "يتبع crontab القياسي في Linux بـ 5 حقول فقط (الدقيقة الساعة اليوم الشهر يوم الأسبوع)؛ بدون ثوانٍ أو سنة",
+  "scheduled_task_cron_helper": "crontab القياسي في Linux، 5 حقول: الدقيقة الساعة اليوم الشهر يوم الأسبوع؛ بدون ثوانٍ أو سنة",
   "scheduled_task_cron_invalid": "تعبير cron غير صالح (5 حقول: الدقيقة الساعة اليوم الشهر يوم الأسبوع)",
   "scheduled_task_global_vars": "المتغيرات العامة",
   "scheduled_task_global_vars_required": "يجب ملء المتغيرات العامة المطلوبة",
@@ -752,5 +752,10 @@
   "scheduled_task_weekdays_short": "أيام التكرار",
   "scheduled_task_every_day": "كل يوم",
   "scheduled_task_every_week": "كل أسبوع",
-  "scheduled_task_every_interval": "كل"
+  "scheduled_task_every_interval": "كل",
+  "scheduled_task_interval_unselected": "لم يتم اختيار الفترة",
+  "scheduled_task_interval_placeholder": "يرجى اختيار الفترة",
+  "scheduled_task_cron_empty_hint": "لا يمكن أن يكون تعبير Cron فارغًا",
+  "scheduled_task_cron_invalid_summary": "تعبير غير صالح",
+  "scheduled_task_cron_placeholder": "مثال 0 9 * * *"
 }
