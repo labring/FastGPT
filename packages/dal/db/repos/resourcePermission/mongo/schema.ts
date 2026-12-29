@@ -63,7 +63,8 @@ const ResourcePermissionMongoSchema = new Schema<ResourcePermissionMongoDoc>(
 
 /**
  * `resource_permissions` 纯声明式 MongoDB 集合定义（零导入副作用）：
- * 15 条存量索引按 key、默认索引名与 partialFilterExpression 100% 原位冻结，保证旧库就地升级零漂移。
+ * 存量无前缀索引按 key、默认索引名与 partialFilterExpression 100% 原位冻结，保证旧库就地升级零漂移；
+ * 新增托管索引统一使用 `fg_` 前缀。
  */
 export const resourcePermissionMongoCollection = defineMongoCollection<ResourcePermissionMongoDoc>({
   name: ResourcePermissionCollectionName,
@@ -313,6 +314,24 @@ export const resourcePermissionMongoCollection = defineMongoCollection<ResourceP
         partialFilterExpression: {
           orgId: { $exists: true }
         }
+      }
+    },
+    // 成员离职异步交接按 _id 升序游标分页扫描集合个人 ACL
+    {
+      key: {
+        resourceType: 1,
+        teamId: 1,
+        tmbId: 1,
+        _id: 1
+      },
+      options: {
+        name: 'fg_rp_collection_tmb_page',
+        partialFilterExpression: {
+          resourceType: PerResourceTypeEnum.collection,
+          tmbId: { $exists: true },
+          resourceId: { $exists: true }
+        },
+        background: true
       }
     }
   ]

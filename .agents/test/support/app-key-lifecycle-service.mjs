@@ -51,28 +51,40 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
     );
 
   if (input.action === 'rollback-after-write') {
+    const { withMemberLeaveWriteFence } = load(
+      'packages/service/support/user/memberWriteBarrier.ts'
+    );
     const before = await snapshot();
     let wroteKeys = false;
     await assert.rejects(
-      runInTransaction(
-        async (tx) => {
-          const { appKeyChanges } = await controller.removeUserFromTeam({
-            teamId,
-            memberId: input.memberId,
-            tx
-          });
-          assert.ok(appKeyChanges.length > 0, '必须在真实 Key 交接写入后注入故障');
-          const session = bridgeDbSessionToClientSession(tx);
-          assert.ok(session, '必须在真实 Mongo 事务会话内校验已写入数据');
-          const key = await db
-            .collection('openapis')
-            .findOne({ _id: oid(appKeyChanges[0].keyId) }, { session });
-          assert.equal(String(key.tmbId), appKeyChanges[0].toTmbId);
-          wroteKeys = true;
-          throw Error('FG_TEST_ROLLBACK_AFTER_KEY_WRITE');
-        },
-        { dialect: 'mongo' }
-      ),
+      withMemberLeaveWriteFence({
+        teamId,
+        tmbId: input.memberId,
+        fn: (fence) =>
+          withTeamLock(teamId, (lock) =>
+            runInTransaction(
+              async (tx) => {
+                const { appKeyChanges } = await controller.removeUserFromTeamInTx({
+                  fence,
+                  lock,
+                  teamId,
+                  memberId: input.memberId,
+                  tx
+                });
+                assert.ok(appKeyChanges.length > 0, '必须在真实 Key 交接写入后注入故障');
+                const session = bridgeDbSessionToClientSession(tx);
+                assert.ok(session, '必须在真实 Mongo 事务会话内校验已写入数据');
+                const key = await db
+                  .collection('openapis')
+                  .findOne({ _id: oid(appKeyChanges[0].keyId) }, { session });
+                assert.equal(String(key.tmbId), appKeyChanges[0].toTmbId);
+                wroteKeys = true;
+                throw Error('FG_TEST_ROLLBACK_AFTER_KEY_WRITE');
+              },
+              { dialect: 'mongo' }
+            )
+          )
+      }),
       /FG_TEST_ROLLBACK_AFTER_KEY_WRITE/
     );
     assert.ok(wroteKeys);

@@ -756,6 +756,7 @@ export class ResourcePermissionService {
     resourceType,
     resourceIds,
     newTmbInheritedCollaborators,
+    onRowError,
     tx
   }: {
     teamId: string;
@@ -764,6 +765,7 @@ export class ResourcePermissionService {
     resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
     resourceIds?: string[];
     newTmbInheritedCollaborators?: CollaboratorIdType[];
+    onRowError?: 'strict' | 'skip';
     tx?: DbSession;
   }): Promise<void> {
     const resourceTypes =
@@ -789,6 +791,7 @@ export class ResourcePermissionService {
           tmbIds: [normalizedOldTmbId, normalizedNewTmbId],
           ...(resourceTypes !== undefined ? { resourceTypes } : {}),
           ...(normalizedResourceIds !== undefined ? { resourceIds: normalizedResourceIds } : {}),
+          onRowError,
           tx: activeTx
         });
 

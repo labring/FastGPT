@@ -107,6 +107,8 @@ export type MongoKeysetPageOptions<TDoc, TCursorSchema extends z.ZodTypeAny> = {
   allowDiskUse?: boolean;
   /** 基于本页最后一条原始文档解析下一页游标（Warn & Skip 剔除页尾脏行时游标仍正常推进）。 */
   cursorSchema: TCursorSchema;
+  /** 交接等要求完整遍历的写路径不可跳过损坏行或提前截断游标。 */
+  onRowError?: 'skip' | 'strict';
   transformRaw?: (rawDoc: object) => unknown;
   readOpts: MongoReadOpts;
 };
@@ -633,6 +635,7 @@ export abstract class MongoRepositoryBase<
     maxLimit,
     allowDiskUse = false,
     cursorSchema,
+    onRowError,
     transformRaw,
     readSchema,
     readOpts
@@ -658,11 +661,11 @@ export abstract class MongoRepositoryBase<
     let nextCursor: z.output<TCursorSchema> | undefined;
     if (hasMore && pageRawDocs.length > 0) {
       const tailRaw = pageRawDocs[pageRawDocs.length - 1];
-      if (tailRaw !== undefined) {
-        const parsedCursor = cursorSchema.safeParse(tailRaw);
-        if (parsedCursor.success) {
-          nextCursor = parsedCursor.data;
-        }
+      if (onRowError === 'strict') {
+        nextCursor = this.parseRow(tailRaw, cursorSchema);
+      } else {
+        const cursor = cursorSchema.safeParse(tailRaw);
+        if (cursor.success) nextCursor = cursor.data;
       }
     }
 
@@ -672,7 +675,10 @@ export abstract class MongoRepositoryBase<
         : pageRawDocs;
 
     return {
-      items: this.parseList(docsToParse, readSchema),
+      items:
+        onRowError === 'strict'
+          ? docsToParse.map((doc) => this.parseRow(doc, readSchema))
+          : this.parseList(docsToParse, readSchema),
       ...(nextCursor !== undefined ? { nextCursor } : {})
     };
   }

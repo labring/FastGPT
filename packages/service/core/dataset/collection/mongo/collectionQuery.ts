@@ -16,31 +16,26 @@ type DatasetCollectionPermissionMetaLookupFn = (params: {
   tx?: DbSession;
 }) => Promise<Map<string, { collectionPermissionEnabled: boolean; isPermissionSync: boolean }>>;
 
-/** 批量解析集合所属的知识库 ID（collectionId -> datasetId），仅查询给定集合 ID。 */
-export const findCollectionDatasetIds = async ({
+// 交接只依赖未删除集合的归属 ID。必要字段损坏必须回滚，不能把解析失败当成集合不存在。
+export const findHandoverCollections = async ({
   teamId,
   collectionIds,
+  includeOwner,
   tx
 }: {
   teamId: string;
   collectionIds: string[];
-  tx?: DbSession;
-}): Promise<Map<string, string>> => {
-  const uniqueIds = Array.from(new Set(collectionIds.filter(Boolean)));
-  if (uniqueIds.length === 0) return new Map();
-
+  includeOwner?: boolean;
+  tx: DbSession;
+}) => {
   const rows = await injectRepo(DatasetCollectionRepoToken).listIdAndDatasetByIds({
-    teamId: String(teamId),
-    collectionIds: uniqueIds.map(String),
+    teamId,
+    collectionIds,
+    includeOwner,
+    onRowError: 'strict',
     tx
   });
-
-  return new Map(
-    rows.map((row) => [
-      normalizeEntityId(String(row._id)),
-      normalizeEntityId(String(row.datasetId))
-    ])
-  );
+  return new Map(rows.map((row) => [normalizeEntityId(row._id), row]));
 };
 
 /**
@@ -73,6 +68,7 @@ export const transferMemberCollections = async ({
 
   while (true) {
     const { items: ownedCollections, nextCursor } = await collectionRepo.listOwnedIdAndDatasetPage({
+      onRowError: 'strict',
       teamId: normalizedTeamId,
       tmbId: normalizedFromTmbId,
       afterId: cursor,

@@ -169,6 +169,7 @@ import { teamMongoCollection } from './team/mongo/schema';
 import { TEAM_OCEANBASE_DDL } from './team/oceanbase/table';
 import { teamMemberMongoCollection } from './teamMember/mongo/schema';
 import { TEAM_MEMBER_OCEANBASE_DDL } from './teamMember/oceanbase/table';
+import { teamMemberLeaveTaskMongoCollection } from './teamMemberLeaveTask/mongo/schema';
 import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { TEAM_SUB_COUPON_OCEANBASE_DDL } from './teamSubCoupon/oceanbase/table';
 import { teamSubscriptionMongoCollection } from './teamSubscription/mongo/schema';
@@ -259,6 +260,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   teamInstalledPluginMongoCollection,
   teamMongoCollection,
   teamMemberMongoCollection,
+  teamMemberLeaveTaskMongoCollection,
   teamSubCouponMongoCollection,
   teamSubscriptionMongoCollection,
   timerLockMongoCollection,

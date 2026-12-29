@@ -366,6 +366,15 @@ const DATASET_COLLECTION_MONGO_INDEXES: readonly MongoCollectionIndexDef[] = [
       name: 'fg_dataset_collection_training_pause',
       partialFilterExpression: { 'training.status': { $exists: true } }
     }
+  },
+  // 成员离职异步交接按 (teamId, tmbId, _id) 升序游标分页扫描未删除集合
+  {
+    key: { teamId: 1, tmbId: 1, _id: 1 },
+    options: {
+      name: 'fg_dataset_col_team_tmb_id',
+      partialFilterExpression: { deleteTime: null },
+      background: true
+    }
   }
 ];
 

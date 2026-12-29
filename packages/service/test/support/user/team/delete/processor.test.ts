@@ -19,6 +19,7 @@ import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import type { TeamDiscountCouponRepository } from '@fastgpt/dal/db/repos/teamDiscountCoupon/repo.type';
+import { TeamMemberLeaveTaskRepoToken } from '@fastgpt/dal/db/repos/teamMemberLeaveTask/repo';
 import type { TeamSubscriptionRepository } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import type { AgentSkillDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
@@ -769,6 +770,51 @@ describe('teamDeleteProcessor failure logging', () => {
         type: TmpDataEnum.MemberModels,
         metadata: { teamId: otherTeamId, tmbId: otherTmbId }
       })
+    ).not.toBeNull();
+  });
+
+  it('cleans up residual team_member_leave_tasks for the deleted team without affecting other teams', async () => {
+    const deletedTeamId = new Types.ObjectId().toHexString();
+    const otherTeamId = new Types.ObjectId().toHexString();
+    const leaveTaskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
+
+    const deletedTeamTask = await leaveTaskRepo.create({
+      data: {
+        teamId: deletedTeamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        targetTmbId: new Types.ObjectId().toHexString(),
+        effectiveTargetTmbId: new Types.ObjectId().toHexString()
+      }
+    });
+    const otherTeamTask = await leaveTaskRepo.create({
+      data: {
+        teamId: otherTeamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        targetTmbId: new Types.ObjectId().toHexString(),
+        effectiveTargetTmbId: new Types.ObjectId().toHexString()
+      }
+    });
+    onTestFinished(async () => {
+      await leaveTaskRepo.deleteByTeam({ teamId: deletedTeamId });
+      await leaveTaskRepo.deleteByTeam({ teamId: otherTeamId });
+    });
+
+    mocks.existsTeamById.mockResolvedValueOnce(true);
+    mocks.countApps.mockResolvedValueOnce(0);
+    mocks.countDatasets.mockResolvedValueOnce(0);
+    mocks.hasPending.mockResolvedValueOnce(false);
+
+    await teamDeleteProcessor({
+      data: { teamId: deletedTeamId },
+      attemptsMade: 0,
+      opts: { attempts: 10 }
+    } as Parameters<typeof teamDeleteProcessor>[0]);
+
+    expect(
+      await leaveTaskRepo.findById({ id: deletedTeamTask._id, teamId: deletedTeamId })
+    ).toBeNull();
+    expect(
+      await leaveTaskRepo.findById({ id: otherTeamTask._id, teamId: otherTeamId })
     ).not.toBeNull();
   });
 });

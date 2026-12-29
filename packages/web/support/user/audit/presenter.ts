@@ -685,6 +685,10 @@ const formatCollectionDatasetLine = ({
     : undefined;
 };
 
+export const isLeaveTransferFallback = (event: string, metadata?: Record<string, unknown>) =>
+  event === AuditEventEnum.CONFIRM_LEAVE_TEAM &&
+  metadata?.fallbackReason === 'effective_target_inactive';
+
 /**
  * 渲染精简后的审计详情列：只展示实际变更内容或补充上下文，无额外信息时统一返回 `-`。
  * 页面表格与 XLSX 导出共用同一套规则。
@@ -779,6 +783,11 @@ export const formatAuditSummary = ({
     case AuditEventEnum.CONFIRM_LEAVE_TEAM:
     case AuditEventEnum.LEAVE_TEAM: {
       const targetName = asNonEmptyString(processed.transferTargetName);
+      if (isLeaveTransferFallback(event, processed)) {
+        return t('account_team:audit_detail_transfer_fallback', {
+          targetName: targetName ?? asNonEmptyString(processed.transferTmbId) ?? '-'
+        });
+      }
       return targetName ? t('account_team:audit_detail_transfer_recipient', { targetName }) : '-';
     }
 

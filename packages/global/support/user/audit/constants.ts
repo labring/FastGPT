@@ -271,6 +271,9 @@ export type AuditEventParamsType = {
     memberName: string;
     transferTmbId?: string;
     transferTargetName?: string;
+    handoverTaskId?: string;
+    originalTargetTmbId?: string;
+    fallbackReason?: string;
   };
   [AuditEventEnum.LEAVE_TEAM]: {
     name?: string;
@@ -906,8 +909,9 @@ export type DatasetAuditEventParamsType = {
  * Mongo enum、Zod 校验、共享类型与前端筛选菜单都从这里派生，避免各个消费方
  * 各自维护一份事件列表而错配（曾导致知识库事件能写入、却读不出）。
  */
-/** 团队审计列表/导出可见的 system 作用域事件白名单（如外部成员同步自动触发的状态流转）。 */
+/** 团队审计列表/导出可见的 system 作用域事件白名单（如外部成员同步自动触发的状态流转与异步交接回退）。 */
 export const TeamSystemAuditEventList = [
+  AuditEventEnum.CONFIRM_LEAVE_TEAM,
   AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER,
   AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER
 ] as const;
