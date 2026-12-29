@@ -97,7 +97,7 @@ const poolReady = pools.ready
     serverLogger.info(`Process pools ready: JS=${env.SANDBOX_POOL_SIZE}, Python=isolated`);
   })
   .catch((err) => {
-    serverLogger.error('Failed to init process pool:', err.message);
+    serverLogger.error('Failed to init process pool', { error: err });
     process.exit(1);
   });
 

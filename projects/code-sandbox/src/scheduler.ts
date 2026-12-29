@@ -1,14 +1,13 @@
-import { z } from 'zod';
 import { createSender } from './pool/ipc';
-import { createPools, requestSchema } from './pool/runtime';
+import { createPools, messageSchema } from './pool/runtime';
 import { getErrText } from './utils';
-import { configureLogger } from './utils/logger';
+import { configureLogger, getLogger, LogCategories } from './utils/logger';
 
 if (!process.send) throw new Error('Sandbox scheduler requires IPC');
 await configureLogger();
 const pools = createPools();
 const send = createSender((data, done) => process.send!(data, done));
-const messageSchema = z.strictObject({ id: z.number().int().positive(), request: requestSchema });
+const serverLogger = getLogger(LogCategories.MODULE.SANDBOX.SERVER);
 
 async function shutdown(code: number) {
   await pools.shutdown();
@@ -36,6 +35,6 @@ try {
   await pools.ready;
   await send({ ready: true });
 } catch (err) {
-  console.error('Failed to init process pool:', getErrText(err));
+  serverLogger.error('Failed to init process pool', { error: err });
   await shutdown(1);
 }

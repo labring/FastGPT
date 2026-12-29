@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSender } from '../../src/pool/ipc';
-import { requestSchema } from '../../src/pool/runtime';
+import { messageSchema } from '../../src/pool/runtime';
 
 describe('sandbox scheduler IPC', () => {
   it('waits for each write callback even when the transport reports backpressure', async () => {
@@ -22,13 +22,26 @@ describe('sandbox scheduler IPC', () => {
     await expect(second).rejects.toThrow('IPC closed');
   });
 
-  it('accepts only health and validated JS/Python tasks', () => {
+  it('strips extra fields from envelopes and requests before dispatch', () => {
     const task = { code: 'main', variables: {} };
-    expect(requestSchema.parse({ method: 'health' })).toEqual({ method: 'health' });
-    for (const method of ['js', 'python']) {
-      expect(requestSchema.parse({ method, task })).toEqual({ method, task });
-      expect(requestSchema.safeParse({ method, task: { ...task, code: '' } }).success).toBe(false);
+    for (const request of [
+      { method: 'health' },
+      { method: 'js', task },
+      { method: 'python', task }
+    ]) {
+      const message = { id: 1, label: 'extra', request: { ...request, label: 'extra' } };
+      expect(messageSchema.parse(message)).toEqual({ id: 1, request });
     }
-    expect(requestSchema.safeParse({ method: 'unknown', task }).success).toBe(false);
+  });
+
+  it('rejects invalid request IDs, methods and tasks', () => {
+    const request = { method: 'js', task: { code: 'main' } };
+    expect(messageSchema.safeParse({ id: 0, request }).success).toBe(false);
+    expect(
+      messageSchema.safeParse({ id: 1, request: { ...request, method: 'unknown' } }).success
+    ).toBe(false);
+    expect(
+      messageSchema.safeParse({ id: 1, request: { ...request, task: { code: '' } } }).success
+    ).toBe(false);
   });
 });

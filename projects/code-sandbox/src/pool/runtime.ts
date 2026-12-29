@@ -19,13 +19,15 @@ export const executeSchema = z.object({
   queueId: queueIdSchema
 });
 
-export const requestSchema = z.discriminatedUnion('method', [
-  z.strictObject({ method: z.literal('health') }),
-  z.strictObject({
+const requestSchema = z.discriminatedUnion('method', [
+  z.object({ method: z.literal('health') }),
+  z.object({
     method: strictEnum(['js', 'python'], { reason: '调度 IPC 只允许已知的执行引擎' }),
     task: executeSchema
   })
 ]);
+
+export const messageSchema = z.object({ id: z.number().int().positive(), request: requestSchema });
 
 export type PoolRequest = z.infer<typeof requestSchema>;
 
