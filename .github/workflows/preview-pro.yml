@@ -49,15 +49,14 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
-            const pullNumber = context.payload.pull_request.number;
+            const pr = context.payload.pull_request;
             const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              pull_number: pullNumber,
+              pull_number: pr.number,
               per_page: 100
             });
             // 列表截断时检查实际的 Pro gitlink，并保守构建依赖主仓的镜像。
-            const pr = context.payload.pull_request;
             const incomplete = Number.isInteger(pr.changed_files)
               ? changedFiles.length !== pr.changed_files
               : changedFiles.length >= 3000;
@@ -89,81 +88,70 @@ jobs:
             const proEntry = changedFiles.find((file) => file.filename === 'pro');
             const hasProChange = incomplete || Boolean(proEntry);
 
-            let baseProSha = '';
-            let headProSha = '';
-            if (proEntry?.patch) {
-              const baseMatch = proEntry.patch.match(/^-Subproject commit ([0-9a-f]{40})/m);
-              const headMatch = proEntry.patch.match(/^\+Subproject commit ([0-9a-f]{40})/m);
-              baseProSha = baseMatch ? baseMatch[1] : '';
-              headProSha = headMatch ? headMatch[1] : '';
-            }
-
+            // 常规 diff 使用 PR 合并基线的指针，缺少 patch 时沿用目标分支快照兜底。
+            let baseProSha = proEntry?.patch?.match(/^-Subproject commit ([0-9a-f]{40})$/m)?.[1] || '';
             if (hasProChange && !baseProSha) {
-              const { data } = await github.rest.repos.getContent({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                path: 'pro',
-                ref: context.payload.pull_request.base.sha
-              });
-              if (data && !Array.isArray(data) && typeof data.sha === 'string' && /^[0-9a-f]{40}$/.test(data.sha)) {
-                baseProSha = data.sha;
+              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: pr.base.sha });
+              const entry = data.tree.find(({ path }) => path === 'pro');
+              if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+                throw new Error('Expected a Pro gitlink at the base commit.');
               }
+              baseProSha = entry.sha;
             }
 
             core.setOutput('has_admin_main_change', hasAdminMainChange ? 'true' : 'false');
             core.setOutput('has_volume_main_change', hasVolumeMainChange ? 'true' : 'false');
             core.setOutput('has_pro_change', hasProChange ? 'true' : 'false');
             core.setOutput('base_pro_sha', baseProSha);
-            core.setOutput('head_pro_sha', headProSha);
 
-      - name: Checkout PR code
-        if: steps.pr_files.outputs.has_pro_change == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &verify-source
+        name: Verify source and resolve Pro gitlink
+        id: source
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          allow-unsafe-pr-checkout: true
-          persist-credentials: false
-          fetch-depth: 1
-
-      - name: Update submodules
-        if: steps.pr_files.outputs.has_pro_change == 'true'
-        env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
-        run: |
-          if [ -f .gitmodules ]; then
-            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
-              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
-              exit 1
-            fi
-            git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-              submodule update --init --recursive -- pro
-          fi
+          script: |
+            const pr = context.payload.pull_request;
+            if (context.eventName === 'pull_request_target') {
+              // 授权绑定当前 PR 提交。其他人代推或重跑时，额外确认其拥有主仓协作权限。
+              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              if (current.state !== 'open' || current.head.sha !== pr.head.sha || !current.head.repo ||
+                  current.head.repo.id !== pr.head.repo?.id ||
+                  !['MEMBER', 'COLLABORATOR', 'OWNER'].includes(current.author_association)) {
+                throw new Error('PR is no longer eligible for Pro CI.');
+              }
+              for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+                if (username === current.user.login) continue;
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+                if (!['admin', 'maintain', 'write', 'read'].includes(data.permission)) {
+                  throw new Error('Pro CI requires a trusted actor.');
+                }
+              }
+            }
+            const { data } = await github.rest.git.getTree({
+              ...context.repo,
+              tree_sha: pr?.head.sha || context.sha
+            });
+            const entry = data.tree.find(({ path }) => path === 'pro');
+            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+              throw new Error('Expected a Pro gitlink at the selected commit.');
+            }
+            core.setOutput('head_pro_sha', entry.sha);
 
       - name: Diff pro submodule changes
         if: steps.pr_files.outputs.has_pro_change == 'true'
         env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          GH_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           BASE_PRO_SHA: ${{ steps.pr_files.outputs.base_pro_sha }}
-          HEAD_PRO_SHA: ${{ steps.pr_files.outputs.head_pro_sha }}
+          HEAD_PRO_SHA: ${{ steps.source.outputs.head_pro_sha }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          HEAD_SHA="${HEAD_PRO_SHA:-$(git rev-parse HEAD:pro)}"
-          if [[ ! "${BASE_PRO_SHA}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Invalid pro submodule SHA(s): base='${BASE_PRO_SHA}', head='${HEAD_SHA}'."
-            exit 1
-          fi
-
-          for sha in "${BASE_PRO_SHA}" "${HEAD_SHA}"; do
-            if ! git -C pro cat-file -e "${sha}^{commit}" 2>/dev/null; then
-              git -C pro -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-                fetch origin "${sha}"
-            fi
-          done
-
-          CHANGED_LIST="${RUNNER_TEMP_DIR}/pro-changed-files.txt"
-          git -C pro diff --no-renames --name-only "${BASE_PRO_SHA}" "${HEAD_SHA}" > "${CHANGED_LIST}"
+          : "${GH_TOKEN:?Missing PRO_SUBMODULE_TOKEN}"
+          # 检测只需两个 Pro commit 的树，不检出 PR 或读取其 .gitmodules。
+          git init --bare -q pro.git
+          git -C pro.git -c 'credential.https://github.com.helper=!gh auth git-credential' \
+            fetch --quiet --no-tags --depth=1 https://github.com/labring/fastgpt-pro.git "${BASE_PRO_SHA}" "${HEAD_PRO_SHA}"
+          git -C pro.git diff --no-renames --name-only "${BASE_PRO_SHA}" "${HEAD_PRO_SHA}" > "${RUNNER_TEMP_DIR}/pro-changed-files.txt"
 
       - name: Build preview image matrix
         id: preview_matrix
@@ -259,6 +247,9 @@ jobs:
       max-parallel: 4
 
     steps:
+      # 单独重跑失败任务会沿用上游输出，每个任务都要重新验证当前 PR 和本次触发者。
+      - *verify-source
+
       - name: Checkout PR code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -268,18 +259,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
-      - name: Update submodules
-        env:
-          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
-        run: |
-          if [ -f .gitmodules ]; then
-            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
-              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
-              exit 1
-            fi
-            git -c "url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/" \
-              submodule update --init --recursive -- pro
-          fi
+      - name: Checkout pinned Pro commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: labring/fastgpt-pro
+          ref: ${{ steps.source.outputs.head_pro_sha }}
+          path: pro
+          token: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # 独立检出的 Pro 自带 .git 目录，构建上下文只需工作树。
+      - name: Remove Pro Git metadata from build context
+        run: rm -rf pro/.git
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
