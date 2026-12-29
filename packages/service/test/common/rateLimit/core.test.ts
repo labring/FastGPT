@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getRedisRuntime, toPhysicalRedisKey } from '@fastgpt/dal/redis/runtime';
 import {
   RATE_LIMIT_KEY_PREFIX,
@@ -14,32 +14,39 @@ describe('rateLimit core', () => {
     await getRedisConnection().flushdb();
   });
 
-  it('统一生成 rate-limit 场景 key，并按接口和 IP 隔离', async () => {
-    const params = {
-      id: 'wechat-login-qrcode',
-      ip: '192.0.2.1',
-      limit: 1,
-      seconds: 60
-    };
+  it.each([
+    ['wechat-login-qrcode', 10],
+    ['puzzle-create', 30],
+    ['puzzle-verify', 60],
+    ['session-refresh', 120],
+    ['oauth-device-code', 30],
+    ['oauth-authorize-query', 60],
+    ['oauth-authorize-approve', 60],
+    ['oauth-device-query', 60],
+    ['oauth-device-approve', 60],
+    ['oauth-token', 120]
+  ] as const)('沿用 %s 的 IP 键和每分钟 %i 次额度', async (policy, limit) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const params = { policy, ip: '192.0.2.1' };
+    const key = toPhysicalRedisKey(`rate-limit:ip:${policy}:ip:${params.ip}`);
 
-    await expect(checkIPRateLimit(params)).resolves.toBe(true);
+    for (let count = 1; count <= limit; count++) {
+      await expect(checkIPRateLimit(params)).resolves.toBe(true);
+    }
     await expect(checkIPRateLimit(params)).resolves.toBe(false);
+    await expect(getRedisConnection().get(key)).resolves.toBe(String(limit + 1));
+    await expect(getRedisConnection().ttl(key)).resolves.toBe(60);
     await expect(checkIPRateLimit({ ...params, ip: '192.0.2.2' })).resolves.toBe(true);
-
-    const key = toPhysicalRedisKey(`${RATE_LIMIT_KEY_PREFIX}:ip:wechat-login-qrcode:ip:192.0.2.1`);
-    await expect(getRedisConnection().get(key)).resolves.toBe('2');
   });
 
   it('对动态 key segment 进行编码', async () => {
-    await checkIPRateLimit({
-      id: 'encoded-policy',
-      ip: 'user:name@example.com',
-      limit: 1,
-      seconds: 60
-    });
+    await checkIPRateLimit({ policy: 'puzzle-create', ip: '2001:db8::1' });
 
     const key = toPhysicalRedisKey(
-      `${RATE_LIMIT_KEY_PREFIX}:ip:encoded-policy:ip:user%3Aname%40example.com`
+      `${RATE_LIMIT_KEY_PREFIX}:ip:puzzle-create:ip:2001%3Adb8%3A%3A1`
     );
     await expect(getRedisConnection().get(key)).resolves.toBe('1');
   });
@@ -65,9 +72,9 @@ describe('rateLimit core', () => {
       throw new Error('Redis unavailable');
     });
 
-    await expect(
-      checkIPRateLimit({ id: 'redis-failure', ip: '192.0.2.3', limit: 1, seconds: 60 })
-    ).resolves.toBe(true);
+    await expect(checkIPRateLimit({ policy: 'session-refresh', ip: '192.0.2.3' })).resolves.toBe(
+      true
+    );
   });
 
   it('fail-closed 接口在 Redis 故障时拒绝', async () => {
@@ -88,9 +95,17 @@ describe('rateLimit core', () => {
   });
 
   it('非法额度配置不会被故障策略隐藏', async () => {
-    await expect(
-      checkIPRateLimit({ id: 'invalid-limit', ip: '192.0.2.4', limit: 0, seconds: 60 })
-    ).rejects.toMatchObject({
+    const rateLimit = defineRateLimitInterface<string>({
+      scene: RateLimitSceneEnum.Ip,
+      policy: 'invalid-limit',
+      failureMode: 'open',
+      getKeySegments: (ip) => ['ip', ip],
+      getLimit: () => 0,
+      getWindowSeconds: () => 60,
+      createError: () => new Error('rate limited')
+    });
+
+    await expect(rateLimit.check('192.0.2.4')).rejects.toMatchObject({
       code: 'REDIS_INVALID_ARGUMENT',
       operation: 'rateLimit.consume'
     });

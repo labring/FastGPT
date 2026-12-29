@@ -3,32 +3,18 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { jsonRes } from '../response';
 import { getClientIpFromRequest } from '../security/clientIp';
 import type { NodeApiResponse, NodeHttpRequest } from '../../types/http';
-import { checkIPRateLimit } from '../rateLimit/interface/ip';
+import {
+  checkIPRateLimit,
+  ipRateLimitConfig,
+  type IpRateLimitPolicy
+} from '../rateLimit/interface/ip';
 
-/**
- * 为接入接口按客户端 IP 限流；注册后始终执行，不提供关闭开关。
- * id 区分接口策略，seconds/limit 定义时间窗口和额度，客户端 IP 使用统一的可信代理解析。
- * 超限返回 429；Redis 故障策略由底层 IP 限流接口统一处理。
- */
-export function useIPFrequencyLimit({
-  id,
-  seconds,
-  limit
-}: {
-  id: string;
-  seconds: number;
-  limit: number;
-}) {
+/** 按注册策略限制客户端 IP，可信代理解析和 HTTP 429 响应留在中间件。 */
+export function useIPFrequencyLimit({ policy }: { policy: IpRateLimitPolicy }) {
   return async (req: NodeHttpRequest, res: NodeApiResponse) => {
     const ip = getClientIpFromRequest(req) ?? 'unknown';
-    const allowed = await checkIPRateLimit({
-      id,
-      ip,
-      limit,
-      seconds
-    });
-
-    if (!allowed) {
+    if (!(await checkIPRateLimit({ policy, ip }))) {
+      const { limit, seconds } = ipRateLimitConfig[policy];
       return jsonRes(res, {
         code: 429,
         error: new UserError(

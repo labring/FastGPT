@@ -24,10 +24,8 @@ export async function handler(
   }).query;
   if (
     !(await checkIPRateLimit({
-      id: 'puzzle-create',
-      ip: getClientIpFromRequest(req) ?? 'unknown',
-      limit: 30,
-      seconds: 60
+      policy: 'puzzle-create',
+      ip: getClientIpFromRequest(req) ?? 'unknown'
     }))
   ) {
     throw new UserError(UserErrEnum.verifyCodeTooFrequently);

@@ -21,10 +21,8 @@ async function handler(
 ): Promise<GetOAuthDeviceResponse> {
   assertOAuthRequestMethod({ req, res, method: 'GET' });
   await assertOAuthRateLimit({
-    id: 'oauth-device-query',
-    ip: getClientIpFromRequest(req),
-    limit: 60,
-    seconds: 60
+    policy: 'oauth-device-query',
+    ip: getClientIpFromRequest(req)
   });
 
   const identity = await authOAuthBrowserConsent(req);

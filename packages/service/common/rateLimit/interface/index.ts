@@ -1,5 +1,3 @@
-export { checkIPRateLimit } from './ip';
-export type { CheckIPRateLimitParams } from './ip';
 export {
   assertCaptchaVerificationConsumeRateLimit,
   assertCaptchaVerificationCreateRateLimit,

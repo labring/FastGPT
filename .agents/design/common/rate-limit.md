@@ -47,9 +47,10 @@
 每个文件使用 `type.ts` 中的统一定义创建接口，保证场景、动作、主体和执行结果的
 结构一致。API 和业务 Service 只能调用这些语义接口。
 
-`ip.ts` 只导出通用 IP 限流接口，接收接口标识、已解析 IP、额度和窗口。真实 IP
-解析、环境开关、强制启用和 HTTP 429 响应继续由
-`packages/service/common/middle/reqFrequencyLimit.ts` 封装，不能下沉到 rateLimit 模块。
+`ip.ts` 集中维护 10 个 IP 动作的额度与 60 秒固定窗口。策略名沿用原动作 ID，
+`checkIPRateLimit({ policy, ip })` 每次计数 1 次。调用方只能选择已注册的策略。
+`packages/service/common/middle/reqFrequencyLimit.ts` 负责解析真实 IP，
+并用同一份策略生成 HTTP 429 提示。
 
 ## Key 规则
 
@@ -124,7 +125,7 @@ rate-limit:member:export-dataset:member:member-id
 
 | 当前调用 | 新接口 |
 | --- | --- |
-| `useIPFrequencyLimit({ id })` | 中间件保持不变，内部改用通用 IP rateLimit 接口 |
+| `useIPFrequencyLimit({ id })` | `useIPFrequencyLimit({ policy })` 通过固定策略按 IP 计数 |
 | 账号验证 `group + action + scene + account` | 账号验证语义接口 |
 | 企业认证手写 group/id | 企业认证 start/verifyAmount 接口 |
 | 上传手写 member id | 按身份限制每分钟签发上传 URL 次数 |
