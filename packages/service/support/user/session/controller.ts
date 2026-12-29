@@ -25,10 +25,8 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
   if (!refreshToken) throw new Error(SessionErrEnum.refreshInvalid);
   if (
     !(await checkIPRateLimit({
-      id: 'session-refresh',
-      ip: getClientIpFromRequest(req) ?? 'unknown',
-      limit: 120,
-      seconds: 60
+      policy: 'session-refresh',
+      ip: getClientIpFromRequest(req) ?? 'unknown'
     }))
   )
     throw new Error(ERROR_ENUM.tooManyRequest);

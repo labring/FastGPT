@@ -22,10 +22,8 @@ export async function handler(
   const { body } = parseApiInput({ req, bodySchema: VerifyPuzzleCaptchaBodySchema });
   if (
     !(await checkIPRateLimit({
-      id: 'puzzle-verify',
-      ip: getClientIpFromRequest(req) ?? 'unknown',
-      limit: 60,
-      seconds: 60
+      policy: 'puzzle-verify',
+      ip: getClientIpFromRequest(req) ?? 'unknown'
     }))
   ) {
     throw new UserError(UserErrEnum.verifyCodeTooFrequently);

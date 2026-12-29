@@ -37,10 +37,8 @@ async function handler(
     rejectBrowserContext: true,
     handler: async () => {
       await assertOAuthRateLimit({
-        id: 'oauth-token',
-        ip: getTrustedClientIpFromRequest(req),
-        limit: 120,
-        seconds: 60
+        policy: 'oauth-token',
+        ip: getTrustedClientIpFromRequest(req)
       });
 
       const { body } = parseApiInput({ req, bodySchema: ExchangeOAuthTokenBodySchema });
