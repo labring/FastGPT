@@ -10,6 +10,7 @@ import {
 import {
   discoverDalRepoDomains,
   extractStaticStringLiteral,
+  extractTokenMetadata,
   getPropertyNameText,
   parseTsSourceFile,
   unwrapTypeAssertions
@@ -456,57 +457,6 @@ export const diffOceanBaseSchemaSnapshots = ({
   return diffs;
 };
 
-const extractTokenMetadata = (
-  repoFilePath: string
-): { interfaceNames: string[]; hasOceanBaseProvider: boolean } => {
-  if (!fs.existsSync(repoFilePath)) {
-    return { interfaceNames: [], hasOceanBaseProvider: false };
-  }
-  const sf = parseTsSourceFile(repoFilePath);
-  const interfaceNames: string[] = [];
-  let hasOceanBaseProvider = false;
-
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      (node.expression.text === 'defineRepoToken' || node.expression.text === 'defineProRepoToken')
-    ) {
-      const typeArg = node.typeArguments?.[0];
-      if (
-        typeArg !== undefined &&
-        ts.isTypeReferenceNode(typeArg) &&
-        ts.isIdentifier(typeArg.typeName)
-      ) {
-        if (!interfaceNames.includes(typeArg.typeName.text)) {
-          interfaceNames.push(typeArg.typeName.text);
-        }
-      }
-      const providersArg =
-        node.arguments.length >= 2 ? unwrapTypeAssertions(node.arguments[1]) : undefined;
-      if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
-        for (const prop of providersArg.properties) {
-          if (getPropertyNameText(prop.name) !== 'oceanbase') {
-            continue;
-          }
-          if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {
-            hasOceanBaseProvider = true;
-          } else if (ts.isPropertyAssignment(prop)) {
-            const init = unwrapTypeAssertions(prop.initializer);
-            if (init !== undefined && !(ts.isIdentifier(init) && init.text === 'undefined')) {
-              hasOceanBaseProvider = true;
-            }
-          }
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-
-  return { interfaceNames, hasOceanBaseProvider };
-};
-
 const extractContractMembers = ({
   repoTypePath,
   interfaceNames
@@ -856,6 +806,27 @@ const unwrapStaticContainerExpression = (
   return current;
 };
 
+const ARRAY_MUTATOR_METHODS = new Set([
+  'push',
+  'unshift',
+  'splice',
+  'pop',
+  'shift',
+  'fill',
+  'copyWithin',
+  'reverse',
+  'sort'
+]);
+
+const ASSIGNMENT_OPERATORS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.PlusEqualsToken,
+  ts.SyntaxKind.MinusEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken
+]);
+
 type LocalDeclEntry =
   | { kind: 'expr'; expr: ts.Expression }
   | { kind: 'func'; node: ts.FunctionDeclaration }
@@ -863,6 +834,8 @@ type LocalDeclEntry =
 
 const collectLocalVariableDecls = (sf: ts.SourceFile): Map<string, LocalDeclEntry> => {
   const decls = new Map<string, LocalDeclEntry>();
+  const mutatedNames = new Set<string>();
+
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const name = node.name.text;
@@ -880,10 +853,41 @@ const collectLocalVariableDecls = (sf: ts.SourceFile): Map<string, LocalDeclEntr
       } else {
         decls.set(name, { kind: 'func', node });
       }
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const receiver = unwrapTypeAssertions(node.expression.expression);
+      const methodName = node.expression.name.text;
+      if (receiver !== undefined && ts.isIdentifier(receiver)) {
+        if (ARRAY_MUTATOR_METHODS.has(methodName)) {
+          mutatedNames.add(receiver.text);
+        } else if (receiver.text === 'Object' && methodName === 'assign') {
+          const target = unwrapTypeAssertions(node.arguments[0]);
+          if (target !== undefined && ts.isIdentifier(target)) {
+            mutatedNames.add(target.text);
+          }
+        }
+      }
+    } else if (ts.isBinaryExpression(node) && ASSIGNMENT_OPERATORS.has(node.operatorToken.kind)) {
+      const lhs = unwrapTypeAssertions(node.left);
+      if (lhs !== undefined) {
+        if (ts.isIdentifier(lhs)) {
+          mutatedNames.add(lhs.text);
+        } else if (ts.isElementAccessExpression(lhs) || ts.isPropertyAccessExpression(lhs)) {
+          const base = unwrapTypeAssertions(lhs.expression);
+          if (base !== undefined && ts.isIdentifier(base)) {
+            mutatedNames.add(base.text);
+          }
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
+
+  for (const name of mutatedNames) {
+    if (decls.has(name)) {
+      decls.set(name, { kind: 'ambiguous' });
+    }
+  }
   return decls;
 };
 
@@ -1009,10 +1013,17 @@ const inspectSingleIndexObject = ({
   return combineTtlStates(states);
 };
 
+type DynamicIndexFunctionNode =
+  | ts.ArrowFunction
+  | ts.FunctionExpression
+  | ts.MethodDeclaration
+  | ts.FunctionDeclaration;
+
 /**
- * 静态判定 `defineMongoCollection({ indexes })` 中的 TTL 声明：
- * - 支持内联数组、本地常量引用、简写属性 `{ indexes }`、展开元素 `[...BASE, ...TTL]`、`Object.freeze(...)` 与 `options` 常量引用；
- * - 遇到外部导入或动态表达式无法静态判定时返回 `'unresolved'`，由调用方显式标为 `<unresolved-ttl:...>` 防止漏报。
+ * 静态判定 `defineMongoCollection({ indexes })` 或 `resolveDynamicIndexes` 返回表达式中的 TTL 声明：
+ * - 支持内联数组、本地常量引用、简写属性 `{ indexes }`、展开元素 `[...BASE, ...TTL]`、`Object.freeze(...)`、
+ *   三元条件分支 `cond ? a : b`、`a ?? b`、本地纯辅助函数调用及 `options` 常量引用；
+ * - 遇到外部导入、原地变更数组（如 `.push`）或动态表达式无法静态判定时返回 `'unresolved'`，由调用方显式标为 `<unresolved-ttl:...>` 防止漏报。
  */
 const inspectIndexesTtlExpression = ({
   expr,
@@ -1041,6 +1052,28 @@ const inspectIndexesTtlExpression = ({
     }
     return inspectIndexesTtlExpression({ expr: resolved, localDecls, visited: nextVisited });
   }
+  if (ts.isConditionalExpression(unwrapped)) {
+    return combineTtlStates([
+      inspectIndexesTtlExpression({ expr: unwrapped.whenTrue, localDecls, visited }),
+      inspectIndexesTtlExpression({ expr: unwrapped.whenFalse, localDecls, visited })
+    ]);
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+  ) {
+    return combineTtlStates([
+      inspectIndexesTtlExpression({ expr: unwrapped.left, localDecls, visited }),
+      inspectIndexesTtlExpression({ expr: unwrapped.right, localDecls, visited })
+    ]);
+  }
+  if (ts.isCallExpression(unwrapped)) {
+    const callee = unwrapTypeAssertions(unwrapped.expression);
+    if (callee !== undefined && ts.isIdentifier(callee)) {
+      return inspectDynamicIndexesResolver({ node: callee, localDecls, visited });
+    }
+    return 'unresolved';
+  }
   if (!ts.isArrayLiteralExpression(unwrapped)) {
     return 'unresolved';
   }
@@ -1056,23 +1089,110 @@ const inspectIndexesTtlExpression = ({
   return combineTtlStates(states);
 };
 
-const subtreeDeclaresExpireAfterSeconds = (node: ts.Node): boolean => {
-  let found = false;
-  const visit = (sub: ts.Node): void => {
-    if (found) {
-      return;
+const inspectFunctionReturnTtl = ({
+  fnNode,
+  localDecls,
+  visited
+}: {
+  fnNode: DynamicIndexFunctionNode;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): StaticTtlResolution => {
+  if (fnNode.body === undefined) {
+    return 'unresolved';
+  }
+  let bodyVisited = visited;
+  if (fnNode.parameters.length > 0) {
+    const withParams = new Set(visited);
+    for (const param of fnNode.parameters) {
+      if (ts.isIdentifier(param.name)) {
+        withParams.add(param.name.text);
+      }
     }
+    bodyVisited = withParams;
+  }
+  if (!ts.isBlock(fnNode.body)) {
+    return inspectIndexesTtlExpression({ expr: fnNode.body, localDecls, visited: bodyVisited });
+  }
+
+  const returnExprs: Array<ts.Expression | undefined> = [];
+  const collectReturns = (sub: ts.Node): void => {
     if (
-      (ts.isPropertyAssignment(sub) || ts.isShorthandPropertyAssignment(sub)) &&
-      getPropertyNameText(sub.name) === 'expireAfterSeconds'
+      ts.isArrowFunction(sub) ||
+      ts.isFunctionExpression(sub) ||
+      ts.isFunctionDeclaration(sub) ||
+      ts.isMethodDeclaration(sub) ||
+      ts.isClassLike(sub)
     ) {
-      found = true;
       return;
     }
-    ts.forEachChild(sub, visit);
+    if (ts.isReturnStatement(sub)) {
+      returnExprs.push(sub.expression);
+      return;
+    }
+    ts.forEachChild(sub, collectReturns);
   };
-  visit(node);
-  return found;
+  for (const stmt of fnNode.body.statements) {
+    collectReturns(stmt);
+  }
+
+  if (returnExprs.length === 0) {
+    return 'no_ttl';
+  }
+  return combineTtlStates(
+    returnExprs.map((retExpr) =>
+      retExpr === undefined
+        ? 'no_ttl'
+        : inspectIndexesTtlExpression({ expr: retExpr, localDecls, visited: bodyVisited })
+    )
+  );
+};
+
+const inspectDynamicIndexesResolver = ({
+  node,
+  localDecls,
+  visited
+}: {
+  node: ts.Expression | ts.MethodDeclaration | undefined;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): StaticTtlResolution => {
+  if (node === undefined) {
+    return 'no_ttl';
+  }
+  if (ts.isMethodDeclaration(node)) {
+    return inspectFunctionReturnTtl({ fnNode: node, localDecls, visited });
+  }
+  const unwrapped = unwrapStaticContainerExpression(node);
+  if (unwrapped === undefined) {
+    return 'no_ttl';
+  }
+  if (ts.isArrowFunction(unwrapped) || ts.isFunctionExpression(unwrapped)) {
+    return inspectFunctionReturnTtl({ fnNode: unwrapped, localDecls, visited });
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    if (unwrapped.text === 'undefined') {
+      return 'no_ttl';
+    }
+    if (visited.has(unwrapped.text)) {
+      return 'unresolved';
+    }
+    const entry = localDecls.get(unwrapped.text);
+    if (entry === undefined || entry.kind === 'ambiguous') {
+      return 'unresolved';
+    }
+    const nextVisited = new Set(visited);
+    nextVisited.add(unwrapped.text);
+    if (entry.kind === 'func') {
+      return inspectFunctionReturnTtl({ fnNode: entry.node, localDecls, visited: nextVisited });
+    }
+    return inspectDynamicIndexesResolver({
+      node: entry.expr,
+      localDecls,
+      visited: nextVisited
+    });
+  }
+  return 'unresolved';
 };
 
 const extractMongoTtlCollections = ({
@@ -1183,34 +1303,16 @@ const extractMongoTtlCollections = ({
               : ts.isShorthandPropertyAssignment(prop)
                 ? prop.name
                 : ts.isPropertyAssignment(prop)
-                  ? unwrapTypeAssertions(prop.initializer)
+                  ? prop.initializer
                   : undefined;
-            if (dynamicNode === undefined) {
-              continue;
-            }
-            if (ts.isIdentifier(dynamicNode)) {
-              if (dynamicNode.text === 'undefined') {
-                continue;
-              }
-              const entry = localDecls.get(dynamicNode.text);
-              if (entry === undefined || entry.kind === 'ambiguous') {
-                ttlState = combineTtlStates([ttlState, 'unresolved']);
-              } else if (
-                subtreeDeclaresExpireAfterSeconds(entry.kind === 'expr' ? entry.expr : entry.node)
-              ) {
-                ttlState = 'has_ttl';
-              }
-            } else if (
-              ts.isArrowFunction(dynamicNode) ||
-              ts.isFunctionExpression(dynamicNode) ||
-              ts.isMethodDeclaration(dynamicNode)
-            ) {
-              if (subtreeDeclaresExpireAfterSeconds(dynamicNode)) {
-                ttlState = 'has_ttl';
-              }
-            } else {
-              ttlState = combineTtlStates([ttlState, 'unresolved']);
-            }
+            ttlState = combineTtlStates([
+              ttlState,
+              inspectDynamicIndexesResolver({
+                node: dynamicNode,
+                localDecls,
+                visited: new Set()
+              })
+            ]);
           }
         }
 

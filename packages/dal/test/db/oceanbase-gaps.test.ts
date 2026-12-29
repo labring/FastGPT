@@ -852,11 +852,107 @@ export const col = defineMongoCollection({ name: 'mut_items', indexes });
 `
       });
 
-      // Unresolvable external resolveDynamicIndexes helper must fail closed as <unresolved-ttl:...>
+      // Unresolvable external resolveDynamicIndexes helper reference must fail closed as <unresolved-ttl:...>
       writeDomain({
         domain: 'externalDynamic',
         schemaSource: `import { buildDynamicIndexes } from './shared';
 export const col = defineMongoCollection({ name: 'dyn_ext_items', indexes: [], resolveDynamicIndexes: buildDynamicIndexes });
+`
+      });
+
+      // Dynamic callback returning inline TTL array
+      writeDomain({
+        domain: 'dynamicInlineTtl',
+        schemaSource: `export const col = defineMongoCollection({
+  name: 'dyn_inline_items',
+  indexes: [],
+  resolveDynamicIndexes: () => [{ key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } }]
+});
+`
+      });
+
+      // Dynamic callback returning local const TTL array (concise arrow & conditional branch)
+      writeDomain({
+        domain: 'dynamicConstTtl',
+        schemaSource: `const TTL = [{ key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } }];
+export const col = defineMongoCollection({
+  name: 'dyn_const_items',
+  indexes: [],
+  resolveDynamicIndexes: () => TTL
+});
+`
+      });
+
+      writeDomain({
+        domain: 'dynamicBranchTtl',
+        schemaSource: `const TTL = [{ key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } }];
+export const col = defineMongoCollection({
+  name: 'dyn_branch_items',
+  indexes: [],
+  resolveDynamicIndexes: () => {
+    const enabled = Boolean(process.env.ENABLE_TTL);
+    return enabled ? TTL : [];
+  }
+});
+`
+      });
+
+      // Dynamic callback invoking local helper returning TTL
+      writeDomain({
+        domain: 'dynamicLocalCallTtl',
+        schemaSource: `const TTL = [{ key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } }];
+function buildLocalIndexes() {
+  return TTL;
+}
+export const col = defineMongoCollection({
+  name: 'dyn_local_call_items',
+  indexes: [],
+  resolveDynamicIndexes: () => buildLocalIndexes()
+});
+`
+      });
+
+      // Dynamic callback invoking external helper must fail closed as <unresolved-ttl:...>
+      writeDomain({
+        domain: 'dynamicExternalCall',
+        schemaSource: `import { buildIndexes } from './shared';
+export const col = defineMongoCollection({
+  name: 'dyn_ext_call_items',
+  indexes: [],
+  resolveDynamicIndexes: () => buildIndexes()
+});
+`
+      });
+
+      // Dynamic callback mutating local array via push must fail closed as <unresolved-ttl:...>
+      writeDomain({
+        domain: 'dynamicMutatedList',
+        schemaSource: `export const col = defineMongoCollection({
+  name: 'dyn_mut_items',
+  indexes: [],
+  resolveDynamicIndexes: () => {
+    const list: unknown[] = [];
+    if (process.env.ENABLE_TTL) {
+      list.push({ key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } });
+    }
+    return list;
+  }
+});
+`
+      });
+
+      // Dynamic callback returning non-TTL static/conditional indexes (like datasetData — must report zero gaps!)
+      writeDomain({
+        domain: 'dynamicNoTtl',
+        schemaSource: `const EXTRA = [{ key: { teamId: 1 } }];
+export const col = defineMongoCollection({
+  name: 'dyn_no_ttl_items',
+  indexes: [],
+  resolveDynamicIndexes: () => {
+    const enabled = Boolean(process.env.ENABLE_EXTRA);
+    return enabled ? EXTRA : [];
+  }
+});
 `
       });
 
@@ -874,6 +970,13 @@ export const col = defineMongoCollection({ name: 'dyn_ext_items', indexes: [], r
       expect(byDomain.get('externalIndexes')).toEqual(['<unresolved-ttl:ext_items>']);
       expect(byDomain.get('mutableIndexes')).toEqual(['<unresolved-ttl:mut_items>']);
       expect(byDomain.get('externalDynamic')).toEqual(['<unresolved-ttl:dyn_ext_items>']);
+      expect(byDomain.get('dynamicInlineTtl')).toEqual(['dyn_inline_items']);
+      expect(byDomain.get('dynamicConstTtl')).toEqual(['dyn_const_items']);
+      expect(byDomain.get('dynamicBranchTtl')).toEqual(['dyn_branch_items']);
+      expect(byDomain.get('dynamicLocalCallTtl')).toEqual(['dyn_local_call_items']);
+      expect(byDomain.get('dynamicExternalCall')).toEqual(['<unresolved-ttl:dyn_ext_call_items>']);
+      expect(byDomain.get('dynamicMutatedList')).toEqual(['<unresolved-ttl:dyn_mut_items>']);
+      expect(byDomain.has('dynamicNoTtl')).toBe(false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

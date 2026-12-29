@@ -76,3 +76,58 @@ export const getPropertyNameText = (name: ts.PropertyName | undefined): string |
   }
   return undefined;
 };
+
+/**
+ * 静态解析仓储 `repo.ts` 中 `defineRepoToken` / `defineProRepoToken` 声明的契约接口名与
+ * OceanBase provider 挂载状态（单一事实源，供 CI 结构守卫与离线 `--gaps` 扫描共用）。
+ */
+export const extractTokenMetadata = (
+  repoFilePath: string
+): { interfaceNames: string[]; hasOceanBaseProvider: boolean } => {
+  if (!fs.existsSync(repoFilePath)) {
+    return { interfaceNames: [], hasOceanBaseProvider: false };
+  }
+  const sf = parseTsSourceFile(repoFilePath);
+  const interfaceNames: string[] = [];
+  let hasOceanBaseProvider = false;
+
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      (node.expression.text === 'defineRepoToken' || node.expression.text === 'defineProRepoToken')
+    ) {
+      const typeArg = node.typeArguments?.[0];
+      if (
+        typeArg !== undefined &&
+        ts.isTypeReferenceNode(typeArg) &&
+        ts.isIdentifier(typeArg.typeName)
+      ) {
+        if (!interfaceNames.includes(typeArg.typeName.text)) {
+          interfaceNames.push(typeArg.typeName.text);
+        }
+      }
+      const providersArg =
+        node.arguments.length >= 2 ? unwrapTypeAssertions(node.arguments[1]) : undefined;
+      if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
+        for (const prop of providersArg.properties) {
+          if (getPropertyNameText(prop.name) !== 'oceanbase') {
+            continue;
+          }
+          if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {
+            hasOceanBaseProvider = true;
+          } else if (ts.isPropertyAssignment(prop)) {
+            const init = unwrapTypeAssertions(prop.initializer);
+            if (init !== undefined && !(ts.isIdentifier(init) && init.text === 'undefined')) {
+              hasOceanBaseProvider = true;
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  return { interfaceNames, hasOceanBaseProvider };
+};

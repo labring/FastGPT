@@ -28,6 +28,7 @@ import {
 import {
   discoverDalRepoDomains,
   extractStaticStringLiteral,
+  extractTokenMetadata,
   getPropertyNameText,
   parseTsSourceFile,
   unwrapTypeAssertions
@@ -612,51 +613,6 @@ const collectRegistryImportsAndUsage = (
   return { importsBySpecifier, referencedIdentifiers };
 };
 
-const hasOceanBaseProviderInRepoFile = (repoFilePath: string): boolean => {
-  if (!fs.existsSync(repoFilePath)) {
-    return false;
-  }
-  const sourceFile = parseTsSourceFile(repoFilePath);
-  let found = false;
-
-  const visit = (node: ts.Node): void => {
-    if (found) {
-      return;
-    }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      (node.expression.text === 'defineRepoToken' ||
-        node.expression.text === 'defineProRepoToken') &&
-      node.arguments.length >= 2
-    ) {
-      const providersArg = unwrapTypeAssertions(node.arguments[1]);
-      if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
-        for (const prop of providersArg.properties) {
-          if (getPropertyNameText(prop.name) !== 'oceanbase') {
-            continue;
-          }
-          if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {
-            found = true;
-            return;
-          }
-          if (ts.isPropertyAssignment(prop)) {
-            const init = unwrapTypeAssertions(prop.initializer);
-            if (init !== undefined && !(ts.isIdentifier(init) && init.text === 'undefined')) {
-              found = true;
-              return;
-            }
-          }
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-
-  visit(sourceFile);
-  return found;
-};
-
 /**
  * 校验指定 `reposRoot` 下的目录结构与 `registry.ts` 注册完整性（ESLint 无法覆盖的跨文件结构守卫）：
  * - 每个仓储域均存在 `repo.type.ts`；
@@ -973,7 +929,7 @@ export const inspectOceanBaseCoverage = ({
 
     const hasObTableFile = fs.existsSync(obTablePath);
     const hasObRepoFile = fs.existsSync(obRepoPath);
-    const hasObProvider = hasOceanBaseProviderInRepoFile(repoPath);
+    const { hasOceanBaseProvider: hasObProvider } = extractTokenMetadata(repoPath);
 
     if (!legacyMongoOnlyRepos.has(domain)) {
       violations.push(
