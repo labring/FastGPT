@@ -3599,8 +3599,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       });
       expect(toolIssueCandidates.some((item) => item._id === noiseApps[4]!._id)).toBe(true);
       expect(toolIssuePlans[0]).toMatch(
-        /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_type_del_id\)\s*\|/
       );
+      expect(toolIssuePlans[0]).not.toMatch(/TABLE FULL SCAN|fg_app_type_update_id/i);
 
       // 按库内全部软删行计算预期根 ID 集合，精确捕获跨页同时间戳漏行/重复及 DATETIME(3) 合法下界行
       const allDeletedRows = await obDb
@@ -3928,7 +3929,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       }
 
       // 10. 高占比大团队分布（4,000 行中目标团队占 3,600 行 = 90%，3,570 未发布 + 30 已发布，223 条非空异常数组含 142 agent + 10 tool + 71 folder，两张子表各 300 行）+ ANALYZE TABLE，
-      // 验证团队态 findModelIssueScanPage（首页 3 连测 + 真实游标续页 + limit 0 + EXISTS 保留）与 listModelIssueCandidates（agent 3 连测逆序范围扫无 SORT + tool 保留默认索引）
+      // 验证团队态 findModelIssueScanPage（首页 3 连测 + 真实游标续页 + limit 0 + EXISTS 保留）与 listModelIssueCandidates（agent 3 连测逆序范围扫无 SORT + tool 固定团队租户索引）
       await obDb.deleteFrom(AppModelIssueTableName).execute();
       await obDb.deleteFrom(AppAncestorTableName).execute();
       await obDb.deleteFrom(AppTableName).execute();
@@ -4153,7 +4154,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       expect(dominantScanExisting.map((row) => row._id)).toEqual(dominantExistingModelAppIds);
       expect(dominantScanExistingPlans[0]).toContain('fg_ami_model_hash_app');
 
-      // 大团队 listModelIssueCandidates：agent 连续 3 次稳定走 fg_app_team_update_id 逆序范围扫描且无额外 SORT/全扫；tool 保留默认高选择性索引
+      // 大团队 listModelIssueCandidates：agent 连续 3 次稳定走 fg_app_team_update_id 逆序范围扫描且无额外 SORT/全扫；tool 固定租户索引 fg_app_team_type_del_id
       for (let runIdx = 0; runIdx < 3; runIdx += 1) {
         let dominantAgentCandidates: Array<{ _id: string }> = [];
         const dominantAgentPlans = await explainNonTx(async () => {
@@ -4182,9 +4183,9 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         expectedDominantToolCandidateIds
       );
       expect(dominantToolPlans[0]).toMatch(
-        /fg_app_team_type_del_id|fg_app_team_update_id|fg_app_type_update_id/
+        /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_type_del_id\)\s*\|/
       );
-      expect(dominantToolPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+      expect(dominantToolPlans[0]).not.toMatch(/TABLE FULL SCAN|fg_app_type_update_id/i);
 
       // 对称核验大团队 90% 占比下其余团队发布查询（listPublishedAppsByTeam / findTeamPublishedAppPointerPage / iterateTeamPublishedVersionIds）同样无全扫/SORT
       let dominantPublishedList: Array<{ _id: string }> = [];
@@ -4776,6 +4777,174 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
         /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_pin_sort_id,Reverse\)\s*\|/
       );
       expect(dominantFindListPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
+
+      // 11. 高工具占比多租户噪声回归（4,106 行 + ANALYZE TABLE）：
+      // 大团队 workflowTool 占全表 34%（1,400 行）与中占比团队占 15%（600 行）下，
+      // listModelIssueCandidates({ category: 'tool' }) 均须固定命中租户前缀索引 fg_app_team_type_del_id，
+      // 严禁退化为 TABLE FULL SCAN | apps 或跨租户全局索引 fg_app_type_update_id，同时保证排序与过滤语义严格一致。
+      await obDb.deleteFrom(AppModelIssueTableName).execute();
+      await obDb.deleteFrom(AppAncestorTableName).execute();
+      await obDb.deleteFrom(AppTableName).execute();
+
+      const highToolTeamId = createEntityId();
+      const midToolTeamId = createEntityId();
+      const toolSkewTmbId = createEntityId();
+      const toolTieTime = new Date('2026-12-03T12:00:00.000Z');
+      const deletedToolTime = new Date('2026-12-03T08:00:00.000Z');
+      const toolSkewRows = Array.from({ length: 4_106 }, (_, i) => {
+        // [0, 1400): highToolTeamId 的 1,400 条 workflowTool（占 34.1%），含活跃有效异常（含同时间戳决胜）、[]/{}/NULL 与软删噪声
+        if (i < 1_400) {
+          const isActiveIssue = i < 24;
+          const isDeletedIssue = i >= 24 && i < 64;
+          const modelIssuesJson =
+            isActiveIssue || isDeletedIssue
+              ? JSON.stringify([{ modelId: `high-tool-model-${i}`, status: 'disabled' }])
+              : i === 64
+                ? '[]'
+                : i === 65
+                  ? '{}'
+                  : null;
+          return {
+            _id: createEntityId(),
+            parent_id: null,
+            ancestor_ids: null,
+            team_id: highToolTeamId,
+            tmb_id: toolSkewTmbId,
+            name: `high-tool-${i}`,
+            type: AppTypeEnum.workflowTool,
+            update_time:
+              i < 4 ? toolTieTime : new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
+            create_time: new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
+            published_version_id: null,
+            model_issues_json: modelIssuesJson,
+            is_pinned: 0,
+            pinned_at: null,
+            delete_time: isDeletedIssue ? deletedToolTime : null
+          };
+        }
+        // [1400, 1420): highToolTeamId 的非工具（simple）异常行，验证 tool 分支不误命中 agent
+        if (i < 1_420) {
+          return {
+            _id: createEntityId(),
+            parent_id: null,
+            ancestor_ids: null,
+            team_id: highToolTeamId,
+            tmb_id: toolSkewTmbId,
+            name: `high-team-simple-${i}`,
+            type: AppTypeEnum.simple,
+            update_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
+            create_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
+            published_version_id: null,
+            model_issues_json: JSON.stringify([
+              { modelId: `high-simple-model-${i}`, status: 'disabled' }
+            ]),
+            is_pinned: 0,
+            pinned_at: null,
+            delete_time: null
+          };
+        }
+        // [1420, 2020): midToolTeamId 的 600 条 workflowTool（占 14.6%），含活跃有效异常、[]/{}/NULL 与软删噪声
+        if (i < 2_020) {
+          const offset = i - 1_420;
+          const isActiveIssue = offset < 12;
+          const isDeletedIssue = offset >= 12 && offset < 32;
+          const modelIssuesJson =
+            isActiveIssue || isDeletedIssue
+              ? JSON.stringify([{ modelId: `mid-tool-model-${offset}`, status: 'disabled' }])
+              : offset === 32
+                ? '[]'
+                : offset === 33
+                  ? '{}'
+                  : null;
+          return {
+            _id: createEntityId(),
+            parent_id: null,
+            ancestor_ids: null,
+            team_id: midToolTeamId,
+            tmb_id: toolSkewTmbId,
+            name: `mid-tool-${offset}`,
+            type: AppTypeEnum.workflowTool,
+            update_time:
+              offset < 3
+                ? toolTieTime
+                : new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
+            create_time: new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
+            published_version_id: null,
+            model_issues_json: modelIssuesJson,
+            is_pinned: 0,
+            pinned_at: null,
+            delete_time: isDeletedIssue ? deletedToolTime : null
+          };
+        }
+        // [2020, 4106): 跨租户噪声行（混合 simple 与跨团队活跃/软删 workflowTool）
+        const isOtherTool = i % 5 === 0;
+        const isOtherDeleted = isOtherTool && i % 10 === 0;
+        return {
+          _id: createEntityId(),
+          parent_id: null,
+          ancestor_ids: null,
+          team_id: createEntityId(),
+          tmb_id: createEntityId(),
+          name: `tool-noise-${i}`,
+          type: isOtherTool ? AppTypeEnum.workflowTool : AppTypeEnum.simple,
+          update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+          create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+          published_version_id: null,
+          model_issues_json: isOtherTool
+            ? JSON.stringify([{ modelId: `other-tool-model-${i}`, status: 'disabled' }])
+            : null,
+          is_pinned: 0,
+          pinned_at: null,
+          delete_time: isOtherDeleted ? deletedToolTime : null
+        };
+      });
+      for (let offset = 0; offset < toolSkewRows.length; offset += 500) {
+        await obDb
+          .insertInto(AppTableName)
+          .values(toolSkewRows.slice(offset, offset + 500))
+          .execute();
+      }
+      await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
+
+      const sortToolCandidates = (rows: typeof toolSkewRows) =>
+        [...rows]
+          .sort((left, right) => {
+            const timeDiff = right.update_time.getTime() - left.update_time.getTime();
+            return timeDiff !== 0
+              ? timeDiff
+              : right._id > left._id
+                ? 1
+                : right._id < left._id
+                  ? -1
+                  : 0;
+          })
+          .map((row) => row._id);
+
+      const expectedHighToolIds = sortToolCandidates(toolSkewRows.slice(0, 24));
+      const expectedMidToolIds = sortToolCandidates(toolSkewRows.slice(1_420, 1_432));
+
+      for (const [label, targetTeamId, expectedIds] of [
+        ['34% dominant workflowTool', highToolTeamId, expectedHighToolIds],
+        ['15% medium workflowTool', midToolTeamId, expectedMidToolIds]
+      ] as const) {
+        for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+          let skewToolCandidates: Array<{ _id: string }> = [];
+          const skewToolPlans = await explainNonTx(async () => {
+            skewToolCandidates = await repo.listModelIssueCandidates({
+              teamId: targetTeamId,
+              category: 'tool'
+            });
+          });
+          expect(
+            skewToolCandidates.map((row) => row._id),
+            label
+          ).toEqual(expectedIds);
+          expect(skewToolPlans[0], label).toMatch(
+            /TABLE RANGE SCAN\s*\|\s*apps\(fg_app_team_type_del_id\)\s*\|/
+          );
+          expect(skewToolPlans[0], label).not.toMatch(/TABLE FULL SCAN|fg_app_type_update_id/i);
+        }
+      }
     } finally {
       await harness.close();
     }

@@ -219,15 +219,18 @@ const TEAM_PUBLISHED_INDEX_HINT_COLUMNS = [
   ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS
 ] as const;
 
-const MODEL_ISSUE_CANDIDATE_COLUMNS = [
-  ...PUBLISHED_LOOKUP_SUMMARY_COLUMNS,
+// 大团队 agent 候选查询中 type IN AppTypeList 覆盖绝大多数活跃应用，tool 候选查询在团队工具占比较高（如 15%～34%）时
+// 移除 fg_app_model_issues 后 CBO 可能退化为全表扫描或改选无租户前缀的全局索引 fg_app_type_update_id 跨租户扫描；
+// 按分类显式固定团队前缀索引：agent 固定 fg_app_team_update_id（逆序范围扫描消除额外 SORT），
+// tool 固定 fg_app_team_type_del_id（严格限定 (team_id, 'plugin', NULL) 避免全表扫与跨租户扫描）。
+const AGENT_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_update_id) */ ${sql.ref('_id')}`.as('_id'),
+  ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS,
   'model_issues_json'
 ] as const;
 
-// 大团队 agent 候选查询中 type IN AppTypeList 覆盖绝大多数活跃应用，移除 fg_app_model_issues 后 CBO 可能退化为全表扫加排序；
-// 仅在 agent 分支显式固定团队有序索引 fg_app_team_update_id（逆序范围扫描消除额外 SORT），tool 分支保留默认高选择性索引选择。
-const AGENT_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS = [
-  sql<string>`/*+ INDEX(apps fg_app_team_update_id) */ ${sql.ref('_id')}`.as('_id'),
+const TOOL_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS = [
+  sql<string>`/*+ INDEX(apps fg_app_team_type_del_id) */ ${sql.ref('_id')}`.as('_id'),
   ...PUBLISHED_LOOKUP_SUMMARY_REST_COLUMNS,
   'model_issues_json'
 ] as const;
@@ -3177,7 +3180,7 @@ export class OceanBaseAppRepository
             .select(AGENT_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS)
             .where('type', 'in', AppTypeList)
         : baseQuery
-            .select(MODEL_ISSUE_CANDIDATE_COLUMNS)
+            .select(TOOL_MODEL_ISSUE_CANDIDATE_INDEX_HINT_COLUMNS)
             .where('type', '=', AppTypeEnum.workflowTool)
     )
       .where('team_id', '=', normalizedTeamId)
