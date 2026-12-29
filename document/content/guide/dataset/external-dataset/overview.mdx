@@ -7,10 +7,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-本文档适用于 FastGPT v4.18 及以上版本，并需配合 `fastgpt-plugin` 插件服务运行外部知识库插件（`externalDataset` 类型）。
-
-- **外部知识库（本分组）**：**只读实时检索**远端知识平台（Dify、RAGFlow、MaxKB、自定义 HTTP），**不在 FastGPT 本地存储文档和分块**，无需重复向量化与数据迁移。
-- **第三方知识库（飞书、语雀、钉钉、API 文件库）**：将外部文档**同步导入并向量化存储**到 FastGPT 本地知识库，请参阅[第三方知识库接入文档](/guide/dataset/third-party/api_dataset)。
+本文档适用于 FastGPT v4.18 及以上版本，需配合 `fastgpt-plugin` 插件服务运行外部知识库插件（`externalDataset` 类型）。外部知识库采用**只读实时检索**模式，**不在 FastGPT 本地存储文档和分块**，无需重复向量化与数据迁移。
 
 </Alert>
 
@@ -18,12 +15,12 @@ import { Alert } from '@/components/docs/Alert';
 
 官方首批提供四个遵循同一套 6 项协议的外部知识库插件，覆盖主流 RAG 平台与自研 HTTP 服务：
 
-| 外部知识库类型         | 适配版本（插件 `v1.0.0`）                                             | 列表选择 | 连接测试 | 实时检索 |        查看分块        |        原文预览        |       原文件下载        | 详细操作指南                                                          |
-| ---------------------- | --------------------------------------------------------------------- | :------: | :------: | :------: | :--------------------: | :--------------------: | :---------------------: | --------------------------------------------------------------------- |
-| **Dify 知识库**        | Dify `v0.10+` / `v1.x`                                                |   支持   |   支持   |   支持   |          支持          |          支持          |     支持（20 MiB）      | [接入 Dify 知识库](/guide/dataset/external-dataset/dify)              |
-| **RAGFlow 知识库**     | RAGFlow `v0.13+` / `v0.16+` / `v0.17+`                                |   支持   |   支持   |   支持   |          支持          |          支持          |     支持（20 MiB）      | [接入 RAGFlow 知识库](/guide/dataset/external-dataset/ragflow)        |
-| **MaxKB 知识库**       | MaxKB `v2` / `v3`（管理员 Token）<br/>MaxKB `v3`（`chat-` Key）/ `v1` |   支持   |   支持   |   支持   | 管理员 Token / v1 支持 | 管理员 Token / v1 支持 | v2/v3 管理员 Token 支持 | [接入 MaxKB 知识库](/guide/dataset/external-dataset/maxkb)            |
-| **自定义 HTTP 知识库** | FastGPT External Dataset REST v1                                      |   支持   |   支持   |   支持   |     按上游实现支持     |     按上游实现支持     |     按上游实现支持      | [接入自定义 HTTP 知识库](/guide/dataset/external-dataset/custom-http) |
+| 外部知识库类型         | 适配版本（插件 `v1.0.0`）                                             | 列表选择 | 连接测试 | 实时检索 |        查看分块        |        原文预览        |        原文件下载         | 详细操作指南                                                          |
+| ---------------------- | --------------------------------------------------------------------- | :------: | :------: | :------: | :--------------------: | :--------------------: | :-----------------------: | --------------------------------------------------------------------- |
+| **Dify 知识库**        | Dify `v0.10+` / `v1.x`（原文件下载实测 `1.13.3+`）                    |   支持   |   支持   |   支持   |          支持          |          支持          | 支持（`1.13.3+`，20 MiB） | [接入 Dify 知识库](/guide/dataset/external-dataset/dify)              |
+| **RAGFlow 知识库**     | RAGFlow `v0.13+`～`v0.20+`                                            |   支持   |   支持   |   支持   |          支持          |          支持          |      支持（20 MiB）       | [接入 RAGFlow 知识库](/guide/dataset/external-dataset/ragflow)        |
+| **MaxKB 知识库**       | MaxKB `v2` / `v3`（管理员 Token）<br/>MaxKB `v3`（`chat-` Key）/ `v1` |   支持   |   支持   |   支持   | 管理员 Token / v1 支持 | 管理员 Token / v1 支持 |  v2/v3 管理员 Token 支持  | [接入 MaxKB 知识库](/guide/dataset/external-dataset/maxkb)            |
+| **自定义 HTTP 知识库** | FastGPT External Dataset REST v1                                      |   支持   |   支持   |   支持   |     按上游实现支持     |     按上游实现支持     |      按上游实现支持       | [接入自定义 HTTP 知识库](/guide/dataset/external-dataset/custom-http) |
 
 <Alert context="info">
 

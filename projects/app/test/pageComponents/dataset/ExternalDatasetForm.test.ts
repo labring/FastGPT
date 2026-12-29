@@ -131,7 +131,10 @@ vi.mock('@/web/core/dataset/api', () => ({
 import ExternalDatasetForm, {
   getExternalDatasetIncompleteReason
 } from '@/pageComponents/dataset/ExternalDatasetForm';
-import { ExternalDatasetSecretMaskedValue } from '@fastgpt/global/core/dataset/constants';
+import {
+  ExternalDatasetSecretMaskedValue,
+  getExternalDatasetCourseUrl
+} from '@fastgpt/global/core/dataset/constants';
 
 const pluginDetailOverride: Partial<ExternalDatasetDetailType> = {
   pluginId: 'dify-dataset',
@@ -228,9 +231,7 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     expect(mocks.postListRemoteExternalDatasets).toHaveBeenCalledTimes(1);
 
     // 切换连接到 B：立即清空旧 remoteDatasetId / remoteDatasetName 并废弃 A 的在途请求
-    const baseUrlInput = container.querySelector<HTMLInputElement>(
-      'input[placeholder="Endpoint URL"]'
-    );
+    const baseUrlInput = container.querySelector<HTMLInputElement>('input[placeholder="Base URL"]');
     if (!baseUrlInput) throw new Error('Base URL input not found');
     await setInputValue(baseUrlInput, 'https://b.example.com');
 
@@ -509,5 +510,64 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
         requireName: false
       })
     ).toBe('required_fields');
+  });
+
+  it('uses explicit placeholder or field title instead of repeating long description in inputs', async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(ExternalDatasetForm, {
+          lockedPluginId: 'custom-http-dataset',
+          pluginDetailOverride: {
+            pluginId: 'custom-http-dataset',
+            secretSchema: {
+              type: 'object',
+              properties: {
+                baseUrl: {
+                  type: 'string',
+                  title: 'API 地址',
+                  description: '遵循 FastGPT 标准外部知识库 REST 契约的服务基础地址'
+                },
+                authHeaderValue: {
+                  type: 'string',
+                  title: '认证请求头值',
+                  description: '鉴权请求头值（加密保存）',
+                  placeholder: 'Bearer your-token',
+                  isSecret: true
+                }
+              },
+              required: ['baseUrl']
+            },
+            supportedEvents: ['search', 'validate', 'listDatasets']
+          },
+          value: { pluginId: 'custom-http-dataset', secrets: {} },
+          onChange: vi.fn()
+        })
+      );
+    });
+
+    const inputs = Array.from(container.querySelectorAll('input'));
+    expect(inputs.map((el) => el.getAttribute('placeholder'))).toEqual([
+      'API 地址',
+      'Bearer your-token'
+    ]);
+  });
+
+  it('resolves per-provider documentation paths with overview fallback for custom plugins', () => {
+    expect(getExternalDatasetCourseUrl('dify-dataset')).toBe(
+      '/guide/dataset/external-dataset/dify'
+    );
+    expect(getExternalDatasetCourseUrl('ragflow-dataset')).toBe(
+      '/guide/dataset/external-dataset/ragflow'
+    );
+    expect(getExternalDatasetCourseUrl('maxkb-dataset')).toBe(
+      '/guide/dataset/external-dataset/maxkb'
+    );
+    expect(getExternalDatasetCourseUrl('custom-http-dataset')).toBe(
+      '/guide/dataset/external-dataset/custom-http'
+    );
+    expect(getExternalDatasetCourseUrl('acme-custom-plugin')).toBe(
+      '/guide/dataset/external-dataset/overview'
+    );
+    expect(getExternalDatasetCourseUrl(undefined)).toBe('/guide/dataset/external-dataset/overview');
   });
 });

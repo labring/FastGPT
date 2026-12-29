@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 **适用版本与前提条件**
 
 - **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **MaxKB 知识库**（`maxkb-dataset`）插件。
-- **MaxKB 版本**：插件 `v1.0.0` 同时兼容 **MaxKB v2 / v3**（默认 `apiVersion=v2`）与老版本 **MaxKB v1**（`apiVersion=v1`）。
+- **MaxKB 版本**：插件 `v1.0.0` 同时兼容 **MaxKB v2 / v3**（默认 `apiVersion=v2`，自动适配 `2.4.x` 的 `PUT` 与 `2.10+` / `v3.0+` 的 `POST` 命中测试接口）与老版本 **MaxKB v1**（`apiVersion=v1`，使用 `PUT` 命中测试接口）。
 
 </Alert>
 
@@ -51,4 +51,4 @@ MaxKB v3 的 `chat-` 对话用户 API Key 上游仅开放外部检索与 MCP 列
 - **使用 v2/v3 管理员 Token 报 `Folder not found` 或列表为空**：确认 `workspaceId` 与目标知识库所属工作空间一致（社区版默认为 `default`）。
 - **使用 `chat-` Key 连接测试失败**：检查 MaxKB v3 侧是否已开启外部知识库检索开关，以及该对话用户是否已被授权访问对应知识库。
 - **点击下载原文件提示 `File not exist`**：MaxKB 的 `download_source_file` 接口仅支持本地上传文件创建的文档，Web 站点同步或手工录入的文档在 MaxKB 侧不保存原始文件。
-- **管理员 Token 过期导致检索失败**：重新获取管理员 Token 后，在外部知识库详情页的 **配置** 标签页更新 `API Key / Token` 即可恢复。
+- **管理员 Token 过期导致检索失败**：重新获取管理员 Token 后，在外部知识库详情页点击右侧 **编辑配置** 更新 `API Key / Token` 即可恢复。

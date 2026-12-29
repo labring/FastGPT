@@ -7,10 +7,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-This guide applies to FastGPT v4.18 and later running with the `fastgpt-plugin` service for `externalDataset` Plugins.
-
-- **External Datasets (this section)**: **Read-only, real-time retrieval** against remote platforms (Dify, RAGFlow, MaxKB, Custom HTTP) with **zero local Chunk storage** and no data migration.
-- **Third-Party Datasets (Lark, Yuque, DingTalk, API File Datasets)**: **Sync and store** external documents inside FastGPT's local vector store. See [API Dataset](/en/guide/dataset/third-party/api_dataset).
+This guide applies to FastGPT v4.18 and later running with the `fastgpt-plugin` service for `externalDataset` Plugins. External Datasets use **read-only, real-time retrieval** with **zero local Chunk storage** and no data migration.
 
 </Alert>
 
@@ -18,12 +15,12 @@ This guide applies to FastGPT v4.18 and later running with the `fastgpt-plugin` 
 
 Four official Plugins implement the unified 6-event external Dataset protocol:
 
-| Provider        | Compatible Upstream Versions (Plugin `v1.0.0`)                      | Dataset List | Connectivity Test | Live Search |   Chunk Lookup   |  Source Preview  |   File Download   | Setup Guide                                                                     |
-| --------------- | ------------------------------------------------------------------- | :----------: | :---------------: | :---------: | :--------------: | :--------------: | :---------------: | ------------------------------------------------------------------------------- |
-| **Dify**        | Dify `v0.10+` / `v1.x`                                              |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        |   Yes (20 MiB)    | [Connect a Dify Dataset](/en/guide/dataset/external-dataset/dify)               |
-| **RAGFlow**     | RAGFlow `v0.13+` / `v0.16+` / `v0.17+`                              |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        |   Yes (20 MiB)    | [Connect a RAGFlow Dataset](/en/guide/dataset/external-dataset/ragflow)         |
-| **MaxKB**       | MaxKB `v2` / `v3` (Admin Token)<br/>MaxKB `v3` (`chat-` key) / `v1` |     Yes      |        Yes        |     Yes     | Admin Token / v1 | Admin Token / v1 | v2/v3 Admin Token | [Connect a MaxKB Dataset](/en/guide/dataset/external-dataset/maxkb)             |
-| **Custom HTTP** | FastGPT External Dataset REST v1                                    |     Yes      |        Yes        |     Yes     |   Per upstream   |   Per upstream   |   Per upstream    | [Connect a Custom HTTP Dataset](/en/guide/dataset/external-dataset/custom-http) |
+| Provider        | Compatible Upstream Versions (Plugin `v1.0.0`)                      | Dataset List | Connectivity Test | Live Search |   Chunk Lookup   |  Source Preview  |      File Download      | Setup Guide                                                                     |
+| --------------- | ------------------------------------------------------------------- | :----------: | :---------------: | :---------: | :--------------: | :--------------: | :---------------------: | ------------------------------------------------------------------------------- |
+| **Dify**        | Dify `v0.10+` / `v1.x` (file download verified on `1.13.3+`)        |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        | Yes (`1.13.3+`, 20 MiB) | [Connect a Dify Dataset](/en/guide/dataset/external-dataset/dify)               |
+| **RAGFlow**     | RAGFlow `v0.13+` – `v0.20+`                                         |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        |      Yes (20 MiB)       | [Connect a RAGFlow Dataset](/en/guide/dataset/external-dataset/ragflow)         |
+| **MaxKB**       | MaxKB `v2` / `v3` (Admin Token)<br/>MaxKB `v3` (`chat-` key) / `v1` |     Yes      |        Yes        |     Yes     | Admin Token / v1 | Admin Token / v1 |    v2/v3 Admin Token    | [Connect a MaxKB Dataset](/en/guide/dataset/external-dataset/maxkb)             |
+| **Custom HTTP** | FastGPT External Dataset REST v1                                    |     Yes      |        Yes        |     Yes     |   Per upstream   |   Per upstream   |      Per upstream       | [Connect a Custom HTTP Dataset](/en/guide/dataset/external-dataset/custom-http) |
 
 <Alert context="info">
 

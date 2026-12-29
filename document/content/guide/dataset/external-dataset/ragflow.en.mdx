@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 **Prerequisites and Version Compatibility**
 
 - **FastGPT**: v4.18 or later with the **RAGFlow** (`ragflow-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
-- **RAGFlow**: Plugin `v1.0.0` supports RAGFlow `v0.13+`, `v0.16+`, and `v0.17+` over the `/api/v1` HTTP API.
+- **RAGFlow**: Plugin `v1.0.0` supports RAGFlow `v0.13+` through `v0.20+` over the `/api/v1` HTTP API.
 
 </Alert>
 
@@ -37,7 +37,7 @@ import { Alert } from '@/components/docs/Alert';
 ## 3. Retrieval, Citations, and Version Compatibility
 
 - **Full 6-event support**: Supports connectivity validation, Dataset listing, live retrieval (`POST /api/v1/retrieval`), single-Chunk lookup, paginated document Chunk preview, and proxied file downloads (up to `20 MiB`).
-- **Legacy RAGFlow Chunk fallback**: Single-Chunk lookups call `/chunks/{chunkId}` first and automatically fall back to `/chunks?id={chunkId}` on HTTP `404`/`405`, verifying that the returned Chunk ID matches the requested ID.
+- **Legacy RAGFlow Chunk fallback**: Single-Chunk lookups call `/chunks/{chunkId}` first and automatically fall back to `/chunks?id={chunkId}` when RAGFlow (such as `0.20.5`) returns HTTP `404`/`405` or an HTTP `200` `code=100` `MethodNotAllowed`/`NotFound` envelope, strictly verifying that the returned Chunk ID matches the requested ID.
 - **HTTP 200 envelope error detection**: Both JSON and file-download calls inspect RAGFlow's `code === 0` envelope and surface upstream error messages even when RAGFlow returns HTTP `200`.
 
 ## 4. Troubleshooting

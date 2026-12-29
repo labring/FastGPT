@@ -9,7 +9,11 @@ import { postCreateDataset } from '@/web/core/dataset/api';
 import { Box, Button, Flex, HStack, Input } from '@chakra-ui/react';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetTypeEnum,
+  DatasetTypeMap,
+  getExternalDatasetCourseUrl
+} from '@fastgpt/global/core/dataset/constants';
 import type { CreateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
 import type { ExternalDatasetDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { useUploadAvatar } from '@fastgpt/web/common/file/hooks/useUploadAvatar';
@@ -124,6 +128,10 @@ const CreateModal = ({
     ExternalDatasetPluginMeta | undefined
   >(externalPlugin);
   const activeExternalPlugin = externalPlugin ?? selectedExternalPlugin;
+  const rawCourseUrl = isExternalDataset
+    ? getExternalDatasetCourseUrl(activeExternalPlugin?.pluginId || externalDatasetConfig?.pluginId)
+    : DatasetTypeMap[type]?.courseUrl;
+  const resolvedCourseUrl = rawCourseUrl ? getDocPath(rawCourseUrl) : '';
   const externalCreateDisabledTip = useMemo(() => {
     if (!isExternalDataset) return undefined;
     const reason = getExternalDatasetIncompleteReason({
@@ -229,14 +237,14 @@ const CreateModal = ({
               <Box color={'myGray.900'} fontWeight={500} fontSize={'sm'}>
                 {t('common:avatar_and_name')}
               </Box>
-              {DatasetTypeMap[type]?.courseUrl && (
+              {resolvedCourseUrl && (
                 <Flex
                   as={'span'}
                   alignItems={'center'}
                   color={'primary.600'}
                   fontSize={'sm'}
                   cursor={'pointer'}
-                  onClick={() => window.open(getDocPath(DatasetTypeMap[type].courseUrl!), '_blank')}
+                  onClick={() => window.open(resolvedCourseUrl, '_blank', 'noopener,noreferrer')}
                 >
                   <MyIcon name={'book'} w={4} mr={0.5} />
                   {t('common:Instructions')}

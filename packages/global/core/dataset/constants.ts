@@ -109,8 +109,24 @@ export const DatasetTypeMap: Record<
     icon: 'core/dataset/pluginDatasetOutline',
     avatar: 'core/dataset/pluginDatasetColor',
     label: i18nT('dataset:external_dataset'),
-    collectionLabel: i18nT('common:File')
+    collectionLabel: i18nT('common:File'),
+    courseUrl: '/guide/dataset/external-dataset/overview'
   }
+};
+
+export const ExternalDatasetDocPathMap: Record<string, string> = {
+  'dify-dataset': '/guide/dataset/external-dataset/dify',
+  'ragflow-dataset': '/guide/dataset/external-dataset/ragflow',
+  'maxkb-dataset': '/guide/dataset/external-dataset/maxkb',
+  'custom-http-dataset': '/guide/dataset/external-dataset/custom-http'
+};
+
+export const getExternalDatasetCourseUrl = (pluginId?: string) => {
+  const normalized = pluginId?.trim();
+  return (
+    (normalized ? ExternalDatasetDocPathMap[normalized] : undefined) ??
+    DatasetTypeMap[DatasetTypeEnum.externalDataset].courseUrl
+  );
 };
 
 export enum DatasetStatusEnum {

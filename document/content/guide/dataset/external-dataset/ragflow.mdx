@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 **适用版本与前提条件**
 
 - **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **RAGFlow 知识库**（`ragflow-dataset`）插件。
-- **RAGFlow 版本**：插件 `v1.0.0` 适配 RAGFlow `v0.13+` / `v0.16+` / `v0.17+`（HTTP API `/api/v1`）。
+- **RAGFlow 版本**：插件 `v1.0.0` 适配 RAGFlow `v0.13+`～`v0.20+`（HTTP API `/api/v1`）。
 
 </Alert>
 
@@ -37,7 +37,7 @@ import { Alert } from '@/components/docs/Alert';
 ## 三、检索、引文与版本兼容说明
 
 - **完整 6 项协议支持**：支持连通性校验、知识库列表拉取、实时检索（`POST /api/v1/retrieval`）、单分块查看、文档分块分页原文预览与原始文件代理下载（上限 `20 MiB`）。
-- **旧版 RAGFlow 分块直查兼容**：查看单条引用分块时，插件优先调用新版 `/chunks/{chunkId}`；若旧版 RAGFlow 返回 `404` / `405`，会自动回退到 `/chunks?id={chunkId}` 过滤查询并严格校验返回的 `chunkId` 匹配，避免错位展示。
+- **旧版 RAGFlow 分块直查兼容**：查看单条引用分块时，插件优先调用新版 `/chunks/{chunkId}`；当 RAGFlow（如 `0.20.5`）返回 HTTP `404` / `405` 或 HTTP `200` + 业务码 `100`（`MethodNotAllowed 405` / `NotFound`）时，会自动回退到 `/chunks?id={chunkId}` 过滤查询并严格校验返回的 `chunkId` 匹配，避免错位展示。
 - **HTTP 200 业务错误拦截**：RAGFlow 的部分鉴权或资源缺失异常会返回 HTTP `200` + 非零 `code` JSON，插件在常规接口和文件下载接口中均会自动识别并抛出上游错误信息。
 
 ## 四、常见问题排查

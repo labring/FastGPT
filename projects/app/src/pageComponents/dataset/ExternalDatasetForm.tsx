@@ -27,6 +27,7 @@ type SecretFieldProp = {
   key: string;
   title: string;
   description?: string;
+  placeholder?: string;
   type: string;
   enum?: string[];
   isSecret: boolean;
@@ -118,15 +119,24 @@ const extractSecretFields = (secretSchema: unknown, lang: string): SecretFieldPr
 
   return Object.entries(props).map(([key, def]) => {
     const xI18n = def['x-i18n'] as
-      | { title?: Record<string, string>; description?: Record<string, string> }
+      | {
+          title?: Record<string, string>;
+          description?: Record<string, string>;
+          placeholder?: Record<string, string>;
+        }
       | undefined;
     const rawTitle = xI18n?.title ? parseI18nString(xI18n.title, lang) : undefined;
     const rawDesc = xI18n?.description ? parseI18nString(xI18n.description, lang) : undefined;
+    const rawPlaceholder = xI18n?.placeholder
+      ? parseI18nString(xI18n.placeholder, lang)
+      : undefined;
 
     return {
       key,
       title: rawTitle || (typeof def.title === 'string' ? def.title : key),
       description: rawDesc || (typeof def.description === 'string' ? def.description : undefined),
+      placeholder:
+        rawPlaceholder || (typeof def.placeholder === 'string' ? def.placeholder : undefined),
       type: typeof def.type === 'string' ? def.type : 'string',
       enum: Array.isArray(def.enum) ? def.enum.map(String) : undefined,
       isSecret: def.isSecret === true,
@@ -603,6 +613,7 @@ const ExternalDatasetForm = ({
                 </Flex>
               );
             }
+            const inputPlaceholder = field.placeholder || field.title;
             const fieldInput =
               field.enum && field.enum.length > 0 ? (
                 <MySelect
@@ -626,7 +637,7 @@ const ExternalDatasetForm = ({
                   step={'any'}
                   bg={'myWhite.600'}
                   borderRadius={'6px'}
-                  placeholder={field.description}
+                  placeholder={inputPlaceholder}
                   value={currentVal === '' ? '' : Number(currentVal)}
                   onChange={(e) =>
                     handleSecretFieldChange(
@@ -642,7 +653,7 @@ const ExternalDatasetForm = ({
                   size={'sm'}
                   bg={'myWhite.600'}
                   borderRadius={'6px'}
-                  placeholder={field.description}
+                  placeholder={inputPlaceholder}
                   isRequired={field.required}
                   isConfigured={isSavedMaskedSecret}
                   value={isSavedMaskedSecret ? '' : String(currentVal)}
@@ -656,7 +667,7 @@ const ExternalDatasetForm = ({
                   type={'text'}
                   bg={'myWhite.600'}
                   borderRadius={'6px'}
-                  placeholder={field.description}
+                  placeholder={inputPlaceholder}
                   value={String(currentVal)}
                   onChange={(e) => handleSecretFieldChange(field.key, e.target.value)}
                 />
