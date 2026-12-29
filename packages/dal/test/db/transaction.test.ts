@@ -1,4 +1,4 @@
-import { type ClientSession, Mongoose, Schema } from 'mongoose';
+import { type ClientSession, mongo, Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
@@ -259,7 +259,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('retries OceanBase transient conflicts, while Mongo outer loop only retries explicit DbTransactionConflictError to avoid amplifying driver withTransaction retries', async () => {
+  it('retries OceanBase transient conflicts, while Mongo outer loop only retries explicit DbTransactionConflictError to avoid amplifying Mongo retries', async () => {
     const obRetryableErrors: Array<{ label: string; error: unknown }> = [
       { label: 'OceanBase 6002', error: { errno: 6002 } },
       { label: 'OceanBase 6004', error: { code: '6004' } },
@@ -294,7 +294,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       expect(result).toBe(`recovered:${testCase.label}`);
     }
 
-    // Mongo 模式下，驱动原生 withTransaction 已处理 TransientTransactionError；外层不应重复叠加重试
+    // Mongo 事务执行器已处理 TransientTransactionError；外层不应重复叠加重试
     await closeDbRuntime();
     let driverExhaustedAttempts = 0;
     configureDbRuntime({
@@ -616,7 +616,98 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('forwards maxCommitTimeMS only when timeoutScope=commit and maps commit writeConcern MaxTimeMSExpired to DbTransactionOutcomeUnknownError', async () => {
+  it('aborts a late callback before commit and never flushes its hooks', async () => {
+    const col = defineMongoCollection<{ key: string }>({
+      name: 'tx_late_callback',
+      schema: new Schema({ key: String }, { versionKey: false })
+    });
+    const harness = await createMongoTestHarness({ collections: [col] });
+    const resume = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    const hook = vi.fn();
+    try {
+      const model = harness.getModel(col);
+      const transaction = runInTransaction(
+        async (tx) => {
+          const session = unwrapMongoSession(tx)!;
+          session.once('ended', () => ended.resolve());
+          tx.afterCommit(hook);
+          await model.create([{ key: 'pending' }], { session });
+          await resume.promise;
+        },
+        { timeoutMs: 300 }
+      );
+      try {
+        await expect(transaction).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
+      } finally {
+        resume.resolve();
+      }
+      await ended.promise;
+      expect(await model.countDocuments()).toBe(0);
+      expect(hook).not.toHaveBeenCalled();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('retries only the original commit and preserves success when session cleanup fails', async () => {
+    const col = defineMongoCollection<{ key: string }>({
+      name: 'tx_commit_retry',
+      schema: new Schema({ key: String }, { versionKey: false })
+    });
+    const harness = await createMongoTestHarness({ collections: [col] });
+    try {
+      const model = harness.getModel(col);
+      const hook = vi.fn();
+      let executions = 0;
+      let commit: ClientSession['commitTransaction'] | undefined;
+      const result = await runInTransaction(async (tx) => {
+        executions += 1;
+        const session = unwrapMongoSession(tx)!;
+        tx.afterCommit(hook);
+        await model.create([{ key: 'once' }], { session });
+        const unknown = new mongo.MongoServerError({
+          message: 'Commit acknowledgement unavailable',
+          errorLabels: ['UnknownTransactionCommitResult']
+        });
+        commit = vi.spyOn(session, 'commitTransaction').mockRejectedValueOnce(unknown);
+        session.once('ended', () => {
+          throw new Error('Session cleanup failed');
+        });
+        return 'committed';
+      });
+      expect(result).toBe('committed');
+      expect(executions).toBe(1);
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(await model.countDocuments({ key: 'once' })).toBe(1);
+      expect(hook).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves the original commit timeout when session cleanup fails', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    const timeout = new mongo.MongoOperationTimeoutError('Commit timed out');
+    const hook = vi.fn();
+    try {
+      await expect(
+        runInTransaction(async (tx) => {
+          const session = unwrapMongoSession(tx)!;
+          tx.afterCommit(hook);
+          vi.spyOn(session, 'commitTransaction').mockRejectedValueOnce(timeout);
+          session.once('ended', () => {
+            throw new Error('Session cleanup failed');
+          });
+        })
+      ).rejects.toMatchObject({ code: 'DB_TRANSACTION_OUTCOME_UNKNOWN', cause: timeout });
+      expect(hook).not.toHaveBeenCalled();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses driver retries for commit-only scope and maps commit writeConcern MaxTimeMSExpired to DbTransactionOutcomeUnknownError', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     const seenWithTxOptions: Array<NonNullable<Parameters<ClientSession['withTransaction']>[1]>> =
       [];
@@ -631,6 +722,9 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           getMainClient: () => ({
             startSession: async () => {
               const session = await harness.client.startSession();
+              session.once('ended', () => {
+                throw new Error('Session cleanup failed');
+              });
               const origWithTransaction = session.withTransaction.bind(session);
               vi.spyOn(session, 'withTransaction').mockImplementation(async (fn, options) => {
                 if (options !== undefined) {
@@ -661,18 +755,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         runInTransaction(async () => 'commit-scope', { timeoutMs: 250, timeoutScope: 'commit' })
       ).resolves.toBe('commit-scope');
 
-      expect(seenWithTxOptions).toHaveLength(2);
-      expect(seenWithTxOptions[0]).toEqual({
-        timeoutMS: 250,
-        readPreference: 'primary'
-      });
-      expect('maxCommitTimeMS' in seenWithTxOptions[0]).toBe(false);
-
-      expect(seenWithTxOptions[1]).toEqual({
-        maxCommitTimeMS: 250,
-        readPreference: 'primary'
-      });
-      expect('timeoutMS' in seenWithTxOptions[1]).toBe(false);
+      expect(seenWithTxOptions).toEqual([{ maxCommitTimeMS: 250, readPreference: 'primary' }]);
 
       simulateCommitWriteConcernTimeout = true;
       await expect(
@@ -735,7 +818,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('supports multi-batch getMore cursors (>101 docs) inside real MongoDB runInTransaction without CSOT maxTimeMS rejection', async () => {
+  it('supports multi-batch getMore cursors (>101 docs) inside real MongoDB runInTransaction without maxTimeMS rejection', async () => {
     const col = defineMongoCollection({
       name: 'tx_cursor_getmore_test',
       modelName: 'tx_cursor_getmore_test_model',
@@ -769,7 +852,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('enforces shared CSOT timeoutMs across slow server writes and repeated UnknownTransactionCommitResult commit retries on real MongoDB', async () => {
+  it('enforces a shared deadline across slow server writes and repeated UnknownTransactionCommitResult commit retries on real MongoDB', async () => {
     const { Mongoose } = await import('mongoose');
     const externalFailpointUri = process.env.FASTGPT_TEST_FAILPOINT_MONGODB_URI?.trim() ?? '';
     let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
@@ -817,6 +900,33 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         })
       });
 
+      // 已确认回滚的瞬态写失败可以重跑，只有最后一次的 afterCommit 能执行。
+      const committedAttempts: number[] = [];
+      let attempts = 0;
+      await adminDb.command({
+        configureFailPoint: 'failCommand',
+        mode: { times: 1 },
+        data: {
+          failCommands: ['insert'],
+          errorCode: 112,
+          errorLabels: ['TransientTransactionError']
+        }
+      });
+      try {
+        await runInTransaction(async (tx) => {
+          const attempt = ++attempts;
+          tx.afterCommit(() => {
+            committedAttempts.push(attempt);
+          });
+          await model.create([{ key: 'retry-once' }], { session: unwrapMongoSession(tx) });
+        });
+        expect(attempts).toBe(2);
+        expect(committedAttempts).toEqual([2]);
+        expect(await model.countDocuments({ key: 'retry-once' })).toBe(1);
+      } finally {
+        await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });
+      }
+
       // 1. 单次写入阻塞 1200ms，300ms 预算须在 < 900ms 内中止并零落库，业务回调仅执行一次
       let slowWriteAttempts = 0;
       await adminDb.command({
@@ -850,6 +960,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
       // 2. commitTransaction 连续返回 UnknownTransactionCommitResult 且每次耗时 200ms：
       //    300ms 预算须截断驱动提交重试（< 900ms），对外抛 DbTransactionOutcomeUnknownError 且不重放业务回调
       let commitRetryAttempts = 0;
+      const afterUncertainCommit = vi.fn();
       await adminDb.command({
         configureFailPoint: 'failCommand',
         mode: { times: 3 },
@@ -867,6 +978,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           runInTransaction(
             async (tx) => {
               commitRetryAttempts += 1;
+              tx.afterCommit(afterUncertainCommit);
               const session = unwrapMongoSession(tx);
               await model.create([{ key: 'commit-retry-timeout' }], { session });
             },
@@ -875,6 +987,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         ).rejects.toThrow(DbTransactionOutcomeUnknownError);
         expect(Date.now() - t1).toBeLessThan(900);
         expect(commitRetryAttempts).toBe(1);
+        expect(afterUncertainCommit).not.toHaveBeenCalled();
         expect(await model.countDocuments({ key: 'commit-retry-timeout' })).toBe(0);
       } finally {
         await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });

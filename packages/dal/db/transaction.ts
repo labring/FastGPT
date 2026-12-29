@@ -416,7 +416,7 @@ export const runInTransaction = async <T>(
         ...(readConsistency !== undefined ? { readConsistency } : {}),
         ...(writeDurability !== undefined ? { writeDurability } : {}),
         execute: async (nativeTx) => {
-          // 若底层驱动（如 Mongo withTransaction）内部瞬态重试并复用同一 nativeTx 重入 execute，
+          // 若底层驱动（如 Mongo 事务执行器）内部瞬态重试并复用同一 nativeTx 重入 execute，
           // 必须先销毁上一轮 DbSession 及其桥接映射，避免 afterCommit 写入已废弃会话导致丢失。
           activeManaged?.dispose('aborted');
           const managed = createManagedDbSession({
@@ -447,9 +447,9 @@ export const runInTransaction = async <T>(
         throw outcomeError;
       }
 
-      // Mongo 驱动内置 `session.withTransaction` 已自带最长 120s 的 TransientTransactionError 重试；
+      // Mongo 事务执行器已在内部处理 TransientTransactionError 重试；
       // 外层在 Mongo 下仅重试业务显式抛出的 `DbTransactionConflictError`（与旧 `mongoSessionRun` 对齐），
-      // 避免驱动耗尽后又叠加 3 轮外层重试导致请求被阻塞放大至 4×120s。
+      // 避免耗尽事务预算后又叠加外层重试。
       const canRetryOuter =
         runtime.dialect === 'mongo'
           ? error instanceof DbTransactionConflictError
