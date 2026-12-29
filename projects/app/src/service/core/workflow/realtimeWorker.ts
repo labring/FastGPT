@@ -42,6 +42,7 @@ import {
   sanitizeNodeResponseQuotes,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -112,6 +113,35 @@ import {
 } from './nodeResponse';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/** 将已归并（含跨代恢复历史备忘节点）的节点详情树摊平为含 `parentId` 的扁平数组，供终态引用补丁帧统一裁剪。 */
+const flattenNodeResponsesForQuotePatch = (
+  nodes: readonly ChatHistoryItemResType[],
+  parentId?: string
+): ChatHistoryItemResType[] => {
+  const result: ChatHistoryItemResType[] = [];
+  for (const node of nodes) {
+    const resolvedParentId = node.parentId ?? parentId;
+    const {
+      childrenResponses: _childrenResponses,
+      pluginDetail: _pluginDetail,
+      toolDetail: _toolDetail,
+      loopDetail: _loopDetail,
+      parallelDetail: _parallelDetail,
+      loopRunDetail: _loopRunDetail,
+      ...flatNode
+    } = node;
+    result.push({
+      ...flatNode,
+      ...(resolvedParentId !== undefined ? { parentId: resolvedParentId } : {})
+    });
+    const children = getChildrenResponses(node);
+    if (children.length > 0) {
+      result.push(...flattenNodeResponsesForQuotePatch(children, node.id || resolvedParentId));
+    }
+  }
+  return result;
+};
 
 type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> =
   RealtimeWorkerExecutionOptions & {
@@ -702,8 +732,12 @@ export const executeAppChatRealtimeRun = async ({
       }
 
       const isPublicShare = Boolean(input.shareId);
-      // v2 受限分享（showCite=true 且 showFullText!==true）在实时帧阶段未提前下发 quoteList；
-      // 终态 AI 正文就绪后按实际引用 ID 补发白名单预览补丁帧（省略累计型数值字段避免前端合并重复累加）。
+      // v2 受限分享（showCite=true 且 showFullText!==true）在实时帧与跨代备忘回放阶段未提前下发 quoteList；
+      // 终态 AI 正文就绪后基于已归并跨代持久化节点的 finalResponseData 按实际引用 ID 补发白名单预览补丁帧（省略累计型数值字段避免前端合并重复累加）。
+      const patchSourceResponses =
+        finalResponseData.length > 0
+          ? flattenNodeResponsesForQuotePatch(finalResponseData)
+          : (dispatchRes.flatNodeResponses ?? []);
       const citedQuotePatchFrames =
         input.stream &&
         input.apiVersion === 'v2' &&
@@ -713,14 +747,14 @@ export const executeAppChatRealtimeRun = async ({
         !scheduleFailure
           ? (input.responseAllData
               ? sanitizeNodeResponseQuotes({
-                  nodeResponses: dispatchRes.flatNodeResponses ?? [],
+                  nodeResponses: patchSourceResponses,
                   isPublicShare: true,
                   showCite: true,
                   showFullText: false,
                   aiResponseValue: dispatchRes.assistantResponses
                 })
               : filterNodeResponseTreeData({
-                  nodeResponses: dispatchRes.flatNodeResponses ?? [],
+                  nodeResponses: patchSourceResponses,
                   responseDetail: true,
                   showFullText: false,
                   aiResponseValue: dispatchRes.assistantResponses

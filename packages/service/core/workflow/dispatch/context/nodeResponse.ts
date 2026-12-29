@@ -370,6 +370,34 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     this.isPublicShare = isPublicShare;
   }
 
+  /**
+   * V2 SSE 实时发布与跨代恢复备忘回放的统一出站投影：
+   * - 非完整响应（普通分享）仅当显式 `showFullText === true` 时随帧带出白名单引用，其余一律 fail-closed 不提前下发引用与候选；
+   * - 工具分享（`responseAllData && isPublicShare`）保留工具链路结构，但剥离审核记录并按 `showCite && showFullText === true` 裁剪引用；
+   * - 已鉴权内部响应仅剥离内部目标指纹 `externalTargetFingerprint`。
+   */
+  private projectLiveVisibleResponses(
+    responses: ChatHistoryItemResType[]
+  ): ChatHistoryItemResType[] {
+    const allowLiveQuotes = this.responseDetail && this.showFullText === true;
+    if (this.responseAllData) {
+      return this.isPublicShare
+        ? sanitizeNodeResponseQuotes({
+            nodeResponses: stripModerationRecordsFromNodeResponses(responses),
+            isPublicShare: true,
+            showCite: allowLiveQuotes,
+            showFullText: this.showFullText
+          })
+        : stripInternalQuoteFieldsFromNodeResponses(responses);
+    }
+
+    return filterNodeResponseTreeData({
+      nodeResponses: responses,
+      responseDetail: allowLiveQuotes,
+      showFullText: allowLiveQuotes ? true : false
+    });
+  }
+
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
     if (this.closed || inputs.length === 0) return [];
@@ -398,25 +426,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
 
       const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
-      // v2 实时帧在 AI 正文尚未结束前无法核对实际引用 ID：
-      // - 非完整响应（普通分享）仅当显式 `showFullText === true` 时随帧带出白名单引用，其余一律 fail-closed 不提前下发引用与候选；
-      // - 工具分享（`responseAllData && isPublicShare`）保留工具链路结构，但引用字段同样受 `showCite && showFullText === true` 门禁约束；
-      // - 已鉴权内部响应仅剥离内部目标指纹 `externalTargetFingerprint`。
-      const allowLiveQuotes = this.responseDetail && this.showFullText === true;
-      const visibleResponses = this.responseAllData
-        ? this.isPublicShare
-          ? sanitizeNodeResponseQuotes({
-              nodeResponses: stripModerationRecordsFromNodeResponses(responsesToEmit),
-              isPublicShare: true,
-              showCite: allowLiveQuotes,
-              showFullText: this.showFullText
-            })
-          : stripInternalQuoteFieldsFromNodeResponses(responsesToEmit)
-        : filterNodeResponseTreeData({
-            nodeResponses: responsesToEmit,
-            responseDetail: allowLiveQuotes,
-            showFullText: allowLiveQuotes ? true : false
-          });
+      const visibleResponses = this.projectLiveVisibleResponses(responsesToEmit);
 
       visibleResponses.forEach((response) => {
         workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
@@ -460,12 +470,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     if (!workflowStreamResponse) {
       return;
     }
-    const visibleResponses = this.responseAllData
-      ? responses
-      : filterNodeResponseTreeData({
-          nodeResponses: responses,
-          responseDetail: this.responseDetail
-        });
+    const visibleResponses = this.projectLiveVisibleResponses(responses);
     visibleResponses.forEach((response) => {
       workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
     });

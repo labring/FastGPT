@@ -1594,4 +1594,169 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect(quote).not.toHaveProperty('externalTargetFingerprint');
     }
   });
+
+  it.each([
+    { label: 'ordinary restricted public share', responseAllData: false },
+    { label: 'workflowTool restricted public share', responseAllData: true }
+  ])(
+    'emits cited quote patch frames for backfilled Epoch 1 memoized datasetSearchNode during cross-epoch recovery ($label)',
+    async ({ responseAllData }) => {
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const chatId = `chat-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+      const responseChatItemId = `item-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+      const runId = `run-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+
+      mocks.findAppById.mockResolvedValueOnce({
+        _id: appId,
+        name: 'Test App',
+        type: responseAllData ? AppTypeEnum.workflowTool : AppTypeEnum.simple,
+        teamId,
+        tmbId: 'tmb-owner'
+      } as AppFindByIdResult);
+
+      // 预先落库 Epoch 1 的 datasetSearchNode（跨代恢复命中备忘时不会进入 Epoch 2 的 dispatchRes.flatNodeResponses）
+      await injectRepo(ChatItemResponseRepoToken).createMany({
+        items: [
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId,
+            chatItemDataId: responseChatItemId,
+            data: {
+              id: 'ds-epoch1-memo',
+              nodeId: 'n-search-1',
+              moduleName: 'Memoized External Search',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              runningTime: 0.3,
+              runId,
+              runEpoch: 1,
+              quoteList: [
+                {
+                  id: 'ext-epoch1-cited',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-1',
+                  sourceName: 'Epoch1 Cited.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 0,
+                  score: [],
+                  isExternalDataset: true,
+                  canReadExternalChunk: true,
+                  canReadExternalSource: true,
+                  remoteDocumentId: 'doc-1',
+                  sourceUrl: 'https://internal.example.com/epoch1',
+                  externalTargetFingerprint: 'v1:epoch1-secret-fp',
+                  metadata: { remoteChunkId: 'rc-1', internalOnly: 'hide-me' }
+                },
+                {
+                  id: 'ext-epoch1-uncited',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-2',
+                  sourceName: 'Epoch1 Uncited.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 1,
+                  score: [],
+                  isExternalDataset: true
+                }
+              ],
+              retrievalResults: [
+                {
+                  id: 'cand-epoch1',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-3',
+                  sourceName: 'Candidate.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 0,
+                  score: [],
+                  isExternalDataset: true
+                }
+              ]
+            }
+          }
+        ]
+      });
+
+      // Epoch 2 仅完成后续 AI 节点，flatNodeResponses 不再包含已备忘的 Epoch 1 检索节点
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [
+          { text: { content: 'Recovered answer citing [ext-epoch1-cited](CITE)' } }
+        ],
+        newVariables: {},
+        durationSeconds: 0.2,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: {}
+      });
+
+      const { frames } = await runAppChat(
+        {
+          teamId,
+          appId,
+          runId,
+          epoch: 2,
+          chatId,
+          responseChatItemId,
+          apiVersion: 'v2',
+          stream: true,
+          detail: true,
+          shareId: 'share-recovery-1',
+          responseAllData,
+          showCite: true,
+          showFullText: false,
+          shouldPersistChatRound: true,
+          shouldGenerateTitle: false
+        },
+        {
+          isRecovery: true
+        }
+      );
+
+      const terminalIndex = frames.findIndex((frame) => frame.kind === 'terminal');
+      expect(terminalIndex).toBeGreaterThan(0);
+
+      const patchFrames = frames
+        .slice(0, terminalIndex)
+        .filter((frame) => frame.kind === 'sse')
+        .flatMap(
+          (frame) => (frame.payload as { items: Array<{ event?: string; data: string }> }).items
+        )
+        .filter((item) => item.event === SseResponseEventEnum.flowNodeResponse)
+        .map((item) => {
+          const parsed: unknown = JSON.parse(item.data);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Expected flowNodeResponse patch object');
+          }
+          return parsed as Record<string, unknown>;
+        });
+
+      expect(patchFrames).toHaveLength(1);
+      expect(patchFrames[0]).toMatchObject({
+        id: 'ds-epoch1-memo',
+        nodeId: 'n-search-1',
+        moduleName: 'Memoized External Search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode
+      });
+      expect(patchFrames[0]).not.toHaveProperty('runningTime');
+      expect(patchFrames[0]).not.toHaveProperty('retrievalResults');
+
+      const quoteList = Array.isArray(patchFrames[0]?.quoteList) ? patchFrames[0].quoteList : [];
+      expect(quoteList).toHaveLength(1);
+      expect(quoteList[0]).toMatchObject({
+        id: 'ext-epoch1-cited',
+        sourceName: 'Epoch1 Cited.md',
+        isExternalDataset: true,
+        canReadExternalChunk: true
+      });
+      expect(quoteList[0]).not.toHaveProperty('q');
+      expect(quoteList[0]).not.toHaveProperty('sourceUrl');
+      expect(quoteList[0]).not.toHaveProperty('remoteDocumentId');
+      expect(quoteList[0]).not.toHaveProperty('canReadExternalSource');
+      expect(quoteList[0]).not.toHaveProperty('metadata');
+      expect(quoteList[0]).not.toHaveProperty('externalTargetFingerprint');
+    }
+  );
 });

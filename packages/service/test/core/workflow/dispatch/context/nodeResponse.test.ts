@@ -771,4 +771,149 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     expect(internalEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(internalEmitted.retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');
   });
+
+  it('emitOnly 跨代备忘回放复用与 publish 相同的出站投影，剥离内部指纹并遵守公开分享与 showFullText 门禁', async () => {
+    const externalQuote = {
+      id: 'ext-replay-1',
+      datasetId: 'ds-1',
+      collectionId: 'external:ds-1:doc-1',
+      sourceName: 'Replay Guide.md',
+      q: 'Sensitive replay chunk',
+      a: '',
+      chunkIndex: 0,
+      score: [],
+      isExternalDataset: true,
+      remoteDocumentId: 'doc-remote-1',
+      canReadExternalSource: true,
+      sourceUrl: 'https://internal.example.org/replay-doc',
+      externalTargetFingerprint: 'v1:replay-fp',
+      metadata: { remoteChunkId: 'rc-replay-1', internalSecret: 'hidden' }
+    };
+    const preloadedDatasetResponse = {
+      id: 'ds-replay-1',
+      nodeId: 'dataset-node',
+      moduleName: 'Dataset Search',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      runningTime: 0.4,
+      pluginOutput: { answer: 'tool-replay' },
+      quoteList: [externalQuote],
+      retrievalResults: [{ ...externalQuote, id: 'ext-replay-cand' }],
+      moderationRecords: [
+        {
+          stage: ModerationStageEnum.output,
+          verdict: 'pass',
+          actionTaken: ModerationActionEnum.pass,
+          hits: []
+        }
+      ]
+    } as ChatHistoryItemResType;
+
+    // 1. 公开普通分享 showCite=true, showFullText=false / undefined：emitOnly 不得提前泄露 quoteList / retrievalResults
+    for (const showFullText of [false, undefined] as const) {
+      const stream = vi.fn();
+      await runWithTestWorkflowContext(
+        {
+          checkIsStopping: () => false,
+          mcpClientMemory: {},
+          fileContext: await createTestWorkflowFileContext(),
+          workflowStreamResponse: stream
+        },
+        async () => {
+          const sink = createWorkflowEntryNodeResponseSink({
+            writer: createWriter(),
+            apiVersion: 'v2',
+            responseAllData: false,
+            responseDetail: true,
+            showFullText,
+            isPublicShare: true
+          });
+          sink.emitOnly([preloadedDatasetResponse]);
+        }
+      );
+
+      expect(stream).toHaveBeenCalledTimes(1);
+      const emitted = stream.mock.calls[0]?.[0]?.data;
+      expect(emitted).not.toHaveProperty('quoteList');
+      expect(emitted).not.toHaveProperty('retrievalResults');
+      expect(emitted).not.toHaveProperty('moderationRecords');
+    }
+
+    // 2. 公开普通分享 showFullText=true：允许回放白名单引用，但剥离 externalTargetFingerprint 与非白名单 metadata
+    const fullTextStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: fullTextStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter(),
+          apiVersion: 'v2',
+          responseAllData: false,
+          responseDetail: true,
+          showFullText: true,
+          isPublicShare: true
+        });
+        sink.emitOnly([preloadedDatasetResponse]);
+      }
+    );
+    const fullTextEmitted = fullTextStream.mock.calls[0]?.[0]?.data;
+    expect(fullTextEmitted.quoteList?.[0]?.id).toBe('ext-replay-1');
+    expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-replay-1' });
+
+    // 3. 公开 workflowTool 分享（responseAllData=true, isPublicShare=true, showFullText=false）：剥离引用、候选、指纹与审核记录
+    const publicToolStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: publicToolStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter(),
+          apiVersion: 'v2',
+          responseAllData: true,
+          responseDetail: true,
+          showFullText: false,
+          isPublicShare: true
+        });
+        sink.emitOnly([preloadedDatasetResponse]);
+      }
+    );
+    const publicToolEmitted = publicToolStream.mock.calls[0]?.[0]?.data;
+    expect(publicToolEmitted.pluginOutput).toEqual({ answer: 'tool-replay' });
+    expect(publicToolEmitted).not.toHaveProperty('quoteList');
+    expect(publicToolEmitted).not.toHaveProperty('retrievalResults');
+    expect(publicToolEmitted).not.toHaveProperty('moderationRecords');
+
+    // 4. 已鉴权内部跨代恢复（responseAllData=true, isPublicShare=false）：保留引用但剥离 externalTargetFingerprint
+    const internalStream = vi.fn();
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        workflowStreamResponse: internalStream
+      },
+      async () => {
+        const sink = createWorkflowEntryNodeResponseSink({
+          writer: createWriter(),
+          apiVersion: 'v2',
+          responseAllData: true,
+          responseDetail: true,
+          isPublicShare: false
+        });
+        sink.emitOnly([preloadedDatasetResponse]);
+      }
+    );
+    const internalEmitted = internalStream.mock.calls[0]?.[0]?.data;
+    expect(internalEmitted.quoteList?.[0]?.id).toBe('ext-replay-1');
+    expect(internalEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
+    expect(internalEmitted.retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');
+  });
 });
