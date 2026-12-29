@@ -33,6 +33,7 @@ describe('external dataset plugin read contracts', () => {
     const newer = {
       ...plugin,
       pluginId: 'newer',
+      readmeUrls: { en: 'https://example.com/en', 'ko-KR': 'https://example.com/ko' },
       supportedEvents: ['search', 'futureAction', 'validate'],
       meta: { provider: 'newer', futureOption: true }
     };
@@ -48,8 +49,17 @@ describe('external dataset plugin read contracts', () => {
     expect(result.map((item) => item.pluginId)).toEqual(['dify', 'newer']);
     expect(result[0].supportedEvents).toEqual(['search', 'getChunks']);
     expect(result[1].supportedEvents).toEqual(['search', 'unknown', 'validate']);
+    expect(result[1].readmeUrls).toEqual({ en: 'https://example.com/en' });
     expect(result[1].meta?.provider).toBe('newer');
     expect(result[1].meta).not.toHaveProperty('futureOption');
+  });
+
+  it('rejects invalid URLs for known plugin documentation languages', () => {
+    expect(
+      GetExternalDatasetPluginListResponseSchema.safeParse([
+        { ...plugin, readmeUrls: { 'zh-CN': 'not-a-url' } }
+      ]).success
+    ).toBe(false);
   });
 
   it('defaults omitted events to search but never grants search to unknown events', () => {

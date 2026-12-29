@@ -207,7 +207,8 @@ export const MarketplaceToolDetailSchema = z.object({
 export const GetMarketplaceToolsBodySchema = createPaginationSchema({
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
-    description: '插件类型：系统工具 (tool) 或内容审核 (moderation)'
+    description:
+      '插件类型，支持系统工具 (tool)、内容审核 (moderation) 和第三方知识库 (externalDataset)'
   }),
   searchKey: z.string().optional().meta({
     example: 'search',
@@ -229,6 +230,18 @@ export const MarketplaceToolsResponseSchema = PaginationResponseSchema(
 );
 export type MarketplaceToolsResponseType = z.infer<typeof MarketplaceToolsResponseSchema>;
 
+// 旧版列表省略 type 时沿用请求的页签。显式的 null 和未知值仍由读契约降级为 unknown。
+export const getMarketplaceToolsResponseSchema = (
+  type: GetMarketplaceToolsBodyType['type'] = 'tool'
+) =>
+  type === 'tool'
+    ? MarketplaceToolsResponseSchema
+    : PaginationResponseSchema(
+        MarketplaceToolListItemSchema.extend({
+          type: MarketplacePluginTypeReadSchema.default(type)
+        })
+      );
+
 /* ============================================================================
  * API: 获取 Marketplace 工具详情
  * Route: GET /marketplace/api/tool/detail
@@ -248,7 +261,7 @@ export const GetMarketplaceToolDetailQuerySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type GetMarketplaceToolDetailQueryType = z.infer<typeof GetMarketplaceToolDetailQuerySchema>;
@@ -358,7 +371,7 @@ export const DeleteMarketplacePkgBodySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   }),
   etag: z.string().trim().min(1).optional().meta({
     example: 'abcdef123456',
@@ -415,7 +428,7 @@ export const GetMarketplaceToolVersionsQuerySchema = z.object({
   }),
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type GetMarketplaceToolVersionsQueryType = z.infer<

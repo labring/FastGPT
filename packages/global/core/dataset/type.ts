@@ -209,17 +209,23 @@ export type IultmzhFileParseConfigType = z.infer<typeof sangforFileParseConfigSc
 /* ===== External Dataset (Plugin-based Read-only KB) ===== */
 export const ExternalDatasetConfigSchema = z
   .object({
-    pluginId: z.string().min(1).meta({ description: '第三方知识库插件 ID' }),
-    source: z.string().optional().meta({ description: '插件来源，默认 system' }),
+    pluginId: z
+      .string()
+      .min(1)
+      .meta({ example: 'dify-dataset', description: '第三方知识库插件 ID' }),
+    source: z.string().optional().meta({ example: 'system', description: '插件来源，默认 system' }),
     remoteDatasetId: z
       .string()
       .optional()
-      .meta({ description: '远端平台知识库 ID（支持 listDatasets 的插件）' }),
+      .meta({ example: 'kb-001', description: '远端平台知识库 ID（支持 listDatasets 的插件）' }),
     remoteDatasetName: z.string().optional().meta({ description: '远端平台知识库名称（仅展示）' }),
     secrets: z
       .record(z.string(), z.any())
       .optional()
-      .meta({ description: '插件实例配置（密文字段入库加密、接口返回脱敏）' })
+      .meta({
+        example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
+        description: '插件实例配置（密文字段入库加密、接口返回脱敏）'
+      })
   })
   .meta({ description: '第三方只读知识库插件配置' });
 export type ExternalDatasetConfigType = z.infer<typeof ExternalDatasetConfigSchema>;

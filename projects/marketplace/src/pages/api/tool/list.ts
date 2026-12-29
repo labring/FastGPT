@@ -1,10 +1,11 @@
 import { getToolList } from '@/service/tool/data';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { getPkgdownloadURL } from '@/service/s3';
 import {
   GetMarketplaceToolsBodySchema,
+  getMarketplaceToolsResponseSchema,
   MarketplaceOfficialSource,
   type GetMarketplaceToolsBodyType,
   type MarketplaceToolsResponseType,
@@ -27,8 +28,7 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
 };
 
 async function handler(
-  req: ApiRequestProps<GetMarketplaceToolsBodyType, Record<string, never>>,
-  res: ApiResponseType<any>
+  req: ApiRequestProps<GetMarketplaceToolsBodyType, Record<string, never>>
 ): Promise<MarketplaceToolsResponseType> {
   const { body } = parseApiInput({
     req,
@@ -56,15 +56,14 @@ async function handler(
     return true;
   });
 
-  return {
+  return getMarketplaceToolsResponseSchema(type).parse({
     list: filteredData.slice(offset, offset + pageSize).map((item) => ({
       ...item,
       hasSecret: hasSecretSchemaProperties(item.secretSchema),
-      downloadCount: item.downloadCount,
       downloadUrl: item.downloadUrl || getPkgdownloadURL(item.toolId)
     })),
     total: filteredData.length
-  };
+  });
 }
 
 export default NextAPI(handler);
