@@ -230,11 +230,13 @@ describe('S3ChatSource.createGetChatFileURL', () => {
   });
 
   it('rejects with chatFileExpired without writing a download alias when the S3 object is missing (with or without filename)', async () => {
-    const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    const source = new S3ChatSource();
     const key = 'chat/app/app-1/user-1/chat-1/file/0123456789abcdef0123456789abcdef.pdf';
-    const createExternalUrl = vi.fn();
-    const getFileMetadata = vi.fn().mockRejectedValue(CommonErrEnum.fileNotFound);
-    Object.assign(source, { createExternalUrl, getFileMetadata });
+    const createExternalUrl = vi.spyOn(source, 'createExternalUrl');
+    const getFileMetadata = vi
+      .fn<InstanceType<typeof S3ChatSource>['getFileMetadata']>()
+      .mockRejectedValue(CommonErrEnum.fileNotFound);
+    source.getFileMetadata = getFileMetadata;
 
     for (const filename of [undefined, 'report.pdf']) {
       let caughtError: unknown;
@@ -261,26 +263,30 @@ describe('S3ChatSource.createGetChatFileURL', () => {
   });
 
   it('reuses per-key S3 existence checks inside createChatFilePreviewUrlGetter across different filenames', async () => {
-    const source = Object.create(S3ChatSource.prototype) as InstanceType<typeof S3ChatSource>;
+    const source = new S3ChatSource();
     const existingKey = 'chat/app/app-1/user-1/chat-1/file/11111111111111111111111111111111.pdf';
     const missingKey = 'chat/app/app-1/user-1/chat-1/file/22222222222222222222222222222222.pdf';
-    const createExternalUrl = vi.fn(
-      async ({ key, filename }: { key: string; filename?: string }) => ({
+    const createExternalUrl = vi
+      .spyOn(source, 'createExternalUrl')
+      .mockImplementation(async ({ key, filename }) => ({
+        bucket: source.bucketName,
+        key,
         url: `https://files.test/${encodeURIComponent(filename ?? 'file')}?key=${encodeURIComponent(key)}`
-      })
-    );
-    const getFileMetadata = vi.fn(async (key: string) => {
-      if (key === missingKey) {
-        throw CommonErrEnum.fileNotFound;
+      }));
+    const getFileMetadata = vi.fn<InstanceType<typeof S3ChatSource>['getFileMetadata']>(
+      async (key) => {
+        if (key === missingKey) {
+          throw CommonErrEnum.fileNotFound;
+        }
+        return {
+          filename: 'origin-report.pdf',
+          extension: 'pdf',
+          contentType: 'application/pdf',
+          contentLength: 100
+        };
       }
-      return {
-        filename: 'origin-report.pdf',
-        extension: 'pdf',
-        contentType: 'application/pdf',
-        contentLength: 100
-      };
-    });
-    Object.assign(source, { createExternalUrl, getFileMetadata });
+    );
+    source.getFileMetadata = getFileMetadata;
 
     const originalChatBucket = global.chatBucket;
     global.chatBucket = source;

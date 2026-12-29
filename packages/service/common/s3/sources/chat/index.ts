@@ -392,10 +392,6 @@ export const createChatFilePreviewUrlGetter = (options?: {
   const metadataByKey = new Map<string, Promise<ExternalChatFileMetadata>>();
   const urlByKeyAndFilename = new Map<string, Promise<string>>();
 
-  const hasDirectExternalSigners =
-    typeof s3ChatSource.getFileMetadata === 'function' &&
-    typeof s3ChatSource.createExternalUrl === 'function';
-
   const getCachedMetadata = (key: string) => {
     const cached = metadataByKey.get(key);
     if (cached) return cached;
@@ -411,19 +407,12 @@ export const createChatFilePreviewUrlGetter = (options?: {
     if (cachedUrl) return cachedUrl;
 
     const pendingUrl = (async () => {
-      const res = hasDirectExternalSigners
-        ? await signExternalChatFileURL(s3ChatSource, {
-            key,
-            expiredHours,
-            filename,
-            fileMetadata: await getCachedMetadata(key)
-          })
-        : await s3ChatSource.createGetChatFileURL({
-            key,
-            external: true,
-            ...(filename ? { filename } : {}),
-            ...options
-          });
+      const res = await signExternalChatFileURL(s3ChatSource, {
+        key,
+        expiredHours,
+        filename,
+        fileMetadata: await getCachedMetadata(key)
+      });
 
       if ('filename' in res && typeof res.filename === 'string' && res.filename) {
         resolvedFilenames.set(key, res.filename);
