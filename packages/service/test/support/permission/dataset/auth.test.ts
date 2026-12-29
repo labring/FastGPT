@@ -1,6 +1,7 @@
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1010,5 +1011,37 @@ describe('authDatasetData imageId signing binding', () => {
     });
 
     expect(result.datasetData.updateTime).toEqual(new Date(0));
+  });
+
+  it('rejects with DatasetErrEnum.unExistData when datasetData does not exist', async () => {
+    mockFindDatasetDataById.mockResolvedValue(null);
+
+    await expect(
+      authDatasetData({
+        req: mockReq,
+        authToken: true,
+        dataId,
+        per: ReadPermissionVal
+      })
+    ).rejects.toBe(DatasetErrEnum.unExistData);
+
+    expect(mockParseHeaderCert).toHaveBeenCalledTimes(1);
+    expect(mockFindDatasetDataById).toHaveBeenCalledWith({ id: dataId });
+    expect(mockGetCollectionWithDataset).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated requests before querying datasetData', async () => {
+    mockParseHeaderCert.mockRejectedValueOnce(ERROR_ENUM.unAuthorization);
+
+    await expect(
+      authDatasetData({
+        req: mockReq,
+        authToken: true,
+        dataId,
+        per: ReadPermissionVal
+      })
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+
+    expect(mockFindDatasetDataById).not.toHaveBeenCalled();
   });
 });

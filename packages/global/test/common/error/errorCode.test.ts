@@ -113,6 +113,8 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
     [SystemErrEnum.communityVersionNumLimit, 509000, 403],
     [AppErrEnum.unExist, 502000, 404],
     [DatasetErrEnum.unExist, 501002, 404],
+    [DatasetErrEnum.unExistCollection, 501003, 404],
+    [DatasetErrEnum.unExistData, 501034, 404],
     [ModelErrEnum.unExist, 513000, 404],
     [ModelErrEnum.unConfigured, 513001, 500],
     [UserErrEnum.notUser, 503000, 404],

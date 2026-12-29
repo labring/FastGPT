@@ -5,6 +5,7 @@ import { type ErrorHttpStatus, type ErrType } from '../errorCode';
 export enum DatasetErrEnum {
   unExist = 'unExistDataset',
   unExistCollection = 'unExistCollection',
+  unExistData = 'unExistDatasetData',
   unAuthDataset = 'unAuthDataset',
   unCreateCollection = 'unCreateCollection',
   unAuthDatasetCollection = 'unAuthDatasetCollection',
@@ -223,6 +224,11 @@ const datasetErr: Array<{
     statusText: DatasetErrEnum.collectionPermissionBusy,
     message: i18nT('common:core.dataset.error.collectionPermissionBusy'),
     httpStatus: 409
+  },
+  {
+    statusText: DatasetErrEnum.unExistData,
+    message: i18nT('common:core.dataset.error.Data not found'),
+    httpStatus: 404
   }
 ];
 export default datasetErr.reduce((acc, cur, index) => {

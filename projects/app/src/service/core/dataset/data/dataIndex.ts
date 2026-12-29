@@ -5,6 +5,7 @@ import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorD
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import { lockDatasetCollectionForChunkWrite } from '@fastgpt/service/core/dataset/training/orchestration';
@@ -746,7 +747,7 @@ export class DatasetDataIndexOperation {
       currentData.datasetId !== String(data.datasetId) ||
       currentData.collectionId !== String(data.collectionId)
     )
-      return Promise.reject('Dataset data not found');
+      return Promise.reject(DatasetErrEnum.unExistData);
     const sourceData = {
       ...currentData,
       id: currentData._id,
