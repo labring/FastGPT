@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { maskChatPasswordVariables } from '@fastgpt/service/core/chat/utils';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { ChatCheckpointDomainDTO } from '@fastgpt/dal/db/repos/chatCheckpoint/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
@@ -721,7 +722,11 @@ export const executeAppChatRealtimeRun = async ({
           epoch: input.epoch,
           status: dispatchRes.stopped ? 'stopped' : 'completed',
           assistantResponses: dispatchRes.assistantResponses,
-          newVariables: dispatchRes.newVariables,
+          newVariables:
+            maskChatPasswordVariables({
+              variables: dispatchRes.newVariables,
+              variableConfig: chatConfig?.variables
+            }) ?? dispatchRes.newVariables,
           ...(generatedTitle !== undefined ? { generatedTitle } : {}),
           ...(finalError !== undefined ? { finalError } : {}),
           durationSeconds: dispatchRes.durationSeconds,

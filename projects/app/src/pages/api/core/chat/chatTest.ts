@@ -144,7 +144,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return draftWorkflowPromise;
     };
     const needsDraftForSecrets =
-      containsMaskedSecretValue(nodes) || containsMaskedSecretValue(chatConfig);
+      containsMaskedSecretValue(nodes) ||
+      containsMaskedSecretValue(chatConfig) ||
+      containsMaskedSecretValue(variables);
     const draftWorkflow = needsDraftForSecrets ? await loadDraftWorkflow() : undefined;
     hydrateClientWorkflowSecrets({
       nodes,
@@ -203,11 +205,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       })
     ]);
 
+    const effectiveVariableConfig = chatConfig?.variables ?? draftWorkflow?.chatConfig?.variables;
     const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
     variables = mergeChatRequestVariables({
       storedVariables: chatDetail?.variables,
       incomingVariables: variables,
-      variableConfig: chatConfig?.variables,
+      variableConfig: effectiveVariableConfig,
       pluginInputs
     });
 

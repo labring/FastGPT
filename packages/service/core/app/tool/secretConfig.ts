@@ -47,13 +47,14 @@ import {
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 import {
-  assertHttpBaseCredentialTargetUnchanged,
   assertHttpToolEndpointUnchanged,
   assertHttpToolTargetAuthorized,
   assertMcpCredentialTargetUnchanged
 } from '../httpTool/url';
 import {
   AMBIGUOUS_HTTP_TOOL_MATCH_ERROR,
+  assertHttpToolSetParentCredentialTargetsAuthorized,
+  extractOpenApiServerPath,
   matchSavedHttpToolEntry,
   matchSavedHttpToolList,
   parseSavedHttpToolSetSecretConfig
@@ -714,8 +715,14 @@ const hydrateToolConfigHeaderSecrets = ({
     ) {
       const savedHttpToolSet = parseSavedHttpToolSetSecretConfig(prevConfig.httpToolSet);
       const effectiveSavedBaseUrl =
-        resolvedHttpToolSetBaseUrl?.trim() || savedHttpToolSet?.baseUrl || '';
-      const targetBaseUrl = typeof current.baseUrl === 'string' ? current.baseUrl : '';
+        resolvedHttpToolSetBaseUrl?.trim() ||
+        savedHttpToolSet?.baseUrl.trim() ||
+        extractOpenApiServerPath(savedHttpToolSet?.apiSchemaStr);
+      const targetBaseUrl =
+        (typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '') ||
+        extractOpenApiServerPath(
+          typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined
+        );
       const targetToolPath = typeof current.path === 'string' ? current.path : '';
       const matchResult = savedHttpToolSet
         ? matchSavedHttpToolEntry({
@@ -764,47 +771,17 @@ const hydrateToolConfigHeaderSecrets = ({
       previousHeaderSecret: prevHeaderSecret
     });
 
-    if (usedStoredSecret && isPlainRecord(previous)) {
-      if (
-        (key === 'mcpToolSet' || key === 'mcpTool') &&
-        typeof previous.url === 'string' &&
-        previous.url.trim() !== ''
-      ) {
-        assertMcpCredentialTargetUnchanged({
-          savedUrl: previous.url,
-          targetUrl: typeof current.url === 'string' ? current.url : undefined
-        });
-      }
-      if (key === 'httpToolSet' || key === 'httpTool') {
-        const prevBaseUrl = typeof previous.baseUrl === 'string' ? previous.baseUrl.trim() : '';
-        const nextBaseUrl = typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '';
-        if (prevBaseUrl !== '') {
-          assertHttpBaseCredentialTargetUnchanged({
-            savedBaseUrl: prevBaseUrl,
-            targetBaseUrl: nextBaseUrl
-          });
-        } else if (
-          key === 'httpToolSet' &&
-          typeof previous.apiSchemaUrl === 'string' &&
-          previous.apiSchemaUrl.trim() !== ''
-        ) {
-          const nextApiSchemaUrl =
-            typeof current.apiSchemaUrl === 'string' ? current.apiSchemaUrl.trim() : '';
-          if (nextBaseUrl !== '' || nextApiSchemaUrl !== previous.apiSchemaUrl.trim()) {
-            assertMcpCredentialTargetUnchanged({
-              savedUrl: previous.apiSchemaUrl,
-              targetUrl: nextBaseUrl || nextApiSchemaUrl
-            });
-          }
-        }
-      }
-    }
-
     if (Array.isArray(current.toolList)) {
       const savedHttpToolSet = parseSavedHttpToolSetSecretConfig(previous);
       const prevToolList = savedHttpToolSet?.toolList ?? [];
-      const prevBaseUrl = savedHttpToolSet?.baseUrl ?? '';
-      const nextBaseUrl = typeof current.baseUrl === 'string' ? current.baseUrl : '';
+      const prevBaseUrl =
+        savedHttpToolSet?.baseUrl.trim() ||
+        extractOpenApiServerPath(savedHttpToolSet?.apiSchemaStr);
+      const nextBaseUrl =
+        (typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '') ||
+        extractOpenApiServerPath(
+          typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined
+        );
 
       const recordTools = current.toolList.map((tool) => (isPlainRecord(tool) ? tool : undefined));
       const matchedTools = matchSavedHttpToolList({
@@ -843,6 +820,62 @@ const hydrateToolConfigHeaderSecrets = ({
           });
         }
       });
+    }
+
+    if (usedStoredSecret && isPlainRecord(previous)) {
+      if (
+        (key === 'mcpToolSet' || key === 'mcpTool') &&
+        typeof previous.url === 'string' &&
+        previous.url.trim() !== ''
+      ) {
+        assertMcpCredentialTargetUnchanged({
+          savedUrl: previous.url,
+          targetUrl: typeof current.url === 'string' ? current.url : undefined
+        });
+      }
+      if (key === 'httpTool') {
+        const prevBaseUrl =
+          (typeof previous.baseUrl === 'string' ? previous.baseUrl.trim() : '') ||
+          extractOpenApiServerPath(
+            typeof previous.apiSchemaStr === 'string' ? previous.apiSchemaStr : undefined
+          );
+        const prevPath = typeof previous.path === 'string' ? previous.path : '';
+        const nextBaseUrl =
+          (typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '') ||
+          extractOpenApiServerPath(
+            typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined
+          );
+        const nextPath = typeof current.path === 'string' ? current.path : '';
+        if (prevPath.trim() !== '' || nextPath.trim() !== '') {
+          assertHttpToolEndpointUnchanged({
+            savedBaseUrl: prevBaseUrl,
+            savedToolPath: prevPath,
+            targetBaseUrl: nextBaseUrl,
+            targetToolPath: nextPath
+          });
+        } else {
+          assertMcpCredentialTargetUnchanged({
+            savedUrl: prevBaseUrl,
+            targetUrl: nextBaseUrl
+          });
+        }
+      }
+      if (key === 'httpToolSet') {
+        assertHttpToolSetParentCredentialTargetsAuthorized({
+          savedToolSet: parseSavedHttpToolSetSecretConfig(previous),
+          targetBaseUrl: typeof current.baseUrl === 'string' ? current.baseUrl : undefined,
+          targetApiSchemaStr:
+            typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined,
+          targetApiSchemaUrl:
+            typeof current.apiSchemaUrl === 'string' ? current.apiSchemaUrl : undefined,
+          toolList: Array.isArray(current.toolList)
+            ? current.toolList.filter(isPlainRecord).map((tool) => ({
+                path: typeof tool.path === 'string' ? tool.path : undefined,
+                headerSecret: tool.headerSecret
+              }))
+            : []
+        });
+      }
     }
   });
 };

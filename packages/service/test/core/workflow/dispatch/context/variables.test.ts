@@ -11,6 +11,7 @@ import {
 } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { ENTRY_POINT_VARIABLE_KEY } from '@fastgpt/global/core/app/constants';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
+import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
 import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 
 const mockGetChatFilePreviewUrl = vi.fn(async (key: string) => `http://preview.local/${key}`);
@@ -437,6 +438,52 @@ describe('WorkflowVariableState', () => {
 
     expect(state.get('pwd')).toBe('old-secret');
     expect(decryptSecretValue(state.toStoreRecord().pwd)).toBe('old-secret');
+    expect(state.toClientRecord()).toEqual({
+      pwd: { secret: SecretMaskedValue }
+    });
+  });
+
+  it('toClientRecord masks password variables while preserving plain variables and excluding runtimeOnly', async () => {
+    const state = await createState({
+      variablesConfig: [
+        {
+          key: 'pwd',
+          label: 'API Password',
+          type: VariableInputEnum.password,
+          valueType: WorkflowIOValueTypeEnum.string
+        } as any,
+        {
+          key: 'emptyPwd',
+          label: 'Empty Password',
+          type: VariableInputEnum.password,
+          valueType: WorkflowIOValueTypeEnum.string
+        } as any,
+        {
+          key: 'topic',
+          label: 'Topic',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string
+        } as any
+      ],
+      inputVariables: {
+        pwd: { secret: encryptSecret('top-secret') },
+        topic: 'hello'
+      },
+      externalVariables: {
+        runtimeOnlyKey: 'ignored'
+      }
+    });
+
+    const store = state.toStoreRecord();
+    expect(decryptSecretValue(store.pwd)).toBe('top-secret');
+    expect(state.toClientRecord()).toEqual({
+      pwd: { secret: SecretMaskedValue },
+      emptyPwd: undefined,
+      topic: 'hello'
+    });
+    expect(JSON.stringify(state.toClientRecord())).not.toContain(
+      (store.pwd as { secret: string }).secret
+    );
   });
 
   it('should convert key files to runtime urls and keep store value clean', async () => {

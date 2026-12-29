@@ -1546,4 +1546,166 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       'AGENT-SAME-ID-TEAM-B'
     ]);
   });
+
+  it('masks password variables in non-stream detail=true JSON responses and stopped completion responses', async () => {
+    const { writeStoppedChatCompletionResponse } =
+      await import('@fastgpt/service/core/chat/stoppedResponse');
+    const { runAppChatCompletionsViaTransport } =
+      await import('@/service/core/workflow/completionsTransport');
+    const { ChatRoleEnum, ChatSourceEnum, ChatSourceTypeEnum } =
+      await import('@fastgpt/global/core/chat/constants');
+    const { AuthUserTypeEnum } = await import('@fastgpt/global/support/permission/constant');
+    const { createNextHttpContext } = await import('@test/utils/httpFixture');
+
+    const variableConfig = [
+      {
+        id: 'v-pwd',
+        key: 'pwd',
+        label: 'API Password',
+        description: '',
+        type: VariableInputEnum.password,
+        valueType: WorkflowIOValueTypeEnum.string
+      },
+      {
+        id: 'v-plain',
+        key: 'topic',
+        label: 'Topic',
+        description: '',
+        type: VariableInputEnum.input,
+        valueType: WorkflowIOValueTypeEnum.string
+      }
+    ];
+    const cipher = encryptSecret('NON-STREAM-PWD');
+
+    // 1. writeStoppedChatCompletionResponse（非流式 detail=true）不得泄漏密文
+    const stoppedCtx = createNextHttpContext({});
+    let stoppedJson: Record<string, unknown> | undefined;
+    stoppedCtx.res.json = ((payload: Record<string, unknown>) => {
+      stoppedJson = payload;
+      return stoppedCtx.res;
+    }) as typeof stoppedCtx.res.json;
+
+    await writeStoppedChatCompletionResponse({
+      req: stoppedCtx.req,
+      res: stoppedCtx.res,
+      stream: false,
+      detail: true,
+      teamId: 'team-1',
+      sourceId: 'app-1',
+      chatId: 'chat-stopped-1',
+      variablesConfig: variableConfig,
+      inputVariables: { pwd: { secret: cipher }, topic: 'hello' },
+      maxFileAmount: 5
+    });
+    expect(stoppedJson?.newVariables).toEqual({
+      pwd: { secret: SecretMaskedValue },
+      topic: 'hello'
+    });
+    expect(JSON.stringify(stoppedJson)).not.toContain(cipher);
+    expect(JSON.stringify(stoppedJson)).not.toContain('NON-STREAM-PWD');
+
+    // 2. runAppChatCompletionsViaTransport（非流式 detail=true）脱敏 newVariables 中的密码密文
+    const completionCtx = createNextHttpContext({});
+    let completionJson: Record<string, unknown> | undefined;
+    completionCtx.res.json = ((payload: Record<string, unknown>) => {
+      completionJson = payload;
+      return completionCtx.res;
+    }) as typeof completionCtx.res.json;
+
+    const fakeTransport: Parameters<typeof runAppChatCompletionsViaTransport>[0]['transport'] = {
+      mode: 'loopback',
+      enqueue: vi.fn(async () => undefined),
+      removePendingJob: vi.fn(async () => false),
+      isRunAlive: vi.fn(async () => false),
+      deleteInput: vi.fn(async () => false),
+      subscribeStream: vi.fn(async (options) => {
+        const sub = {
+          unsubscribe: vi.fn(async () => undefined),
+          pause: vi.fn(),
+          resume: vi.fn(),
+          getEpoch: () => options.epoch
+        };
+        options.onSubscription?.(sub);
+        queueMicrotask(() => {
+          options.onFrame({
+            id: '1-0',
+            type: 'terminal',
+            epoch: options.epoch,
+            payload: {
+              status: 'completed',
+              hasResultPayload: true
+            }
+          });
+        });
+        return sub;
+      }),
+      getResult: vi.fn(async (runId: string) => ({
+        runId,
+        epoch: 1,
+        status: 'completed' as const,
+        assistantResponses: [{ text: { content: 'ok' } }],
+        newVariables: { pwd: { secret: cipher }, topic: 'hello' },
+        durationSeconds: 0.1,
+        stopped: false,
+        flowResponses: []
+      }))
+    };
+
+    await runAppChatCompletionsViaTransport({
+      apiVersion: 'v2',
+      req: completionCtx.req,
+      res: completionCtx.res,
+      transport: fakeTransport,
+      variableConfig,
+      preparedRound: {
+        chatId: 'chat-json-1',
+        responseChatItemId: 'resp-json-1',
+        shouldPersistChatRound: false,
+        shouldFinalizePreparedRound: false,
+        generationToken: 'tok-1'
+      } as Parameters<typeof runAppChatCompletionsViaTransport>[0]['preparedRound'],
+      teamId: 'team-1',
+      tmbId: 'tmb-1',
+      uid: 'tmb-1',
+      runningAppId: 'app-1',
+      saveChatId: 'chat-json-1',
+      finalResponseChatItemId: 'resp-json-1',
+      stream: false,
+      detail: true,
+      showCite: false,
+      showRunningStatus: false,
+      responseAllData: false,
+      canReadModerationRecords: false,
+      workflowRetainDatasetCite: false,
+      jsonRetainDatasetCite: false,
+      authType: AuthUserTypeEnum.token,
+      source: ChatSourceEnum.api,
+      sourceName: 'API',
+      isPlugin: false,
+      workflowUserQuestion: {
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'hi' } }]
+      },
+      newHistories: [],
+      chatMessages: [],
+      historyLimit: 6,
+      maxFileAmount: 5,
+      maxBytesPerFile: 1024,
+      runtimeVariables: {},
+      entryVariables: {},
+      getStreamResponseContext: () => undefined,
+      setStreamResponseContext: () => undefined,
+      setLeaseHandedOff: () => undefined,
+      markRoundFinalized: () => undefined,
+      releaseGenerationLeaseOnce: async () => undefined
+    });
+
+    expect(completionJson?.newVariables).toEqual({
+      pwd: { secret: SecretMaskedValue },
+      topic: 'hello'
+    });
+    expect(JSON.stringify(completionJson)).not.toContain(cipher);
+    expect(JSON.stringify(completionJson)).not.toContain('NON-STREAM-PWD');
+    expect(ChatSourceTypeEnum.app).toBe('app');
+  });
 });

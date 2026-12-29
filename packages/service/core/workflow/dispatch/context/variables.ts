@@ -12,7 +12,11 @@ import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getSystemTime } from '@fastgpt/global/common/time/timezone';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { encryptSecret } from '../../../../common/secret/aes256gcm';
-import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
+import {
+  getSecretReferenceValue,
+  maskSecretValue,
+  normalizeDeclaredPasswordValue
+} from '@fastgpt/global/common/secret/utils';
 import { decryptSecretValue } from '../../../../common/secret/utils';
 import { createChatFilePreviewUrlGetter } from '../../../../common/s3/sources/chat';
 import {
@@ -36,6 +40,7 @@ export type WorkflowVariableStateLike = {
   getFileStoreValueByRuntimeUrl: (url: string) => ChatFileStoreValue | undefined;
   toRuntimeRecord: () => Record<string, unknown>;
   toStoreRecord: () => Record<string, unknown>;
+  toClientRecord?: () => Record<string, unknown>;
   clone: () => WorkflowVariableStateLike;
   close?: () => void;
 };
@@ -435,6 +440,19 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     return Array.from(this.state.values()).reduce<Record<string, unknown>>((acc, item) => {
       if (!item.runtimeOnly) {
         acc[item.key] = item.storeValue;
+      }
+      return acc;
+    }, {});
+  }
+
+  /** 输出面向客户端的变量记录（不含 runtimeOnly，且对密码变量统一脱敏为占位标记，禁止输出真密文）。 */
+  toClientRecord() {
+    return Array.from(this.state.values()).reduce<Record<string, unknown>>((acc, item) => {
+      if (!item.runtimeOnly) {
+        acc[item.key] =
+          item.config?.type === VariableInputEnum.password
+            ? maskSecretValue(normalizeDeclaredPasswordValue(item.storeValue))
+            : item.storeValue;
       }
       return acc;
     }, {});

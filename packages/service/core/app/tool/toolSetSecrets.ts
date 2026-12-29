@@ -1,14 +1,16 @@
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { isMaskedSecretValue } from '@fastgpt/global/common/secret/utils';
+import { isMaskedSecretValue, isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
 import { str2OpenApiSchema } from '@fastgpt/global/core/app/jsonschema';
+import { parseOpenAPISchemaString } from '@fastgpt/global/common/string/swagger';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { resolveClientStoreSecretValue, storeSecretValue } from '../../../common/secret/utils';
 import {
+  TARGET_URL_CHANGED_ERROR,
   assertHttpBaseCredentialTargetUnchanged,
   assertHttpToolEndpointUnchanged,
   assertHttpToolTargetAuthorized,
@@ -48,6 +50,137 @@ export type SavedHttpToolMatchResult =
 
 const hasMaskedEntry = (headerSecret?: StoreSecretValueType | null): boolean =>
   Boolean(headerSecret && Object.values(headerSecret).some(isMaskedSecretValue));
+
+const hasConfiguredHeaderSecret = (headerSecret?: unknown): boolean =>
+  isPlainRecord(headerSecret) && Object.values(headerSecret).some(isSecretValueConfigured);
+
+/** 同步提取 OpenAPI Schema 中的 serverPath（与 str2OpenApiSchema 保持一致），供保存/回填时推导有效基础地址。 */
+export const extractOpenApiServerPath = (apiSchemaStr?: string): string => {
+  const trimmed = apiSchemaStr?.trim();
+  if (!trimmed) return '';
+  try {
+    const data = parseOpenAPISchemaString(trimmed);
+    if (!isPlainRecord(data)) return '';
+    if (Array.isArray(data.servers) && data.servers.length > 0) {
+      const firstServer = data.servers[0];
+      if (isPlainRecord(firstServer) && typeof firstServer.url === 'string') {
+        return firstServer.url.trim();
+      }
+    }
+    const host = typeof data.host === 'string' ? data.host.trim() : '';
+    const basePath = typeof data.basePath === 'string' ? data.basePath.trim() : '';
+    if (host || basePath) {
+      const firstScheme =
+        Array.isArray(data.schemes) && typeof data.schemes[0] === 'string'
+          ? data.schemes[0].trim()
+          : 'https';
+      return `${firstScheme || 'https'}://${host}${basePath}`;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+};
+
+/**
+ * 校验复用已保存 HTTP 工具集父级 `headerSecret` 时，目标基址及全部继承父级凭据的子工具出站地址均未越界：
+ * - 存在有效已保存基址（`baseUrl` 或 OpenAPI `serverPath`）时，校验新基址仍位于其前缀内，
+ *   且每个不带非空子级 `headerSecret` 的子工具实际出站 URL 均落在该基址前缀内（拦截绝对 URL、协议相对 `//` 及 `/../` 越界）；
+ * - 无已保存基址但存在 `apiSchemaUrl`（内联工具集）时，禁止改写 `baseUrl` 或 `apiSchemaUrl`；
+ * - 手动完整 URL 模式（无已保存基址与 `apiSchemaUrl`）时，禁止新增非空 `baseUrl`，且每个继承父级凭据的子工具出站地址必须命中原已保存端点。
+ */
+export const assertHttpToolSetParentCredentialTargetsAuthorized = ({
+  savedToolSet,
+  targetBaseUrl,
+  targetApiSchemaStr,
+  targetApiSchemaUrl,
+  toolList
+}: {
+  savedToolSet?: SavedHttpToolSetSecretConfig;
+  targetBaseUrl?: string;
+  targetApiSchemaStr?: string;
+  targetApiSchemaUrl?: string;
+  toolList: readonly { path?: string; headerSecret?: unknown }[];
+}): void => {
+  const effectiveSavedBaseUrl =
+    savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
+  const effectiveTargetBaseUrl =
+    targetBaseUrl?.trim() || extractOpenApiServerPath(targetApiSchemaStr);
+  const savedApiSchemaUrl = savedToolSet?.apiSchemaUrl?.trim() ?? '';
+  const nextApiSchemaUrl = targetApiSchemaUrl?.trim() ?? '';
+  const inheritingToolsWithPath = toolList.filter(
+    (tool): tool is { path: string; headerSecret?: unknown } =>
+      typeof tool.path === 'string' &&
+      tool.path.trim() !== '' &&
+      !hasConfiguredHeaderSecret(tool.headerSecret)
+  );
+
+  // 禁止在复用父级凭据时引入新的或更改后的 apiSchemaUrl（避免动态拉取外部 Schema 携带任意路径外泄凭据）。
+  if (nextApiSchemaUrl !== '' && nextApiSchemaUrl !== savedApiSchemaUrl) {
+    if (savedApiSchemaUrl !== '') {
+      assertMcpCredentialTargetUnchanged({
+        savedUrl: savedApiSchemaUrl,
+        targetUrl: nextApiSchemaUrl
+      });
+    } else {
+      throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+    }
+  }
+
+  if (effectiveSavedBaseUrl !== '') {
+    assertHttpBaseCredentialTargetUnchanged({
+      savedBaseUrl: effectiveSavedBaseUrl,
+      targetBaseUrl: effectiveTargetBaseUrl
+    });
+    for (const tool of inheritingToolsWithPath) {
+      assertHttpToolTargetAuthorized({
+        usingChildSecret: false,
+        savedBaseUrl: effectiveSavedBaseUrl,
+        targetBaseUrl: effectiveTargetBaseUrl,
+        targetToolPath: tool.path
+      });
+    }
+    return;
+  }
+
+  const assertInheritingToolsMatchSavedEndpoints = () => {
+    if (inheritingToolsWithPath.length === 0) return;
+    const savedEndpoints = (savedToolSet?.toolList ?? [])
+      .map((item) =>
+        item.path ? tryResolveHttpToolOutboundUrl({ baseUrl: '', toolPath: item.path }) : undefined
+      )
+      .filter((url): url is URL => Boolean(url));
+    for (const tool of inheritingToolsWithPath) {
+      const targetOutbound = tryResolveHttpToolOutboundUrl({
+        baseUrl: effectiveTargetBaseUrl,
+        toolPath: tool.path
+      });
+      if (
+        !savedEndpoints.some((savedUrl) =>
+          isSameToolTargetEndpoint({ savedUrl, targetUrl: targetOutbound })
+        )
+      ) {
+        throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+      }
+    }
+  };
+
+  if (savedApiSchemaUrl !== '') {
+    if (effectiveTargetBaseUrl !== '' || nextApiSchemaUrl !== savedApiSchemaUrl) {
+      assertMcpCredentialTargetUnchanged({
+        savedUrl: savedApiSchemaUrl,
+        targetUrl: effectiveTargetBaseUrl || nextApiSchemaUrl
+      });
+    }
+    assertInheritingToolsMatchSavedEndpoints();
+    return;
+  }
+
+  if (effectiveTargetBaseUrl !== '') {
+    throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+  }
+  assertInheritingToolsMatchSavedEndpoints();
+};
 
 /** 从已持久化节点中提取 HTTP 工具集目标地址与凭据结构，供调试与更新时查库回填。 */
 export const parseSavedHttpToolSetSecretConfig = (
@@ -531,11 +664,13 @@ export const resolveHttpToolUpdateSecrets = async <
   }
 >({
   baseUrl,
+  apiSchemaStr,
   headerSecret,
   toolList,
   loadSavedToolSet
 }: {
   baseUrl?: string;
+  apiSchemaStr?: string;
   headerSecret?: StoreSecretValueType;
   toolList: TTool[];
   loadSavedToolSet: () => Promise<SavedHttpToolSetSecretConfig | undefined>;
@@ -546,7 +681,9 @@ export const resolveHttpToolUpdateSecrets = async <
   const needsSavedToolSet =
     hasMaskedEntry(headerSecret) || toolList.some((tool) => hasMaskedEntry(tool.headerSecret));
   const savedToolSet = needsSavedToolSet ? await loadSavedToolSet() : undefined;
-  const savedBaseUrl = savedToolSet?.baseUrl ?? '';
+  const savedBaseUrl =
+    savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
+  const targetBaseUrl = baseUrl?.trim() || extractOpenApiServerPath(apiSchemaStr);
   const savedToolList = savedToolSet?.toolList ?? [];
 
   const { resolved: hydratedParentSecret, usedStoredSecret: parentUsedStored } =
@@ -558,18 +695,11 @@ export const resolveHttpToolUpdateSecrets = async <
         })
       : { resolved: undefined, usedStoredSecret: false };
 
-  if (parentUsedStored && savedBaseUrl.trim() !== '') {
-    assertHttpBaseCredentialTargetUnchanged({
-      savedBaseUrl,
-      targetBaseUrl: baseUrl
-    });
-  }
-
   const matchedTools = matchSavedHttpToolList({
     toolList,
     savedToolList,
     savedBaseUrl,
-    targetBaseUrl: baseUrl ?? ''
+    targetBaseUrl
   });
 
   const formattedToolList = toolList.map((tool, index) => {
@@ -596,7 +726,7 @@ export const resolveHttpToolUpdateSecrets = async <
       assertHttpToolEndpointUnchanged({
         savedBaseUrl,
         savedToolPath: prevTool.path,
-        targetBaseUrl: baseUrl ?? '',
+        targetBaseUrl,
         targetToolPath: tool.path
       });
     }
@@ -606,6 +736,15 @@ export const resolveHttpToolUpdateSecrets = async <
       headerSecret: storeSecretValue(hydratedChildSecret)
     };
   });
+
+  if (parentUsedStored) {
+    assertHttpToolSetParentCredentialTargetsAuthorized({
+      savedToolSet,
+      targetBaseUrl: baseUrl,
+      targetApiSchemaStr: apiSchemaStr,
+      toolList: formattedToolList
+    });
+  }
 
   return {
     headerSecret: storeSecretValue(hydratedParentSecret),

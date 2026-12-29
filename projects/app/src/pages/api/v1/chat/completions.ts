@@ -370,6 +370,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       res,
       transport,
       clientAbortTracker,
+      variableConfig: chatConfig?.variables,
       preparedRound,
       teamId,
       tmbId: String(tmbId),

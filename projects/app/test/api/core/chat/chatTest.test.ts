@@ -12,7 +12,12 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import { getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
+import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
+import * as appVersionController from '@fastgpt/service/core/app/version/controller';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -336,5 +341,112 @@ describe('chatTest API permission', () => {
         systemMetadata: expect.objectContaining({ [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false })
       })
     );
+  });
+
+  it('preserves password global variable defaultValue on first-turn chatTest and rejects raw ciphertext via key or label', async () => {
+    const app = AppReadSchema.parse({
+      _id: appId,
+      name: 'test-app',
+      type: AppTypeEnum.workflow,
+      teamId: '68ad85a7463006c963799a01',
+      tmbId: '68ad85a7463006c963799a02'
+    });
+    const defaultCipher = encryptSecret('DRAFT-DEFAULT-PWD');
+    const stolenCipher = encryptSecret('STOLEN-CIPHER');
+    mocks.appRepoOverrides.findById.mockResolvedValue(app);
+    mocks.authApp.mockResolvedValue({
+      app,
+      teamId: app.teamId,
+      tmbId: app.tmbId,
+      isRoot: false
+    });
+    mocks.prepareAppWorkflowResources.mockResolvedValue([]);
+    mocks.chatRepoOverrides.findVariablesBySourceChatId.mockResolvedValue(null);
+    mocks.dispatchWorkFlow.mockResolvedValue({
+      assistantResponses: [],
+      system_memories: {},
+      newVariables: {},
+      durationSeconds: 1,
+      customFeedbacks: [],
+      workflowRuntimeSummary: {}
+    });
+
+    const draftSpy = vi.spyOn(appVersionController, 'getAppDraftWorkflow').mockResolvedValue({
+      versionId: 'draft-v1',
+      nodes: [],
+      edges: [],
+      resources: [],
+      referenceSnapshots: [],
+      chatConfig: {
+        variables: [
+          {
+            key: 'apiKey',
+            label: 'API Secret',
+            description: '',
+            type: VariableInputEnum.password,
+            defaultValue: { secret: defaultCipher }
+          }
+        ]
+      }
+    });
+
+    try {
+      const maskedChatConfig = {
+        variables: [
+          {
+            id: 'pwd-var-1',
+            key: 'apiKey',
+            label: 'API Secret',
+            description: '',
+            type: VariableInputEnum.password,
+            defaultValue: { secret: SecretMaskedValue }
+          }
+        ]
+      };
+
+      // 1. 首轮调试（chatDetail 为 null）：前端提交脱敏占位时须保留草稿默认值，不可清为空
+      const okCtx = createNextHttpContext({
+        body: buildRequest({
+          chatConfig: maskedChatConfig,
+          variables: { apiKey: { secret: SecretMaskedValue } }
+        }).body
+      });
+      await handler(okCtx.req, okCtx.res);
+      expect(mocks.sseErrRes).not.toHaveBeenCalled();
+      const dispatchedVars = mocks.dispatchWorkFlow.mock.calls.at(-1)?.[0]?.variables as Record<
+        string,
+        unknown
+      >;
+      expect(decryptSecret(getSecretCipherValue(dispatchedVars?.apiKey))).toBe('DRAFT-DEFAULT-PWD');
+
+      // 2. 显式清空（{ value: '' }）不回填默认值
+      const clearCtx = createNextHttpContext({
+        body: buildRequest({
+          chatConfig: maskedChatConfig,
+          variables: { apiKey: { value: '' } }
+        }).body
+      });
+      await handler(clearCtx.req, clearCtx.res);
+      const clearedVars = mocks.dispatchWorkFlow.mock.calls.at(-1)?.[0]?.variables as Record<
+        string,
+        unknown
+      >;
+      expect(clearedVars?.apiKey).toEqual({ value: '' });
+
+      // 3. 通过 label 别名或 key 提交真实密文一律拒绝，不触发工作流执行
+      mocks.dispatchWorkFlow.mockClear();
+      mocks.sseErrRes.mockClear();
+      const rejectCtx = createNextHttpContext({
+        body: buildRequest({
+          chatConfig: maskedChatConfig,
+          variables: { 'API Secret': { secret: stolenCipher } }
+        }).body
+      });
+      await handler(rejectCtx.req, rejectCtx.res);
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(mocks.sseErrRes).toHaveBeenCalledOnce();
+    } finally {
+      draftSpy.mockRestore();
+    }
   });
 });

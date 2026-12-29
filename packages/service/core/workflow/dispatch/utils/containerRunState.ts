@@ -106,7 +106,11 @@ export class WorkflowRunStateSnapshot {
       await parent.set(key, cloneDeep(value));
     }
     if (this.pendingVariableEvent) {
-      this.parentWriter?.(workflowSseEvent.updateVariables(parent.toStoreRecord()));
+      this.parentWriter?.(
+        workflowSseEvent.updateVariables(
+          parent.toClientRecord ? parent.toClientRecord() : parent.toStoreRecord()
+        )
+      );
     }
   }
 

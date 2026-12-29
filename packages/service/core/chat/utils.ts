@@ -12,6 +12,7 @@ import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import {
+  hasConfiguredPasswordValue,
   maskSecretValue,
   normalizeDeclaredPasswordValue
 } from '@fastgpt/global/common/secret/utils';
@@ -348,8 +349,8 @@ export const presignVariablesFileUrls = async ({
 
 /**
  * 合并会话历史变量与本次请求变量：
- * - 拒绝客户端在密码变量或密码插件入参中直接提交真实密文；
- * - 收到密码占位标记时回填该会话库中保存的真实密文，防止覆盖为空。
+ * - 拒绝客户端在密码变量（含非内部变量的 `label` 别名）或密码插件入参中直接提交真实密文；
+ * - 收到密码占位标记时优先回填该会话库中保存的真实密文，首轮无会话记录时回退至已配置密码默认值，防止覆盖为空。
  */
 export const mergeChatRequestVariables = ({
   storedVariables,
@@ -362,24 +363,41 @@ export const mergeChatRequestVariables = ({
   variableConfig?: VariableItemType[];
   pluginInputs?: Pick<FlowNodeInputItemType, 'key' | 'renderTypeList'>[];
 }): Record<string, any> => {
-  const passwordKeys = new Set<string>([
-    ...(variableConfig ?? [])
-      .filter((item) => item.type === VariableInputEnum.password)
-      .map((item) => item.key),
-    ...(pluginInputs ?? [])
-      .filter((input) => input.renderTypeList?.includes(FlowNodeInputTypeEnum.password))
-      .map((input) => input.key)
-  ]);
+  const passwordKeyToStoredKey = new Map<string, string>();
+  const defaultPasswordValueByKey = new Map<string, unknown>();
+  for (const item of variableConfig ?? []) {
+    if (item.type !== VariableInputEnum.password) continue;
+    passwordKeyToStoredKey.set(item.key, item.key);
+    if (hasConfiguredPasswordValue(item.defaultValue)) {
+      defaultPasswordValueByKey.set(item.key, item.defaultValue);
+    }
+  }
+  for (const input of pluginInputs ?? []) {
+    if (!input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) continue;
+    passwordKeyToStoredKey.set(input.key, input.key);
+  }
+  // 与 WorkflowVariableState.getVariableInputValue 对齐：非内部密码变量的 label 别名同样会被解密消费，
+  // 必须与 canonical key 一起拦截原始密文并按 canonical storedVariables[item.key] 回填占位符。
+  for (const item of variableConfig ?? []) {
+    if (item.type !== VariableInputEnum.password) continue;
+    if (item.label && !passwordKeyToStoredKey.has(item.label)) {
+      passwordKeyToStoredKey.set(item.label, item.key);
+    }
+  }
 
   const sanitizedIncoming: Record<string, any> = { ...(incomingVariables ?? {}) };
-  passwordKeys.forEach((key) => {
-    if (!Object.hasOwn(sanitizedIncoming, key)) return;
+  passwordKeyToStoredKey.forEach((storedKey, incomingKey) => {
+    if (!Object.hasOwn(sanitizedIncoming, incomingKey)) return;
+    const rawPreviousValue =
+      storedVariables && Object.hasOwn(storedVariables, storedKey)
+        ? storedVariables[storedKey]
+        : defaultPasswordValueByKey.get(storedKey);
     const { resolved } = resolveClientSecretValue({
-      value: sanitizedIncoming[key],
-      previousValue: normalizeDeclaredPasswordValue(storedVariables?.[key]),
+      value: sanitizedIncoming[incomingKey],
+      previousValue: normalizeDeclaredPasswordValue(rawPreviousValue),
       onUnresolvedMask: 'clear'
     });
-    sanitizedIncoming[key] = resolved;
+    sanitizedIncoming[incomingKey] = resolved;
   });
 
   if (!storedVariables) return sanitizedIncoming;

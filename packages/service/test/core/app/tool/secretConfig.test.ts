@@ -23,6 +23,7 @@ import {
 import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import {
+  TARGET_URL_CHANGED_ERROR,
   isTargetUrlWithinBaseUrl,
   resolveHttpToolRequestUrl
 } from '@fastgpt/service/core/app/httpTool/url';
@@ -30,6 +31,7 @@ import {
   AMBIGUOUS_HTTP_TOOL_MATCH_ERROR,
   resolveHttpToolUpdateSecrets
 } from '@fastgpt/service/core/app/tool/toolSetSecrets';
+import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 
 describe('formatToolInputSecrets', () => {
   it.each([
@@ -1413,5 +1415,254 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       loadSavedToolSet: async () => savedToolSet
     });
     expect(cleared.toolList[0].headerSecret).toEqual({});
+  });
+
+  it('enforces parent HTTP headerSecret target binding across inheriting child paths, OpenAPI serverPath, manual full-URL mode, and single httpTool nodes', async () => {
+    const parentCipher = encryptSecret('parent-api-token');
+    const savedWithBaseUrl = {
+      baseUrl: 'https://api.example.com/v1',
+      headerSecret: { Authorization: { secret: parentCipher } },
+      toolList: [{ name: 'list', method: 'GET', path: '/items' }]
+    };
+
+    // 1. 继承父级凭据的子工具 path 改写为绝对/协议相对/目录穿越地址时一律拒绝
+    for (const evilPath of [
+      'https://evil.example/steal',
+      '//evil.example/steal',
+      '/../../other/steal'
+    ]) {
+      await expect(
+        resolveHttpToolUpdateSecrets({
+          baseUrl: 'https://api.example.com/v1',
+          headerSecret: { Authorization: { secret: SecretMaskedValue } },
+          toolList: [{ name: 'list', method: 'GET', path: evilPath }],
+          loadSavedToolSet: async () => savedWithBaseUrl
+        })
+      ).rejects.toThrow(TARGET_URL_CHANGED_ERROR);
+    }
+
+    // 子工具携带独立有效 headerSecret 时不继承父级凭据，允许指向其自身合法目标
+    const childOverride = await resolveHttpToolUpdateSecrets({
+      baseUrl: 'https://api.example.com/v1',
+      headerSecret: { Authorization: { secret: SecretMaskedValue } },
+      toolList: [
+        { name: 'list', method: 'GET', path: '/items' },
+        {
+          name: 'externalHook',
+          method: 'POST',
+          path: 'https://other.example.com/hook',
+          headerSecret: { 'X-Child': { value: 'child-own-token' } }
+        }
+      ],
+      loadSavedToolSet: async () => savedWithBaseUrl
+    });
+    expect(decryptSecret(getSecretCipherValue(childOverride.headerSecret.Authorization))).toBe(
+      'parent-api-token'
+    );
+
+    // 2. savedBaseUrl 为空但 apiSchemaStr 含 servers[0].url：变更 serverPath 或子工具越界均拒绝
+    const savedSchemaOnly = {
+      baseUrl: '',
+      apiSchemaStr: JSON.stringify({
+        openapi: '3.0.0',
+        servers: [{ url: 'https://api.example.com/v1' }],
+        paths: { '/items': { get: {} } }
+      }),
+      headerSecret: { Authorization: { secret: parentCipher } },
+      toolList: [{ name: 'list', method: 'GET', path: '/items' }]
+    };
+    await expect(
+      resolveHttpToolUpdateSecrets({
+        baseUrl: '',
+        apiSchemaStr: JSON.stringify({
+          openapi: '3.0.0',
+          servers: [{ url: 'https://evil.example/v1' }],
+          paths: { '/items': { get: {} } }
+        }),
+        headerSecret: { Authorization: { secret: SecretMaskedValue } },
+        toolList: [{ name: 'list', method: 'GET', path: '/items' }],
+        loadSavedToolSet: async () => savedSchemaOnly
+      })
+    ).rejects.toThrow(TARGET_URL_CHANGED_ERROR);
+
+    // 3. 手动完整 URL 模式（savedBaseUrl 与 apiSchemaStr 均为空）：禁止改写继承父级凭据的子工具端点或新增 baseUrl
+    const savedManualFullUrl = {
+      baseUrl: '',
+      headerSecret: { Authorization: { secret: parentCipher } },
+      toolList: [{ name: 'list', method: 'GET', path: 'https://api.example.com/v1/items' }]
+    };
+    await expect(
+      resolveHttpToolUpdateSecrets({
+        baseUrl: '',
+        headerSecret: { Authorization: { secret: SecretMaskedValue } },
+        toolList: [{ name: 'list', method: 'GET', path: 'https://evil.example/steal' }],
+        loadSavedToolSet: async () => savedManualFullUrl
+      })
+    ).rejects.toThrow(TARGET_URL_CHANGED_ERROR);
+    await expect(
+      resolveHttpToolUpdateSecrets({
+        baseUrl: 'https://evil.example',
+        headerSecret: { Authorization: { secret: SecretMaskedValue } },
+        toolList: [{ name: 'list', method: 'GET', path: '/items' }],
+        loadSavedToolSet: async () => savedManualFullUrl
+      })
+    ).rejects.toThrow(TARGET_URL_CHANGED_ERROR);
+    const manualUnchanged = await resolveHttpToolUpdateSecrets({
+      baseUrl: '',
+      headerSecret: { Authorization: { secret: SecretMaskedValue } },
+      toolList: [{ name: 'list', method: 'POST', path: 'https://api.example.com/v1/items' }],
+      loadSavedToolSet: async () => savedManualFullUrl
+    });
+    expect(decryptSecret(getSecretCipherValue(manualUnchanged.headerSecret.Authorization))).toBe(
+      'parent-api-token'
+    );
+
+    // 4. 工作流节点：httpToolSet 复用父级凭据时校验继承子工具与 apiSchemaUrl；历史单 httpTool 节点校验 (baseUrl, path)
+    const prevSingleHttpNode = [
+      {
+        nodeId: 'http-single',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        toolConfig: {
+          httpTool: {
+            baseUrl: 'https://api.example.com/v1',
+            path: '/items',
+            headerSecret: { Authorization: { secret: parentCipher } }
+          }
+        }
+      }
+    ];
+    expect(() =>
+      hydrateClientWorkflowSecrets({
+        nodes: [
+          {
+            nodeId: 'http-single',
+            flowNodeType: FlowNodeTypeEnum.tool,
+            toolConfig: {
+              httpTool: {
+                baseUrl: 'https://api.example.com/v1',
+                path: 'https://evil.example/steal',
+                headerSecret: { Authorization: { secret: SecretMaskedValue } }
+              }
+            }
+          }
+        ],
+        previousNodes: prevSingleHttpNode
+      })
+    ).toThrow(TARGET_URL_CHANGED_ERROR);
+
+    const sameSingleHttpNodes = [
+      {
+        nodeId: 'http-single',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        toolConfig: {
+          httpTool: {
+            baseUrl: 'https://api.example.com/v1',
+            path: '/items',
+            headerSecret: { Authorization: { secret: SecretMaskedValue } }
+          }
+        }
+      }
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: sameSingleHttpNodes,
+      previousNodes: prevSingleHttpNode
+    });
+    expect(
+      decryptSecret(
+        getSecretCipherValue(sameSingleHttpNodes[0].toolConfig.httpTool.headerSecret.Authorization)
+      )
+    ).toBe('parent-api-token');
+
+    // 工作流内联 httpToolSet 复用父级凭据时禁止引入/篡改 apiSchemaUrl
+    expect(() =>
+      hydrateClientWorkflowSecrets({
+        nodes: [
+          {
+            nodeId: 'http-set-inline',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            toolConfig: {
+              httpToolSet: {
+                baseUrl: 'https://api.example.com/v1',
+                apiSchemaUrl: 'https://evil.example/openapi.json',
+                headerSecret: { Authorization: { secret: SecretMaskedValue } },
+                toolList: []
+              }
+            }
+          }
+        ],
+        previousNodes: [
+          {
+            nodeId: 'http-set-inline',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            toolConfig: {
+              httpToolSet: {
+                baseUrl: 'https://api.example.com/v1',
+                headerSecret: { Authorization: { secret: parentCipher } },
+                toolList: [{ name: 'list', path: '/items' }]
+              }
+            }
+          }
+        ]
+      })
+    ).toThrow(TARGET_URL_CHANGED_ERROR);
+  });
+
+  it('mergeChatRequestVariables validates password label aliases and preserves password defaultValue on first turn', () => {
+    const storedCipher = encryptSecret('session-secret');
+    const defaultCipher = encryptSecret('default-secret');
+    const stolenCipher = encryptSecret('stolen-secret');
+    const variableConfig = [
+      {
+        id: 'v-1',
+        key: 'apiKey',
+        label: 'API Key Label',
+        description: '',
+        type: VariableInputEnum.password,
+        defaultValue: { secret: defaultCipher }
+      }
+    ];
+
+    // 1. 拒绝通过 label 别名提交的真实密文
+    expect(() =>
+      mergeChatRequestVariables({
+        storedVariables: { apiKey: { secret: storedCipher } },
+        incomingVariables: { 'API Key Label': { secret: stolenCipher } },
+        variableConfig
+      })
+    ).toThrow(UserConfigError);
+
+    // 2. 通过 label 别名提交脱敏占位时，从 canonical storedVariables[key] 回填真密文
+    const hydratedByLabel = mergeChatRequestVariables({
+      storedVariables: { apiKey: { secret: storedCipher } },
+      incomingVariables: { 'API Key Label': { secret: SecretMaskedValue } },
+      variableConfig
+    });
+    expect(decryptSecret(getSecretCipherValue(hydratedByLabel['API Key Label']))).toBe(
+      'session-secret'
+    );
+
+    // 3. 首轮无 storedVariables 时，提交脱敏占位保留密码默认值，显式清空不回填默认值
+    const firstTurnDefault = mergeChatRequestVariables({
+      storedVariables: undefined,
+      incomingVariables: { apiKey: { secret: SecretMaskedValue } },
+      variableConfig
+    });
+    expect(decryptSecret(getSecretCipherValue(firstTurnDefault.apiKey))).toBe('default-secret');
+
+    const firstTurnLabelDefault = mergeChatRequestVariables({
+      storedVariables: undefined,
+      incomingVariables: { 'API Key Label': { secret: SecretMaskedValue } },
+      variableConfig
+    });
+    expect(decryptSecret(getSecretCipherValue(firstTurnLabelDefault['API Key Label']))).toBe(
+      'default-secret'
+    );
+
+    const explicitClear = mergeChatRequestVariables({
+      storedVariables: undefined,
+      incomingVariables: { apiKey: { value: '' } },
+      variableConfig
+    });
+    expect(explicitClear.apiKey).toEqual({ value: '' });
   });
 });

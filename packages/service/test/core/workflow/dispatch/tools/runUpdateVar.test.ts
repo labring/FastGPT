@@ -17,6 +17,8 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { WorkflowRunStateSnapshot } from '@fastgpt/service/core/workflow/dispatch/utils/containerRunState';
+import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
 import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
@@ -360,10 +362,58 @@ describe('dispatchUpdateVariable — Store variables', () => {
       expect(decryptSecretValue(stored.pwd)).toBe(text);
       expect(workflowStreamResponse).toHaveBeenCalledWith({
         event: 'updateVariables',
-        data: stored
+        data: { pwd: { secret: SecretMaskedValue } }
       });
     }
   );
+
+  it('容器子运行提交密码变量更新时，SSE updateVariables 仅推脱敏占位，父状态持久化保留真密文', async () => {
+    const parentWriter = vi.fn();
+    const variablesConfig = [
+      {
+        key: 'pwd',
+        label: 'API Key',
+        description: '',
+        type: VariableInputEnum.password,
+        valueType: WorkflowIOValueTypeEnum.string
+      }
+    ];
+    const props = buildProps(
+      {},
+      [
+        {
+          variable: ref('pwd'),
+          value: ref('source'),
+          renderType: FlowNodeInputTypeEnum.reference
+        }
+      ],
+      { isChildApp: false, chatConfig: { variables: variablesConfig } }
+    );
+    const parentContext = await WorkflowVariableState.create({
+      ...props,
+      variablesConfig,
+      runtimeOnlyVariables: { source: 'container-secret' }
+    });
+    const runState = new WorkflowRunStateSnapshot({
+      variableContext: parentContext,
+      workflowStreamResponse: parentWriter
+    });
+
+    await dispatchUpdateVariable({
+      ...props,
+      variableContext: runState.variableContext,
+      workflowStreamResponse: runState.workflowStreamResponse
+    });
+    await runState.commit();
+
+    expect(parentContext.get('pwd')).toBe('container-secret');
+    const stored = parentContext.toStoreRecord();
+    expect(decryptSecretValue(stored.pwd)).toBe('container-secret');
+    expect(parentWriter).toHaveBeenCalledWith({
+      event: 'updateVariables',
+      data: { pwd: { secret: SecretMaskedValue } }
+    });
+  });
 });
 
 describe('dispatchUpdateVariable — Array', () => {

@@ -7,7 +7,7 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
-  beforeUpdateAppFormat,
+  formatAppWorkflowSecretsForStorage,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -38,7 +38,7 @@ async function handler(
     bodySchema: UpdateHttpToolsBodySchema
   }).body;
 
-  const { app, teamId, tmbId } = await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
@@ -51,6 +51,7 @@ async function handler(
       const { headerSecret: formatedHeaderAuth, toolList: formattedToolList } =
         await resolveHttpToolUpdateSecrets({
           baseUrl,
+          apiSchemaStr,
           headerSecret,
           toolList,
           loadSavedToolSet: async () => {
@@ -69,7 +70,7 @@ async function handler(
         headerSecret: formatedHeaderAuth,
         customHeaders
       });
-      await beforeUpdateAppFormat({ nodes: [toolSetRuntimeNode], teamId, tmbId });
+      formatAppWorkflowSecretsForStorage({ nodes: [toolSetRuntimeNode] });
       const storageNodes = encodeHttpToolSetNodesForStorage([toolSetRuntimeNode]);
 
       await updateAppPublishedVersion({
