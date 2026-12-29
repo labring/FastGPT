@@ -339,12 +339,15 @@ overrides:
   '@types/react-dom': ^18
   bullmq@5>uuid@9: ^11.1.1
   cli-welcome>clear-any-console: 1.1.0
+  domutils@3: file:./packages/service/compat/domutils
   hast-util-raw@9: ^9.2.2
   katex@0.16: ^0.18.2
+  mongodb-memory-server-core@11>mongodb@7: 7.8.0
   parse5@7: ^8.1.1
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
   qs@6: ^6.16.1
+  query-string@7.1.3>decode-uri-component: file:./sdk/storage/compat/decode-uri-component
   react: ^18
   react-dom: ^18
   readdir-glob@3>minimatch@10: ^11.0.8
@@ -3842,6 +3845,12 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
+  '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component':
+    resolution: {directory: sdk/storage/compat/decode-uri-component, type: directory}
+
+  '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils':
+    resolution: {directory: packages/service/compat/domutils, type: directory}
+
   '@fastgpt-plugin/sdk-client@1.2.0-beta.4':
     resolution: {integrity: sha512-flIc3kxPzBkH7KGd8VWOWKd2RXBN4jqp6Hw5gfd3SWSupCOOltryHbIYY3UWI6NjU51PRqLIn9nhfCW2uSCm8w==}
     peerDependencies:
@@ -4439,6 +4448,9 @@ packages:
 
   '@mongodb-js/saslprep@1.4.11':
     resolution: {integrity: sha512-o9rAHc0IpIjuPSxRutWpE1F62x7n+4mVS4rCNHkzhIUMQcc18bb6xEq5wd2NdN0WjepIyXIppRshYI2kQDOZVA==}
+
+  '@mongodb-js/saslprep@1.6.7':
+    resolution: {integrity: sha512-yImKTTk4NWb4y8fUMg7tIQ6IZ3my4IFv3WatQzvW6wniBrMcD5kyfPzM8xo00aZsFYLFPTb3vLrTVKJEGf9B3w==}
 
   '@msgpackr-extract/msgpackr-extract-darwin-arm64@3.0.7':
     resolution: {integrity: sha512-2zPHLn+MuGJ6GP/5jDrwa9Jy0CI+D3Ibpvopf5SFfmc1G9gdofR4uB7YrJAAp4vodn/7iDOciyv8bgkRPLw7cA==}
@@ -8385,9 +8397,9 @@ packages:
   decode-named-character-reference@1.3.0:
     resolution: {integrity: sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q==}
 
-  decode-uri-component@0.2.2:
-    resolution: {integrity: sha512-FqUYQ+8o158GyGTrMFJms9qh3CqTKvAqgqsTnkLI8sKu0028orqBhxNMFkFen0zGyg6epACD32pjVk58ngIErQ==}
-    engines: {node: '>=0.10'}
+  decode-uri-component@0.5.1:
+    resolution: {integrity: sha512-vWHQkXgg2cE3BB4rR0c+PYw9BCQzLoNIRMI7AunIkZst74tw/vpPp7VLoYtsR/cy1f55g3XDWUslfeCZjiZJyA==}
+    engines: {node: '>=14.16'}
 
   decompress-response@10.0.0:
     resolution: {integrity: sha512-oj7KWToJuuxlPr7VV0vabvxEIiqNMo+q0NueIiL3XhtwC6FVOX7Hr1c0C4eD0bmf7Zr+S/dSf2xvkH3Ad6sU3Q==}
@@ -8548,9 +8560,6 @@ packages:
 
   domutils@2.8.0:
     resolution: {integrity: sha512-w96Cjofp72M5IIhpjgobBimYEfoPjx1Vx0BSX9P30WBdZW2WIKU0T1Bd0kz2eNZ9ikjKgHbEyKx8BB6H1L3h3A==}
-
-  domutils@3.2.2:
-    resolution: {integrity: sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==}
 
   domutils@4.1.2:
     resolution: {integrity: sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==}
@@ -11073,8 +11082,8 @@ packages:
       socks:
         optional: true
 
-  mongodb@7.5.0:
-    resolution: {integrity: sha512-5FnrEDLnvp6ycUOGLNLLU33BfCx2qmp2mJjGPDwKLruYsVzXVSK5fsGpoDXvsXJwBfBsD7ebMRdawbDxC2814g==}
+  mongodb@7.8.0:
+    resolution: {integrity: sha512-p2NKagbQ41+daACG/ZSvhTzeAo+DoEyWE9Cmpf/SyP3pTC43+X0mwKE/44PpKtCxp5wOxnXz+t2pXEZRSkt9Yg==}
     engines: {node: '>=20.19.0'}
     peerDependencies:
       '@aws-sdk/credential-providers': ^3.806.0
@@ -16423,6 +16432,15 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
+  '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component':
+    dependencies:
+      decode-uri-component: 0.5.1
+
+  '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils':
+    dependencies:
+      domhandler: 6.0.1
+      domutils: 4.1.2
+
   '@fastgpt-plugin/sdk-client@1.2.0-beta.4(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
@@ -17055,6 +17073,10 @@ snapshots:
       react-dom: 18.3.1(react@18.3.1)
 
   '@mongodb-js/saslprep@1.4.11':
+    dependencies:
+      sparse-bitfield: 3.0.3
+
+  '@mongodb-js/saslprep@1.6.7':
     dependencies:
       sparse-bitfield: 3.0.3
 
@@ -20707,14 +20729,14 @@ snapshots:
       css-what: 6.1.0
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
 
   cheerio@1.0.0-rc.12:
     dependencies:
       cheerio-select: 2.1.0
       dom-serializer: 2.0.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
       htmlparser2: 8.0.2
       parse5: 8.1.1
       parse5-htmlparser2-tree-adapter: 7.1.0
@@ -21063,7 +21085,7 @@ snapshots:
       boolbase: 1.0.0
       css-what: 6.1.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
       nth-check: 2.1.1
 
   css-select@7.0.0:
@@ -21357,7 +21379,7 @@ snapshots:
     dependencies:
       character-entities: 2.0.2
 
-  decode-uri-component@0.2.2: {}
+  decode-uri-component@0.5.1: {}
 
   decompress-response@10.0.0:
     dependencies:
@@ -21503,12 +21525,6 @@ snapshots:
       dom-serializer: 1.4.1
       domelementtype: 2.3.0
       domhandler: 4.3.1
-
-  domutils@3.2.2:
-    dependencies:
-      dom-serializer: 2.0.0
-      domelementtype: 2.3.0
-      domhandler: 5.0.3
 
   domutils@4.1.2:
     dependencies:
@@ -23177,21 +23193,21 @@ snapshots:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
       entities: 7.0.1
 
   htmlparser2@8.0.2:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
       entities: 4.5.0
 
   htmlparser2@9.1.0:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: '@fastgpt-internal/domutils-compat@file:packages/service/compat/domutils'
       entities: 4.5.0
 
   http-cache-semantics@4.1.1: {}
@@ -24901,7 +24917,7 @@ snapshots:
       find-cache-dir: 3.3.2
       follow-redirects: 1.16.3(debug@4.4.3)
       https-proxy-agent: 7.0.6
-      mongodb: 7.5.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+      mongodb: 7.8.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       new-find-package-json: 2.0.0
       semver: 7.8.5
       tar-stream: 3.2.2(bare-buffer@3.7.1)
@@ -24946,9 +24962,9 @@ snapshots:
       gcp-metadata: 5.3.0(encoding@0.1.13)
       socks: 2.8.10
 
-  mongodb@7.5.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
+  mongodb@7.8.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
     dependencies:
-      '@mongodb-js/saslprep': 1.4.11
+      '@mongodb-js/saslprep': 1.6.7
       bson: 7.3.4
       mongodb-connection-string-url: 7.0.2
     optionalDependencies:
@@ -25892,7 +25908,7 @@ snapshots:
 
   query-string@7.1.3:
     dependencies:
-      decode-uri-component: 0.2.2
+      decode-uri-component: '@fastgpt-internal/decode-uri-component-cjs@file:sdk/storage/compat/decode-uri-component'
       filter-obj: 1.1.0
       split-on-first: 1.1.0
       strict-uri-encode: 2.0.0
