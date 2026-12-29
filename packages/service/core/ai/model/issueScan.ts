@@ -36,6 +36,27 @@ export const collectModelStatusChange = ({
   return [{ modelId, modelScope, revision, initialStatus, nextStatus }];
 };
 
+/** 管理员写入和后台条件更新共用同一条引用扫描登记与投递路径。 */
+export const registerModelIssueScan = async ({
+  context,
+  revision,
+  changes,
+  tx
+}: {
+  context: ModelCatalogScope;
+  revision: number;
+  changes: readonly ModelStatusChange[];
+  tx: DbSession;
+}) => {
+  if (changes.length === 0) return;
+  await injectRepo(AIModelCatalogRepoToken).appendPendingIssueScan({
+    scope: context,
+    batch: { revision, ...getModelIssueScanTiming(), changes },
+    tx
+  });
+  tx.afterCommit(() => deliverModelIssueScans(context));
+};
+
 /** 有效状态变更与目录修订号同事务登记，提交后才访问投递路径。 */
 export const runModelTransactionWithIssueScan = async <
   T extends { issueChanges: readonly ModelStatusChange[] }
@@ -48,15 +69,8 @@ export const runModelTransactionWithIssueScan = async <
     return await runModelTransaction(context, async (tx, revision) => {
       hasPendingScan = false;
       const { issueChanges, ...result } = await write(tx, revision);
-      if (issueChanges.length > 0) {
-        await injectRepo(AIModelCatalogRepoToken).appendPendingIssueScan({
-          scope: context,
-          batch: { revision, ...getModelIssueScanTiming(), changes: issueChanges },
-          tx
-        });
-        hasPendingScan = true;
-        tx.afterCommit(() => deliverModelIssueScans(context));
-      }
+      await registerModelIssueScan({ context, revision, changes: issueChanges, tx });
+      hasPendingScan = issueChanges.length > 0;
       return result;
     });
   } catch (error) {

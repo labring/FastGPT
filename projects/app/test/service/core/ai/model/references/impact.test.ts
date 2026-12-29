@@ -4,6 +4,7 @@ import {
   hasTeamModelImpact
 } from '@/service/core/ai/model/references/impact';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
+import { getTeamReferencedModelIds } from '@fastgpt/service/core/ai/model/references/orchestration';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { STTModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -356,6 +357,26 @@ it('deduplicates current app and dataset impact and counts soft-deleted sources 
   });
   expect(findByIdAndAppIdSpy).not.toHaveBeenCalled();
   expect(findWorkflowByIdAndAppIdSpy).not.toHaveBeenCalled();
+
+  // 通知要汇总所有命中项，不能在命中首个知识库后漏掉仅在已发布应用中使用的模型。
+  await expect(getTeamReferencedModelIds({ teamId, modelIds: [] })).resolves.toEqual([]);
+  await expect(
+    getTeamReferencedModelIds({
+      teamId,
+      modelIds: [
+        deletedLlmId,
+        upcoming.modelId.toUpperCase(),
+        upcoming.modelId,
+        deletedEmbeddingId,
+        'draft-only',
+        'historical-only',
+        'unpublished-only',
+        'folder-only',
+        'other-team',
+        'soft-deleted'
+      ]
+    })
+  ).resolves.toEqual([deletedLlmId, upcoming.modelId, deletedEmbeddingId]);
 
   const secondApp = await createApp(teamId, null, '');
   const resourceQuery = { teamId, modelId: upcoming.modelId, pageSize: 1 };

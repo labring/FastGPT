@@ -1,4 +1,5 @@
 import { LeaseCache } from '@fastgpt/dal/redis/caches';
+import { modelDeprecationMQService } from '@fastgpt/dal/redis/bullmq/services/modelDeprecation';
 import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import {
   getCachedSystemModelHandle,
@@ -12,6 +13,10 @@ import {
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  getDeprecationDayStart,
+  MODEL_DEPRECATION_DAY_MS
+} from '@fastgpt/global/core/ai/model/deprecation';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { getSupportedReasoningEfforts } from '@fastgpt/global/core/ai/llm/utils';
 import {
@@ -498,6 +503,9 @@ describe('system model management integration: MongoDB transactions and runtime 
   });
 
   it('commits lifecycle changes before enqueue and recovers a failed import delivery', async () => {
+    // 公共 BullMQ 替身复用同一队列，单独观察下架任务，避免把它当成引用扫描。
+    const schedule = vi.spyOn(modelDeprecationMQService, 'addJob').mockResolvedValue(undefined);
+    const cancel = vi.spyOn(modelDeprecationMQService, 'cancelJobs').mockResolvedValue(undefined);
     const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
     const context = { scope: ModelScopeEnum.system } as const;
     const catalog = injectRepo(AIModelCatalogRepoToken);
@@ -512,8 +520,15 @@ describe('system model management integration: MongoDB transactions and runtime 
     const removed = await createSystemModel({ modelData: createDraft('lifecycle-removed') });
     expect(enqueue).not.toHaveBeenCalled();
 
-    await updateSystemModel({ modelId, modelData: { ...draft, isUpcomingDeprecation: true } });
+    const plannedDeprecationAt = getDeprecationDayStart(
+      new Date(Date.now() + 45 * MODEL_DEPRECATION_DAY_MS)
+    );
+    await updateSystemModel({ modelId, modelData: { ...draft, plannedDeprecationAt } });
     const firstCommitRevision = await readSystemCatalogRevision();
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(
+      { modelId, plannedDeprecationAt, action: 'disable' },
+      plannedDeprecationAt.getTime()
+    );
     expect(changesAt(0)).toMatchObject({
       [modelId]: {
         modelScope: 'system',
@@ -525,6 +540,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     // 模拟 Worker 在下一次变更前完成扫描。
     await catalog.acknowledgeIssueScans({ scope: context, revisions: [firstCommitRevision] });
     await updateModelStatus({ modelIds: [modelId, retained.modelId], isActive: false });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ modelId, plannedDeprecationAt });
     expect(changesAt(1)).toMatchObject({
       [modelId]: {
         initialStatus: 'upcoming_deprecation',

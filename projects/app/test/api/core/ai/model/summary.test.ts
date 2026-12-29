@@ -1,6 +1,11 @@
 import { handler } from '@/pages/api/core/ai/model/summary';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { type getModelTestMap, getModelTestDefaults, setModelTestMap } from '@test/modelCache';
+import {
+  type getModelTestMap,
+  getModelTestDefaults,
+  setModelTestMap,
+  setModelTestSnapshot
+} from '@test/modelCache';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -96,6 +101,31 @@ describe('POST /api/core/ai/model/summary', () => {
       'unauthorized'
     );
     expect(mocks.permission).not.toHaveBeenCalled();
+  });
+  it('returns the date for a permitted model while keeping forbidden and missing dates private', async () => {
+    const { llm } = getModelTestDefaults();
+    if (!llm) throw new Error('Expected a default LLM');
+    const plannedDeprecationAt = new Date('2027-03-31T00:00:00+08:00');
+    setModelTestSnapshot({
+      models: ['active', 'forbidden'].map((modelId) => ({
+        ...llm,
+        modelId,
+        model: modelId,
+        isActive: true,
+        isUpcomingDeprecation: true,
+        plannedDeprecationAt
+      }))
+    });
+    const { models } = await handler(
+      createNextHttpContext({ body: { modelIds: ['active', 'forbidden', 'missing'] } }).req
+    );
+    expect(models[0]).toMatchObject({
+      plannedDeprecationAt,
+      status: 'active',
+      isUpcomingDeprecation: true
+    });
+    expect(models[1].plannedDeprecationAt).toBeUndefined();
+    expect(models[2].plannedDeprecationAt).toBeUndefined();
   });
   it('derives outlink identity from its server-side configuration', async () => {
     const outLinkAuthData = { shareId: 'share', outLinkUid: 'visitor' };

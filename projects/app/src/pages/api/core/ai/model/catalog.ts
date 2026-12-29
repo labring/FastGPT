@@ -43,8 +43,8 @@ export async function handler(
   const permissionVersion = hashStr(
     [modelHandle.version, ...[...authorizedIds].toSorted()].join('\n')
   );
-  // 默认目录新增 autoRerankStatus 字段，升级响应版本以替换旧客户端持久缓存。
-  const runtimeVersion = `6:${modelHandle.version}:${permissionVersion}`;
+  // 旧目录不含计划下架日期，即使模型修订号未变也要刷新客户端缓存。
+  const runtimeVersion = `7:${modelHandle.version}:${permissionVersion}`;
   const availableModels = modelHandle
     .getActiveModels()
     .filter((model) => authorizedIds.has(model.modelId));

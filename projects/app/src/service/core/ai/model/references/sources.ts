@@ -33,6 +33,7 @@ export const readTeamModelReplacementSources = async ({
       type: model.type,
       isActive: model.isActive,
       isUpcomingDeprecation: model.isUpcomingDeprecation,
+      plannedDeprecationAt: model.plannedDeprecationAt,
       testMode: model.testMode,
       ...(model.type === ModelTypeEnum.llm
         ? {
@@ -51,6 +52,7 @@ export const readTeamModelReplacementSources = async ({
       type,
       isActive: false,
       isUpcomingDeprecation: false,
+      plannedDeprecationAt: undefined,
       testMode: undefined,
       vision: undefined,
       audio: undefined,
@@ -66,6 +68,7 @@ export const readTeamModelReplacementSources = async ({
       scope,
       isActive,
       isUpcomingDeprecation,
+      plannedDeprecationAt,
       testMode,
       vision,
       audio,
@@ -83,6 +86,7 @@ export const readTeamModelReplacementSources = async ({
           type: modelType,
           isActive: isActive === true,
           isUpcomingDeprecation,
+          plannedDeprecationAt,
           testMode,
           ...(vision !== undefined ? { vision } : {}),
           ...(audio !== undefined ? { audio } : {}),

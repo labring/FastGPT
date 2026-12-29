@@ -1,13 +1,24 @@
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import {
+  ImportedSystemModelSchema,
+  UpdateSystemModelsWithJsonBodySchema
+} from '@fastgpt/global/openapi/core/ai/model/api';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { modelDeprecationMQService } from '@fastgpt/dal/redis/bullmq/services/modelDeprecation';
 import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
+import {
+  iterateScheduledSystemModels,
+  processModelDeprecation,
+  recoverModelDeprecationJobs
+} from '@fastgpt/service/core/ai/model/deprecation';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
+import { formatDbModelToDocumentData } from '@fastgpt/service/core/ai/model/transform';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
@@ -56,7 +67,7 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
 // 只替换渠道 I/O 边界，模型、版本和 ACL 更新均执行真实数据库实现。
@@ -94,6 +105,255 @@ beforeEach(async () => {
   proxy.append.mockReset().mockResolvedValue({ addedModelsByChannel: [], failures: [] });
   proxy.rename.mockReset().mockResolvedValue(undefined);
   proxy.remove.mockReset().mockResolvedValue(undefined);
+});
+
+describe('scheduled system model deprecation', () => {
+  const scope = { scope: ModelScopeEnum.system } as const;
+  const deadline = new Date('2027-03-31T00:00:00+08:00');
+  const warning = new Date('2027-01-30T00:00:00+08:00');
+  const soon = new Date('2027-01-25T00:00:00+08:00');
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T08:00:00+08:00'));
+    vi.spyOn(modelDeprecationMQService, 'addJob').mockResolvedValue(undefined);
+    vi.spyOn(modelDeprecationMQService, 'cancelJobs').mockResolvedValue(undefined);
+    vi.spyOn(modelIssueScanMQService, 'deliverPending').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('publishes committed jobs, changes the catalog and records exactly one scan per due transition', async () => {
+    const committed: unknown[] = [];
+    vi.mocked(modelDeprecationMQService.addJob).mockImplementation(async ({ modelId }) => {
+      committed.push((await findAIModelDocById(modelId))?.plannedDeprecationAt);
+    });
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: deadline, isUpcomingDeprecation: true }
+    });
+    const task = { modelId, plannedDeprecationAt: deadline };
+    const warn = () => processModelDeprecation({ ...task, action: 'warn' });
+    const disable = () => processModelDeprecation({ ...task, action: 'disable' });
+    const catalog = injectRepo(AIModelCatalogRepoToken);
+    expect(committed).toEqual([deadline, deadline]);
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledWith(
+      { ...task, action: 'warn' },
+      warning.getTime()
+    );
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledWith(
+      { ...task, action: 'disable' },
+      deadline.getTime()
+    );
+    vi.setSystemTime(warning.getTime() - 1);
+    await warn();
+    await disable();
+    expect(await catalog.readRevision({ scope })).toBe(1);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: false
+    });
+
+    vi.setSystemTime(warning);
+    await Promise.all([warn(), warn()]);
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toMatchObject([
+      { modelId, isUpcomingDeprecation: true, plannedDeprecationAt: deadline }
+    ]);
+    vi.setSystemTime(deadline);
+    await warn();
+    await Promise.all([disable(), disable()]);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: deadline,
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    expect(await catalog.readRevision({ scope })).toBe(3);
+    expect(await catalog.listPendingIssueScans(scope)).toMatchObject([
+      {
+        revision: 2,
+        changes: [{ modelId, initialStatus: 'active', nextStatus: 'upcoming_deprecation' }]
+      },
+      {
+        revision: 3,
+        changes: [{ modelId, initialStatus: 'upcoming_deprecation', nextStatus: 'disabled' }]
+      }
+    ]);
+    expect(modelIssueScanMQService.deliverPending).toHaveBeenCalledTimes(2);
+
+    await updateModelStatus({ ...owner, modelIds: [modelId], isActive: true });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: null,
+      isActive: true
+    });
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an undated legacy warning until explicitly cleared and rejects nonfuture dates', async () => {
+    const legacy = await insertAIModelRawDoc({ ...draft, isUpcomingDeprecation: true });
+    const modelId = legacy._id.toHexString();
+    await updateModel({
+      ...owner,
+      modelId,
+      modelData: { ...draft, name: 'Edited', isUpcomingDeprecation: false }
+    });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      name: 'Edited',
+      isUpcomingDeprecation: true
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: null,
+      isUpcomingDeprecation: false
+    });
+    const today = new Date('2027-01-01T00:00:00+08:00');
+    await expect(
+      updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: today } })
+    ).rejects.toThrow('error_future_deadline');
+    await expect(
+      createModel({ ...owner, modelData: { ...draft, model: 'past', plannedDeprecationAt: today } })
+    ).rejects.toThrow('error_future_deadline');
+    expect(await countAIModelDocs({})).toBe(1);
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+    expect(modelDeprecationMQService.addJob).not.toHaveBeenCalled();
+  });
+
+  it('recalculates warning on enable, replaces obsolete jobs and rejects stale tasks after rescheduling or deletion', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: soon }
+    });
+    const plain = await createModel({ ...owner, modelData: { ...draft, model: 'plain' } });
+    const old = { modelId, plannedDeprecationAt: soon };
+    const modelIds = [modelId, plain.modelId];
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledExactlyOnceWith(
+      { ...old, action: 'disable' },
+      soon.getTime()
+    );
+    await updateModelStatus({ ...owner, modelIds, isActive: false });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: false,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: soon
+    });
+    expect(await findAIModelDocById(plain.modelId)).toMatchObject({ isActive: false });
+    expect(modelDeprecationMQService.cancelJobs).toHaveBeenCalledExactlyOnceWith(old);
+    await updateModelStatus({ ...owner, modelIds, isActive: true });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, name: 'Edited' } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: true,
+      plannedDeprecationAt: soon
+    });
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledTimes(2);
+    await updateModel({
+      ...owner,
+      modelId,
+      modelData: { ...draft, plannedDeprecationAt: deadline }
+    });
+    expect(modelDeprecationMQService.cancelJobs).toHaveBeenLastCalledWith(old);
+    expect(modelDeprecationMQService.addJob).toHaveBeenCalledTimes(4);
+    vi.setSystemTime(soon);
+    await processModelDeprecation({ ...old, action: 'disable' });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: deadline
+    });
+    await deleteModels({ ...owner, modelIds: [modelId] });
+    expect(modelDeprecationMQService.cancelJobs).toHaveBeenLastCalledWith({
+      modelId,
+      plannedDeprecationAt: deadline
+    });
+    vi.setSystemTime(deadline);
+    await processModelDeprecation({ modelId, plannedDeprecationAt: deadline, action: 'disable' });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      deleteTime: expect.any(Date),
+      plannedDeprecationAt: null
+    });
+    expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope })).toBe(7);
+  });
+
+  it('round-trips disabled history via JSON without creating jobs or allowing an expired model to go live', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, isActive: false, plannedDeprecationAt: soon }
+    });
+    vi.setSystemTime(deadline);
+    const stored = await findAIModelDocById(modelId);
+    const exported = ImportedSystemModelSchema.parse({
+      ...formatDbModelToDocumentData(stored!),
+      modelId
+    });
+    expect(exported.plannedDeprecationAt).toEqual(soon);
+    await clearAIModelCollections();
+    const parsed = UpdateSystemModelsWithJsonBodySchema.parse({
+      config: JSON.stringify([exported])
+    });
+    await importSystemModels(parsed);
+    const [restored] = await findAIModelDocs({ deleteTime: null });
+    expect(restored).toMatchObject({
+      plannedDeprecationAt: soon,
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
+    await expect(
+      importSystemModels({ config: [{ ...parsed.config[0], isActive: true }] })
+    ).rejects.toThrow('error_future_deadline');
+    await expect(
+      updateModel({
+        ...owner,
+        modelId: restored._id,
+        modelData: { ...draft, isActive: false, plannedDeprecationAt: soon }
+      })
+    ).rejects.toThrow('error_future_deadline');
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+    expect(modelDeprecationMQService.addJob).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds missed jobs from imported local IDs, skips expired warnings and clears omitted plans', async () => {
+    const add = vi
+      .mocked(modelDeprecationMQService.addJob)
+      .mockRejectedValueOnce(new Error('Queue unavailable'));
+    const foreignId = new Types.ObjectId().toString();
+    await importSystemModels({
+      config: [{ ...draft, modelId: foreignId, plannedDeprecationAt: deadline }]
+    });
+    const [stored] = await Array.fromAsync(iterateScheduledSystemModels());
+    expect(stored._id).not.toBe(foreignId);
+    const task = { modelId: stored._id, plannedDeprecationAt: deadline };
+    expect(add).toHaveBeenCalledWith({ ...task, action: 'disable' }, deadline.getTime());
+    add.mockClear();
+    vi.setSystemTime(warning.getTime() + 1000);
+    const assertValid = vi
+      .fn()
+      .mockImplementationOnce(() => {})
+      .mockImplementation(() => {
+        throw new Error('Lease expired');
+      });
+    await expect(recoverModelDeprecationJobs(assertValid)).rejects.toThrow('Lease expired');
+    expect(add).toHaveBeenCalledExactlyOnceWith({ ...task, action: 'disable' }, deadline.getTime());
+    add.mockClear();
+    await recoverModelDeprecationJobs(vi.fn());
+    expect(add).toHaveBeenCalledWith({ ...task, action: 'warn' }, warning.getTime());
+    expect(add).toHaveBeenCalledWith({ ...task, action: 'disable' }, deadline.getTime());
+    add.mockClear();
+    vi.setSystemTime(deadline);
+    await recoverModelDeprecationJobs(vi.fn());
+    expect(add).toHaveBeenCalledExactlyOnceWith({ ...task, action: 'disable' }, deadline.getTime());
+    await importSystemModels({
+      config: [{ ...draft, modelId: stored._id, isUpcomingDeprecation: true }]
+    });
+    expect(modelDeprecationMQService.cancelJobs).toHaveBeenCalledExactlyOnceWith(task);
+    expect(await findAIModelDocById(stored._id)).toMatchObject({
+      plannedDeprecationAt: null,
+      isUpcomingDeprecation: false
+    });
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+  });
 });
 
 describe('model lifecycle', () => {

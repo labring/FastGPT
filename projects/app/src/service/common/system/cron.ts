@@ -15,6 +15,7 @@ import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/appl
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
 import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
+import { recoverModelDeprecationJobs } from '@fastgpt/service/core/ai/model/deprecation';
 import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
 import { recoverPermissionSwitches } from '@fastgpt/service/support/permission/collection/enable';
@@ -147,6 +148,7 @@ export const startCron = () => {
     scope: 'app',
     tasks: {
       modelIssueScan: recoverModelIssueScans,
+      modelDeprecation: recoverModelDeprecationJobs,
       wechatPolling: resumeAllWechatPolling,
       teamDelete: recoverTeamDeleteJobs,
       appDelete: recoverAppDeleteJobs,

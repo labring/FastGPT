@@ -17,6 +17,8 @@ describe('GET /api/core/ai/model/list', () => {
           type: ModelTypeEnum.llm,
           scope: ModelScopeEnum.system,
           isActive: true,
+          plannedDeprecationAt: new Date('2027-03-31T00:00:00+08:00'),
+          isUpcomingDeprecation: true,
           requestAuth: 'private-secret',
           pricing: { tiers: [{ inputPrice: 1, outputPrice: 2 }] },
           config: { maxContext: 128000, maxResponse: 16000, quoteMaxToken: 30000 }

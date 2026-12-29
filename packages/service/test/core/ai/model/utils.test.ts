@@ -133,11 +133,12 @@ describe('upcoming model deprecation flag scope', () => {
     expect(omitted.unset).not.toContain('isUpcomingDeprecation');
   });
 
-  it('strips the optional flag from team model writes', () => {
+  it('strips system deprecation fields from team model writes', () => {
     expect(
       sanitizeTeamModelData({
         model: 'team-model',
         isUpcomingDeprecation: true,
+        plannedDeprecationAt: new Date(),
         teamId: 'team-1'
       })
     ).toEqual({ model: 'team-model' });

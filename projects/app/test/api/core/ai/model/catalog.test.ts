@@ -41,7 +41,7 @@ const model = {
   requestAuth: 'secret',
   config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
 } satisfies LLMModelDataType;
-const version = `6:catalog-version:${hashStr(['catalog-version', model.modelId].join('\n'))}`;
+const version = `7:catalog-version:${hashStr(['catalog-version', model.modelId].join('\n'))}`;
 
 describe('GET /api/core/ai/model/catalog', () => {
   beforeEach(() => {
@@ -74,10 +74,16 @@ describe('GET /api/core/ai/model/catalog', () => {
     ];
   });
 
-  it('returns the full desensitized catalog when the version changed', async () => {
-    const result = await handler({
-      query: { version: 'previous-catalog-version' }
-    } as any);
+  it('replaces the v6 cache with the full desensitized catalog and scheduled dates', async () => {
+    const plannedDeprecationAt = new Date('2027-03-31T00:00:00+08:00');
+    setModelTestSnapshot({
+      version: 'catalog-version',
+      models: [{ ...model, plannedDeprecationAt, isUpcomingDeprecation: false }],
+      configuredDefaultModelIds: { llm: model.modelId }
+    });
+    const result = await handler(
+      createNextHttpContext({ method: 'GET', query: { version: version.replace(/^7:/, '6:') } }).req
+    );
 
     expect(mocks.authUserPer).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -86,6 +92,10 @@ describe('GET /api/core/ai/model/catalog', () => {
       })
     );
     expect(result.version).toBe(version);
+    expect(result.data?.models[0]).toMatchObject({
+      plannedDeprecationAt,
+      isUpcomingDeprecation: false
+    });
     expect(result.data?.models[0]).not.toHaveProperty('requestAuth');
     expect(result.data?.defaultModelIds.llm).toBe(model.modelId);
     expect(result.data?.providers[0].provider).toBe('provider');

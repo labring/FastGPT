@@ -219,6 +219,10 @@ export const getPersonalModelIssues = async (
     return {
       modelId,
       status: issue.status,
+      plannedDeprecationAt:
+        issue.status === 'upcoming_deprecation'
+          ? lookup?.byId.get(modelId)?.plannedDeprecationAt
+          : undefined,
       slot: datasetSlot === UNKNOWN_ENUM_VALUE ? undefined : datasetSlot,
       type,
       name: model?.name,

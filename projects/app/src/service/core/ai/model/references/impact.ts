@@ -57,18 +57,25 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
     return { items: [], appCount: 0, datasetCount: 0, embeddingDatasetCount: 0 };
   }
   const items = new Map<string, ModelImpactItem>(
-    sources.map(({ modelId, isActive, isUpcomingDeprecation, scope, type, name }) => [
-      modelId,
-      {
+    sources.map(
+      ({ modelId, isActive, isUpcomingDeprecation, plannedDeprecationAt, scope, type, name }) => [
         modelId,
-        status: !isActive ? 'disabled' : isUpcomingDeprecation ? 'upcoming_deprecation' : 'active',
-        source: scope,
-        type,
-        name,
-        appCount: 0,
-        datasetCount: 0
-      }
-    ])
+        {
+          modelId,
+          status: !isActive
+            ? 'disabled'
+            : isUpcomingDeprecation
+              ? 'upcoming_deprecation'
+              : 'active',
+          plannedDeprecationAt,
+          source: scope,
+          type,
+          name,
+          appCount: 0,
+          datasetCount: 0
+        }
+      ]
+    )
   );
   const count = (ids: Iterable<string>, field: 'appCount' | 'datasetCount') => {
     const matchingIds = new Set(ids);

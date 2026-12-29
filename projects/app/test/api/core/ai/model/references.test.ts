@@ -301,6 +301,15 @@ describe('team model reference routes', () => {
       config: {}
     });
     addModelTestModel(disabled);
+    const upcoming = {
+      ...llm,
+      model: 'upcoming-source',
+      modelId: 'upcoming-source',
+      isActive: true,
+      isUpcomingDeprecation: true,
+      plannedDeprecationAt: new Date('2027-03-31T00:00:00+08:00')
+    };
+    addModelTestModel(upcoming);
     addModelTestModel(stt);
     const other = await getUser('other-team-owner');
     const [deleted, external] = await Promise.all([
@@ -321,6 +330,12 @@ describe('team model reference routes', () => {
     ]);
     const allowed = await Call(sources, { method: 'GET', auth: owner });
     expect(allowed.code, JSON.stringify(allowed)).toBe(200);
+    expect(allowed.data?.models).toContainEqual(
+      expect.objectContaining({
+        modelId: upcoming.modelId,
+        plannedDeprecationAt: upcoming.plannedDeprecationAt
+      })
+    );
     expect(allowed.data?.models).toContainEqual(
       expect.objectContaining({ modelId: disabled.modelId, isActive: false })
     );

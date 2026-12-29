@@ -1,10 +1,32 @@
 import pLimit from 'p-limit';
+import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import { getAppResourceModelIds } from '../../../app/resource/utils';
 import {
   iteratePublishedVersionModelResources,
   iterateTeamPublishedVersionIds
 } from '../../../app/resourceLookup';
 import { getDatasetReferenceIds, iterateDatasetModelReferences } from '../../../dataset/entity';
+
+/** 按候选顺序返回团队当前引用的模型。复用游标与并发上限，全部命中才提前结束。 */
+export const getTeamReferencedModelIds = async ({
+  teamId,
+  modelIds
+}: {
+  teamId: string;
+  modelIds: readonly string[];
+}): Promise<string[]> => {
+  const candidates = toUniqueNormalizedIds(modelIds);
+  const pending = new Set(candidates);
+  await teamUsesAnyModel({
+    teamId,
+    modelIds: candidates,
+    matchesModelId: (id) => {
+      pending.delete(id);
+      return pending.size === 0;
+    }
+  });
+  return candidates.filter((id) => !pending.has(id));
+};
 
 /** 判断团队的知识库或当前发布应用是否使用任一匹配的模型。 */
 export const teamUsesAnyModel = async ({
