@@ -63,6 +63,8 @@ RUN apk add --no-cache libffi libffi-dev strace bash
 
 COPY --from=builder /app/node_modules /app/node_modules
 COPY --from=builder /app/projects/mcp_server /app/projects/mcp_server
+# Node 启动时需要读取包配置，避免继承构建上下文中仅 root 可读的权限。
+RUN chmod 0644 /app/projects/mcp_server/package.json
 
 ENV NODE_ENV=production
 ENV PORT=3000
