@@ -3,6 +3,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { authDatasetCreate } from '@/service/core/dataset/auth';
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -11,11 +12,7 @@ import {
   CreateDatasetResponseSchema,
   type CreateDatasetResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
-import {
-  PerResourceTypeEnum,
-  WritePermissionVal
-} from '@fastgpt/global/support/permission/constant';
-import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
 import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
@@ -31,14 +28,12 @@ import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parent
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
-import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import {
   checkTeamDatasetFolderLimit,
   checkTeamDatasetLimit,
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
-import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import {
   assertActiveMemberInTx,
   resolveMemberWriteCheckModeFromAuthType,
@@ -68,21 +63,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     inheritPermission
   } = parseApiInput({ req, bodySchema: CreateDatasetBodySchema }).body;
 
-  // auth
-  const { teamId, tmbId, isRoot, authType } = parentId
-    ? await authDataset({
-        req,
-        datasetId: parentId,
-        authToken: true,
-        authApiKey: true,
-        per: WritePermissionVal
-      })
-    : await authUserPer({
-        req,
-        authToken: true,
-        authApiKey: true,
-        per: TeamDatasetCreatePermissionVal
-      });
+  const { teamId, tmbId, isRoot, authType } = await authDatasetCreate({ req, parentId });
 
   const datasetRepo = injectRepo(DatasetRepoToken);
   await checkCreateResourceParent({

@@ -447,6 +447,7 @@ const CreateModal = ({
         {isExternalDataset && (
           <Box mt={4} w={'100%'}>
             <ExternalDatasetForm
+              parentId={watch('parentId') || undefined}
               value={externalDatasetConfig}
               lockedPluginId={externalPlugin?.pluginId}
               pluginDetailOverride={externalPlugin}

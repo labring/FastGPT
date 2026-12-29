@@ -159,6 +159,7 @@ const ExternalDatasetForm = ({
   value,
   onChange,
   datasetId,
+  parentId,
   lockedPluginId,
   pluginDetailOverride,
   onSelectedPluginChange,
@@ -168,6 +169,7 @@ const ExternalDatasetForm = ({
   value?: ExternalDatasetConfigType;
   onChange: (next: ExternalDatasetConfigType) => void;
   datasetId?: string;
+  parentId?: string;
   lockedPluginId?: string;
   pluginDetailOverride?: ExternalDatasetPluginMeta;
   onSelectedPluginChange?: (plugin?: ExternalDatasetPluginMeta) => void;
@@ -338,6 +340,8 @@ const ExternalDatasetForm = ({
     };
   }, [datasetId, lockedPluginId, selectedPlugin?.pluginId, supportsListDatasets]);
 
+  const connectionScope = datasetId ? { datasetId } : parentId ? { parentId } : {};
+
   const runConnectionTest = async () => {
     const targetPluginId = value?.pluginId || lockedPluginId;
     if (!targetPluginId) return;
@@ -352,7 +356,7 @@ const ExternalDatasetForm = ({
     try {
       if (supportsValidate) {
         const validateRes = await postValidateExternalDataset({
-          ...(datasetId ? { datasetId } : {}),
+          ...connectionScope,
           pluginId: targetPluginId,
           source: requestSource,
           remoteDatasetId: requestRemoteDatasetId,
@@ -370,7 +374,7 @@ const ExternalDatasetForm = ({
 
       if (supportsListDatasets) {
         const listRes = await postListRemoteExternalDatasets({
-          ...(datasetId ? { datasetId } : {}),
+          ...connectionScope,
           pluginId: targetPluginId,
           source: requestSource,
           secrets: requestSecrets,
@@ -429,7 +433,7 @@ const ExternalDatasetForm = ({
 
     try {
       const listRes = await postListRemoteExternalDatasets({
-        ...(datasetId ? { datasetId } : {}),
+        ...connectionScope,
         pluginId: targetPluginId,
         source: value?.source,
         secrets: value?.secrets,

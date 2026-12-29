@@ -134,13 +134,22 @@ const ExternalDatasetConnectionSchema = ExternalDatasetConfigSchema.pick({
   pluginId: true,
   source: true,
   secrets: true
-}).extend({
-  datasetId: ObjectIdSchema.optional().meta({
-    example: '68ad85a7463006c963799a05',
-    description: '编辑已有第三方知识库时传入，用于自动合并已保存密文'
+})
+  .extend({
+    datasetId: ObjectIdSchema.optional().meta({
+      example: '68ad85a7463006c963799a05',
+      description: '编辑已有第三方知识库时传入，用于合并已保存密文。与 parentId 互斥'
+    }),
+    parentId: ObjectIdSchema.optional().meta({
+      example: '68ad85a7463006c963799a06',
+      description: '在文件夹内新建时传入父文件夹 ID。根目录新建时省略，与 datasetId 互斥'
+    })
   })
-});
-export const ValidateExternalDatasetBodySchema = ExternalDatasetConnectionSchema.extend({
+  .refine(({ datasetId, parentId }) => !(datasetId && parentId), {
+    path: ['parentId'],
+    message: 'parentId and datasetId are mutually exclusive'
+  });
+export const ValidateExternalDatasetBodySchema = ExternalDatasetConnectionSchema.safeExtend({
   remoteDatasetId: ExternalDatasetConfigSchema.shape.remoteDatasetId
 });
 export type ValidateExternalDatasetBody = z.infer<typeof ValidateExternalDatasetBodySchema>;
@@ -157,7 +166,7 @@ export const ValidateExternalDatasetResponseSchema = z
   .meta({ description: '外部知识库连接与凭证校验结果' });
 export type ValidateExternalDatasetResponse = z.infer<typeof ValidateExternalDatasetResponseSchema>;
 
-export const ListRemoteExternalDatasetsBodySchema = ExternalDatasetConnectionSchema.extend({
+export const ListRemoteExternalDatasetsBodySchema = ExternalDatasetConnectionSchema.safeExtend({
   input: z
     .object({
       keyword: z.string().optional().meta({ example: '产品', description: '远端知识库检索关键词' }),

@@ -428,6 +428,9 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
       { documentId: 'doc-1', chunkId: 'seg-1' },
       { documentId: 'doc-2', chunkId: 'seg-2' }
     ]);
+    const padded = { ...a, documentId: ' doc-1 ', chunkId: ' seg-1 ' };
+    expect((await request([b, padded])).map((x) => x.q)).toEqual(['one', 'two']);
+    expect((await request([b, padded, a]))[0]).toMatchObject({ status: 'error' });
     expect((await request([b])).map((x) => x.status)).toEqual(['error', 'ok']);
     expect((await request([b, { ...a, documentId: 'other' }])).map((x) => x.status)).toEqual([
       'error',
@@ -436,6 +439,37 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
     expect((await request([b, a, { ...a, content: 'conflict' }])).map((x) => x.status)).toEqual([
       'error',
       'ok'
+    ]);
+  });
+
+  it('matches whitespace-only document IDs only when no document was requested', async () => {
+    mocks.listChatItemResponseByDataIds.mockResolvedValueOnce([
+      {
+        chatItemDataId: 'item-1',
+        data: {
+          id: 'node-search-1',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [
+            {
+              id: quoteIdCited,
+              datasetId: datasetIdA,
+              externalTargetFingerprint: validFingerprintA,
+              externalSource: { chunkId: ' seg-1 ', capabilities: { getChunks: true } }
+            }
+          ]
+        }
+      }
+    ]);
+    mocks.getExternalDatasetChunks.mockResolvedValueOnce({
+      items: [
+        { chunkId: 'seg-1', documentId: 'other', status: 'ok', content: 'wrong' },
+        { chunkId: 'seg-1', documentId: '  ', status: 'ok', content: 'right' }
+      ]
+    });
+    const { req, res } = buildHttpContext();
+    expect((await callHandler(req, res)).items[0]).toMatchObject({ status: 'ok', q: 'right' });
+    expect(mocks.getExternalDatasetChunks.mock.calls[0][0].input.items).toEqual([
+      { chunkId: 'seg-1' }
     ]);
   });
 

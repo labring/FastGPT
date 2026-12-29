@@ -284,6 +284,7 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
       .mockReturnValueOnce(reqTest2.promise)
       .mockReturnValueOnce(reqLoadMore.promise);
 
+    const parentId = '507f1f77bcf86cd799439012';
     let latestConfig: ExternalDatasetConfigType = {
       pluginId: 'dify-dataset',
       source: 'system',
@@ -294,6 +295,7 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
       const [config, setConfig] = useState<ExternalDatasetConfigType>(latestConfig);
       latestConfig = config;
       return React.createElement(ExternalDatasetForm, {
+        parentId,
         value: config,
         onChange: setConfig,
         lockedPluginId: 'dify-dataset',
@@ -346,6 +348,21 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     await act(async () => {
       reqTest2.resolve({ datasets: page1Items, hasMore: true });
     });
+
+    expect(mocks.postValidateExternalDataset).toHaveBeenCalledWith(
+      expect.objectContaining({ parentId })
+    );
+    expect(
+      mocks.postListRemoteExternalDatasets.mock.calls.map(([body]) => [
+        body.parentId,
+        body.datasetId,
+        body.input.page
+      ])
+    ).toEqual([
+      [parentId, undefined, 1],
+      [parentId, undefined, 1],
+      [parentId, undefined, 2]
+    ]);
 
     const options = Array.from(container.querySelectorAll<HTMLOptionElement>('select option'));
     expect(options).toHaveLength(101);

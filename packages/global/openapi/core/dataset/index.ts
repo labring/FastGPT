@@ -49,6 +49,22 @@ import {
   PostDatasetSyncBodySchema
 } from './api';
 
+const newExternalConnection = {
+  pluginId: 'dify-dataset',
+  secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' }
+};
+const externalConnectionExamples = {
+  root: { summary: '在根目录新建', value: newExternalConnection },
+  folder: {
+    summary: '在可写文件夹内新建',
+    value: { ...newExternalConnection, parentId: '68ad85a7463006c963799a06' }
+  },
+  edit: {
+    summary: '编辑已有知识库，复用已保存的凭证',
+    value: { pluginId: 'dify-dataset', datasetId: '68ad85a7463006c963799a05' }
+  }
+};
+
 export const DatasetPath: OpenAPIPath = {
   '/core/dataset/create': {
     post: {
@@ -484,7 +500,8 @@ export const DatasetPath: OpenAPIPath = {
       requestBody: {
         content: {
           'application/json': {
-            schema: ValidateExternalDatasetBodySchema
+            schema: ValidateExternalDatasetBodySchema,
+            examples: externalConnectionExamples
           }
         }
       },
@@ -508,7 +525,8 @@ export const DatasetPath: OpenAPIPath = {
       requestBody: {
         content: {
           'application/json': {
-            schema: ListRemoteExternalDatasetsBodySchema
+            schema: ListRemoteExternalDatasetsBodySchema,
+            examples: externalConnectionExamples
           }
         }
       },

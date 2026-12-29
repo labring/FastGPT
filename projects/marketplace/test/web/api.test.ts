@@ -7,6 +7,9 @@ import {
   getToolTags
 } from '../../src/web/api';
 
+vi.mock('next-i18next', () => ({
+  i18n: { t: (key: string) => (key === 'common:core.chat.error.data_error' ? '获取数据异常' : key) }
+}));
 const fetchMock = vi.fn();
 
 const tool = {
@@ -104,8 +107,11 @@ describe('marketplace web api', () => {
   ])('rejects malformed $name data before rendering', async ({ request, data, path }) => {
     fetchMock.mockResolvedValueOnce(mockJsonResponse(data));
     await expect(request()).rejects.toMatchObject({
-      name: 'ZodError',
-      issues: expect.arrayContaining([expect.objectContaining({ path: ['data', ...path] })])
+      message: '获取数据异常',
+      cause: {
+        name: 'ZodError',
+        issues: expect.arrayContaining([expect.objectContaining({ path: ['data', ...path] })])
+      }
     });
   });
 
@@ -118,8 +124,8 @@ describe('marketplace web api', () => {
       fetchMock.mockResolvedValueOnce({ ok, status, json: async () => ({ code, data: [] }) });
       if (ok) {
         await expect(getToolTags()).rejects.toMatchObject({
-          name: 'ZodError',
-          issues: [{ path: ['code'] }]
+          message: '获取数据异常',
+          cause: { name: 'ZodError', issues: [{ path: ['code'] }] }
         });
       } else {
         await expect(getToolTags()).rejects.toThrow('Marketplace request failed (503)');

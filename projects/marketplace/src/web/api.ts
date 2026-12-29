@@ -1,3 +1,4 @@
+import { i18n } from 'next-i18next';
 import { z } from 'zod';
 import {
   getMarketplaceToolsResponseSchema,
@@ -19,8 +20,11 @@ const requestMarketplace = async <T>(
 ): Promise<T> => {
   const response = await fetch(url, options);
   if (!response.ok) throw new Error(`Marketplace request failed (${response.status})`);
-  const { data } = z.object({ code: z.literal(200), data: schema }).parse(await response.json());
-  return data;
+  const result = z.object({ code: z.literal(200), data: schema }).safeParse(await response.json());
+  if (!result.success) {
+    throw new Error(i18n?.t('common:core.chat.error.data_error'), { cause: result.error });
+  }
+  return result.data.data;
 };
 
 export const getMarketplaceTools = (

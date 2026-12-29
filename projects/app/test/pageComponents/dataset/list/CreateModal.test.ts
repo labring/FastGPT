@@ -77,7 +77,8 @@ vi.mock('@/pageComponents/dataset/ExternalDatasetForm', async (importOriginal) =
     await importOriginal<typeof import('@/pageComponents/dataset/ExternalDatasetForm')>();
   return {
     ...actual,
-    default: () => null
+    default: ({ parentId }: { parentId?: string }) =>
+      React.createElement('span', { 'data-parent': parentId })
   };
 });
 import CreateModal from '@/pageComponents/dataset/list/CreateModal';
@@ -151,11 +152,13 @@ describe('dataset CreateModal model settings', () => {
     // 1. 初始状态：名称和 apiKey 均未填 -> 创建按钮禁用 + 必填提示
     const htmlIncomplete = renderToStaticMarkup(
       React.createElement(CreateModal, {
+        parentId: '507f1f77bcf86cd799439012',
         type: DatasetTypeEnum.externalDataset,
         externalPlugin: difyPlugin,
         onClose: vi.fn()
       })
     );
+    expect(htmlIncomplete).toContain('data-parent="507f1f77bcf86cd799439012"');
     expect(htmlIncomplete).toContain(
       'data-tooltip="dataset:external_dataset_required_incomplete_tip"'
     );
@@ -178,6 +181,8 @@ describe('dataset CreateModal model settings', () => {
         onClose: vi.fn()
       })
     );
+    // 连接测试与提交始终取同一份表单的目标目录。
+    expect(htmlMissingRemote).toContain('data-parent="507f1f77bcf86cd799439012"');
     expect(htmlMissingRemote).toContain(
       'data-tooltip="dataset:external_dataset_remote_select_required_tip"'
     );

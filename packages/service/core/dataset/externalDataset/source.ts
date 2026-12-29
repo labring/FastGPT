@@ -315,7 +315,7 @@ export const getExternalDatasetSourceChunks = async ({
 
       // 缺项、身份不匹配或同一引用有多条冲突结果，均不向调用方返回正文。
       const byRef = Map.groupBy(response.items, ({ documentId, chunkId }) =>
-        JSON.stringify([documentId, chunkId])
+        JSON.stringify([documentId?.trim() || undefined, chunkId.trim()])
       );
       for (const [index, key] of requested) {
         const matched = byRef.get(key);
