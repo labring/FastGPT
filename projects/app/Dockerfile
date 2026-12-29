@@ -5,7 +5,7 @@ WORKDIR /app
 ARG proxy
 
 RUN [ -z "$proxy" ] || sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources
-RUN npm install -g pnpm@10.33.2
+RUN npm install -g pnpm@11.29.1
 
 # copy packages and one project
 COPY pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
@@ -40,7 +40,7 @@ COPY --from=maindeps /app/projects/app/node_modules ./projects/app/node_modules
 
 RUN [ -z "$proxy" ] || sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources
 
-RUN npm install -g pnpm@10.33.2
+RUN npm install -g pnpm@11.29.1
 
 ENV NODE_OPTIONS="--max-old-space-size=6144"
 ENV NEXT_PUBLIC_BASE_URL=$base_url
