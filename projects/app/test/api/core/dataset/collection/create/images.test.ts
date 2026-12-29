@@ -206,6 +206,7 @@ describe('POST /api/core/dataset/collection/create/images', () => {
       },
       imageIds: ['dataset/team/cat.png'],
       modelAuthContext: { modelHandle: mockModelHandle, authorizedIds },
+      memberWriteCheckMode: 'active',
       createCollectionParams: {
         parentId,
         teamId: 'team-id',

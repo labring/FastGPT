@@ -3,6 +3,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { DatasetParseChunkRepoToken } from '@fastgpt/dal/db/repos/datasetParseChunk/repo';
@@ -75,6 +77,7 @@ const boundaryTables = [
   'chat_subagent_items',
   'resource_permissions',
   'system_moderation_plugins',
+  'team_members',
   'datasets',
   'dataset_ancestors',
   'dataset_collections',
@@ -158,6 +161,14 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
     await withHybridOceanBaseMongoRuntime(
       async (ctx) => {
         if (ctx.isRealOceanBase) {
+          await injectRepo(TeamMemberRepoToken).create({
+            data: {
+              _id: tmbId,
+              teamId,
+              userId: createEntityId(),
+              status: TeamMemberStatusEnum.active
+            }
+          });
           const defaults = getModelTestDefaults();
           await injectRepo(DatasetRepoToken).create({
             data: {
@@ -224,6 +235,9 @@ describe('PR OB-2 S3-TTL production transaction boundary', () => {
       },
       (query) => {
         const sqlLower = query.sql.trimStart().toLowerCase();
+        if (sqlLower.startsWith('select') && query.sql.includes('`team_members`')) {
+          return { rows: [{ _id: tmbId }] };
+        }
         if (sqlLower.startsWith('select') && query.sql.includes('`datasets`')) {
           return {
             rows: [

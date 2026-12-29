@@ -7,6 +7,10 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { getOutLinkBrandCreate } from '@fastgpt/service/support/outLink/branding/service';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
+import {
+  assertActiveMemberInTx,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -64,30 +68,38 @@ export async function handler(
     type: props.type,
     getTeamCanHideShareBrand
   });
-  // 同一应用下同一渠道的计数和创建必须串行，避免并发请求同时占用最后一个名额。
+  // 同一应用下同一渠道的计数和创建必须串行，避免并发请求同时占用最后一个名额；
+  // 锁顺序严格固定为：成员写屏障 → 外链并发租约 → 活跃成员复核与落库。
   const repo = injectRepo(OutLinkRepoToken);
-  await createLease.withConcurrency({
-    key: `outlink-create:${normalizeEntityId(appId)}:${props.type}`,
-    label: 'outlink-create',
-    concurrency: 1,
-    ttlMs: 30_000,
-    fn: async ({ assertValid }) => {
-      const count = await repo.countByAppAndType({ appId, type: props.type });
-      if (count >= getSystemInstanceConfig().resource.outLinkMaxCount) {
-        throw OutLinkErrEnum.exceedLimit;
-      }
-      assertValid();
-      await repo.create({
-        data: {
-          shareId,
-          teamId,
-          tmbId,
-          appId,
-          ...props,
-          ...brandConfig
+  await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      createLease.withConcurrency({
+        key: `outlink-create:${normalizeEntityId(appId)}:${props.type}`,
+        label: 'outlink-create',
+        concurrency: 1,
+        ttlMs: 30_000,
+        fn: async ({ assertValid }) => {
+          const count = await repo.countByAppAndType({ appId, type: props.type });
+          if (count >= getSystemInstanceConfig().resource.outLinkMaxCount) {
+            throw OutLinkErrEnum.exceedLimit;
+          }
+          await assertActiveMemberInTx({ teamId, tmbId });
+          await barrier.verifyValid();
+          assertValid();
+          await repo.create({
+            data: {
+              shareId,
+              teamId,
+              tmbId,
+              appId,
+              ...props,
+              ...brandConfig
+            }
+          });
         }
-      });
-    }
+      })
   });
 
   (async () => {

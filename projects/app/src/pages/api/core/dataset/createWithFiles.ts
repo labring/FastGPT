@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -39,6 +40,7 @@ import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   createCollectionAndInsertData,
+  prepareCollectionInsertInput,
   resolveCreateCollectionAndInsertTxRepos
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
@@ -51,6 +53,11 @@ import {
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
+import {
+  assertActiveMemberInTx,
+  resolveMemberWriteCheckModeFromAuthType,
+  withMemberResourceWriteBarrier
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import {
   addAuditLog,
   addAuditLogs,
@@ -76,7 +83,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     sangforFileParseConfig
   } = datasetParams;
 
-  const { teamId, tmbId, isRoot } = parentId
+  const { teamId, tmbId, isRoot, authType } = parentId
     ? await authDataset({
         req,
         datasetId: parentId,
@@ -158,6 +165,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   }));
   const repos: DialectAwareRepoToken[] = [
     ...new Set<DialectAwareRepoToken>([
+      TeamMemberRepoToken,
       DatasetRepoToken,
       ResourcePermissionRepoToken,
       ...preparedFiles.flatMap((file) =>
@@ -172,6 +180,28 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   // 在 S3 copy 外部副作用之前完成方言预检，防止混合模式拒绝事务前泄漏副本。
   const txOptions = withMongoCommitTimeout(repos);
 
+  const datasetModelFields = buildDatasetModelFields({
+    agent: agentModelData,
+    embedding: vectorModelData,
+    vlm: vlmModelData,
+    audio: audioModelData,
+    video: videoModelData
+  });
+  const sharedCollectionTemplate = {
+    datasetId,
+    teamId,
+    tmbId,
+    type: DatasetCollectionTypeEnum.file,
+    trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+    chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+    chunkTriggerMinSize: 1000,
+    chunkSettingMode: ChunkSettingModeEnum.auto,
+    chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+    chunkSize: 1024,
+    indexSize: 512,
+    customPdfParse: false
+  } as const;
+
   if (preparedFiles.length > 0) {
     // 锁外乐观预检：已达上限时快速拒绝，避免先做无效 S3 拷贝。
     await checkTeamDatasetLimit(teamId);
@@ -185,94 +215,135 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     }
   }
 
-  const { response: result, createdCollections } = await withTeamResourceQuotaLock(
-    { teamId, resource: 'dataset' },
-    async (lease) => {
-      await checkTeamDatasetLimit(teamId);
-
-      return runInTransaction(async (tx) => {
-        // 1. Create dataset
-        const dataset = await datasetRepo.create({
-          data: {
+  // 在进入写屏障、配额锁与事务之前完成一次模型配置与向量容量预检，避免事务内按文件重复访问外部向量统计。
+  const sharedPreparedCollectionInput =
+    preparedFiles.length > 0
+      ? await prepareCollectionInsertInput({
+          dataset: {
             _id: datasetId,
             parentId: parentId ? String(parentId) : null,
             name,
             teamId: String(teamId),
             tmbId: String(tmbId),
-            ...buildDatasetModelFields({
-              agent: agentModelData,
-              embedding: vectorModelData,
-              vlm: vlmModelData,
-              audio: audioModelData,
-              video: videoModelData
-            }),
+            ...datasetModelFields,
             avatar,
             intro: '',
             type: DatasetTypeEnum.dataset,
-            ...(sangforFileParseConfig && { sangforFileParseConfig })
+            updateTime: new Date(),
+            inheritPermission: true
           },
-          tx
-        });
+          modelAuthContext: { modelHandle, authorizedIds },
+          createCollectionParams: {
+            ...sharedCollectionTemplate,
+            name: preparedFiles[0].name,
+            fileId: preparedFiles[0].newKey,
+            metadata: {
+              relatedImgId: preparedFiles[0].newKey
+            }
+          }
+        })
+      : undefined;
 
-        // 2. Create permission
-        await createResourceDefaultCollaborators({
-          resource: dataset,
-          resourceType: PerResourceTypeEnum.dataset,
-          tmbId,
-          tx
-        });
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  // 锁顺序：成员写屏障 → 配额锁 → DB 事务；上方 S3 拷贝与向量容量统计均保持在屏障之外避免长占位。
+  const { response: result, createdCollections } = await withMemberResourceWriteBarrier({
+    teamId,
+    tmbId,
+    fn: (barrier) =>
+      withTeamResourceQuotaLock({ teamId, resource: 'dataset' }, async (lease) => {
+        await checkTeamDatasetLimit(teamId);
 
-        // 3. Refresh avatar (remove temporary TTL in the same transaction)
-        await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+        return runInTransaction(async (tx) => {
+          await assertActiveMemberInTx({
+            teamId,
+            tmbId,
+            tx,
+            mode: memberWriteCheckMode
+          });
 
-        // 4. Create collections and atomically remove temporary TTL of copied dataset files
-        const collections: Array<{ _id: string; name: string }> = [];
+          // 1. Create dataset
+          const dataset = await datasetRepo.create({
+            data: {
+              _id: datasetId,
+              parentId: parentId ? String(parentId) : null,
+              name,
+              teamId: String(teamId),
+              tmbId: String(tmbId),
+              ...datasetModelFields,
+              avatar,
+              intro: '',
+              type: DatasetTypeEnum.dataset,
+              ...(sangforFileParseConfig && { sangforFileParseConfig })
+            },
+            tx
+          });
 
-        for (const file of preparedFiles) {
-          const { collectionId } = await createCollectionAndInsertData({
-            dataset,
-            modelAuthContext: { modelHandle, authorizedIds },
-            createCollectionParams: {
+          // 2. Create permission
+          await createResourceDefaultCollaborators({
+            resource: dataset,
+            resourceType: PerResourceTypeEnum.dataset,
+            tmbId,
+            tx
+          });
+
+          // 3. Refresh avatar (remove temporary TTL in the same transaction)
+          await getS3AvatarSource().refreshAvatar(avatar, undefined, tx);
+
+          // 4. Create collections and atomically remove temporary TTL of copied dataset files
+          const collections: Array<{ _id: string; name: string }> = [];
+
+          for (const file of preparedFiles) {
+            const collectionParams = {
+              ...sharedCollectionTemplate,
               datasetId: dataset._id,
-              teamId,
-              tmbId,
-              type: DatasetCollectionTypeEnum.file,
               name: file.name,
               fileId: file.newKey,
               metadata: {
                 relatedImgId: file.newKey
-              },
-              trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-              chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-              chunkTriggerMinSize: 1000,
-              chunkSettingMode: ChunkSettingModeEnum.auto,
-              chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-              chunkSize: 1024,
-              indexSize: 512,
-              customPdfParse: false
+              }
+            };
+            const { collectionId } = await createCollectionAndInsertData({
+              dataset,
+              modelAuthContext: { modelHandle, authorizedIds },
+              createCollectionParams: collectionParams,
+              ...(sharedPreparedCollectionInput
+                ? {
+                    prepared: {
+                      ...sharedPreparedCollectionInput,
+                      formatCreateCollectionParams: {
+                        ...sharedPreparedCollectionInput.formatCreateCollectionParams,
+                        datasetId: dataset._id,
+                        fileId: file.newKey,
+                        metadata: {
+                          relatedImgId: file.newKey
+                        }
+                      }
+                    }
+                  }
+                : {}),
+              tx
+            });
+            collections.push({ _id: collectionId, name: file.name });
+          }
+
+          await barrier.verifyValid();
+          lease.assertValid();
+
+          return {
+            response: {
+              datasetId: String(dataset._id),
+              name: dataset.name,
+              avatar: dataset.avatar,
+              vectorModel: {
+                modelId: vectorModelData.modelId,
+                model: vectorModelData.model
+              }
             },
-            tx
-          });
-          collections.push({ _id: collectionId, name: file.name });
-        }
-
-        lease.assertValid();
-
-        return {
-          response: {
-            datasetId: String(dataset._id),
-            name: dataset.name,
-            avatar: dataset.avatar,
-            vectorModel: {
-              modelId: vectorModelData.modelId,
-              model: vectorModelData.model
-            }
-          },
-          createdCollections: collections
-        };
-      }, txOptions);
-    }
-  );
+            createdCollections: collections
+          };
+        }, txOptions);
+      })
+  });
 
   await enqueueDatasetTrainingBatch({
     teamId,

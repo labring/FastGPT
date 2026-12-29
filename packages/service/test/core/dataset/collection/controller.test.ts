@@ -40,7 +40,8 @@ const {
   mockPermissionEnabled,
   mockFindByResource,
   mockFindByResourceIds,
-  mockWriteResources
+  mockWriteResources,
+  mockFindActiveMemberId
 } = vi.hoisted(() => ({
   mockCreateMany: vi.fn(),
   mockFindExistingIds: vi.fn(),
@@ -60,7 +61,8 @@ const {
   mockPermissionEnabled: vi.fn(),
   mockFindByResource: vi.fn(),
   mockFindByResourceIds: vi.fn(),
-  mockWriteResources: vi.fn()
+  mockWriteResources: vi.fn(),
+  mockFindActiveMemberId: vi.fn(async ({ id }: { id: string }) => id)
 }));
 
 // 开关要回查 dataset 文档、ACL 快照要读写 ResourcePermissionRepository：都是真库读写，且集合权限
@@ -87,8 +89,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       insertResources: mockWriteResources
     }
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withPerm,
+    tokenName: 'TeamMemberRepository',
+    overrides: {
+      findActiveIdByIdAndTeam: mockFindActiveMemberId
+    }
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMember,
     tokenName: 'DatasetCollectionRepository',
     overrides: {
       createMany: mockCreateMany,
@@ -954,6 +963,7 @@ describe('createCollections / createOneCollection', () => {
     vi.resetAllMocks();
     mockCreateMany.mockImplementation(async ({ items }: { items: unknown[] }) => items);
     mockPermissionEnabled.mockResolvedValue(false);
+    mockFindActiveMemberId.mockImplementation(async ({ id }: { id: string }) => id);
   });
 
   it('空批次不解析标签、不读写 ACL 或创建集合', async () => {

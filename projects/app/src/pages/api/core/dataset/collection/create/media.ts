@@ -30,6 +30,7 @@ import {
   getDatasetModelAuthContext
 } from '@fastgpt/service/core/dataset/model';
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
+import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 
@@ -43,7 +44,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     bodySchema: CreateMediaCollectionByFileIdBodySchema
   }).body;
 
-  const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
+  const { teamId, tmbId, isRoot, authType, dataset } = await authDatasetCollectionCreate({
     req,
     authToken: true,
     authApiKey: true,
@@ -107,6 +108,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
   const result = await createCollectionAndInsertData({
     dataset,
     modelAuthContext,
+    memberWriteCheckMode: resolveMemberWriteCheckModeFromAuthType(authType),
     createCollectionParams: {
       datasetId,
       parentId,
