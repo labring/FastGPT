@@ -444,15 +444,30 @@ it.each([
   ['Link', 0],
   ['Link', 1000],
   ['MCP', 0],
-  ['MCP', 1000]
+  ['MCP', 1000],
+  ['Wechat', 1001]
 ] as const)('omits unchanged limits when renaming %s with QPM %s', async (channel, QPM) => {
   const qpm = await openEditor(editors[channel], OutLinkQpmReadSchema.parse(QPM));
-  expect(qpm?.value).toBe(QPM === 0 ? '100' : '1000');
+  expect(qpm?.value).toBe(QPM === 0 ? '100' : String(QPM));
   expect(document.body.textContent).not.toContain('publish:qpm_unset_tips');
   await change('name', 'renamed');
   await click();
+  expect(invalidFields()).toEqual([]);
+  expect(mocks.submit).toHaveBeenCalledOnce();
   expect(mocks.submit.mock.calls[0][0]).toMatchObject({ _id: 'id', name: 'renamed' });
   expect(mocks.submit.mock.calls[0][0]).not.toHaveProperty('limit');
+});
+
+it('only accepts the original QPM above the editor maximum', async () => {
+  await openEditor(editors.MCP, 1500);
+  await checkInvalid('limit.QPM', ['1001', '1501']);
+  await change('limit.QPM', '1500');
+  await change('name', 'renamed');
+  await click();
+  expect(mocks.submit).toHaveBeenCalledExactlyOnceWith(
+    { _id: 'id', name: 'renamed' },
+    '/support/outLink/update'
+  );
 });
 
 it('does not backfill the same Wecom QPM after returning to the first step', async () => {
