@@ -4,14 +4,10 @@ on:
   workflow_call:
   workflow_dispatch:
   schedule:
-    - cron: "0 18 * * 0"
+    - cron: "0 19 * * *" # 每天北京时间 03:00
   push:
-    branches:
-      - "main"
     tags:
       - "v*.*.*"
-    paths-ignore:
-      - "**/*.md"
   pull_request:
     branches:
       - "**"
@@ -23,8 +19,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
-# Only Secrets can fail the workflow on a pull request. On pushes, scheduled runs
-# and manual runs, any job that runs can fail the workflow.
+# PR 只运行 Secrets 和 Dependency review，后者失败不影响整体结论。
+# 每日、版本标签和手动运行保留全量检查，任一任务失败都会影响整体结论。
 jobs:
   secrets:
     name: Secrets
@@ -50,8 +46,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
         run: |
-          # A pull request is scanned by its own commits, a push by the commits
-          # it adds, and the weekly run by the commits of the last two weeks.
+          # PR 和版本标签优先按提交范围检查。每日、手动或无法确定范围时回看 14 天。
           range=""
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE..$PR_HEAD" =~ ^[0-9a-f]{40}[.][.][0-9a-f]{40}$ ]]; then
             range="$BASE..$PR_HEAD"
@@ -99,8 +94,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    if: ${{ github.event_name != 'schedule' }}
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,7 +117,7 @@ jobs:
 
       # The same scan again, as a report for code scanning. That mode never fails the job.
       - name: Collect the findings
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        if: ${{ always() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
@@ -141,7 +135,7 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload the findings to code scanning
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && hashFiles('trivy-misconfig.sarif') != '' }}
+        if: ${{ always() && hashFiles('trivy-misconfig.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-misconfig.sarif
@@ -154,7 +148,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,7 +172,7 @@ jobs:
 
       # The same scan again, as a report for code scanning. That mode never fails the job.
       - name: Collect the findings
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        if: ${{ always() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
@@ -197,7 +191,7 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload the findings to code scanning
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && hashFiles('trivy-dependencies.sarif') != '' }}
+        if: ${{ always() && hashFiles('trivy-dependencies.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-dependencies.sarif
@@ -210,8 +204,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    if: ${{ github.event_name != 'schedule' }}
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,7 +220,7 @@ jobs:
 
       # The same audit again, as a report for code scanning. That mode never fails the job.
       - name: Upload the findings to code scanning
-        if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) }}
+        if: ${{ always() }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           version: "1.33.1"
@@ -255,7 +248,7 @@ jobs:
     name: ${{ matrix.module.dir == '.' && 'govulncheck' || format('govulncheck ({0})', matrix.module.dir) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -273,10 +266,7 @@ jobs:
         if: matrix.module.apt
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ${{ matrix.module.apt }}
 
-      # The action installs Go and govulncheck, and fails this job on a vulnerability
-      # the code reaches and on any error of the scan. No module cache: the code
-      # of a pull request runs here, and a cache it wrote would be restored by
-      # later runs.
+      # The job fails on a reachable vulnerability or an error of the scan.
       - name: Scan the module for vulnerabilities that the code reaches
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:

@@ -2,10 +2,6 @@ name: Scorecard
 
 on:
   workflow_dispatch:
-  branch_protection_rule:
-  push:
-    branches:
-      - "main"
   schedule:
     - cron: "30 1 * * 0"
 
