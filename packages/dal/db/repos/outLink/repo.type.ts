@@ -2,9 +2,10 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
-import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmCreateSchema,
   OutLinkQpmWriteSchema,
   PublishChannelReadSchema,
   PublishChannelWriteSchema,
@@ -14,7 +15,7 @@ import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 新建发布渠道时两种仓储与 Mongo Schema 共用的 QPM 默认值。 */
-export const OUT_LINK_DEFAULT_QPM = DEFAULT_OUT_LINK_QPM;
+export const OUT_LINK_DEFAULT_QPM = OutLinkQpmCreateSchema.parse(undefined);
 /** 发布渠道未设置积分上限时的默认哨兵值。 */
 export const OUT_LINK_DEFAULT_MAX_USAGE_POINTS = -1;
 /** 企微智能机器人长连接 `botId` 跨团队全局唯一约束标识（DB 无关）。 */

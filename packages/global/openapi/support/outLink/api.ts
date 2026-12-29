@@ -5,8 +5,8 @@ import { strictEnum } from '../../../common/zod/enum';
 import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from '../../../support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmCreateSchema,
   OutLinkQpmReadSchema,
-  OutLinkQpmWriteSchema,
   PublishChannelQuerySchema,
   PublishChannelReadSchema,
   WechatAppSchema,
@@ -25,9 +25,10 @@ const OptionalDateSchema = z.preprocess((value) => {
 const OutLinkLimitSchema = z
   .object({
     expiredTime: OptionalDateSchema.meta({ description: '过期时间' }),
-    QPM: OutLinkQpmWriteSchema.optional()
-      .default(DEFAULT_OUT_LINK_QPM)
-      .meta({ example: DEFAULT_OUT_LINK_QPM, description: '每分钟问题数限制，须为正整数' }),
+    QPM: OutLinkQpmCreateSchema.meta({
+      example: DEFAULT_OUT_LINK_QPM,
+      description: '每分钟问题数限制，须为正整数'
+    }),
     maxUsagePoints: z.number().optional().default(-1).meta({
       example: -1,
       description: '最大积分用量限制'
