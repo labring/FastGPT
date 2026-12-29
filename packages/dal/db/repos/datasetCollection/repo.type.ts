@@ -1129,12 +1129,35 @@ export type DatasetCollectionRepository = {
   listIdAndDatasetByTeam: (
     params: { teamId: string } & DbReadOptions
   ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+  /**
+   * 按团队分片查询未软删集合，忽略非法、重复和不存在的 ID。校验事务后，空输入或无效团队返回 []。
+   * 默认只返回 _id、datasetId。Mongo 交接可用 includeOwner 加查必需的 tmbId，
+   * onRowError 为 strict 时投影字段损坏即抛错，默认跳过坏行。
+   */
   listIdAndDatasetByIds: (
-    params: { teamId: string; collectionIds: readonly string[] } & DbReadOptions
-  ) => Promise<DatasetCollectionIdDatasetDTO[]>;
+    params: {
+      teamId: string;
+      collectionIds: readonly string[];
+      includeOwner?: boolean;
+      onRowError?: 'strict' | 'skip';
+    } & DbReadOptions
+  ) => Promise<(DatasetCollectionIdDatasetDTO & { tmbId?: string })[]>;
   listOwnedIdAndDatasetPage: (
-    params: { teamId: string; tmbId: string; afterId?: string; limit: number } & DbReadOptions
-  ) => Promise<{ items: DatasetCollectionIdDatasetDTO[]; nextCursor?: string }>;
+    params: {
+      teamId: string;
+      tmbId: string;
+      afterId?: string;
+      limit: number;
+      onRowError?: 'strict' | 'skip';
+    } & DbReadOptions
+  ) => Promise<{
+    items: DatasetCollectionIdDatasetDTO[];
+    nextCursor?: string;
+  }>;
+  /** Mongo 异步离职交接专用：窄投影 `_id` 存在性探测，避免缺失 `datasetId` 等坏行被过滤导致漏建任务。 */
+  existsOwnedByMember?: (
+    params: { teamId: string; tmbId: string } & DbReadOptions
+  ) => Promise<boolean>;
   transferOwnerById: (
     params: {
       id: string;

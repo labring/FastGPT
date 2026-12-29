@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -22,7 +22,12 @@ import {
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
 import { PersistedBinarySchema } from '@fastgpt/dal/db/parse';
-import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  DbRuntime,
+  getDbRuntime
+} from '@fastgpt/dal/db/runtime';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { OceanBaseDatasetCollectionRepository } from '../../../../db/repos/datasetCollection/oceanbase/repo';
 import {
@@ -64,7 +69,8 @@ import {
 } from '@fastgpt/dal/testing';
 import {
   DatasetColCollectionName,
-  datasetCollectionMongoCollection
+  datasetCollectionMongoCollection,
+  type DatasetCollectionMongoDoc
 } from '../../../../db/repos/datasetCollection/mongo/schema';
 import {
   DATASET_COLLECTION_EXT_FILE_UNIQUE_KEY,
@@ -1050,7 +1056,7 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
 
     const items = Array.from({ length: total }, (_, idx) => ({
       teamId,
-      tmbId,
+      tmbId: idx === total - 1 ? createEntityId() : tmbId,
       datasetId,
       type: DatasetCollectionTypeEnum.file,
       name: `Batch-${idx}`,
@@ -1063,6 +1069,24 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     const allIds = created.map((item) => item._id);
     const foundExisting = await repo.findExistingIds({ teamId, ids: allIds });
     expect(foundExisting).toHaveLength(total);
+
+    const lookup = { teamId, collectionIds: [...allIds, 'invalid', allIds[0]] };
+    const byId = (a: { _id: string }, b: { _id: string }) => a._id.localeCompare(b._id);
+    const expected = [...created].sort(byId);
+    const pairs = await repo.listIdAndDatasetByIds(lookup);
+    expect(pairs.sort(byId)).toStrictEqual(
+      expected.map(({ _id, datasetId }) => ({ _id, datasetId }))
+    );
+    if (backend.dialect === 'mongo') {
+      const owners = await repo.listIdAndDatasetByIds({
+        ...lookup,
+        includeOwner: true,
+        onRowError: 'strict'
+      });
+      expect(owners.sort(byId)).toStrictEqual(
+        expected.map(({ _id, datasetId, tmbId }) => ({ _id, datasetId, tmbId }))
+      );
+    }
 
     // bulkUpdateParents 对非法 ID 单独标失败而不中断合法更新
     const folderId = createEntityId();
@@ -2059,6 +2083,98 @@ describe('DatasetCollectionRepository Mongo-only legacy BSON, dirty records & in
 
   beforeEach(async () => {
     await ctx.clearAll();
+  });
+
+  it('probes active collections without parsing bad rows, but rejects corrupt handover pages', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const row = {
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(tmbId),
+      type: DatasetCollectionTypeEnum.file,
+      name: 'old'
+    };
+    const deletedId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: { ...row, _id: new Types.ObjectId(deletedId), deleteTime: new Date() }
+    });
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId })).toBe(false);
+    const id = new Types.ObjectId();
+    await ctx.insertRawRow({ table: DatasetColCollectionName, row: { ...row, _id: id } });
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId })).toBe(true);
+    const lookup = (collectionIds: string[]) =>
+      repo.listIdAndDatasetByIds({
+        teamId,
+        collectionIds,
+        includeOwner: true,
+        onRowError: 'strict'
+      });
+    expect(await lookup([])).toEqual([]);
+    expect(await lookup([deletedId, createEntityId()])).toEqual([]);
+    const missingOwner = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: DatasetColCollectionName,
+      row: { _id: missingOwner, teamId: row.teamId, datasetId }
+    });
+    const ids = [String(missingOwner)];
+    expect(await repo.listIdAndDatasetByIds({ teamId, collectionIds: ids })).toStrictEqual([
+      { _id: String(missingOwner), datasetId: String(datasetId) }
+    ]);
+    expect(
+      await repo.listIdAndDatasetByIds({ teamId: createEntityId(), collectionIds: ids })
+    ).toEqual([]);
+    await expect(lookup(ids)).rejects.toMatchObject({
+      recordId: String(missingOwner)
+    });
+    await expect(lookup([String(id)])).rejects.toMatchObject({ recordId: String(id) });
+    const foreign = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: null
+    });
+    try {
+      for (const collectionIds of [[], ['invalid'], [String(id)]]) {
+        await expect(
+          repo.listIdAndDatasetByIds({ teamId, collectionIds, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+      for (const member of [tmbId, 'invalid']) {
+        await expect(
+          repo.existsOwnedByMember!({ teamId, tmbId: member, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+    } finally {
+      await foreign.dispose('aborted');
+    }
+    const model = getDbRuntime('mongo').bindMongoModel<
+      DatasetCollectionMongoDoc,
+      Model<DatasetCollectionMongoDoc>
+    >(datasetCollectionMongoCollection);
+    const { explain } = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () => lookup([deletedId, createEntityId()])
+    });
+    expect(explain.hasCollscan).toBe(false);
+    expect(explain.hasSort).toBe(false);
+    expect(explain.usesIndex('_id_')).toBe(true);
+
+    const plan = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOne',
+      run: () => repo.existsOwnedByMember!({ teamId, tmbId })
+    });
+    expect(plan.explain.hasCollscan).toBe(false);
+    expect(plan.explain.hasSort).toBe(false);
+    expect(plan.explain.usesIndex('fg_dataset_col_team_tmb_id')).toBe(true);
+
+    expect(await repo.existsOwnedByMember?.({ teamId: 'invalid', tmbId })).toBe(false);
+    expect(await repo.existsOwnedByMember?.({ teamId, tmbId: 'invalid' })).toBe(false);
+    await expect(
+      repo.listOwnedIdAndDatasetPage({ teamId, tmbId, limit: 10, onRowError: 'strict' })
+    ).rejects.toMatchObject({ recordId: String(id) });
   });
 
   it('supports listPage nameSortKey indexed sort, tag prefilters, tag updates, and audit display fault tolerance', async () => {

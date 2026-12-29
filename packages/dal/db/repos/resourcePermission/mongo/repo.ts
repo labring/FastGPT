@@ -756,6 +756,7 @@ export class MongoResourcePermissionRepository
     resourceType,
     afterId,
     limit,
+    onRowError,
     tx,
     useReadReplica
   }: {
@@ -764,6 +765,7 @@ export class MongoResourcePermissionRepository
     resourceType: PerResourceTypeEnum;
     afterId?: string;
     limit: number;
+    onRowError?: 'strict' | 'skip';
   } & DbReadOptions): Promise<{
     items: ResourcePermissionCollaboratorResourceItemDTO[];
     nextCursor?: string;
@@ -787,6 +789,7 @@ export class MongoResourcePermissionRepository
     });
 
     return this.findKeysetPage({
+      onRowError,
       filter,
       projection: RESOURCE_PERMISSION_PAGE_PROJECTION,
       sort: { _id: 1 },
@@ -803,11 +806,40 @@ export class MongoResourcePermissionRepository
     });
   }
 
+  async existsCollectionCollaboratorAcl({
+    teamId,
+    tmbId,
+    tx,
+    useReadReplica
+  }: { teamId: string; tmbId: string } & DbReadOptions): Promise<boolean> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const tmbOid = this.tryOid(tmbId);
+    if (teamOid === null || tmbOid === null) {
+      return false;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          teamId: teamOid,
+          resourceType: PerResourceTypeEnum.collection,
+          tmbId: tmbOid,
+          resourceId: { $exists: true, $ne: null }
+        },
+        { _id: 1 },
+        readOpts
+      )
+      .lean();
+    return doc !== null;
+  }
+
   async listByTeamAndTmbs({
     teamId,
     tmbIds,
     resourceTypes,
     resourceIds,
+    onRowError,
     tx,
     useReadReplica
   }: {
@@ -815,6 +847,7 @@ export class MongoResourcePermissionRepository
     tmbIds: readonly string[];
     resourceTypes?: readonly PerResourceTypeEnum[];
     resourceIds?: readonly string[];
+    onRowError?: 'strict' | 'skip';
   } & DbReadOptions): Promise<ResourcePermissionDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -837,11 +870,16 @@ export class MongoResourcePermissionRepository
         : {})
     };
 
+    const parsePermissions = (docs: readonly unknown[]) =>
+      onRowError === 'strict'
+        ? docs.map((doc) => this.parseRow(normalizePermissionDoc(doc)))
+        : this.parseList(docs.map(normalizePermissionDoc));
+
     if (resourceIds === undefined) {
       const docs = await this.model
         .find(baseFilter, RESOURCE_PERMISSION_PROJECTION, readOpts)
         .lean();
-      return this.parseList(docs.map(normalizePermissionDoc));
+      return parsePermissions(docs);
     }
 
     const resourceOids = this.validUniqueOids(resourceIds);
@@ -861,7 +899,7 @@ export class MongoResourcePermissionRepository
           readOpts
         )
         .lean();
-      for (const row of this.parseList(docs.map(normalizePermissionDoc))) {
+      for (const row of parsePermissions(docs)) {
         parsedRows.push(row);
       }
     }

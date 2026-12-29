@@ -45,7 +45,10 @@ export const TeamMemberPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '团队成员删除成功'
+          description: '团队成员删除成功（核心资源已同步交接，海量集合文档权限由后台异步收敛）'
+        },
+        409: {
+          description: '成员状态已变化、锁竞争冲突或目标成员存在进行中的离职交接任务'
         }
       }
     }
@@ -86,7 +89,10 @@ export const TeamMemberPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '离开团队成功'
+          description: '离开团队成功（核心资源已同步交接，海量集合文档权限由后台异步收敛）'
+        },
+        409: {
+          description: '成员状态已变化或当前成员存在进行中的离职交接任务'
         }
       }
     }
@@ -138,7 +144,7 @@ export const TeamMemberPath: OpenAPIPath = {
   '/proApi/support/user/team/member/updateInvite': {
     put: {
       summary: '更新团队成员邀请状态',
-      description: '当前用户更新自己的团队成员邀请状态',
+      description: '当前用户接受自己的历史待确认团队成员邀请（仅允许 waiting 迁移至 active）',
       tags: [...TeamMemberTags],
       requestBody: {
         content: {
@@ -150,6 +156,9 @@ export const TeamMemberPath: OpenAPIPath = {
       responses: {
         200: {
           description: '团队成员邀请状态更新成功'
+        },
+        409: {
+          description: '成员状态不允许通过邀请接口变更或存在进行中的离职交接任务'
         }
       }
     }

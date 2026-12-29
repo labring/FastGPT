@@ -21,6 +21,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberLeaveTaskRepoToken } from '@fastgpt/dal/db/repos/teamMemberLeaveTask/repo';
 import { refreshDatasetSyncSchedule } from '@fastgpt/service/core/dataset/datasetSync';
 import {
   applyApiDatasetSyncAll,
@@ -29,7 +30,9 @@ import {
 import { enqueueDatasetPermissionSync } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { ApiDatasetServerSchema } from '@fastgpt/global/core/dataset/apiDataset/type';
+import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { supportsTeamMemberLeaveTask } from '@fastgpt/service/support/user/team/leaveHandover/processor';
 import {
   beginPermissionSwitch,
   runPermissionSwitch
@@ -337,6 +340,14 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         nextModelSlots.vlmModelId !== lockedDataset.vlmModelId ||
         nextModelSlots.audioModelId !== lockedDataset.audioModelId ||
         nextModelSlots.videoModelId !== lockedDataset.videoModelId);
+    // 关闭外部权限托管（permissionSync: true -> false）时需同事务重置该团队待完成离职交接任务，
+    // 与 Worker 每批推进游标或完成交接写同一文档，确保并发关闭时重新扫描此前跳过的集合。
+    const isDisablingPermissionSync =
+      hasApiDatasetServerUpdate &&
+      !pending?.task &&
+      isPermissionSyncDataset(lockedDataset.apiDatasetServer) &&
+      !isPermissionSyncDataset(lockedApiDatasetServer);
+
     await datasetRepo.updateConfigById({
       id: String(id),
       data: {
@@ -372,6 +383,13 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       },
       tx
     });
+
+    if (isDisablingPermissionSync && supportsTeamMemberLeaveTask(tx.dialect)) {
+      await injectRepo(TeamMemberLeaveTaskRepoToken).reopenPendingCollectionsForTeam({
+        teamId: datasetTeamId,
+        tx
+      });
+    }
 
     // 开启全量同步开关时，与导入路径共用同一状态转换入口，在同一事务内恢复库内全部暂停目录。
     if (syncAll === true) {
@@ -442,14 +460,25 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     return { pending, shouldEnqueueFullSync };
   };
 
+  const includeLeaveTaskRepo = supportsTeamMemberLeaveTask();
   const { pending, shouldEnqueueFullSync } = await runInTransaction(
     (tx) => onUpdate(tx),
-    withMongoCommitTimeout([
-      DatasetRepoToken,
-      DatasetCollectionRepoToken,
-      ResourcePermissionRepoToken,
-      S3TtlRepoToken
-    ])
+    withMongoCommitTimeout(
+      includeLeaveTaskRepo
+        ? [
+            DatasetRepoToken,
+            DatasetCollectionRepoToken,
+            ResourcePermissionRepoToken,
+            S3TtlRepoToken,
+            TeamMemberLeaveTaskRepoToken
+          ]
+        : [
+            DatasetRepoToken,
+            DatasetCollectionRepoToken,
+            ResourcePermissionRepoToken,
+            S3TtlRepoToken
+          ]
+    )
   );
 
   if (pending?.task)

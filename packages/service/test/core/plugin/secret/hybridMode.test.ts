@@ -14,7 +14,13 @@ const mocks = vi.hoisted(() => ({
   getSystemToolDetail: vi.fn(),
   replaceResource: vi.fn(),
   deleteByResource: vi.fn(),
-  addAuditLog: vi.fn()
+  addAuditLog: vi.fn(),
+  withTeamLock: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/support/user/lock', () => ({
+  withTeamLock: mocks.withTeamLock,
+  withUserLock: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -93,6 +99,9 @@ describe('PluginToolSecret orchestration hybrid mode (OceanBase + fallbackMongo)
     mocks.replaceResource.mockResolvedValue(undefined);
     mocks.deleteByResource.mockResolvedValue(1);
     mocks.addAuditLog.mockResolvedValue(undefined);
+    mocks.withTeamLock.mockImplementation(async (_teamId, fn) =>
+      fn({ signal: new AbortController().signal, assertValid: () => undefined })
+    );
   });
 
   afterEach(async () => {

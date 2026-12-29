@@ -43,6 +43,7 @@ export enum TeamErrEnum {
   onlyMultiTeam = 'onlyMultiTeam',
   ownerTransferConflict = 'ownerTransferConflict',
   memberStatusChanged = 'memberStatusChanged',
+  memberHandoverInProgress = 'memberHandoverInProgress',
   memberNameEditDisabled = 'memberNameEditDisabled'
 }
 
@@ -310,6 +311,11 @@ const teamErr: Array<{
     statusText: TeamErrEnum.memberNameEditDisabled,
     message: i18nT('common:code_error.team_error.member_name_edit_disabled'),
     httpStatus: 403
+  },
+  {
+    statusText: TeamErrEnum.memberHandoverInProgress,
+    message: i18nT('common:code_error.team_error.member_handover_in_progress'),
+    httpStatus: 409
   }
 ];
 

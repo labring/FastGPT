@@ -366,11 +366,17 @@ export type ResourcePermissionRepository = {
       resourceType: PerResourceTypeEnum;
       afterId?: string;
       limit: number;
+      onRowError?: 'strict' | 'skip';
     } & DbReadOptions
   ) => Promise<{
     items: ResourcePermissionCollaboratorResourceItemDTO[];
     nextCursor?: string;
   }>;
+
+  /** Mongo 异步离职交接专用：窄投影 `_id` 存在性探测集合个人 ACL，避免非法 `resourceId` 坏行被过滤漏建任务。 */
+  existsCollectionCollaboratorAcl?: (
+    params: { teamId: string; tmbId: string } & DbReadOptions
+  ) => Promise<boolean>;
 
   /** 读取团队内指定成员集合的个人 ACL 行（供离职交接合并权限）。 */
   listByTeamAndTmbs: (
@@ -379,6 +385,8 @@ export type ResourcePermissionRepository = {
       tmbIds: readonly string[];
       resourceTypes?: readonly PerResourceTypeEnum[];
       resourceIds?: readonly string[];
+      /** Mongo 异步交接合并权限时使用 strict，避免将损坏的个人 ACL 当成不存在。 */
+      onRowError?: 'strict' | 'skip';
     } & DbReadOptions
   ) => Promise<ResourcePermissionDTO[]>;
 

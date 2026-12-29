@@ -166,6 +166,108 @@ describe.each(
     await ctx.clearAll();
   });
 
+  it('probes collection ACLs even when strict handover cannot resolve a historical reference', async () => {
+    if (backend.dialect !== 'mongo') return;
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const id = new Types.ObjectId();
+    const resourceType = PerResourceTypeEnum.collection;
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId })).toBe(false);
+    await ctx.insertRawRow({
+      table: ResourcePermissionCollectionName,
+      row: {
+        _id: id,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        resourceType,
+        resourceId: 'invalid',
+        permission: ReadRoleVal
+      }
+    });
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId })).toBe(true);
+    const foreign = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: null
+    });
+    try {
+      for (const member of [tmbId, 'invalid']) {
+        await expect(
+          repo.existsCollectionCollaboratorAcl!({ teamId, tmbId: member, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+    } finally {
+      await foreign.dispose('aborted');
+    }
+    const plan = await captureAndExplainMongoQuery({
+      model: getDbRuntime('mongo').bindMongoModel<
+        ResourcePermissionMongoDoc,
+        Model<ResourcePermissionMongoDoc>
+      >(resourcePermissionMongoCollection),
+      method: 'findOne',
+      run: () => repo.existsCollectionCollaboratorAcl!({ teamId, tmbId })
+    });
+    expect(plan.explain.hasCollscan).toBe(false);
+    expect(plan.explain.hasSort).toBe(false);
+    expect(
+      plan.explain.usesIndex('fg_rp_collection_tmb_page') ||
+        plan.explain.usesIndex('resourceType_1_teamId_1_tmbId_1_resourceId_1')
+    ).toBe(true);
+
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId, tmbId: 'invalid' })).toBe(false);
+    expect(await repo.existsCollectionCollaboratorAcl?.({ teamId: 'invalid', tmbId })).toBe(false);
+    await expect(
+      repo.findCollaboratorResourcePage({
+        teamId,
+        collaborator: { tmbId },
+        resourceType,
+        limit: 10,
+        onRowError: 'strict'
+      })
+    ).rejects.toMatchObject({ recordId: String(id) });
+  });
+
+  it('validates the ACL read session before short-circuiting empty or invalid handover filters', async () => {
+    if (backend.dialect !== 'mongo') return;
+    const query = {
+      teamId: createEntityId(),
+      tmbIds: [createEntityId()],
+      onRowError: 'strict' as const
+    };
+    await repo.upsertCollaborator({
+      teamId: query.teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceId: createEntityId(),
+      collaborator: { tmbId: query.tmbIds[0] },
+      permission: ReadRoleVal
+    });
+    const foreign = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: null
+    });
+    try {
+      for (const params of [
+        query,
+        { ...query, teamId: 'invalid' },
+        { ...query, tmbIds: [] },
+        { ...query, tmbIds: ['invalid'] },
+        { ...query, resourceTypes: [] },
+        { ...query, resourceIds: [] },
+        { ...query, resourceIds: ['invalid'] }
+      ]) {
+        await expect(repo.listByTeamAndTmbs(params)).resolves.toHaveLength(
+          params === query ? 1 : 0
+        );
+        await expect(
+          repo.listByTeamAndTmbs({ ...params, tx: foreign.session })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+      }
+    } finally {
+      await foreign.dispose('aborted');
+    }
+  });
+
   it('upserts, finds, lists, filters collaborators, and respects team isolation and invalid IDs', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
@@ -560,6 +662,48 @@ describe.each(
     expect(dupRows).toEqual([
       expect.objectContaining({ tmbId: otherOwnerId, permission: OwnerRoleVal })
     ]);
+
+    if (backend.dialect === 'mongo') {
+      const query = {
+        teamId,
+        tmbIds: [ownerId],
+        resourceTypes: [PerResourceTypeEnum.collection]
+      };
+      const model = getDbRuntime('mongo').bindMongoModel<
+        ResourcePermissionMongoDoc,
+        Model<ResourcePermissionMongoDoc>
+      >(resourcePermissionMongoCollection);
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listByTeamAndTmbs({ ...query, resourceIds: [batchIds[0]], onRowError: 'strict' })
+      });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.hasStage('IXSCAN')).toBe(true);
+
+      // 追加首片重复项，若只在单片内去重就会多读一行。
+      const resourceIds = [...batchIds, batchIds[0].toUpperCase(), 'invalid'];
+      const rows = await repo.listByTeamAndTmbs({ ...query, resourceIds, onRowError: 'strict' });
+      expect(rows.map((row) => row.resourceId).sort()).toEqual([...batchIds].sort());
+
+      // 只损坏第二片，下一步批量 upsert 会重新写入权限值。
+      const tail = rows.find((row) => row.resourceId === batchIds[1000])!;
+      await model.collection.updateOne(
+        { _id: new Types.ObjectId(tail._id) },
+        { $unset: { permission: '' } }
+      );
+      for (const scope of [query, { ...query, resourceIds }]) {
+        await expect(
+          repo.listByTeamAndTmbs({ ...scope, onRowError: 'strict' })
+        ).rejects.toMatchObject({
+          table: ResourcePermissionCollectionName,
+          recordId: tail._id
+        });
+        const valid = await repo.listByTeamAndTmbs(scope);
+        expect(valid.map((row) => row.resourceId).sort()).toEqual(batchIds.slice(0, 1000).sort());
+      }
+    }
 
     // 唯一键冲突映射为 DbUniqueConflictError
     await expect(
@@ -2699,11 +2843,16 @@ describe('ResourcePermissionRepository Mongo-specific behavior, legacy upgrade, 
         client: harness.client,
         collection: resourcePermissionMongoCollection,
         legacyIndexes: legacyResourcePermissionIndexes,
-        expectedCreatedIndexNames: ['fg_rp_dataset_page', 'fg_rp_team_group', 'fg_rp_team_org']
+        expectedCreatedIndexNames: [
+          'fg_rp_dataset_page',
+          'fg_rp_team_group',
+          'fg_rp_team_org',
+          'fg_rp_collection_tmb_page'
+        ]
       });
 
-      // _id_ + 15 条存量冻结索引 + 2 条协作主体索引 + 1 条知识库授权分页索引
-      expect(liveIndexes).toHaveLength(19);
+      // _id_ + 15 条存量冻结索引 + 2 条协作主体索引 + 1 条知识库授权分页索引 + 1 条集合成员授权分页索引
+      expect(liveIndexes).toHaveLength(20);
     } finally {
       await harness.close();
     }

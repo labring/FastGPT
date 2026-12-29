@@ -26,6 +26,7 @@ import {
 } from '@fastgpt/web/components/common/TagFilter';
 import {
   formatAuditSummary,
+  isLeaveTransferFallback,
   resolveAuditResources
 } from '@fastgpt/web/support/user/audit/presenter';
 import TeamMemberFilter from '@/components/support/user/TeamMemberFilter';
@@ -220,10 +221,14 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                   resources: log.resources,
                   metadata: log.metadata
                 });
+                const fallback = isLeaveTransferFallback(log.event, log.metadata);
                 const summary = formatAuditSummary({
                   event: log.event,
                   resources: log.resources,
-                  metadata: log.metadata,
+                  metadata:
+                    fallback && log.transferTargetMember?.name
+                      ? { ...log.metadata, transferTargetName: log.transferTargetMember.name }
+                      : log.metadata,
                   t
                 });
 
@@ -255,7 +260,7 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                       wordBreak={['normal', 'break-word']}
                       overflowWrap={['normal', 'anywhere']}
                     >
-                      {log.transferTargetMember ? (
+                      {log.transferTargetMember && !fallback ? (
                         <Flex align="center" gap={1} minW={0}>
                           <Box as="span" flexShrink={0}>
                             {t('account_team:audit_detail_transfer_recipient_label')}

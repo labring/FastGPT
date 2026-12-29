@@ -22,6 +22,7 @@ export enum QueueNames {
   appDelete = 'appDelete',
   agentSkillDelete = 'agentSkillDelete',
   teamDelete = 'teamDelete',
+  teamMemberLeaveHandover = 'teamMemberLeaveHandover',
   accountCancellation = 'accountCancellation',
   modelDeprecationInform = 'modelDeprecationInform',
   sendInform = 'sendInform',

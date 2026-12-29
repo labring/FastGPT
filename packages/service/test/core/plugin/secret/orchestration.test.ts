@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -23,9 +24,16 @@ const mocks = vi.hoisted(() => ({
   getClbsInfo: vi.fn(),
   replaceResource: vi.fn(),
   deleteByResource: vi.fn(),
+  listIdsByTeamAndIds: vi.fn(),
+  withTeamLock: vi.fn(),
   runInTransaction: vi.fn(),
   assertTeamPluginSourceAccess: vi.fn(),
   addAuditLog: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/support/user/lock', () => ({
+  withTeamLock: mocks.withTeamLock,
+  withUserLock: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
@@ -61,6 +69,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
         return {
           replaceResource: mocks.replaceResource,
           deleteByResource: mocks.deleteByResource
+        };
+      }
+      if (token.name === 'TeamMemberRepository') {
+        return {
+          listIdsByTeamAndIds: mocks.listIdsByTeamAndIds
         };
       }
       return actual.injectRepo(token);
@@ -134,6 +147,10 @@ describe('PluginToolSecret orchestration', () => {
     mocks.getClbsInfo.mockResolvedValue([]);
     mocks.replaceResource.mockResolvedValue(undefined);
     mocks.deleteByResource.mockResolvedValue(1);
+    mocks.listIdsByTeamAndIds.mockResolvedValue([]);
+    mocks.withTeamLock.mockImplementation(async (_teamId, fn) =>
+      fn({ signal: new AbortController().signal, assertValid: () => undefined })
+    );
     mocks.runInTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({ dialect: 'mongo' })
     );
@@ -1363,5 +1380,69 @@ describe('PluginToolSecret orchestration', () => {
       })
     ).rejects.toThrow(/already exists/i);
     expect(mocks.addAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('rejects writing shared tool secret personal collaborator ACL for leave members inside team lock and tx', async () => {
+    const secretId = createEntityId();
+    const leftMemberId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const storedDoc: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Shared Key',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-leave-guard' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      create: vi.fn().mockResolvedValue(storedDoc),
+      findById: vi.fn().mockResolvedValue(storedDoc),
+      updateByOwner: vi.fn().mockResolvedValue(storedDoc)
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    mocks.listIdsByTeamAndIds.mockResolvedValueOnce([leftMemberId]);
+    await expect(
+      createPluginToolSecret({
+        teamId,
+        tmbId: ownerA,
+        toolId: 'systemTool-dalle3/generate',
+        source: 'system',
+        name: 'Shared Key',
+        collaborators: [{ tmbId: leftMemberId }],
+        secretsVal: { apiKey: 'sk-leave-guard' },
+        secretService,
+        loadTeamMemberMap
+      })
+    ).rejects.toBe(TeamErrEnum.userNotActive);
+    expect(mocks.withTeamLock).toHaveBeenCalledWith(
+      { teamId, waitTimeoutMs: 5000, conflictAsHttp409: true },
+      expect.any(Function)
+    );
+    expect(mocks.replaceResource).not.toHaveBeenCalled();
+
+    mocks.withTeamLock.mockClear();
+    mocks.listIdsByTeamAndIds.mockResolvedValueOnce([leftMemberId]);
+    await expect(
+      updatePluginToolSecret({
+        teamId,
+        tmbId: ownerA,
+        id: secretId,
+        collaborators: [{ tmbId: leftMemberId }],
+        secretService,
+        loadTeamMemberMap
+      })
+    ).rejects.toBe(TeamErrEnum.userNotActive);
+    expect(mocks.withTeamLock).toHaveBeenCalledWith(
+      { teamId, waitTimeoutMs: 5000, conflictAsHttp409: true },
+      expect.any(Function)
+    );
+    expect(mocks.replaceResource).not.toHaveBeenCalled();
   });
 });
