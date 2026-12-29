@@ -4778,7 +4778,7 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       );
       expect(dominantFindListPlans[0]).not.toMatch(/TABLE FULL SCAN/i);
 
-      // 11. 高工具占比多租户噪声回归（4,106 行 + ANALYZE TABLE）：
+      // 11. 高工具占比多租户噪声回归（4,106 行 apps + 500 行 app_ancestors + 534 行 app_model_issues + 三表 ANALYZE TABLE）：
       // 大团队 workflowTool 占全表 34%（1,400 行）与中占比团队占 15%（600 行）下，
       // listModelIssueCandidates({ category: 'tool' }) 均须固定命中租户前缀索引 fg_app_team_type_del_id，
       // 严禁退化为 TABLE FULL SCAN | apps 或跨租户全局索引 fg_app_type_update_id，同时保证排序与过滤语义严格一致。
@@ -4789,58 +4789,70 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
       const highToolTeamId = createEntityId();
       const midToolTeamId = createEntityId();
       const toolSkewTmbId = createEntityId();
+      const highToolFolderId = createEntityId();
+      const midToolFolderId = createEntityId();
       const toolTieTime = new Date('2026-12-03T12:00:00.000Z');
       const deletedToolTime = new Date('2026-12-03T08:00:00.000Z');
-      const toolSkewRows = Array.from({ length: 4_106 }, (_, i) => {
+      const toolSkewFixture = Array.from({ length: 4_106 }, (_, i) => {
         // [0, 1400): highToolTeamId 的 1,400 条 workflowTool（占 34.1%），含活跃有效异常（含同时间戳决胜）、[]/{}/NULL 与软删噪声
         if (i < 1_400) {
           const isActiveIssue = i < 24;
           const isDeletedIssue = i >= 24 && i < 64;
-          const modelIssuesJson =
+          const issues: Array<{ modelId: string; status: 'disabled' }> | null =
             isActiveIssue || isDeletedIssue
-              ? JSON.stringify([{ modelId: `high-tool-model-${i}`, status: 'disabled' }])
-              : i === 64
-                ? '[]'
-                : i === 65
-                  ? '{}'
-                  : null;
+              ? [{ modelId: `high-tool-model-${i}`, status: 'disabled' as const }]
+              : null;
+          const modelIssuesJson =
+            issues !== null ? JSON.stringify(issues) : i === 64 ? '[]' : i === 65 ? '{}' : null;
+          const ancestorIds = i >= 100 && i < 250 ? [highToolFolderId] : [];
           return {
-            _id: createEntityId(),
-            parent_id: null,
-            ancestor_ids: null,
-            team_id: highToolTeamId,
-            tmb_id: toolSkewTmbId,
-            name: `high-tool-${i}`,
-            type: AppTypeEnum.workflowTool,
-            update_time:
-              i < 4 ? toolTieTime : new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
-            create_time: new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
-            published_version_id: null,
-            model_issues_json: modelIssuesJson,
-            is_pinned: 0,
-            pinned_at: null,
-            delete_time: isDeletedIssue ? deletedToolTime : null
+            issues,
+            ancestorIds,
+            row: {
+              _id: createEntityId(),
+              parent_id: ancestorIds[0] ?? null,
+              ancestor_ids: ancestorIds.length > 0 ? JSON.stringify(ancestorIds) : null,
+              team_id: highToolTeamId,
+              tmb_id: toolSkewTmbId,
+              name: `high-tool-${i}`,
+              type: AppTypeEnum.workflowTool,
+              update_time:
+                i < 4
+                  ? toolTieTime
+                  : new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
+              create_time: new Date(Date.UTC(2026, 11, 3, 0, Math.floor(i / 60), i % 60)),
+              published_version_id: null,
+              model_issues_json: modelIssuesJson,
+              is_pinned: 0,
+              pinned_at: null,
+              delete_time: isDeletedIssue ? deletedToolTime : null
+            }
           };
         }
         // [1400, 1420): highToolTeamId 的非工具（simple）异常行，验证 tool 分支不误命中 agent
         if (i < 1_420) {
+          const issues: Array<{ modelId: string; status: 'disabled' }> = [
+            { modelId: `high-simple-model-${i}`, status: 'disabled' as const }
+          ];
           return {
-            _id: createEntityId(),
-            parent_id: null,
-            ancestor_ids: null,
-            team_id: highToolTeamId,
-            tmb_id: toolSkewTmbId,
-            name: `high-team-simple-${i}`,
-            type: AppTypeEnum.simple,
-            update_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
-            create_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
-            published_version_id: null,
-            model_issues_json: JSON.stringify([
-              { modelId: `high-simple-model-${i}`, status: 'disabled' }
-            ]),
-            is_pinned: 0,
-            pinned_at: null,
-            delete_time: null
+            issues,
+            ancestorIds: [] as string[],
+            row: {
+              _id: createEntityId(),
+              parent_id: null,
+              ancestor_ids: null,
+              team_id: highToolTeamId,
+              tmb_id: toolSkewTmbId,
+              name: `high-team-simple-${i}`,
+              type: AppTypeEnum.simple,
+              update_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
+              create_time: new Date(Date.UTC(2026, 11, 3, 1, 0, i - 1_400)),
+              published_version_id: null,
+              model_issues_json: JSON.stringify(issues),
+              is_pinned: 0,
+              pinned_at: null,
+              delete_time: null
+            }
           };
         }
         // [1420, 2020): midToolTeamId 的 600 条 workflowTool（占 14.6%），含活跃有效异常、[]/{}/NULL 与软删噪声
@@ -4848,63 +4860,118 @@ describe('AppRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid
           const offset = i - 1_420;
           const isActiveIssue = offset < 12;
           const isDeletedIssue = offset >= 12 && offset < 32;
-          const modelIssuesJson =
+          const issues: Array<{ modelId: string; status: 'disabled' }> | null =
             isActiveIssue || isDeletedIssue
-              ? JSON.stringify([{ modelId: `mid-tool-model-${offset}`, status: 'disabled' }])
+              ? [{ modelId: `mid-tool-model-${offset}`, status: 'disabled' as const }]
+              : null;
+          const modelIssuesJson =
+            issues !== null
+              ? JSON.stringify(issues)
               : offset === 32
                 ? '[]'
                 : offset === 33
                   ? '{}'
                   : null;
+          const ancestorIds = offset >= 50 && offset < 150 ? [midToolFolderId] : [];
           return {
-            _id: createEntityId(),
-            parent_id: null,
-            ancestor_ids: null,
-            team_id: midToolTeamId,
-            tmb_id: toolSkewTmbId,
-            name: `mid-tool-${offset}`,
-            type: AppTypeEnum.workflowTool,
-            update_time:
-              offset < 3
-                ? toolTieTime
-                : new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
-            create_time: new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
-            published_version_id: null,
-            model_issues_json: modelIssuesJson,
-            is_pinned: 0,
-            pinned_at: null,
-            delete_time: isDeletedIssue ? deletedToolTime : null
+            issues,
+            ancestorIds,
+            row: {
+              _id: createEntityId(),
+              parent_id: ancestorIds[0] ?? null,
+              ancestor_ids: ancestorIds.length > 0 ? JSON.stringify(ancestorIds) : null,
+              team_id: midToolTeamId,
+              tmb_id: toolSkewTmbId,
+              name: `mid-tool-${offset}`,
+              type: AppTypeEnum.workflowTool,
+              update_time:
+                offset < 3
+                  ? toolTieTime
+                  : new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
+              create_time: new Date(Date.UTC(2026, 11, 3, 2, Math.floor(offset / 60), offset % 60)),
+              published_version_id: null,
+              model_issues_json: modelIssuesJson,
+              is_pinned: 0,
+              pinned_at: null,
+              delete_time: isDeletedIssue ? deletedToolTime : null
+            }
           };
         }
-        // [2020, 4106): 跨租户噪声行（混合 simple 与跨团队活跃/软删 workflowTool）
+        // [2020, 4106): 跨租户噪声行（混合 folder/simple 与跨团队活跃/软删 workflowTool）
         const isOtherTool = i % 5 === 0;
+        const isOtherFolder = !isOtherTool && i % 5 === 1;
         const isOtherDeleted = isOtherTool && i % 10 === 0;
+        const issues: Array<{ modelId: string; status: 'disabled' }> | null = isOtherTool
+          ? [{ modelId: `other-tool-model-${i}`, status: 'disabled' as const }]
+          : null;
+        const ancestorIds = i < 2_270 ? [createEntityId()] : [];
         return {
-          _id: createEntityId(),
-          parent_id: null,
-          ancestor_ids: null,
-          team_id: createEntityId(),
-          tmb_id: createEntityId(),
-          name: `tool-noise-${i}`,
-          type: isOtherTool ? AppTypeEnum.workflowTool : AppTypeEnum.simple,
-          update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
-          create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
-          published_version_id: null,
-          model_issues_json: isOtherTool
-            ? JSON.stringify([{ modelId: `other-tool-model-${i}`, status: 'disabled' }])
-            : null,
-          is_pinned: 0,
-          pinned_at: null,
-          delete_time: isOtherDeleted ? deletedToolTime : null
+          issues,
+          ancestorIds,
+          row: {
+            _id: createEntityId(),
+            parent_id: ancestorIds[0] ?? null,
+            ancestor_ids: ancestorIds.length > 0 ? JSON.stringify(ancestorIds) : null,
+            team_id: createEntityId(),
+            tmb_id: createEntityId(),
+            name: `tool-noise-${i}`,
+            type: isOtherTool
+              ? AppTypeEnum.workflowTool
+              : isOtherFolder
+                ? AppTypeEnum.folder
+                : AppTypeEnum.simple,
+            update_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            create_time: new Date(Date.UTC(2026, 11, 2, 0, Math.floor(i / 60), i % 60)),
+            published_version_id: null,
+            model_issues_json: issues !== null ? JSON.stringify(issues) : null,
+            is_pinned: 0,
+            pinned_at: null,
+            delete_time: isOtherDeleted ? deletedToolTime : null
+          }
         };
       });
+      const toolSkewRows = toolSkewFixture.map((item) => item.row);
       for (let offset = 0; offset < toolSkewRows.length; offset += 500) {
         await obDb
           .insertInto(AppTableName)
           .values(toolSkewRows.slice(offset, offset + 500))
           .execute();
       }
+      const toolSkewAncestorRows = toolSkewFixture.flatMap((item) =>
+        item.ancestorIds.map((ancestorId, depth) => ({
+          app_id: item.row._id,
+          team_id: item.row.team_id,
+          type: item.row.type,
+          ancestor_id: ancestorId,
+          depth
+        }))
+      );
+      expect(toolSkewAncestorRows).toHaveLength(500);
+      for (let offset = 0; offset < toolSkewAncestorRows.length; offset += 500) {
+        await obDb
+          .insertInto(AppAncestorTableName)
+          .values(toolSkewAncestorRows.slice(offset, offset + 500))
+          .execute();
+      }
+      const toolSkewIssueRows = toolSkewFixture.flatMap((item) =>
+        (item.issues ?? []).map((issue, seq) => ({
+          app_id: item.row._id,
+          seq,
+          model_id: issue.modelId,
+          status: issue.status,
+          model_type: null
+        }))
+      );
+      expect(toolSkewIssueRows).toHaveLength(534);
+      for (let offset = 0; offset < toolSkewIssueRows.length; offset += 500) {
+        await obDb
+          .insertInto(AppModelIssueTableName)
+          .values(toolSkewIssueRows.slice(offset, offset + 500))
+          .execute();
+      }
       await sql.raw(`ANALYZE TABLE \`${AppTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppAncestorTableName}\``).execute(obDb);
+      await sql.raw(`ANALYZE TABLE \`${AppModelIssueTableName}\``).execute(obDb);
 
       const sortToolCandidates = (rows: typeof toolSkewRows) =>
         [...rows]

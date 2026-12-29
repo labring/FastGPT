@@ -70,7 +70,7 @@ export type AppDatabase = {
  * - `name`/`avatar`/`intro`/`template_id` 采用 `MEDIUMTEXT NULL` 防无上限文本截断（并兼容历史缺省 `name` 脏行）；
  * - 方案 A 两态边界（见 `oceanbase.md §0.3`）：`intro` 与 `update_time` 在存储侧直接以 SQL `NULL` 归并缺失/显式空值，不设 `*_is_null` 哨兵列；读侧映射按各自契约与下游 OpenAPI 要求在 `repo.ts` 处理；
  * - 通过原生复合索引 `fg_app_team_del_pub_id`、`fg_app_sched_due`、`fg_app_del_id`、`fg_app_del_pub_id_type` 与 SQL 过滤覆盖发布/定时/软删/模型异常查询；
- * - 保留 `pin_rank` / `pin_sort_time` 存储生成列支撑置顶核心分页（`fg_app_team_pin_sort_id` 零 `TOP-N SORT`）；
+ * - 保留 `pin_rank` / `pin_sort_time` 存储生成列支撑默认置顶顺序的核心分页（`fg_app_team_pin_sort_id` 零 `TOP-N SORT`）；
  * - `utf8mb4_bin` 保证与 MongoDB 一致的区分大小写等值与 24-hex 字典序语义。
  */
 export const APP_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`apps\` (
