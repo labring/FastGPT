@@ -44,6 +44,9 @@ import { getTimezoneCodeFromStr } from '@fastgpt/global/common/time/timezone';
 import { getLocationFromIp } from '@fastgpt/service/common/geo';
 import { getDisplayChatTitle } from '@fastgpt/service/core/chat/title';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import { translateApiMessageWithParams } from '@fastgpt/service/common/i18n/request';
+import { LanguageSchema } from '@fastgpt/global/common/i18n/type';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ExportChatLogsBodySchema } from '@fastgpt/global/openapi/core/app/log/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -58,8 +61,6 @@ const formatCell = (data: unknown): string => {
   return typeof data === 'object' ? JSON.stringify(data) : String(data);
 };
 
-import { translateApiMessageWithParams } from '@fastgpt/service/common/i18n/request';
-import { LanguageSchema } from '@fastgpt/global/common/i18n/type';
 const schema = z.object({
   body: ExportChatLogsBodySchema,
   locale: LanguageSchema,
@@ -82,7 +83,7 @@ export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
     memberId: String(tmbId)
   });
   const filename = translateApiMessageWithParams({
-    message: 'app:export_log_filename',
+    message: i18nT('app:export_log_filename'),
     params: { name: app.name }
   });
   return {

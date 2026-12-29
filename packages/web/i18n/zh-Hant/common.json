@@ -474,7 +474,6 @@
   "core.dataset.Query extension intro": "開啟問題最佳化功能，可以提高連續對話時知識庫搜尋的準確度。開啟此功能後，在進行知識庫搜尋時，系統會根據對話記錄，利用 AI 補充問題中缺少的資訊。",
   "core.dataset.Quote Length": "引用內容長度",
   "core.dataset.Set Website Config": "開始設定",
-  "core.dataset.Start export": "已開始匯出",
   "core.dataset.Text collection": "文字資料集",
   "core.dataset.apiFile": "API 檔案",
   "core.dataset.collection.Click top config website": "點選設定網站",

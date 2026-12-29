@@ -474,7 +474,6 @@
   "core.dataset.Query extension intro": "Sorgu yeniden yazımını açmak, ardışık sohbetlerde veri kümesi aramasının doğruluğunu artırır. Açıldığında veri kümesi araması yapılırken sohbet geçmişine göre AI sorudaki eksik bilgileri tamamlar.",
   "core.dataset.Quote Length": "Alıntı içeriği uzunluğu",
   "core.dataset.Set Website Config": "Yapılandırmaya başla",
-  "core.dataset.Start export": "Dışa aktarma başladı",
   "core.dataset.Text collection": "Metin koleksiyonu",
   "core.dataset.apiFile": "API dosyası",
   "core.dataset.collection.Click top config website": "Web sitesini yapılandırmak için tıkla",

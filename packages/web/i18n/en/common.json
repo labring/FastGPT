@@ -474,7 +474,6 @@
   "core.dataset.Query extension intro": "Query rewriting improves Dataset search accuracy during multi-turn chats. When enabled, AI uses the Chat history to add missing context to the question before each Dataset search.",
   "core.dataset.Quote Length": "Citation Content Length",
   "core.dataset.Set Website Config": "Start Configuring",
-  "core.dataset.Start export": "Export Started",
   "core.dataset.Text collection": "Text Collection",
   "core.dataset.apiFile": "API File",
   "core.dataset.collection.Click top config website": "Click to Configure Website",

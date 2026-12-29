@@ -472,7 +472,6 @@
   "core.dataset.Query extension intro": "쿼리 재작성을 활성화하면 여러 차례의 채팅에서 데이터셋 검색 정확도를 높일 수 있습니다. 활성화 후 데이터셋을 검색할 때 AI가 채팅 기록을 바탕으로 질문에 부족한 정보를 보완합니다.",
   "core.dataset.Quote Length": "인용 내용 길이",
   "core.dataset.Set Website Config": "설정 시작",
-  "core.dataset.Start export": "내보내기 시작됨",
   "core.dataset.Text collection": "텍스트 컬렉션",
   "core.dataset.apiFile": "API 파일",
   "core.dataset.collection.Click top config website": "클릭하여 웹사이트 설정",

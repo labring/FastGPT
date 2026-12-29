@@ -474,7 +474,6 @@
   "core.dataset.Query extension intro": "تحسّن إعادة صياغة الاستعلام دقة البحث في مجموعة البيانات أثناء المحادثات متعددة الأدوار. عند التفعيل، يستخدم الذكاء الاصطناعي سجل المحادثة لإضافة السياق الناقص إلى السؤال قبل كل بحث في مجموعة البيانات.",
   "core.dataset.Quote Length": "طول محتوى الاستشهاد",
   "core.dataset.Set Website Config": "ابدأ الإعداد",
-  "core.dataset.Start export": "بدأ التصدير",
   "core.dataset.Text collection": "مجموعة نصية",
   "core.dataset.apiFile": "ملف API",
   "core.dataset.collection.Click top config website": "انقر لإعداد الموقع",
