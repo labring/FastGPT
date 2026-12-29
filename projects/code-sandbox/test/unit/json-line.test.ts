@@ -2,8 +2,20 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'readline';
 import { Readable } from 'stream';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ProcessPool } from '../../src/pool/process-pool';
 import { escapeJsonLineSeparators, serializeJsonLine } from '../../src/utils';
+import { runSandboxHttpRequest } from '../../src/utils/sandbox-http';
+
+vi.mock('../../src/utils/sandbox-http', async () => {
+  const actual = await vi.importActual<typeof import('../../src/utils/sandbox-http')>(
+    '../../src/utils/sandbox-http'
+  );
+  return {
+    ...actual,
+    runSandboxHttpRequest: vi.fn()
+  };
+});
 
 const readAllLines = (input: string) =>
   new Promise<string[]>((resolve) => {
@@ -63,10 +75,10 @@ describe('serializeJsonLine', () => {
 });
 
 const unicodeText = 'first\u2028second\u2029third';
+const httpResponseText = 'response\u2028first\u2029second';
 
 const withWorker = async (
-  executable: string,
-  args: string[],
+  { executable, args }: { executable: string; args: string[] },
   run: (send: (message: unknown) => void, receive: () => Promise<unknown>) => Promise<void>
 ) => {
   const child = spawn(executable, args, { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -101,60 +113,99 @@ const pythonWorkerArgs = [
 
 describe('worker JSONL framing', () => {
   it('keeps consecutive JS task results intact after a serialization failure', async () => {
-    await withWorker(process.execPath, jsWorkerArgs, async (send, receive) => {
-      send({ type: 'init', requestLimits: { maxOutputSize: 128 } });
-      expect(await receive()).toEqual({ type: 'ready' });
+    await withWorker(
+      { executable: process.execPath, args: jsWorkerArgs },
+      async (send, receive) => {
+        send({ type: 'init', requestLimits: { maxOutputSize: 128 } });
+        expect(await receive()).toEqual({ type: 'ready' });
 
-      const task = {
-        code: 'function main({ text }) { return { toJSON() { throw new Error(text); } }; }',
-        variables: { text: unicodeText }
-      };
-      send(task);
-      expect(await receive()).toMatchObject({
-        success: false,
-        message: `Failed to serialize output: ${unicodeText}`,
-        workerRecycle: 'output_serialize'
-      });
+        const task = {
+          code: 'function main({ text }) { return { toJSON() { throw new Error(text); } }; }',
+          variables: { text: unicodeText }
+        };
+        send(task);
+        expect(await receive()).toMatchObject({
+          success: false,
+          message: `Failed to serialize output: ${unicodeText}`,
+          workerRecycle: 'output_serialize'
+        });
 
-      // The fallback is 123 UTF-8 bytes before escaping and 153 bytes on the wire.
-      send({ ...task, variables: { text: '\u2029'.repeat(10) } });
-      expect(await receive()).toMatchObject({ success: false, workerRecycle: 'output_limit' });
+        // The fallback is 123 UTF-8 bytes before escaping and 153 bytes on the wire.
+        send({ ...task, variables: { text: '\u2029'.repeat(10) } });
+        expect(await receive()).toMatchObject({ success: false, workerRecycle: 'output_limit' });
 
-      send({ code: 'function main({ text }) { return text; }', variables: { text: unicodeText } });
-      expect(await receive()).toMatchObject({ success: true, data: { codeReturn: unicodeText } });
-    });
+        send({
+          code: 'function main({ text }) { return text; }',
+          variables: { text: unicodeText }
+        });
+        expect(await receive()).toMatchObject({ success: true, data: { codeReturn: unicodeText } });
+      }
+    );
   });
 
-  it.each([
-    {
-      language: 'JS',
-      executable: process.execPath,
-      args: jsWorkerArgs,
-      code: "async function main({ text }) { return httpRequest('https://example.test', { method: 'POST', body: text }); }"
-    },
-    {
-      language: 'Python',
-      executable: 'python3',
-      args: pythonWorkerArgs,
-      code: "def main(text):\n    return http_request('https://example.test', method='POST', body=text)"
-    }
-  ])('round-trips separators through $language HTTP RPC', async ({ executable, args, code }) => {
-    await withWorker(executable, args, async (send, receive) => {
+  it('round-trips separators through Python HTTP RPC', async () => {
+    await withWorker({ executable: 'python3', args: pythonWorkerArgs }, async (send, receive) => {
       send({ type: 'init' });
       expect(await receive()).toEqual({ type: 'ready' });
 
-      send({ code, variables: { text: unicodeText } });
+      send({
+        code: "def main(text):\n    return http_request('https://example.test', method='POST', body=text)",
+        variables: { text: unicodeText }
+      });
       expect(await receive()).toMatchObject({
         type: 'http_request',
         id: 'http-1',
         payload: { url: 'https://example.test', method: 'POST', body: unicodeText }
       });
 
-      send({ type: 'http_response', id: 'http-1', success: true, payload: { data: unicodeText } });
+      send({
+        type: 'http_response',
+        id: 'http-1',
+        success: true,
+        payload: { data: unicodeText }
+      });
       expect(await receive()).toMatchObject({
         success: true,
         data: { codeReturn: { data: unicodeText } }
       });
+    });
+  });
+});
+
+describe('ProcessPool JSONL framing', () => {
+  let pool: ProcessPool | undefined;
+
+  afterEach(async () => {
+    await pool?.shutdown();
+    pool = undefined;
+  });
+
+  it('round-trips separators through task dispatch and HTTP response writes', async () => {
+    const sentBodies: unknown[] = [];
+    vi.mocked(runSandboxHttpRequest).mockImplementation(async ({ payload }) => {
+      sentBodies.push(payload.body);
+      return { data: httpResponseText };
+    });
+
+    pool = new ProcessPool(1);
+    await pool.init();
+    const result = await pool.execute({
+      code: `async function main({ text }) {
+        const received = await httpRequest('https://example.test', { method: 'POST', body: text });
+        return { sent: text, received };
+      }`,
+      variables: { text: unicodeText }
+    });
+
+    expect(sentBodies).toEqual([unicodeText]);
+    expect(result).toMatchObject({
+      success: true,
+      data: {
+        codeReturn: {
+          sent: unicodeText,
+          received: { data: httpResponseText }
+        }
+      }
     });
   });
 });
