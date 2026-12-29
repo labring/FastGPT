@@ -28,7 +28,9 @@ const mockedTools = vi.hoisted(() => [
     tags: ['B'],
     downloadCount: 2,
     downloadUrl: 'https://example.com/b.pkg'
-  }
+  },
+  { pluginId: 'future', type: 'futureAction' },
+  { pluginId: 'invalid', type: null }
 ]);
 
 vi.mock('next/router', () => ({
@@ -201,6 +203,22 @@ describe('ToolkitMarketplace same-page URL query navigation', () => {
     vi.useRealTimers();
     document.body.replaceChildren();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('displays legacy cards with omitted types and hides unsupported plugin types', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    routerState.query = {};
+    await act(async () => {
+      root.render(React.createElement(ToolkitMarketplace));
+    });
+    expect(
+      Array.from(host.querySelectorAll('[data-testid^="card-"]'), (card) =>
+        card.getAttribute('data-testid')
+      )
+    ).toEqual(['card-A', 'card-B']);
+    await act(async () => root.unmount());
   });
 
   it('resets local filter/drawer edits on A -> B -> A navigation while keeping in-visit edits and search debounce', async () => {

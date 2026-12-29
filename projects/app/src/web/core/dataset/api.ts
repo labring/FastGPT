@@ -28,13 +28,15 @@ import type {
   EnableCollectionPermissionBody,
   EnableCollectionPermissionResponse,
   DisableCollectionPermissionBody,
-  DisableCollectionPermissionResponse,
+  DisableCollectionPermissionResponse
+} from '@fastgpt/global/openapi/core/dataset/api';
+import type {
   GetExternalDatasetPluginListResponse,
   ValidateExternalDatasetBody,
   ValidateExternalDatasetResponse,
   ListRemoteExternalDatasetsBody,
   ListRemoteExternalDatasetsResponse
-} from '@fastgpt/global/openapi/core/dataset/api';
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import type {
   BatchResourceActionResponse,
   BatchResourceDeleteBody,

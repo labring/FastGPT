@@ -1,11 +1,13 @@
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
-  filterNodeResponseTreeData,
-  filterOutLinkPluginNodeResponseData,
   findFailedResponseNode,
-  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import {
+  filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
+  stripInternalQuoteFieldsFromNodeResponses
+} from '@fastgpt/service/core/chat/responseProjection';
 import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { composeNodeResponseDetail } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import type {

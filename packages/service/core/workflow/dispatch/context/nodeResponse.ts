@@ -1,11 +1,11 @@
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { isToolExecutionResponse } from '@fastgpt/global/core/chat/utils';
 import {
   filterNodeResponseTreeData,
   filterOutLinkPluginNodeResponseData,
-  isToolExecutionResponse,
   stripInternalQuoteFieldsFromNodeResponses
-} from '@fastgpt/global/core/chat/utils';
+} from '../../../chat/responseProjection';
 import {
   childrenResponseFields,
   getNodeResponseIdentityKey,

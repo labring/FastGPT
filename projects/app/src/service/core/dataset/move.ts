@@ -55,7 +55,7 @@ const logDatasetMove = ({
   });
 };
 
-export type PreparedMoveDataset = {
+type PreparedMoveDataset = {
   id: string;
   parentId: string | null;
   dataset: Awaited<ReturnType<typeof authDataset>>['dataset'];

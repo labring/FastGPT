@@ -25,7 +25,6 @@ import {
   DatasetStatusReadSchema,
   DatasetTagSchema,
   DatasetTypeReadSchema,
-  ExternalDatasetPluginEventsReadSchema,
   ExternalDatasetSupportedEventReadSchema,
   SearchScoreTypeReadSchema,
   TrainingModeReadSchema,
@@ -38,7 +37,10 @@ import {
   type DatasetListItemType,
   type DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
-import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/api';
+import {
+  GetExternalDatasetPluginListResponseSchema,
+  type ExternalDatasetPluginReadType
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import type { GetApiDatasetSyncStateResponse } from '@fastgpt/global/openapi/core/dataset/apiDataset/api';
 import {
   TrainingCountsSchema,
@@ -127,10 +129,10 @@ export const normalizeDatasetListItem = (item: DatasetListItemType): DatasetList
 
 export const normalizeExternalDatasetPlugin = (
   plugin: ExternalDatasetPluginReadType
-): ExternalDatasetPluginReadType => ({
-  ...assertResponseObject(plugin, 'external dataset plugin'),
-  supportedEvents: ExternalDatasetPluginEventsReadSchema.parse(plugin.supportedEvents)
-});
+): ExternalDatasetPluginReadType =>
+  GetExternalDatasetPluginListResponseSchema.element.parse(
+    assertResponseObject(plugin, 'external dataset plugin')
+  );
 
 const normalizeExternalDatasetMeta = (
   meta: NonNullable<DatasetItemType['externalDatasetMeta']>

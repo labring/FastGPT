@@ -25,6 +25,7 @@ export enum DatasetTypeEnum {
 
 /** 第三方知识库配置脱敏占位值，前端编辑态原样回传表示保留既有密文。 */
 export const ExternalDatasetSecretMaskedValue = '******';
+export const EXTERNAL_DATASET_LIST_PAGE_SIZE = 100;
 
 // @ts-expect-error ignore incomplete api dataset map
 export const ApiDatasetTypeMap: Record<
@@ -112,21 +113,6 @@ export const DatasetTypeMap: Record<
     collectionLabel: i18nT('common:File'),
     courseUrl: '/guide/dataset/external-dataset/overview'
   }
-};
-
-export const ExternalDatasetDocPathMap: Record<string, string> = {
-  'dify-dataset': '/guide/dataset/external-dataset/dify',
-  'ragflow-dataset': '/guide/dataset/external-dataset/ragflow',
-  'maxkb-dataset': '/guide/dataset/external-dataset/maxkb',
-  'custom-http-dataset': '/guide/dataset/external-dataset/custom-http'
-};
-
-export const getExternalDatasetCourseUrl = (pluginId?: string) => {
-  const normalized = pluginId?.trim();
-  return (
-    (normalized ? ExternalDatasetDocPathMap[normalized] : undefined) ??
-    DatasetTypeMap[DatasetTypeEnum.externalDataset].courseUrl
-  );
 };
 
 export enum DatasetStatusEnum {

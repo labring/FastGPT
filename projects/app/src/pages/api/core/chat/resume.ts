@@ -55,16 +55,14 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { reconcileTailPendingInterruptsWithCheckpoint } from '@fastgpt/service/core/chat/interrupt/service';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
-import {
-  sanitizeOutLinkChatHistoryItem,
-  transformPreviewHistories
-} from '@/global/core/chat/utils';
+import { transformPreviewHistories } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   removeAIResponseCite,
-  stripInternalQuoteFieldsFromNodeResponses,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import { stripInternalQuoteFieldsFromNodeResponses } from '@fastgpt/service/core/chat/responseProjection';
 import { getChatItemValueType } from '@/service/core/chat/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';

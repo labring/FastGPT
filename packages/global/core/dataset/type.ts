@@ -232,14 +232,7 @@ export const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
   'getChunks'
 ] as const);
 
-// 插件列表必须具备检索能力，新增事件只能降级为 unknown，不能替代 search。
-export const ExternalDatasetPluginEventsReadSchema = z
-  .array(ExternalDatasetSupportedEventReadSchema)
-  .min(1)
-  .default(['search'])
-  .refine((events) => events.includes('search'));
-
-export const ExternalDatasetRuntimeMetaSchema = z
+const ExternalDatasetRuntimeMetaSchema = z
   .object({
     available: z.boolean().meta({ description: '绑定插件当前是否处于激活可用状态' }),
     reason: z.string().optional().meta({ description: '不可用原因说明' }),
@@ -997,11 +990,6 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
 
-/** 服务端内部检索结果类型：仅在召回落库与服务端 `quoteAuth` 校验阶段携带目标身份指纹，严禁进入公开出站 DTO。 */
-export type InternalSearchDataResponseItemType = SearchDataResponseItemType & {
-  externalTargetFingerprint?: string;
-};
-
 /** 引用快照评分契约：兼容现行结构化评分数组与历史标量数值评分。 */
 export const SearchDataResponseQuoteScoreSchema = z
   .union([z.array(SearchScoreItemSchema), z.number()])
@@ -1029,10 +1017,6 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   })
   .meta({ description: '搜索数据引用响应项（精简）' });
 export type SearchDataResponseQuoteItemType = z.infer<typeof SearchDataResponseQuoteItemSchema>;
-
-export type InternalSearchDataResponseQuoteItemType = SearchDataResponseQuoteItemType & {
-  externalTargetFingerprint?: string;
-};
 
 /** 聊天引用完整快照契约：保留正文与详情字段，同时兼容历史缺失 updateTime 与标量数值评分。 */
 export const SearchDataResponseFullQuoteItemSchema = SearchDataResponseItemSchema.extend({

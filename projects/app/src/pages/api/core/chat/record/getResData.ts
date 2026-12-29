@@ -10,12 +10,12 @@ import {
   OutLinkPluginResDataReadResponseSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
+import { stripModerationRecordsFromNodeResponses } from '@fastgpt/global/core/chat/utils';
 import {
   filterOutLinkPluginNodeResponseData,
   filterPublicNodeResponseData,
-  stripInternalQuoteFieldsFromNodeResponses,
-  stripModerationRecordsFromNodeResponses
-} from '@fastgpt/global/core/chat/utils';
+  stripInternalQuoteFieldsFromNodeResponses
+} from '@fastgpt/service/core/chat/responseProjection';
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';

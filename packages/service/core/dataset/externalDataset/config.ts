@@ -224,21 +224,6 @@ export const encryptExternalDatasetSecrets = ({
     encrypt
   });
 
-/** 前端读视图脱敏：密文字段替换为占位符，非密文配置原样返回。 */
-export const maskExternalDatasetSecrets = ({
-  secrets,
-  secretKeys
-}: {
-  secrets?: Record<string, unknown> | null;
-  secretKeys: Set<string>;
-}): Record<string, unknown> | undefined =>
-  maskPluginSecrets({
-    secrets,
-    secretKeys,
-    maskedValue: ExternalDatasetSecretMaskedValue,
-    maskCipherObjectsFallback: true
-  });
-
 /** 仅在服务端发起插件调用前解开密文；不得写入日志或透传给前端。 */
 export const decryptExternalDatasetSecrets = ({
   secrets,
@@ -297,11 +282,14 @@ export const sanitizeExternalDatasetConfigForClient = ({
   secretSchema?: unknown;
 }): ExternalDatasetConfigType | undefined => {
   if (!config) return undefined;
-  const secretKeys = getExternalDatasetSecretKeys(secretSchema);
+  if (!config.secrets) return { ...config };
   return {
     ...config,
-    ...(config.secrets
-      ? { secrets: maskExternalDatasetSecrets({ secrets: config.secrets, secretKeys }) }
-      : {})
+    secrets: maskPluginSecrets({
+      secrets: config.secrets,
+      secretKeys: getExternalDatasetSecretKeys(secretSchema),
+      maskedValue: ExternalDatasetSecretMaskedValue,
+      maskCipherObjectsFallback: true
+    })
   };
 };

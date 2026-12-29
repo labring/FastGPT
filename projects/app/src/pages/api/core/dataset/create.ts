@@ -22,7 +22,7 @@ import type { DialectAwareRepoToken } from '@fastgpt/dal/db/types';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildDatasetModelFields } from '@fastgpt/service/core/dataset/model';
-import { prepareExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { prepareExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/plugins';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import type { ApiRequestProps } from '@fastgpt/next/type';

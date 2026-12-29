@@ -7,7 +7,7 @@ import { compareVersions, MARKETPLACE_TOOL_LIST_CACHE_TTL_MS, pluginRepo } from 
 import type { MarketplaceToolManifestSchemaType } from '../mongo/models/tool';
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
-  type?: MarketplacePluginType;
+  type: MarketplacePluginType;
   toolId: string;
   id: string;
   downloadCount: number;

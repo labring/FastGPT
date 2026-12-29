@@ -19,15 +19,16 @@ import {
   splitToolsetToolPluginId
 } from '@fastgpt/global/core/app/tool/utils';
 import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
-import { filterPluginTags } from '@fastgpt/global/core/plugin/utils';
 import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import type {
-  PluginListParamsType,
-  PluginPermissionEnumType,
-  ToolDetailType as SDKToolDetailType
+import {
+  pluginTagList,
+  type PluginTagType,
+  type PluginListParamsType,
+  type PluginPermissionEnumType,
+  type ToolDetailType as SDKToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -317,7 +318,10 @@ export class SystemToolRepo {
     lang?: `${LangEnum}`;
   }): Promise<SystemToolListItemType[]> => {
     // 1. get all tools from plugin by sources
-    const filteredTags = tags ? filterPluginTags(tags) : undefined;
+    // 仅将 SDK 声明的静态标签传给插件服务。动态标签在本地处理。
+    const filteredTags = tags?.filter((tag): tag is PluginTagType =>
+      pluginTagList.some((item) => item.id === tag)
+    );
     const tools = await withPluginClientLocale(lang, () =>
       includeDisabled
         ? listRetainedTools()

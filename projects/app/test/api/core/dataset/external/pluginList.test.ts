@@ -3,14 +3,14 @@ import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   GetExternalDatasetPluginListResponseSchema,
   ListRemoteExternalDatasetsBodySchema
-} from '@fastgpt/global/openapi/core/dataset/api';
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import { handler } from '@/pages/api/core/dataset/external/pluginList';
 import { getExternalDatasetPlugins } from '@/web/core/dataset/api';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (fn: unknown) => fn }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({ authUserPer: vi.fn() }));
-vi.mock('@fastgpt/service/core/dataset/externalDataset/service', () => ({
+vi.mock('@fastgpt/service/core/dataset/externalDataset/plugins', () => ({
   listAvailableExternalDatasetPlugins: mocks.list
 }));
 vi.mock('@/web/common/api/request', () => ({ GET: mocks.get }));
@@ -49,7 +49,7 @@ describe('external dataset plugin read contracts', () => {
     expect(result[0].supportedEvents).toEqual(['search', 'getChunks']);
     expect(result[1].supportedEvents).toEqual(['search', 'unknown', 'validate']);
     expect(result[1].meta?.provider).toBe('newer');
-    if (side === 'handler') expect(result[1].meta).not.toHaveProperty('futureOption');
+    expect(result[1].meta).not.toHaveProperty('futureOption');
   });
 
   it('defaults omitted events to search but never grants search to unknown events', () => {

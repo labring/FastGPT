@@ -8,7 +8,7 @@ import type {
   LLMModelDataType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import type { InternalSearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
+import type { InternalSearchDataResponseItemType } from '@fastgpt/service/common/response/externalQuote';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/type';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';

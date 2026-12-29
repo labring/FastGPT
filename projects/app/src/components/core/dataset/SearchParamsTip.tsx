@@ -5,7 +5,7 @@ import { Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
-import { isAutoDatasetReRank } from '@fastgpt/global/core/dataset/search/utils';
+import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import { useTranslation } from 'next-i18next';
 import React from 'react';

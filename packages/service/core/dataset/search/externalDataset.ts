@@ -1,22 +1,22 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
-import { DatasetTypeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   ExternalDatasetConfigType,
   ExternalSourceType,
-  InternalSearchDataResponseItemType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
+import type { InternalSearchDataResponseItemType } from '../../../common/response/externalQuote';
 import { DatasetSearchFilterSchema } from '@fastgpt/global/core/dataset/search/type';
-import type { ExternalDatasetChunkType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import { normalizeExternalDatasetChunks } from './externalChunks';
 import { decryptSecret } from '../../../common/secret/aes256gcm';
 import { countPromptTokens } from '../../../common/string/tiktoken';
+import { searchExternalDatasetPlugin } from '../../../thirdProvider/fastgptPlugin/externalDataset';
 import {
-  getExternalDatasetPluginDetail,
-  searchExternalDatasetPlugin
-} from '../../../thirdProvider/fastgptPlugin/externalDataset';
+  buildExternalDatasetSystemVar,
+  DEFAULT_EXTERNAL_DATASET_TIMEOUT_MS,
+  resolveActiveExternalDatasetPluginDetail
+} from '../externalDataset/runtime';
 import {
   buildExternalDatasetTargetFingerprint,
   decryptExternalDatasetSecrets,
@@ -24,7 +24,6 @@ import {
   getExternalDatasetSupportedInputKeys
 } from '../externalDataset/config';
 
-const DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS = 30_000;
 const MAX_EXTERNAL_RECALL_CONCURRENCY = 4;
 
 export type ExternalDatasetSearchTarget = {
@@ -58,92 +57,6 @@ export const filterNativeSearchDatasets = <T extends { type: DatasetTypeEnum }>(
 export const filterExternalSearchDatasets = <T extends { type: DatasetTypeEnum }>(
   datasets: readonly T[]
 ): T[] => datasets.filter((dataset) => dataset.type === DatasetTypeEnum.externalDataset);
-
-/**
- * 为外部知识库分块生成带知识库身份隔离、长度固定（29 字符）且对 Markdown `[id](CITE)` 安全的稳定引用 ID：
- * - 同一知识库、同一文档内相同 `rawChunkId` 映射为同一 ID，保留库内去重语义；
- * - 不同外部知识库返回相同 `rawChunkId`（如 `"1"`）时互不冲突，避免多节点引用合并丢块或预览串台；
- * - 仅含 `[a-z0-9-]`，避免破坏 Markdown 语法并可由流式引用过滤器完整识别。
- */
-export const buildExternalDatasetChunkId = ({
-  datasetId,
-  documentId,
-  rawChunkId
-}: {
-  datasetId: string;
-  documentId?: string;
-  rawChunkId?: string;
-}): string => {
-  const datasetDigest = createHash('sha256').update(datasetId).digest('hex').slice(0, 8);
-  const chunkDigest = rawChunkId
-    ? createHash('sha256')
-        .update(JSON.stringify([documentId, rawChunkId]))
-        .digest('hex')
-        .slice(0, 16)
-    : randomBytes(8).toString('hex');
-  return `ext-${datasetDigest}-${chunkDigest}`;
-};
-
-/** 将插件返回的标准化分块映射为 FastGPT `SearchDataResponseItemType`；上游无分时绝不伪造分数。 */
-export const normalizeExternalDatasetChunks = ({
-  chunks,
-  datasetId,
-  datasetName,
-  supportsGetDocument = false,
-  supportsGetChunks = false,
-  pluginName,
-  externalTargetFingerprint
-}: {
-  chunks: ExternalDatasetChunkType[];
-  datasetId: string;
-  datasetName: string;
-  supportsGetDocument?: boolean;
-  supportsGetChunks?: boolean;
-  pluginName?: ExternalSourceType['pluginName'];
-  externalTargetFingerprint?: string;
-}): InternalSearchDataResponseItemType[] => {
-  const now = new Date();
-  return chunks
-    .filter((chunk) => typeof chunk.content === 'string' && chunk.content.trim().length > 0)
-    .map((chunk, idx) => {
-      const rawChunkId = chunk.id?.trim() || undefined;
-      const documentId = chunk.documentId?.trim() || undefined;
-      const getDocument = Boolean(
-        supportsGetDocument && documentId && chunk.capabilities?.getDocument !== false
-      );
-      const getChunks = Boolean(
-        supportsGetChunks && rawChunkId && chunk.capabilities?.getChunks !== false
-      );
-      const sourceName = chunk.sourceName?.trim() || chunk.title?.trim() || datasetName;
-      const safeSourceUrl =
-        chunk.sourceUrl && isValidHttpUrl(chunk.sourceUrl) ? chunk.sourceUrl.trim() : undefined;
-      // 仅在上游返回正数有效分时透传（如 Dify 经济/倒排模式会返回 0，视为无分数不展示假 0.0000）
-      const score =
-        typeof chunk.score === 'number' && Number.isFinite(chunk.score) && chunk.score > 0
-          ? [{ type: SearchScoreTypeEnum.embedding, value: chunk.score, index: idx }]
-          : [];
-      return {
-        id: buildExternalDatasetChunkId({ datasetId, documentId, rawChunkId }),
-        q: chunk.content,
-        a: '',
-        datasetId,
-        collectionId: `external:${datasetId}:${documentId ?? sourceName}`,
-        sourceName,
-        externalSource: {
-          ...(documentId ? { documentId } : {}),
-          ...(rawChunkId ? { chunkId: rawChunkId } : {}),
-          ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
-          ...(pluginName ? { pluginName } : {}),
-          capabilities: { getDocument, getChunks }
-        },
-        chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : idx,
-        updateTime: now,
-        score,
-        ...(externalTargetFingerprint ? { externalTargetFingerprint } : {}),
-        ...(chunk.metadata ? { metadata: chunk.metadata } : {})
-      };
-    });
-};
 
 /** 二分截断超长文本，确保按实际 tokenizer 计数的 Token 不超过 `limit` 且不劈断代理对。 */
 const truncateTextToTokenLimit = async (text: string, limit: number): Promise<string> => {
@@ -259,7 +172,7 @@ export const prepareExternalDatasetSearchTargets = async ({
 
   const resolvedFilter = resolveExternalFilter(filter);
   // 同次检索复用同源插件的在途详情请求，密钥、目标与引用指纹仍按库解析。
-  const details = new Map<string, ReturnType<typeof getExternalDatasetPluginDetail>>();
+  const details = new Map<string, ReturnType<typeof resolveActiveExternalDatasetPluginDetail>>();
   const rawQuery = textQueries
     .map((q) => q.trim())
     .filter(Boolean)
@@ -276,25 +189,15 @@ export const prepareExternalDatasetSearchTargets = async ({
       }
 
       const pluginSource = config.source || 'system';
-      let pluginDetail;
-      try {
-        const key = JSON.stringify([pluginSource, config.pluginId]);
-        const pending =
-          details.get(key) ??
-          getExternalDatasetPluginDetail({
-            pluginId: config.pluginId,
-            source: pluginSource,
-            fallbackLatestVersion: true
-          });
-        details.set(key, pending);
-        pluginDetail = await pending;
-      } catch (err) {
-        throw new UserConfigError(
-          `External dataset plugin "${config.pluginId}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
-          i18nT('dataset:external_dataset_plugin_unavailable')
-        );
-      }
-
+      const key = JSON.stringify([pluginSource, config.pluginId]);
+      const pending =
+        details.get(key) ??
+        resolveActiveExternalDatasetPluginDetail({
+          pluginId: config.pluginId,
+          source: pluginSource
+        });
+      details.set(key, pending);
+      const pluginDetail = await pending;
       const supportedKeys = getExternalDatasetSupportedInputKeys(pluginDetail.inputSchema);
       if (resolvedFilter && !supportedKeys.has('filter')) {
         throw new UserConfigError(
@@ -375,7 +278,7 @@ export const recallPreparedExternalDatasets = async ({
   rerankCandidateNum,
   isMultiSource,
   stopSignal,
-  timeoutMs = DEFAULT_EXTERNAL_DATASET_SEARCH_TIMEOUT_MS
+  timeoutMs = DEFAULT_EXTERNAL_DATASET_TIMEOUT_MS
 }: {
   targets: readonly PreparedExternalDatasetTarget[];
   teamId: string;
@@ -490,12 +393,11 @@ export const recallPreparedExternalDatasets = async ({
             ...(target.remoteDatasetId ? { remoteDatasetId: target.remoteDatasetId } : {}),
             secrets: target.decryptedSecrets,
             input: pluginInput,
-            systemVar: {
-              app: { id: teamId, name: target.dataset.name },
-              chat: { chatId: tmbId || teamId, uid: tmbId || teamId },
-              invokeToken: '',
-              time: new Date().toISOString()
-            }
+            systemVar: buildExternalDatasetSystemVar({
+              teamId,
+              tmbId,
+              appName: target.dataset.name
+            })
           },
           { signal }
         );

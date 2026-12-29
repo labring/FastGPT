@@ -30,10 +30,12 @@ import {
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   DatasetSearchModeReadSchema,
-  type InternalSearchDataResponseItemType,
-  type InternalSearchDataResponseQuoteItemType,
   type SearchDataResponseQuoteListItemType
 } from '@fastgpt/global/core/dataset/type';
+import {
+  type InternalSearchDataResponseItemType,
+  type InternalSearchDataResponseQuoteItemType
+} from '../../common/response/externalQuote';
 import { parseDatasetDataMediaMeta } from '@fastgpt/global/core/dataset/utils';
 import {
   AgentPlanNodeStatusReadSchema,

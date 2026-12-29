@@ -16,10 +16,8 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
-import {
-  buildExternalDatasetConfigForSave,
-  resolveActiveExternalDatasetPluginDetail
-} from '@fastgpt/service/core/dataset/externalDataset/service';
+import { buildExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/plugins';
+import { resolveActiveExternalDatasetPluginDetail } from '@fastgpt/service/core/dataset/externalDataset/runtime';
 import { getExternalDatasetSecretKeys } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';

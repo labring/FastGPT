@@ -1,9 +1,12 @@
 import z from 'zod';
 import { fallbackEnum } from '../../../../../common/zod/enum';
-import { PluginStatusSchema, PluginTextSchema } from '../../../../plugin/type';
+import {
+  PluginPermissionReadSchema,
+  PluginStatusSchema,
+  PluginTextSchema
+} from '../../../../plugin/type';
 import { I18nStringSchema } from '../../../../../common/i18n/type';
 import { UserTagsSchema } from '../../../../../support/user/type';
-import { PluginPermissionEnumSchema } from '../../../../../sdk/fastgpt-plugin';
 import { SystemToolSystemSecretStatusEnum } from '../constants';
 import { JSONSchemaInputTypeSchema, JSONSchemaOutputTypeSchema } from '../../../jsonschema';
 
@@ -110,7 +113,7 @@ export const SystemToolDetailSchema = z.object({
   secretsVal: z.record(z.string(), z.any()).nullish(),
   isLatestVersion: z.boolean().optional(),
   associatedPluginId: z.string().optional(),
-  permissions: z.array(PluginPermissionEnumSchema).optional()
+  permissions: z.array(PluginPermissionReadSchema).optional()
 });
 
 export type SystemToolDetailType = z.infer<typeof SystemToolDetailSchema>;

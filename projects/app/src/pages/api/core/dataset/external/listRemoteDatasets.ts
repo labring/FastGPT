@@ -3,12 +3,12 @@ import {
   ListRemoteExternalDatasetsBodySchema,
   ListRemoteExternalDatasetsResponseSchema,
   type ListRemoteExternalDatasetsResponse
-} from '@fastgpt/global/openapi/core/dataset/api';
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { listRemoteExternalDatasetsForConfig } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { listRemoteExternalDatasetsForConfig } from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 

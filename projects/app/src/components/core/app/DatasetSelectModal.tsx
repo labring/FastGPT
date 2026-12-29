@@ -28,9 +28,9 @@ import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constan
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   hasMultipleDatasetEmbeddingModels,
-  isAutoDatasetReRank,
   type AutoRerankStatus
 } from '@fastgpt/global/core/dataset/search/utils';
+import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { useTranslation } from 'next-i18next';
 import MyModal from '@fastgpt/web/components/common/MyModal';

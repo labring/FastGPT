@@ -5,11 +5,11 @@ import {
 } from '@fastgpt/global/openapi/core/plugin/admin/externalDataset/api';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
+import { countExternalDatasetsByPluginIds } from '@fastgpt/service/core/dataset/externalDataset/service';
 import {
-  countExternalDatasetsByPluginIds,
   getExternalDatasetPluginOrder,
   sortExternalDatasetPlugins
-} from '@fastgpt/service/core/dataset/externalDataset/service';
+} from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import { listExternalDatasetPlugins } from '@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 

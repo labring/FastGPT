@@ -7,7 +7,6 @@ import {
   encryptExternalDatasetSecrets,
   getExternalDatasetSecretKeys,
   getExternalDatasetSupportedInputKeys,
-  maskExternalDatasetSecrets,
   mergeExternalDatasetSecretsForUpdate,
   sanitizeExternalDatasetConfigForClient
 } from '@fastgpt/service/core/dataset/externalDataset/config';
@@ -55,7 +54,10 @@ describe('externalDataset config helpers', () => {
       token: { secret: 'already-cipher' }
     });
 
-    const masked = maskExternalDatasetSecrets({ secrets: encrypted, secretKeys });
+    const masked = sanitizeExternalDatasetConfigForClient({
+      config: { pluginId: 'dify', secrets: encrypted },
+      secretSchema: sampleSecretSchema
+    })?.secrets;
     expect(masked).toEqual({
       baseUrl: 'https://dify.example.com',
       apiKey: ExternalDatasetSecretMaskedValue,

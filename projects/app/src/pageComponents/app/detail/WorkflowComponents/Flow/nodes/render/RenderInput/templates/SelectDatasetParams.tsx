@@ -9,10 +9,8 @@ import { useContextSelector } from 'use-context-selector';
 import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import {
-  hasMultipleDatasetEmbeddingModels,
-  isSingleExternalDatasetOnly
-} from '@fastgpt/global/core/dataset/search/utils';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import { isSingleExternalDatasetOnly } from '@/web/core/dataset/search';
 import type {
   FlowNodeInputItemType,
   SelectedDatasetType

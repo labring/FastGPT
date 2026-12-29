@@ -31,7 +31,10 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/externalDataset/service', () => ({
-  countExternalDatasetsByPluginIds: mocks.countExternalDatasetsByPluginIds,
+  countExternalDatasetsByPluginIds: mocks.countExternalDatasetsByPluginIds
+}));
+
+vi.mock('@fastgpt/service/core/dataset/externalDataset/plugins', () => ({
   getExternalDatasetPluginOrder: mocks.getExternalDatasetPluginOrder,
   sortExternalDatasetPlugins: mocks.sortExternalDatasetPlugins,
   saveExternalDatasetPluginOrder: mocks.saveExternalDatasetPluginOrder

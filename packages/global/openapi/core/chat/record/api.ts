@@ -215,9 +215,6 @@ export const GetExternalQuoteSourceBodySchema = GetExternalQuoteSourceBodyRawSch
   transformChatAuthTargetInput
 );
 export type GetExternalQuoteSourceBodyType = z.infer<typeof GetExternalQuoteSourceBodyRawSchema>;
-export type GetExternalQuoteSourceBodyRuntimeType = z.infer<
-  typeof GetExternalQuoteSourceBodySchema
->;
 
 const ExternalQuoteSourcePreviewChunkSchema = z.object({
   id: z.string().optional().meta({ description: '远端分块 ID（用于命中高亮定位）' }),

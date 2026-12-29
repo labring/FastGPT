@@ -96,11 +96,10 @@ import { search as searchDatasetsOrchestrator } from '@fastgpt/service/core/data
 import { createDatasetSearchUsageCollector } from '@fastgpt/service/core/dataset/search/usage';
 import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/type';
 import { buildExternalDatasetTargetFingerprint } from '@fastgpt/service/core/dataset/externalDataset/config';
+import { normalizeExternalDatasetChunks } from '@fastgpt/service/core/dataset/search/externalChunks';
 import {
-  buildExternalDatasetChunkId,
   filterExternalSearchDatasets,
   filterNativeSearchDatasets,
-  normalizeExternalDatasetChunks,
   prepareExternalDatasetSearchTargets,
   recallPreparedExternalDatasets,
   truncateExternalChunksByTokenLimit
@@ -349,11 +348,7 @@ describe('externalDataset search production orchestration', () => {
 
     expect(items).toHaveLength(3);
     expect(items[0]).toMatchObject({
-      id: buildExternalDatasetChunkId({
-        datasetId: externalDatasetId,
-        documentId: 'doc-1',
-        rawChunkId: 'c-1'
-      }),
+      id: expect.stringMatching(/^ext-[0-9a-f]{8}-[0-9a-f]{16}$/),
       externalTargetFingerprint: fingerprint,
       q: 'Valid chunk with score',
       a: '',
@@ -446,23 +441,6 @@ describe('externalDataset search production orchestration', () => {
         { id: 'ext-second', content: secondExternalText, sourceName: 'Next.md', score: 0.85 }
       ]
     });
-    mocks.rerankDatasetWithSynonyms.mockResolvedValueOnce({
-      results: [
-        {
-          id: buildExternalDatasetChunkId({ datasetId: externalDatasetId, rawChunkId: 'ext-huge' }),
-          score: 0.99
-        },
-        {
-          id: buildExternalDatasetChunkId({
-            datasetId: externalDatasetId,
-            rawChunkId: 'ext-second'
-          }),
-          score: 0.85
-        }
-      ],
-      inputTokens: 18
-    });
-
     const res = await defaultSearchDatasetData({
       teamId,
       histories: [],
@@ -657,9 +635,7 @@ describe('externalDataset search production orchestration', () => {
     expect(options?.signal).toBeInstanceOf(AbortSignal);
     expect(res.embeddingTokens).toBe(0);
     expect(res.reRankInputTokens).toBe(0);
-    expect(res.searchRes.map((item) => item.id)).toEqual([
-      buildExternalDatasetChunkId({ datasetId: externalDatasetId, rawChunkId: 'k1' })
-    ]);
+    expect(res.searchRes.map((item) => item.externalSource?.chunkId)).toEqual(['k1']);
   });
 
   it('ignores unsupported imageQueries in multimodal chat when textQueries exist and strictExternalImageGate=false', async () => {
@@ -678,9 +654,7 @@ describe('externalDataset search production orchestration', () => {
       limit: 1000,
       metadataFilterEnabled: false
     });
-    expect(res.searchRes.map((item) => item.id)).toEqual([
-      buildExternalDatasetChunkId({ datasetId: externalDatasetId, rawChunkId: 'c-mm' })
-    ]);
+    expect(res.searchRes.map((item) => item.externalSource?.chunkId)).toEqual(['c-mm']);
     expect(mocks.searchExternalDatasetPlugin.mock.calls[0]?.[0]?.input).not.toHaveProperty(
       'imageUrls'
     );

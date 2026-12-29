@@ -31,7 +31,7 @@ import {
   trackDatasetSearchStage
 } from '../../../../common/opsPerf/datasetSearch';
 
-export type SearchDatasetDataInternalProps = SearchDatasetDataProps & {
+type SearchDatasetDataInternalProps = SearchDatasetDataProps & {
   /** 已由入口层完成插件解析与能力门禁校验的外部知识库目标，避免重复查询插件详情。 */
   preparedExternalTargets?: PreparedExternalDatasetTarget[];
 };

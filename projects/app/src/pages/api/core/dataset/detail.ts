@@ -17,7 +17,7 @@ import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getDatasetSyncDatasetStatus } from '@fastgpt/service/core/dataset/datasetSync';
 import { getDatasetPermissionSyncStatus } from '@fastgpt/service/core/dataset/datasetPermissionSync';
-import { resolveExternalDatasetRuntimeMeta } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { resolveExternalDatasetRuntimeMeta } from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { hasDatasetTrainingTask } from '@fastgpt/service/core/dataset/training/orchestration';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';

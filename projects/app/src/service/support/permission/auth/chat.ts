@@ -1,4 +1,4 @@
-import type { ExternalQuoteChunkLookupInput } from '@fastgpt/service/core/dataset/externalDataset/service';
+import type { ExternalQuoteChunkLookupInput } from '@fastgpt/service/common/response/externalQuote';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -16,7 +16,7 @@ import {
 } from '@fastgpt/global/core/chat/type';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { getFlatAppResponses } from '@fastgpt/global/core/chat/utils';
-import { getExternalTargetFingerprint } from '@fastgpt/global/core/dataset/search/utils';
+import { getExternalTargetFingerprint } from '@fastgpt/service/common/response/externalQuote';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {

@@ -29,10 +29,8 @@ import { useAgentSandboxCapability } from '../../hooks/useAgentSandboxCapability
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
 import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
-import {
-  hasMultipleDatasetEmbeddingModels,
-  isSingleExternalDatasetOnly
-} from '@fastgpt/global/core/dataset/search/utils';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import { isSingleExternalDatasetOnly } from '@/web/core/dataset/search';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';

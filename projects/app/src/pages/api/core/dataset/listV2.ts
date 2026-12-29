@@ -23,7 +23,7 @@ import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/servi
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { countTeamAppsByPublishedResourceGroups } from '@fastgpt/service/core/app/resourceLookup';
 import { countDatasetCollectionsByDatasetIds } from '@fastgpt/service/core/dataset/collection/entity';
-import { resolveExternalDatasetPluginDisplayMap } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { resolveExternalDatasetPluginDisplayMap } from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';

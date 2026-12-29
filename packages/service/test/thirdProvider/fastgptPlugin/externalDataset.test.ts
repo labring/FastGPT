@@ -1,4 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PluginPermissionReadSchema } from '@fastgpt/global/core/plugin/type';
+import {
+  GetExternalDatasetPluginListResponseSchema,
+  ListRemoteExternalDatasetsBodySchema,
+  ListRemoteExternalDatasetsResponseSchema
+} from '@fastgpt/global/openapi/core/dataset/external/api';
+import {
+  ExternalDatasetDetailSchema,
+  ExternalDatasetEventNameSchema,
+  ExternalDatasetListDatasetsInputSchema,
+  ExternalDatasetListDatasetsResultSchema,
+  PluginPermissionEnumSchema
+} from '@fastgpt/global/sdk/fastgpt-plugin';
 
 const mocks = vi.hoisted(() => ({
   listPlugins: vi.fn(),
@@ -28,6 +41,42 @@ import {
 describe('fastgptPlugin externalDataset isolation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('preserves the SDK detail, permissions and remote dataset contract in browser DTOs', () => {
+    const permission = PluginPermissionEnumSchema.unwrap().options;
+    expect(PluginPermissionReadSchema.unwrap().options).toEqual(permission);
+    const detail = ExternalDatasetDetailSchema.parse({
+      pluginId: 'dify',
+      source: 'system',
+      type: 'externalDataset',
+      isLatestVersion: true,
+      version: '1.0.0',
+      etag: 'etag',
+      name: 'Dify',
+      description: 'Dataset',
+      icon: 'dify.svg',
+      supportedEvents: ExternalDatasetEventNameSchema.options,
+      permission,
+      meta: { provider: 'dify', docUrl: 'https://example.com' },
+      secretSchema: { required: ['apiKey'] },
+      inputSchema: { type: 'object' }
+    });
+    expect(GetExternalDatasetPluginListResponseSchema.parse([detail])).toEqual([detail]);
+
+    const api = ListRemoteExternalDatasetsBodySchema.shape.input.unwrap();
+    for (const pageSize of [0, 1, 100, 101]) {
+      const input = { page: 1, keyword: 'news', pageSize };
+      const sdk = ExternalDatasetListDatasetsInputSchema.safeParse(input);
+      const read = api.safeParse(input);
+      expect(read.success).toBe(sdk.success);
+      if (sdk.success) expect(read.data).toEqual(sdk.data);
+    }
+    const result = ExternalDatasetListDatasetsResultSchema.parse({
+      datasets: [{ id: '1', name: 'News', description: 'News feed' }],
+      hasMore: true
+    });
+    expect(ListRemoteExternalDatasetsResponseSchema.parse(result)).toEqual(result);
   });
 
   it('requests only externalDataset plugins and filters out tool/moderation entries', async () => {

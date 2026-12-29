@@ -20,17 +20,9 @@ import {
   DatasetSearchModeWriteSchema,
   DatasetTypeWriteSchema,
   ExternalDatasetConfigSchema,
-  ExternalDatasetPluginEventsReadSchema,
   sangforFileParseConfigSchema,
   SearchDataResponseItemSchema
 } from '../../../core/dataset/type';
-import {
-  ExternalDatasetDetailSchema,
-  ExternalDatasetListDatasetsInputSchema,
-  ExternalDatasetListDatasetsResultSchema,
-  ExternalDatasetMetaSchema,
-  ExternalDatasetValidateResultSchema
-} from '../../../sdk/fastgpt-plugin';
 import {
   InheritPermissionInputSchema,
   type WithOptionalInheritPermission
@@ -857,76 +849,3 @@ export const GetDatasetPermissionResponseSchema = z.object({
   })
 });
 export type GetDatasetPermissionResponse = z.infer<typeof GetDatasetPermissionResponseSchema>;
-
-/* ============================================================================
- * API: 第三方只读知识库插件列表 / 连接校验 / 远端库列表
- * Routes:
- *   GET  /api/core/dataset/external/pluginList
- *   POST /api/core/dataset/external/validate
- *   POST /api/core/dataset/external/listRemoteDatasets
- * ============================================================================ */
-// SDK 的插件声明与入参采用严格校验。App 读取时仅取已知字段，兼容运行时先升级。
-const ExternalDatasetPluginReadSchema = ExternalDatasetDetailSchema.extend({
-  supportedEvents: ExternalDatasetPluginEventsReadSchema,
-  meta: z.object(ExternalDatasetMetaSchema.shape).optional()
-});
-export type ExternalDatasetPluginReadType = z.infer<typeof ExternalDatasetPluginReadSchema>;
-
-export const GetExternalDatasetPluginListResponseSchema = z
-  .array(ExternalDatasetPluginReadSchema)
-  .meta({ description: '当前已激活的第三方只读知识库插件详情列表' });
-export type GetExternalDatasetPluginListResponse = z.infer<
-  typeof GetExternalDatasetPluginListResponseSchema
->;
-
-export const ValidateExternalDatasetBodySchema = z.object({
-  datasetId: ObjectIdSchema.optional().meta({
-    example: '68ad85a7463006c963799a05',
-    description: '编辑已有第三方知识库时传入，用于自动合并已保存密文'
-  }),
-  pluginId: z.string().min(1).meta({ example: 'dify', description: '第三方知识库插件 ID' }),
-  source: z.string().optional().meta({ example: 'system', description: '插件来源，默认 system' }),
-  remoteDatasetId: z
-    .string()
-    .optional()
-    .meta({ example: 'kb-001', description: '可选远端知识库 ID' }),
-  secrets: z
-    .record(z.string(), z.any())
-    .optional()
-    .meta({
-      example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
-      description: '待校验的连接与凭证配置项'
-    })
-});
-export type ValidateExternalDatasetBody = z.infer<typeof ValidateExternalDatasetBodySchema>;
-export const ValidateExternalDatasetResponseSchema = ExternalDatasetValidateResultSchema.meta({
-  description: '外部知识库连接与凭证校验结果'
-});
-export type ValidateExternalDatasetResponse = z.infer<typeof ValidateExternalDatasetResponseSchema>;
-
-export const ListRemoteExternalDatasetsBodySchema = z.object({
-  datasetId: ObjectIdSchema.optional().meta({
-    example: '68ad85a7463006c963799a05',
-    description: '编辑已有第三方知识库时传入，用于自动合并已保存密文'
-  }),
-  pluginId: z.string().min(1).meta({ example: 'dify', description: '第三方知识库插件 ID' }),
-  source: z.string().optional().meta({ example: 'system', description: '插件来源，默认 system' }),
-  secrets: z
-    .record(z.string(), z.any())
-    .optional()
-    .meta({
-      example: { baseUrl: 'https://api.dify.ai/v1', apiKey: '******' },
-      description: '连接凭证配置'
-    }),
-  input: z.object(ExternalDatasetListDatasetsInputSchema.shape).optional().meta({
-    description: '分页与关键词过滤参数'
-  })
-});
-export type ListRemoteExternalDatasetsBody = z.infer<typeof ListRemoteExternalDatasetsBodySchema>;
-export const ListRemoteExternalDatasetsResponseSchema =
-  ExternalDatasetListDatasetsResultSchema.meta({
-    description: '远端第三方知识库列表结果'
-  });
-export type ListRemoteExternalDatasetsResponse = z.infer<
-  typeof ListRemoteExternalDatasetsResponseSchema
->;

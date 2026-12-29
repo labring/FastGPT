@@ -45,7 +45,7 @@ import {
 const ImportPluginModal = dynamic(() => import('@/pageComponents/admin/config/ImportPluginModal'));
 
 /** 按名称、简介或插件 ID 对已安装外部知识库插件执行本地过滤。 */
-export const filterExternalDatasetPlugins = ({
+const filterExternalDatasetPlugins = ({
   plugins,
   searchKey,
   language

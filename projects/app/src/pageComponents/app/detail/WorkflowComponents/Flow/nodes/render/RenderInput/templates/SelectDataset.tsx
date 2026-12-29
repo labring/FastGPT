@@ -13,10 +13,8 @@ import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetTagFilterRawValue } from '@fastgpt/global/core/dataset/search/tagFilter';
-import {
-  hasMultipleDatasetEmbeddingModels,
-  isSingleExternalDatasetOnly
-} from '@fastgpt/global/core/dataset/search/utils';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import { isSingleExternalDatasetOnly } from '@/web/core/dataset/search';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { DatasetParamsModalFormType } from '@/components/core/app/DatasetParamsModal';
 import DatasetCard from '@/components/core/app/DatasetCard';

@@ -13,7 +13,7 @@ import {
   SearchScoreTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { filterPublicNodeResponseData } from '@fastgpt/global/core/chat/utils';
+import { filterPublicNodeResponseData } from '@fastgpt/service/core/chat/responseProjection';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType

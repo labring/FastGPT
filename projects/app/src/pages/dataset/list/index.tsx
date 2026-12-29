@@ -22,7 +22,7 @@ import {
   getExternalDatasetPlugins
 } from '@/web/core/dataset/api';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/api';
+import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/external/api';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import FolderSlideCard from '@/components/common/folder/SlideCard';
 import { DatasetRoleList } from '@fastgpt/global/support/permission/dataset/constant';

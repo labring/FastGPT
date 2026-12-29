@@ -10,7 +10,7 @@ import {
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { saveExternalDatasetPluginOrder } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { saveExternalDatasetPluginOrder } from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import {
   addAuditLog,

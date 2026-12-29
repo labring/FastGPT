@@ -15,6 +15,13 @@
 
 `secretSchema` 描述连接字段。密钥加密保存，编辑时返回掩码。`listDatasets` 可用时必须选定 `remoteDatasetId`，连接改变后重新选择。知识库复用目录和访问权限，写入口在鉴权后检查只读类型，不创建本地集合、索引、同步任务或标签。
 
+## FastGPT 内部分层
+
+- `packages/global/core` 和 `packages/global/openapi` 定义浏览器可用的共享类型、纯函数和读写契约。建库接口在 `openapi/core/dataset/external/api.ts`，回源接口在 `openapi/core/chat/record/api.ts`。不在这些契约里加载插件客户端或保存目标指纹。
+- App 和 Marketplace 的 Web 代码通过各自的 HTTP 客户端使用共享契约。建库表单、重排提示、帮助链接和原文打开方式归 Web，页面不从 API 路由导入类型，应用之间不互引源码。
+- API 入口完成鉴权和参数校验。App 的 `src/service` 根据授权和历史消息还原可访问的引用。`packages/service/core/chat/responseProjection.ts` 统一裁剪历史、流式和插件响应。内部指纹只在服务端参与目标校验。
+- `packages/service/core/dataset/externalDataset` 中，`service.ts` 负责只读检查与关联计数，`plugins.ts` 处理配置、连接和排序，`source.ts` 负责分组回源与原文读取。它们通过 DAL 仓储访问数据。检索和回源共用 `runtime.ts` 的激活状态校验和调用上下文，经 `thirdProvider/fastgptPlugin` 调用插件。
+
 ## 插件契约
 
 `supportedEvents` 根据 provider 实现生成。除 `search` 外的事件均可省略。完整示例见 [插件开发指南](../../../../document/content/plugin/external-dataset.mdx)。

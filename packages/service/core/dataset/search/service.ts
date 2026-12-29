@@ -7,9 +7,9 @@ import type {
 } from '@fastgpt/global/core/dataset/search/type';
 import {
   assertSearchEmbeddingModelLimit,
-  createMultiEmbeddingRerankError,
-  stripExternalTargetFingerprint
+  createMultiEmbeddingRerankError
 } from '@fastgpt/global/core/dataset/search/utils';
+import { stripExternalTargetFingerprint } from '../../../common/response/externalQuote';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { filterExternalSearchDatasets, filterNativeSearchDatasets } from './externalDataset';

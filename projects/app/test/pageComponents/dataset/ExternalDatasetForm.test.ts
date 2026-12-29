@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
 import type {
-  ExternalDatasetDetailType,
+  ExternalDatasetPluginReadType,
   ExternalDatasetRemoteItemType
-} from '@fastgpt/global/sdk/fastgpt-plugin';
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 
 type SelectOption = { label: string; value: string };
 
@@ -131,12 +131,10 @@ vi.mock('@/web/core/dataset/api', () => ({
 import ExternalDatasetForm, {
   getExternalDatasetIncompleteReason
 } from '@/pageComponents/dataset/ExternalDatasetForm';
-import {
-  ExternalDatasetSecretMaskedValue,
-  getExternalDatasetCourseUrl
-} from '@fastgpt/global/core/dataset/constants';
+import { ExternalDatasetSecretMaskedValue } from '@fastgpt/global/core/dataset/constants';
+import { getExternalDatasetCourseUrl } from '@/web/core/dataset/constants';
 
-const pluginDetailOverride: Partial<ExternalDatasetDetailType> = {
+const pluginDetailOverride: Partial<ExternalDatasetPluginReadType> = {
   pluginId: 'dify-dataset',
   name: { en: 'Dify', 'zh-CN': 'Dify' },
   supportedEvents: ['validate', 'listDatasets', 'search'],

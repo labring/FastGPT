@@ -7,17 +7,17 @@ import {
   GetChatTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
 import {
-  PUBLIC_OUTLINK_ERROR_TEXT,
   filterNodeResponseTreeData,
   filterOutLinkPluginNodeResponseData
-} from '@fastgpt/global/core/chat/utils';
+} from '@fastgpt/service/core/chat/responseProjection';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   ApiHttpError,
   CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE
 } from '@fastgpt/service/common/http/apiError';
-import { sanitizeOutLinkChatHistoryItem } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { filterWorkflowFinalResponseData } from '@/service/core/workflow/nodeResponse';
 
 const mocks = vi.hoisted(() => ({

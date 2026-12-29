@@ -33,7 +33,7 @@ import {
   listAvailableExternalDatasetPlugins,
   saveExternalDatasetPluginOrder,
   sortExternalDatasetPlugins
-} from '@fastgpt/service/core/dataset/externalDataset/service';
+} from '@fastgpt/service/core/dataset/externalDataset/plugins';
 
 describe('externalDataset plugin ordering', () => {
   beforeEach(() => {
@@ -106,6 +106,30 @@ describe('externalDataset plugin ordering', () => {
     expect(sortedBlank).toEqual(plugins);
   });
 
+  it('normalizes legacy translations and tags without rejecting newer event and meta fields', async () => {
+    mocks.listExternalDatasetPlugins.mockResolvedValueOnce([{ pluginId: 'dify' }]);
+    mocks.getExternalDatasetPluginDetail.mockResolvedValueOnce({
+      pluginId: 'dify',
+      name: { en: 'Dify' },
+      description: { zh: '知识库' },
+      versionDescription: 'First',
+      tags: ['search', 'newTag'],
+      supportedEvents: ['search', 'futureAction'],
+      meta: { provider: 'dify', futureOption: true }
+    });
+
+    const plugins = await listAvailableExternalDatasetPlugins();
+    expect(plugins).toMatchObject([
+      {
+        name: { en: 'Dify', 'zh-CN': 'Dify' },
+        description: { en: '知识库', 'zh-CN': '知识库' },
+        versionDescription: { en: 'First', 'zh-CN': 'First' },
+        tags: ['search', 'other'],
+        supportedEvents: ['search', 'futureAction']
+      }
+    ]);
+  });
+
   it('validates config scope defaults and updateOrder API body schema using pluginIds array only', () => {
     expect(ExternalDatasetPluginsConfigSchema.parse({})).toEqual({ pluginOrder: [] });
     expect(
@@ -123,11 +147,12 @@ describe('externalDataset plugin ordering', () => {
       pluginIds: ['ragflow-dataset', 'dify-dataset']
     });
 
-    expect(() =>
-      UpdateExternalDatasetPluginOrderBodySchema.parse({
-        pluginIds: ['   ']
-      })
-    ).toThrow();
+    expect(
+      UpdateExternalDatasetPluginOrderBodySchema.safeParse({ pluginIds: ['   '] })
+    ).toMatchObject({
+      success: false,
+      error: { issues: [{ code: 'too_small', path: ['pluginIds', 0] }] }
+    });
   });
 
   it('persists order on write, restores exact order after reload/disable/restore, and keeps create-menu aligned', async () => {
@@ -150,6 +175,7 @@ describe('externalDataset plugin ordering', () => {
       async ({ pluginId }: { pluginId: string }) => ({
         pluginId,
         name: pluginId,
+        description: pluginId,
         type: 'externalDataset',
         version: '1.0.0',
         supportedEvents: ['search']

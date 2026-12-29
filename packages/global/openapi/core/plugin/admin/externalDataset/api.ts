@@ -9,7 +9,7 @@ import { PluginTextSchema } from '../../../../../core/plugin/type';
  * Tags: ['PluginAdmin', 'Read']
  * ============================================================================ */
 
-export const AdminExternalDatasetPluginItemSchema = z.object({
+const AdminExternalDatasetPluginItemSchema = z.object({
   pluginId: z.string().meta({ description: '插件 ID', example: 'dify' }),
   version: z.string().meta({ description: '当前版本号', example: '1.0.0' }),
   etag: z.string().optional().meta({

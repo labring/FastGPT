@@ -5,7 +5,7 @@ import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { stripExternalTargetFingerprint } from '@fastgpt/global/core/dataset/search/utils';
+import { stripExternalTargetFingerprint } from '../../../../common/response/externalQuote';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 

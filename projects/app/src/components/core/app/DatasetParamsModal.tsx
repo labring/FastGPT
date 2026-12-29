@@ -39,9 +39,9 @@ import SelectAiModel from '@/components/Select/AIModelSelector';
 import { type AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import {
   normalizeRerankCandidateNum,
-  rerankCandidateNumRange,
-  isAutoDatasetReRank
+  rerankCandidateNumRange
 } from '@fastgpt/global/core/dataset/search/utils';
+import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';

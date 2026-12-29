@@ -11,6 +11,13 @@ import { DatasetSynonymPath } from './synonym';
 import { DatasetBatchPath } from './batch';
 import { DatasetSearchPath } from './search';
 import {
+  GetExternalDatasetPluginListResponseSchema,
+  ValidateExternalDatasetBodySchema,
+  ValidateExternalDatasetResponseSchema,
+  ListRemoteExternalDatasetsBodySchema,
+  ListRemoteExternalDatasetsResponseSchema
+} from './external/api';
+import {
   CreateDatasetBodySchema,
   CreateDatasetResponseSchema,
   CreateDatasetWithFilesBodySchema,
@@ -33,11 +40,6 @@ import {
   SearchDatasetTestResponseSchema,
   ExportDatasetBodySchema,
   GetDatasetPermissionQuerySchema,
-  GetExternalDatasetPluginListResponseSchema,
-  ValidateExternalDatasetBodySchema,
-  ValidateExternalDatasetResponseSchema,
-  ListRemoteExternalDatasetsBodySchema,
-  ListRemoteExternalDatasetsResponseSchema,
   ChangeDatasetOwnerBodySchema,
   ChangeDatasetOwnerResponseSchema,
   GetDatasetCollaboratorListQuerySchema,

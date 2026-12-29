@@ -4,7 +4,7 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { getExternalDatasetSourceChunks } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { getExternalDatasetSourceChunks } from '@fastgpt/service/core/dataset/externalDataset/source';
 import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   GetExternalQuoteChunksBodySchema,

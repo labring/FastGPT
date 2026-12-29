@@ -8,18 +8,21 @@ import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import { ExternalDatasetSecretMaskedValue } from '@fastgpt/global/core/dataset/constants';
+import {
+  EXTERNAL_DATASET_LIST_PAGE_SIZE,
+  ExternalDatasetSecretMaskedValue
+} from '@fastgpt/global/core/dataset/constants';
 import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
-import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/api';
-import type { ExternalDatasetRemoteItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
+import type {
+  ExternalDatasetPluginReadType,
+  ExternalDatasetRemoteItemType
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import SecretValueInput from '@/components/common/secret/SecretValueInput';
 import {
   getExternalDatasetPlugins,
   postListRemoteExternalDatasets,
   postValidateExternalDataset
 } from '@/web/core/dataset/api';
-
-const REMOTE_DATASET_PAGE_SIZE = 100;
 
 type SecretFieldProp = {
   key: string;
@@ -47,7 +50,7 @@ export const buildDefaultExternalSecrets = (secretSchema: unknown): Record<strin
   return defaults;
 };
 
-export type ExternalDatasetIncompleteReason = 'required_fields' | 'remote_dataset';
+type ExternalDatasetIncompleteReason = 'required_fields' | 'remote_dataset';
 
 /**
  * 校验外部知识库创建/编辑表单的必填项是否完整，供创建与保存按钮置灰及悬浮提示使用。
@@ -310,7 +313,7 @@ const ExternalDatasetForm = ({
       secrets: currentValue?.secrets,
       input: {
         page: 1,
-        pageSize: REMOTE_DATASET_PAGE_SIZE
+        pageSize: EXTERNAL_DATASET_LIST_PAGE_SIZE
       }
     })
       .then((listRes) => {
@@ -373,7 +376,7 @@ const ExternalDatasetForm = ({
           secrets: requestSecrets,
           input: {
             page: 1,
-            pageSize: REMOTE_DATASET_PAGE_SIZE
+            pageSize: EXTERNAL_DATASET_LIST_PAGE_SIZE
           }
         });
         if (seq !== requestSeqRef.current) return;
@@ -432,7 +435,7 @@ const ExternalDatasetForm = ({
         secrets: value?.secrets,
         input: {
           page: nextPage,
-          pageSize: REMOTE_DATASET_PAGE_SIZE
+          pageSize: EXTERNAL_DATASET_LIST_PAGE_SIZE
         }
       });
       if (seq !== requestSeqRef.current) return;

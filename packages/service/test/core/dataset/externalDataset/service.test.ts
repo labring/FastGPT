@@ -28,7 +28,7 @@ import {
   buildExternalDatasetConfigForSave,
   listRemoteExternalDatasetsForConfig,
   validateExternalDatasetConfig
-} from '@fastgpt/service/core/dataset/externalDataset/service';
+} from '@fastgpt/service/core/dataset/externalDataset/plugins';
 
 const pluginDetail: ExternalDatasetDetailType = {
   pluginId: 'dify-dataset',

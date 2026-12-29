@@ -1,3 +1,4 @@
+import { MarketplacePluginTypeReadSchema } from '@fastgpt/global/core/plugin/marketplace/type';
 import ScrollList from '@fastgpt/web/components/common/ScrollList';
 import { serviceSideProps } from '@/web/common/i18n/utils';
 import { useTranslation } from 'next-i18next';
@@ -261,7 +262,11 @@ const ToolkitMarketplaceContent = ({
   const displayTools: ToolCardItemType[] = useMemo(() => {
     if (!tools || !Array.isArray(tools) || !toolTags) return [];
 
-    return tools.map((tool) => {
+    return tools.flatMap((tool) => {
+      // 兼容旧版列表缺省类型，显式未知类型不能作为当前页签的插件下载。
+      const type =
+        tool.type === undefined ? activeTab : MarketplacePluginTypeReadSchema.parse(tool.type);
+      if (type === 'unknown') return [];
       return {
         id: tool.toolId || tool.pluginId,
         name: parseI18nString(tool.name || '', i18n.language) || '',
@@ -275,7 +280,7 @@ const ToolkitMarketplaceContent = ({
         version: tool.version,
         source: tool.source,
         downloadCount: tool.downloadCount,
-        type: tool.type ?? activeTab
+        type
       };
     });
   }, [activeTab, tools, i18n.language, toolTags]);

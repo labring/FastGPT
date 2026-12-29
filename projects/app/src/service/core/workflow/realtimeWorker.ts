@@ -38,9 +38,9 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import {
   removeEmptyUserInput,
-  sanitizeNodeResponseQuotes,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import { sanitizeNodeResponseQuotes } from '@fastgpt/service/core/chat/responseProjection';
 import {
   getChildrenResponses,
   selectEffectiveNodeResponseRows

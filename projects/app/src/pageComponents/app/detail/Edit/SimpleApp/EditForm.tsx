@@ -32,10 +32,8 @@ import { TTSTypeEnum } from '@/web/core/app/constants';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { SmallAddIcon } from '@chakra-ui/icons';
 import { SANDBOX_ICON } from '@fastgpt/global/core/ai/sandbox/tools';
-import {
-  hasMultipleDatasetEmbeddingModels,
-  isSingleExternalDatasetOnly
-} from '@fastgpt/global/core/dataset/search/utils';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
+import { isSingleExternalDatasetOnly } from '@/web/core/dataset/search';
 import { removeSelectedTool, upsertSelectedTool } from '../ChatAgent/utils';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';

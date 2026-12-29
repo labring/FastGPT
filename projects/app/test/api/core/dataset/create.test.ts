@@ -38,7 +38,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as dalTransaction from '@fastgpt/dal/db/transaction';
 import * as externalDatasetPluginProvider from '@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset';
-import * as externalDatasetService from '@fastgpt/service/core/dataset/externalDataset/service';
+import * as externalDatasetPlugins from '@fastgpt/service/core/dataset/externalDataset/plugins';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as memberWriteBarrierService from '@fastgpt/service/support/user/memberWriteBarrier';
 import { transferTeamMemberResources } from '@fastgpt/service/support/user/team/transfer';
@@ -711,8 +711,8 @@ describe('generic dataset creation parent checks', () => {
     } as Awaited<ReturnType<typeof externalDatasetPluginProvider.getExternalDatasetPluginDetail>>);
 
     const events: string[] = [];
-    const origPrepare = externalDatasetService.prepareExternalDatasetConfigForSave;
-    vi.spyOn(externalDatasetService, 'prepareExternalDatasetConfigForSave').mockImplementation(
+    const origPrepare = externalDatasetPlugins.prepareExternalDatasetConfigForSave;
+    vi.spyOn(externalDatasetPlugins, 'prepareExternalDatasetConfigForSave').mockImplementation(
       async (params) => {
         events.push('prepareExternalDataset');
         return origPrepare(params);

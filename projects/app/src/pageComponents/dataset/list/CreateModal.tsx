@@ -9,15 +9,10 @@ import { postCreateDataset } from '@/web/core/dataset/api';
 import { Box, Button, Flex, HStack, Input } from '@chakra-ui/react';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  DatasetTypeEnum,
-  DatasetTypeMap,
-  getExternalDatasetCourseUrl
-} from '@fastgpt/global/core/dataset/constants';
-import type {
-  CreateDatasetBody,
-  ExternalDatasetPluginReadType
-} from '@fastgpt/global/openapi/core/dataset/api';
+import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
+import { getExternalDatasetCourseUrl } from '@/web/core/dataset/constants';
+import type { CreateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
+import type { ExternalDatasetPluginReadType } from '@fastgpt/global/openapi/core/dataset/external/api';
 import { useUploadAvatar } from '@fastgpt/web/common/file/hooks/useUploadAvatar';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
