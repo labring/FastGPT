@@ -16,6 +16,8 @@ export type SandboxRuntimeOptions = {
   createConfig?: SandboxCreateSpec;
   onUpgrade?: () => void;
   onUpgradeComplete?: () => void;
+  /** 仅限 Skill Edit 初始化链路显式放行未同步（无 versionId 或丢卷重建/恢复）工作区。 */
+  allowUnsyncedSkillEdit?: boolean;
 };
 
 /** 已建立团队归属的当前记录；历史原始记录在进入运行操作前完成转换。 */

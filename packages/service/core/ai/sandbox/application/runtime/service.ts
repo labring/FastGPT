@@ -4,8 +4,11 @@ import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/
 import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { isSandboxRuntimeImageMatched } from '@fastgpt/global/core/ai/sandbox/image';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
   getOpenSandboxRuntimeConfig,
@@ -23,6 +26,7 @@ import {
 } from '../../infrastructure/opensandbox/opensandbox';
 import {
   buildVolumeConfig,
+  checkSessionVolumeExists,
   createSessionVolumeClaimName,
   ensureSessionVolume,
   getSessionVolumeClaimName
@@ -39,13 +43,18 @@ import {
 import { runSandboxLifecycleOperation } from '../lifecycle/runner';
 import { assertKnownSandboxSourceType } from '../lifecycle/utils';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from '../lifecycle/error';
-import { restoreArchivedSandboxWithinLease } from '../archive';
+import {
+  convergeMissingVolumeToArchivedWithinLease,
+  parseRestorableSandboxArchive,
+  restoreArchivedSandboxWithinLease
+} from '../archive';
 import { stopSandboxResourceWithinLease } from '../resource';
 import { createAgentSandboxInitializingError } from '../../error';
 import { extractSandboxErrorDiagnostic } from '../../observability/diagnostic';
 import {
   recordSandboxAdmissionRejectionEvent,
-  recordSandboxRuntimeSelfHealed
+  recordSandboxRuntimeSelfHealed,
+  recordSandboxVolumeMissingEvent
 } from '../../observability/events';
 import { withSandboxSpan } from '../../observability/tracing';
 import type {
@@ -106,6 +115,7 @@ async function connectRunningSandbox(params: {
   opensandbox?: OpenSandboxClient;
   verifyHealth?: boolean;
   skipSourceCheck?: boolean;
+  requiresSyncedSkillEdit?: boolean;
   runtimeConfig: OpenSandboxRuntimeConfig;
 }): Promise<PreparedSandboxRuntime> {
   const { query, options, resource } = params;
@@ -116,6 +126,9 @@ async function connectRunningSandbox(params: {
   if (resource.status !== SandboxInstanceStatusEnum.running) {
     throw new SandboxRuntimeNotRunningError(query.sandboxId);
   }
+  if (params.requiresSyncedSkillEdit && !resource.versionId) {
+    throw new UserError(SkillErrEnum.editSandboxNotRunning);
+  }
   const touched = await injectRepo(SandboxInstanceRepoToken).touchRunning({
     sandboxId: query.sandboxId,
     sourceType: query.sourceType,
@@ -124,6 +137,9 @@ async function connectRunningSandbox(params: {
     expectedWorkspaceClaimName: getSessionVolumeClaimName(resource.storage)
   });
   if (!touched) throw new SandboxRuntimeNotRunningError(query.sandboxId);
+  if (params.requiresSyncedSkillEdit && !touched.versionId) {
+    throw new UserError(SkillErrEnum.editSandboxNotRunning);
+  }
 
   const opensandbox =
     params.opensandbox ??
@@ -178,6 +194,13 @@ async function prepareSandboxRuntime(params: {
 
   const matchesConfiguration = (resource: SandboxInstanceDTO) =>
     isSandboxRuntimeImageMatched(image, resource.image);
+  const requiresSyncedSkillEdit =
+    query.sourceType === ChatSourceTypeEnum.skillEdit && !options.allowUnsyncedSkillEdit;
+  const assertSyncedSkillEdit = (resource: SandboxInstanceDTO | null | undefined) => {
+    if (requiresSyncedSkillEdit && !resource?.versionId) {
+      throw new UserError(SkillErrEnum.editSandboxNotRunning);
+    }
+  };
 
   let forceVerifyHealth = params.verifyHealth === true;
 
@@ -194,6 +217,7 @@ async function prepareSandboxRuntime(params: {
         opensandbox: params.connection?.opensandbox,
         verifyHealth: params.verifyHealth,
         skipSourceCheck: !params.connection,
+        requiresSyncedSkillEdit,
         runtimeConfig
       });
     } catch (error) {
@@ -231,7 +255,9 @@ async function prepareSandboxRuntime(params: {
           };
 
           let upgraded = false;
-          let wasRunningBeforeUpgrade = false;
+          let wasRunningBeforeRestart = false;
+          let previousStatusBeforeStop: string | undefined;
+          let previousInstanceIdBeforeStop: string | undefined;
           if (current) {
             bindOwnedResource(current);
             current = await recoverSandboxActivationWithinLease({
@@ -254,25 +280,32 @@ async function prepareSandboxRuntime(params: {
               ) {
                 throw new SandboxLifecycleStateError(current.status);
               }
+            }
+          }
 
-              // 同 PVC 静默换镜像：先停掉旧容器卸载 RWO PVC（保留原 claimName，不走 S3 归档），再按新镜像原位重拉。
-              if (
-                (current.status === SandboxInstanceStatusEnum.running ||
-                  current.status === SandboxInstanceStatusEnum.stopped) &&
-                !matchesConfiguration(current)
-              ) {
-                upgraded = true;
-                options.onUpgrade?.();
-                if (current.status === SandboxInstanceStatusEnum.running) {
-                  wasRunningBeforeUpgrade = true;
-                  // 显式镜像升级有意中断旧镜像活跃会话（不传 matchLastActiveAt），同时由 stopSandboxResourceWithinLease 校验 instanceId 与 PVC generation。
-                  current = await stopSandboxResourceWithinLease({
-                    current,
-                    lease
-                  });
-                  if (!current) throw new SandboxOperationConflictError(query.sandboxId);
-                }
-              }
+          // 非初始化入口访问 skillEdit 时，实例必须已存在且已完成版本同步（versionId 非空），
+          // 统一阻断绕过初始化的新建空盒、升级或唤醒未同步工作区；上方先完成过渡态恢复防滞留脏态。
+          assertSyncedSkillEdit(current);
+
+          // 同 PVC 静默换镜像：先停掉旧容器卸载 RWO PVC（保留原 claimName，不走 S3 归档），再按新镜像原位重拉。
+          if (
+            current &&
+            (current.status === SandboxInstanceStatusEnum.running ||
+              current.status === SandboxInstanceStatusEnum.stopped) &&
+            !matchesConfiguration(current)
+          ) {
+            upgraded = true;
+            options.onUpgrade?.();
+            if (current.status === SandboxInstanceStatusEnum.running) {
+              wasRunningBeforeRestart = true;
+              previousStatusBeforeStop = current.status;
+              previousInstanceIdBeforeStop = current.instanceId;
+              // 显式镜像升级有意中断旧镜像活跃会话（不传 matchLastActiveAt），同时由 stopSandboxResourceWithinLease 校验 instanceId 与 PVC generation。
+              current = await stopSandboxResourceWithinLease({
+                current,
+                lease
+              });
+              if (!current) throw new SandboxOperationConflictError(query.sandboxId);
             }
           }
 
@@ -329,11 +362,53 @@ async function prepareSandboxRuntime(params: {
             }
           }
 
-          if (current.status === SandboxInstanceStatusEnum.archived) {
-            await checkSandboxQuota({ teamId: owned.teamId, current, query });
+          // 1. 已有运行态优先尝试直连；仅确认容器死亡时收口到 stopped 并在下方统一校验温盘 PVC。
+          if (current.status === SandboxInstanceStatusEnum.running) {
+            const existingOpensandbox = buildRuntimeConnection({
+              resource: current,
+              options,
+              runtimeConfig
+            });
             try {
-              current = await restoreArchivedSandboxWithinLease({
+              lease.assertValid();
+              await existingOpensandbox.connectRunning({
+                verifyHealth: forceVerifyHealth,
+                remoteSandboxId: current.instanceId || undefined
+              });
+              lease.assertValid();
+              return {
                 resource: bindOwnedResource(current),
+                opensandbox: existingOpensandbox
+              };
+            } catch (error) {
+              await disconnectSandbox(existingOpensandbox);
+              // 仅在远端已明确证实容器失效/丢失时才进入 stopping 重建；瞬时 502/503 等结果未决错误保留原运行实例并向上抛错。
+              if (!isConfirmedContainerDeadError(error)) {
+                throw error;
+              }
+              recordSandboxRuntimeSelfHealed({ resource: current, error });
+              previousStatusBeforeStop = current.status;
+              previousInstanceIdBeforeStop = current.instanceId;
+              // 远端容器已失效或驱逐：先收口到 stopped（卸载残留并 unset instanceId），再核查持久卷决定温启动或 S3 恢复；
+              // 已在同一租约内确认远端容器失效，不按 lastActiveAt 拦截，但仍由 stopSandboxResourceWithinLease 校验物理实例代次。
+              const stopped = await stopSandboxResourceWithinLease({
+                current,
+                lease
+              });
+              if (!stopped) throw new SandboxOperationConflictError(query.sandboxId);
+              current = stopped;
+              // 本次调用入口原为 running（已占配额），同锁内自愈重建不因并发占满或调低配额而异常自阻断。
+              wasRunningBeforeRestart = true;
+            }
+          }
+
+          // 原生 archived 与丢卷收口后的 archived 统一复用的冷恢复 + 同租约确定性失败立即回滚。
+          const restoreArchivedWithImmediateRollback = async (
+            archivedResource: SandboxInstanceDTO
+          ): Promise<SandboxInstanceDTO> => {
+            try {
+              return await restoreArchivedSandboxWithinLease({
+                resource: bindOwnedResource(archivedResource),
                 lease,
                 resourceLimit: options.resourceLimits,
                 createConfig: options.createConfig
@@ -342,7 +417,7 @@ async function prepareSandboxRuntime(params: {
               // 数据面 /restore 或确定性拒绝失败时控制面状态已明确，立即在同一租约内销毁临时容器与新 PVC 并退回 archived 释放配额；
               // 仅当控制面创建本身处于未收到响应的传输未决状态时保留 240s 冷却窗口防止在途创建迟到逃逸。
               if (!lease.signal.aborted && !isUncertainControlPlaneError(error)) {
-                const targetSandboxId = current.sandboxId;
+                const targetSandboxId = archivedResource.sandboxId;
                 const failed = await sandboxRepo.findBySandboxId({
                   sandboxId: targetSandboxId
                 });
@@ -361,49 +436,114 @@ async function prepareSandboxRuntime(params: {
               }
               throw error;
             }
-          }
+          };
 
-          if (current.status === SandboxInstanceStatusEnum.stopped && !wasRunningBeforeUpgrade) {
-            await checkSandboxQuota({ teamId: owned.teamId, current, query });
-          }
-
-          let opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
-          try {
-            if (current.status === SandboxInstanceStatusEnum.running) {
-              try {
-                lease.assertValid();
-                await opensandbox.connectRunning({
-                  verifyHealth: forceVerifyHealth,
-                  remoteSandboxId: current.instanceId || undefined
-                });
-                lease.assertValid();
-                return {
-                  resource: bindOwnedResource(current),
-                  opensandbox
-                };
-              } catch (error) {
-                // 仅在远端已明确证实容器失效/丢失时才进入 stopping 重建；瞬时 502/503 等结果未决错误保留原运行实例并向上抛错。
-                if (!isConfirmedContainerDeadError(error)) {
-                  throw error;
+          // 2. 全部进入 stopped 的路径（原 stopped、过渡态恢复、换镜像停机、running 死容自愈）统一检查配额与温盘 PVC 存活：
+          //    PVC 存在则原样温启动；PVC 确认 404 且有有效归档则收口 archived 并交由既有冷恢复状态机分配新卷解压；无归档则告警并建空卷。
+          let quotaChecked = false;
+          let pvcLostFallbackEmpty = false;
+          if (current.status === SandboxInstanceStatusEnum.stopped) {
+            if (!wasRunningBeforeRestart) {
+              await checkSandboxQuota({ teamId: owned.teamId, current, query });
+              quotaChecked = true;
+            }
+            const claimName = getSessionVolumeClaimName(current.storage);
+            if (claimName) {
+              lease.assertValid();
+              const volumeExists = await checkSessionVolumeExists(claimName, {
+                signal: lease.signal
+              });
+              lease.assertValid();
+              if (!volumeExists) {
+                const previousStatus = previousStatusBeforeStop ?? current.status;
+                const previousInstanceId = previousInstanceIdBeforeStop ?? current.instanceId;
+                const restorableArchive = parseRestorableSandboxArchive(current.storage?.archive);
+                if (restorableArchive) {
+                  // 严禁原地复用旧 claimName 解压：先原子收口 archived，再由 restoreArchivedSandboxWithinLease 分配全新 8 位 hex PVC。
+                  current = await convergeMissingVolumeToArchivedWithinLease({
+                    resource: current,
+                    archive: restorableArchive,
+                    lease,
+                    eventOperation: 'recover'
+                  });
+                  recordSandboxVolumeMissingEvent({
+                    operation: 'self_heal',
+                    fallbackAction: 'restore_from_archive',
+                    previousStatus,
+                    resource: current,
+                    claimName,
+                    instanceId: previousInstanceId,
+                    archive: restorableArchive
+                  });
+                } else {
+                  // skillEdit 非初始化入口遇无归档丢盘时禁止静默建空卷，保留 stopped 现场等待 init 重建并部署权威版本。
+                  if (requiresSyncedSkillEdit) {
+                    throw new UserError(SkillErrEnum.editSandboxNotRunning);
+                  }
+                  pvcLostFallbackEmpty = true;
+                  recordSandboxVolumeMissingEvent({
+                    operation: 'self_heal',
+                    fallbackAction: 'recreate_empty_volume',
+                    previousStatus,
+                    resource: current,
+                    claimName,
+                    instanceId: previousInstanceId
+                  });
                 }
-                recordSandboxRuntimeSelfHealed({ resource: current, error });
-                // 远端容器已失效或驱逐：先收口到 stopped（卸载残留并 unset instanceId），再在同一 PVC 上重拉；
-                // 已在同一租约内确认远端容器失效，不按 lastActiveAt 拦截，但仍由 stopSandboxResourceWithinLease 校验物理实例代次。
-                await disconnectSandbox(opensandbox);
-                const stopped = await stopSandboxResourceWithinLease({
-                  current,
-                  lease
-                });
-                if (!stopped) throw new SandboxOperationConflictError(query.sandboxId);
-                current = stopped;
-                opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
               }
             }
+          }
 
+          // 3. 标准 archived 稳态与丢盘收口后的 archived 统一走冷恢复状态机（含 S3 404 fail-closed 立即回滚）。
+          if (current.status === SandboxInstanceStatusEnum.archived) {
+            // 若上方因丢盘收口为 archived 且清空了 versionId，非初始化入口在此直接 fail-closed，避免拉起旧归档未同步容器。
+            assertSyncedSkillEdit(current);
+            if (!wasRunningBeforeRestart && !quotaChecked) {
+              await checkSandboxQuota({ teamId: owned.teamId, current, query });
+            }
+            current = await restoreArchivedWithImmediateRollback(current);
+
+            const restoredOpensandbox = buildRuntimeConnection({
+              resource: current,
+              options,
+              runtimeConfig
+            });
+            try {
+              lease.assertValid();
+              await restoredOpensandbox.connectRunning({
+                verifyHealth: forceVerifyHealth,
+                remoteSandboxId: current.instanceId || undefined
+              });
+              lease.assertValid();
+              if (upgraded) {
+                options.onUpgradeComplete?.();
+              }
+              return {
+                resource: bindOwnedResource(current),
+                opensandbox: restoredOpensandbox
+              };
+            } catch (error) {
+              await disconnectSandbox(restoredOpensandbox);
+              throw error;
+            }
+          }
+
+          // 4. 首次建盒、温盘存活唤醒或无归档丢盘兜底：仅首次建盒或确认无归档丢盘时调用 ensureSessionVolume 建卷；
+          //    温启动已探测卷存在，直接按 createIfNotExists: false 挂载既有卷，杜绝探测与挂载间丢卷静默建空盘。
+          const shouldEnsureVolume = alreadyClaimed || pvcLostFallbackEmpty;
+          const opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
+          try {
             const activated = await runSandboxLifecycleOperation({
               resource: current,
               lease,
-              claim: alreadyClaimed ? { type: 'created' } : undefined,
+              // stopped 态补齐 matchLastActiveAt CAS 防失租漂移误抢占；无归档丢盘重建空卷时同步原子清空旧版 Skill 部署标记。
+              claim: alreadyClaimed
+                ? { type: 'created' }
+                : {
+                    type: 'claim',
+                    matchLastActiveAt: current.status === SandboxInstanceStatusEnum.stopped,
+                    ...(pvcLostFallbackEmpty && current.versionId ? { set: { versionId: '' } } : {})
+                  },
               definition: {
                 status: SandboxInstanceStatusEnum.provisioning,
                 steps: [
@@ -412,11 +552,12 @@ async function prepareSandboxRuntime(params: {
                     toPhase: 'providerEnsured',
                     run: async ({ resource, operationId, assertValid, observeStage }) => {
                       const claimName = getSessionVolumeClaimName(resource.storage);
-                      if (claimName) {
+                      if (shouldEnsureVolume && claimName) {
                         const sourceType = assertKnownSandboxSourceType(resource);
                         await observeStage('ensure_volume', () =>
                           ensureSessionVolume(claimName, {
-                            storageSize: getInitialSandboxVolumeStorageSize(sourceType)
+                            storageSize: getInitialSandboxVolumeStorageSize(sourceType),
+                            signal: lease.signal
                           })
                         );
                       }

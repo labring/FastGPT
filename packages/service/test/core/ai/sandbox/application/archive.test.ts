@@ -33,6 +33,7 @@ const sandboxRepoOverrides = vi.hoisted(
       | 'claimOperation'
       | 'completeOperation'
       | 'countArchiveCandidates'
+      | 'deleteClaimed'
       | 'findArchiveCandidates'
       | 'findBySandboxId'
       | 'markOperationFailed'
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   claimSandboxOperation: vi.fn<SandboxInstanceRepository['claimOperation']>(),
   advanceSandboxOperation: vi.fn<SandboxInstanceRepository['advanceOperation']>(),
   completeSandboxOperation: vi.fn<SandboxInstanceRepository['completeOperation']>(),
+  deleteClaimedSandboxOperation: vi.fn<SandboxInstanceRepository['deleteClaimed']>(),
   markSandboxOperationFailed: vi.fn<SandboxInstanceRepository['markOperationFailed']>(),
   touchSandboxOperationHeartbeat: vi.fn<SandboxInstanceRepository['touchOperationHeartbeat']>(),
   findSandboxArchiveCandidates: vi.fn<SandboxInstanceRepository['findArchiveCandidates']>(),
@@ -59,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   createRuntimeOpenSandboxClient: vi.fn(),
   disconnectSandbox: vi.fn(),
   buildVolumeConfig: vi.fn(),
+  checkSessionVolumeExists: vi.fn(),
   createSessionVolumeClaimName: vi.fn(),
   getSessionVolumeClaimName: vi.fn(),
   getSessionVolumeConfig: vi.fn(),
@@ -138,6 +141,7 @@ vi.mock(
       typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service')
     >()),
     buildVolumeConfig: mocks.buildVolumeConfig,
+    checkSessionVolumeExists: mocks.checkSessionVolumeExists,
     createSessionVolumeClaimName: mocks.createSessionVolumeClaimName,
     deleteSessionVolume: mocks.deleteSessionVolume,
     getSessionVolumeClaimName: mocks.getSessionVolumeClaimName,
@@ -174,6 +178,8 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
+import { VolumeManagerError } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
+import { SANDBOX_LOG_MESSAGES } from '@fastgpt/service/core/ai/sandbox/observability/events';
 
 const createVolumeConfig = (claimName: string) => ({
   volumes: [
@@ -232,13 +238,16 @@ const toArchiveCandidate = (doc: SandboxInstanceDTO): SandboxArchiveCandidateDTO
   lastActiveAt: doc.lastActiveAt
 });
 
-const createClaimed = (status: 'archiving' | 'restoring', extraStorage?: Record<string, unknown>) =>
+const createClaimed = (
+  status: 'archiving' | 'restoring' | 'deleting',
+  options?: { extraStorage?: Record<string, unknown>; phase?: string }
+) =>
   createResource(status, {
-    ...(extraStorage ? { storage: extraStorage } : {}),
+    ...(options?.extraStorage ? { storage: options.extraStorage } : {}),
     operation: {
       id: `${status}-operation`,
-      type: status === 'archiving' ? 'archive' : 'restore',
-      phase: 'claimed',
+      type: status === 'archiving' ? 'archive' : status === 'restoring' ? 'restore' : 'delete',
+      phase: options?.phase ?? 'claimed',
       startedAt: new Date(),
       heartbeatAt: new Date()
     }
@@ -298,6 +307,7 @@ describe('sandbox archive lifecycle', () => {
     sandboxRepoOverrides.claimOperation = mocks.claimSandboxOperation;
     sandboxRepoOverrides.completeOperation = mocks.completeSandboxOperation;
     sandboxRepoOverrides.countArchiveCandidates = mocks.countSandboxArchiveCandidates;
+    sandboxRepoOverrides.deleteClaimed = mocks.deleteClaimedSandboxOperation;
     sandboxRepoOverrides.findArchiveCandidates = mocks.findSandboxArchiveCandidates;
     sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
     sandboxRepoOverrides.markOperationFailed = mocks.markSandboxOperationFailed;
@@ -346,6 +356,7 @@ describe('sandbox archive lifecycle', () => {
     }));
     mocks.disconnectSandbox.mockResolvedValue(undefined);
     mocks.buildVolumeConfig.mockImplementation(createVolumeConfig);
+    mocks.checkSessionVolumeExists.mockResolvedValue(true);
     mocks.createSessionVolumeClaimName.mockReturnValue('fastgpt-session-sandbox-1-new');
     mocks.getSessionVolumeClaimName.mockImplementation(
       (storage: any) =>
@@ -393,9 +404,10 @@ describe('sandbox archive lifecycle', () => {
     mocks.completeSandboxOperation.mockResolvedValue(
       createResource('archived', { storage: { archive: defaultArchive } })
     );
+    mocks.deleteClaimedSandboxOperation.mockResolvedValue(1);
     mocks.findSandboxInstanceBySandboxId.mockResolvedValue(createResource());
-    mocks.claimSandboxOperation.mockImplementation(async ({ resource, status }: any) =>
-      createClaimed(status, resource?.storage)
+    mocks.claimSandboxOperation.mockImplementation(async ({ resource, status, phase }: any) =>
+      createClaimed(status, { extraStorage: resource?.storage, phase })
     );
 
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -422,6 +434,10 @@ describe('sandbox archive lifecycle', () => {
     const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'success' });
+    expect(mocks.checkSessionVolumeExists).toHaveBeenCalledWith('fastgpt-session-sandbox-1-old', {
+      signal: lease.signal
+    });
+    expect(mocks.getSessionVolumeConfig).not.toHaveBeenCalled();
     expect(mocks.getEndpoint).toHaveBeenCalledWith(1319);
     expect(fetchSpy).toHaveBeenCalledWith(
       'http://sandbox.internal:1319/archive/pack',
@@ -1620,5 +1636,308 @@ describe('sandbox archive lifecycle', () => {
         mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt'
       });
     }
+  });
+
+  const expectNotCalled = (...fns: Array<ReturnType<typeof vi.fn>>) => {
+    for (const fn of fns) expect(fn).not.toHaveBeenCalled();
+  };
+  const mockMissingVolResourceClient = (
+    getInfoImpl: () => Promise<{ id: string; status: { state: string } } | null> = async () => null
+  ) => {
+    const deleteContainer = vi.fn(async () => undefined);
+    const getInfo = vi.fn(getInfoImpl);
+    mocks.createOpenSandboxResourceClient
+      .mockReset()
+      .mockReturnValue({ getInfo, delete: deleteContainer, close: vi.fn(async () => undefined) });
+    return { getInfo, deleteContainer };
+  };
+
+  it('preserves existing S3 archive and converges directly to archived without creating an empty PVC or deleting S3 when PVC is 404', async () => {
+    const withArchive = { ...createResource().storage, archive: defaultArchive };
+    const expectNoEmptyArchiveOrS3Mutation = () =>
+      expectNotCalled(
+        mocks.getSessionVolumeConfig,
+        mocks.createRuntimeOpenSandboxClient,
+        mocks.uploadArchiveStream,
+        mocks.removeS3TTL,
+        mocks.scheduleS3Deletion,
+        mocks.deleteSessionVolume
+      );
+
+    // 1. Stopped sandbox (Cron / Ops) with missing PVC, valid gen2 archive, and stale skillEdit versionId -> resets versionId atomically on claim
+    const stoppedWithArchive = createResource('stopped', { versionId: 'v2', storage: withArchive });
+    mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: stoppedWithArchive,
+        lease,
+        expected: {
+          status: stoppedWithArchive.status,
+          lastActiveAt: stoppedWithArchive.lastActiveAt
+        }
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    expectNoEmptyArchiveOrS3Mutation();
+    expectNotCalled(mocks.createOpenSandboxResourceClient);
+    expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'archiving',
+        type: 'archive',
+        phase: 'volumeDeleted',
+        set: { versionId: '' },
+        matchLastActiveAt: true,
+        matchInstanceIdentity: false
+      })
+    );
+    expect(mocks.completeSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: 'archiving',
+        status: 'archived',
+        set: { storage: { archive: defaultArchive } },
+        unset: ['instanceId', 'storage.volumes', 'storage.mountPath']
+      })
+    );
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      SANDBOX_LOG_MESSAGES.volumeMissingArchivePreserve,
+      expect.objectContaining({
+        operation: 'archive',
+        errorCategory: 'volume_error',
+        fallbackAction: 'preserve_archive',
+        previousStatus: 'stopped',
+        hasValidArchive: true,
+        claimName: 'fastgpt-session-sandbox-1-old',
+        archiveObjectKey: defaultArchive.objectKey,
+        archiveGeneration: defaultArchive.generation,
+        archiveSizeBytes: defaultArchive.sizeBytes
+      })
+    );
+
+    // 2. Running sandbox + PVC 404 + confirmed UnExist container -> converges archived preserving S3
+    vi.clearAllMocks();
+    const { getInfo: runningGetInfo, deleteContainer } = mockMissingVolResourceClient(async () => ({
+      id: 'remote-orphan-1',
+      status: { state: 'UnExist' }
+    }));
+    mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: createResource('running', {
+          instanceId: 'remote-orphan-1',
+          storage: withArchive
+        }),
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    expect(runningGetInfo).toHaveBeenCalledWith({ signal: lease.signal });
+    expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'archiving', set: undefined, matchInstanceIdentity: true })
+    );
+    expect(deleteContainer).toHaveBeenCalledWith({ signal: lease.signal });
+    expect(mocks.advanceSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: 'volumeDeleted' })
+    );
+    expectNoEmptyArchiveOrS3Mutation();
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      SANDBOX_LOG_MESSAGES.volumeMissingArchivePreserve,
+      expect.objectContaining({ previousStatus: 'running', instanceId: 'remote-orphan-1' })
+    );
+
+    // 3. Stale archiving:claimed retry (no instanceId) + confirmed absent container -> cleans residual container and converges archived
+    vi.clearAllMocks();
+    const { deleteContainer: deleteStaleArchiveContainer } = mockMissingVolResourceClient();
+    mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: createResource('archiving', {
+          storage: withArchive,
+          operation: {
+            id: 'stale-claimed-op',
+            type: 'archive',
+            phase: 'claimed',
+            previousStatus: 'stopped',
+            startedAt: new Date(0),
+            heartbeatAt: new Date(0)
+          }
+        }),
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    expect(deleteStaleArchiveContainer).toHaveBeenCalledWith({ signal: lease.signal });
+    expectNotCalled(mocks.scheduleS3Deletion);
+  });
+
+  it('fails fast preserving live Pod when PVC is 404 while container is alive or uncertain, and removes dataless record when container is absent without archive', async () => {
+    const withArchive = { ...createResource().storage, archive: defaultArchive };
+    const liveScenarios = [
+      [
+        createResource('running', { instanceId: 'remote-live-1', storage: withArchive }),
+        async () => ({ id: 'remote-live-1', status: { state: 'Running' } }),
+        'remote container is still Running'
+      ],
+      [
+        createResource('running', { instanceId: 'remote-live-2' }),
+        async () => ({ id: 'remote-live-2', status: { state: 'Running' } }),
+        'remote container is still Running'
+      ],
+      [
+        createResource('running', { instanceId: 'remote-uncertain-1', storage: withArchive }),
+        async () => {
+          throw new Error('Failed to get sandbox info');
+        },
+        'Failed to get sandbox info'
+      ]
+    ] as const;
+    for (const [resource, getInfoFn, expectedError] of liveScenarios) {
+      vi.clearAllMocks();
+      const { deleteContainer } = mockMissingVolResourceClient(getInfoFn);
+      mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+      await expect(archiveSandboxResourceWithinLease({ resource, lease })).resolves.toMatchObject({
+        status: 'failed',
+        error: expect.stringContaining(expectedError)
+      });
+      expectNotCalled(
+        deleteContainer,
+        mocks.claimSandboxOperation,
+        mocks.completeSandboxOperation,
+        mocks.deleteClaimedSandboxOperation,
+        mocks.scheduleS3Deletion
+      );
+    }
+
+    // Stopped unarchived candidate via Cron -> deletes empty record and returns skipped
+    vi.clearAllMocks();
+    const stoppedNoArchive = createResource('stopped');
+    mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: stoppedNoArchive,
+        lease,
+        expected: { status: stoppedNoArchive.status, lastActiveAt: stoppedNoArchive.lastActiveAt }
+      })
+    ).resolves.toMatchObject({
+      status: 'skipped',
+      reason: expect.stringContaining('removed empty record')
+    });
+    expectNotCalled(
+      mocks.getSessionVolumeConfig,
+      mocks.createRuntimeOpenSandboxClient,
+      mocks.createOpenSandboxResourceClient,
+      mocks.uploadArchiveStream,
+      mocks.scheduleS3Deletion,
+      mocks.completeSandboxOperation
+    );
+    expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'deleting',
+        type: 'delete',
+        matchLastActiveAt: true,
+        matchInstanceIdentity: false
+      })
+    );
+    expect(mocks.deleteClaimedSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'deleting-operation', status: 'deleting' })
+    );
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      SANDBOX_LOG_MESSAGES.volumeMissingArchiveCleanupEmpty,
+      expect.objectContaining({
+        operation: 'archive',
+        errorCategory: 'volume_error',
+        fallbackAction: 'cleanup_unarchived',
+        previousStatus: 'stopped',
+        hasValidArchive: false,
+        claimName: 'fastgpt-session-sandbox-1-old'
+      })
+    );
+
+    // Running instance with invalid archive + confirmed absent container -> deletes record
+    vi.clearAllMocks();
+    const { deleteContainer } = mockMissingVolResourceClient();
+    mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: createResource('running', {
+          instanceId: 'remote-empty-1',
+          storage: { ...createResource().storage, archive: { ...defaultArchive, format: 'zip' } }
+        }),
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'skipped' });
+    expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'deleting', type: 'delete', matchInstanceIdentity: true })
+    );
+    expect(deleteContainer).toHaveBeenCalledWith({ signal: lease.signal });
+    expect(mocks.advanceSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'deleting', phase: 'providerDeleted' })
+    );
+    expect(mocks.deleteClaimedSandboxOperation).toHaveBeenCalledTimes(1);
+    expectNotCalled(mocks.scheduleS3Deletion);
+  });
+
+  it('fails fast on volume-manager 5xx, fences late missing-volume claims via CAS, and resumes stale volumeDeleted without re-checking PVC', async () => {
+    const withArchive = { ...createResource().storage, archive: defaultArchive };
+    const vmError = new VolumeManagerError('volume-manager inspect error: 503 unavailable', {
+      statusCode: 503
+    });
+    mocks.checkSessionVolumeExists.mockRejectedValueOnce(vmError);
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: createResource('stopped', { storage: withArchive }),
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'failed', cause: vmError });
+    expectNotCalled(mocks.claimSandboxOperation, mocks.scheduleS3Deletion);
+
+    // Late missing-volume claim after lease loss is fenced by matchInstanceIdentity (running) / matchLastActiveAt (stopped)
+    for (const [resource, expectedClaim] of [
+      [
+        createResource('running', { instanceId: 'stale-inst', storage: withArchive }),
+        { status: 'archiving', matchInstanceIdentity: true }
+      ],
+      [createResource('stopped'), { status: 'deleting', matchLastActiveAt: true }]
+    ] as const) {
+      vi.clearAllMocks();
+      mockMissingVolResourceClient();
+      mocks.checkSessionVolumeExists.mockResolvedValueOnce(false);
+      mocks.claimSandboxOperation.mockResolvedValueOnce(null);
+      await expect(archiveSandboxResourceWithinLease({ resource, lease })).resolves.toMatchObject({
+        status: 'skipped',
+        reason: 'Resource was modified or occupied'
+      });
+      expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+        expect.objectContaining(expectedClaim)
+      );
+      expectNotCalled(mocks.completeSandboxOperation, mocks.deleteClaimedSandboxOperation);
+    }
+
+    vi.clearAllMocks();
+    const volumeDeleted = createResource('archiving', {
+      storage: withArchive,
+      operation: {
+        id: 'old-archive',
+        type: 'archive',
+        phase: 'volumeDeleted',
+        startedAt: new Date(0),
+        heartbeatAt: new Date(0)
+      }
+    });
+    mocks.claimSandboxOperation.mockResolvedValueOnce({
+      ...volumeDeleted,
+      operation: { ...volumeDeleted.operation, id: 'resumed-volume-deleted' }
+    });
+    await expect(
+      archiveSandboxResourceWithinLease({ resource: volumeDeleted, lease })
+    ).resolves.toMatchObject({ status: 'success' });
+    expectNotCalled(
+      mocks.checkSessionVolumeExists,
+      mocks.deleteSessionVolume,
+      mocks.createOpenSandboxResourceClient
+    );
+    expect(mocks.completeSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationId: 'resumed-volume-deleted',
+        status: 'archived',
+        set: { storage: { archive: defaultArchive } }
+      })
+    );
   });
 });
