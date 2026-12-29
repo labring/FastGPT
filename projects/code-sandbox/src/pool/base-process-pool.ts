@@ -12,6 +12,7 @@ import { inspect, promisify } from 'util';
 import { platform } from 'os';
 import { env, RUNTIME_MEMORY_OVERHEAD_MB } from '../env';
 import type { ExecuteOptions, ExecuteResult } from '../types';
+import { serializeJsonLine } from '../utils';
 import { getLogger, LogCategories } from '../utils/logger';
 import {
   runSandboxHttpRequest,
@@ -252,7 +253,7 @@ export abstract class BaseProcessPool {
       // 发送 init 消息
       try {
         proc.stdin!.write(
-          JSON.stringify({
+          serializeJsonLine({
             type: 'init',
             allowedModules: this.options.allowedModules,
             requestLimits: {
@@ -263,7 +264,7 @@ export abstract class BaseProcessPool {
               maxOutputSize: env.SANDBOX_MAX_OUTPUT_MB * 1024 * 1024
             },
             ...this.options.initPayload
-          }) + '\n'
+          })
         );
       } catch (error) {
         failSpawn(
@@ -457,7 +458,7 @@ export abstract class BaseProcessPool {
       worker.proc.once('exit', onExit);
 
       try {
-        worker.proc.stdin!.write(JSON.stringify(task) + '\n');
+        worker.proc.stdin!.write(serializeJsonLine(task));
       } catch (err: any) {
         settle({ success: false, message: `Worker communication error: ${err.message}` });
       }
@@ -477,7 +478,7 @@ export abstract class BaseProcessPool {
       if (!stdin?.writable) return;
       try {
         // one-shot 任务结束会同时 abort HTTP 并回收 worker；忽略该正常竞态产生的 EPIPE。
-        stdin.write(JSON.stringify({ type: 'http_response', id, ...response }) + '\n', () => {});
+        stdin.write(serializeJsonLine({ type: 'http_response', id, ...response }), () => {});
       } catch {}
     };
 
@@ -565,7 +566,7 @@ export abstract class BaseProcessPool {
         return;
       }
       worker.rl.once('line', onPong);
-      worker.proc.stdin!.write(JSON.stringify({ type: 'ping' }) + '\n');
+      worker.proc.stdin!.write(serializeJsonLine({ type: 'ping' }));
     } catch {
       clearTimeout(timer);
       replaceWorker('health check write error');

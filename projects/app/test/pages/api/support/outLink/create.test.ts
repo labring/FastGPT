@@ -1,5 +1,6 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/support/outLink/create';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -16,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   getTmbInfoByTmbId: vi.fn<() => Promise<{ teamId: string; permission: { isOwner: boolean } }>>(),
   count: vi.fn<OutLinkRepository['countByAppAndType']>(),
   createOutLink: vi.fn<OutLinkRepository['create']>(),
-  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>,
+  teamMemberRepoOverrides: {} as Partial<TeamMemberRepository>
 }));
 
 vi.mock('@fastgpt/service/env', async (importOriginal) => {
@@ -37,10 +39,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof DalContainerModule>()
   ]);
-  return createDalRepoContainerMock({
+  const withOutLinkMock = createDalRepoContainerMock({
     actual,
     tokenName: 'OutLinkRepository',
     overrides: mocks.outLinkRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withOutLinkMock,
+    tokenName: 'TeamMemberRepository',
+    overrides: mocks.teamMemberRepoOverrides
   });
 });
 
@@ -89,8 +96,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   brandingEnv.enabled = false;
   resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+  resetDalRepoOverrides(mocks.teamMemberRepoOverrides);
   mocks.outLinkRepoOverrides.countByAppAndType = mocks.count.mockResolvedValue(0);
   mocks.outLinkRepoOverrides.create = mocks.createOutLink;
+  mocks.teamMemberRepoOverrides.findActiveIdByIdAndTeam = async ({ id, teamId }) =>
+    teamId === TEAM_ID && id === TMB_ID ? id : null;
   mocks.authApp.mockResolvedValue({
     teamId: TEAM_ID,
     tmbId: '507f1f77bcf86cd799439012',

@@ -10,6 +10,7 @@ const {
   actualRunInTransaction,
   mockListFiles,
   mockCreateApiFileCollectionsBatch,
+  mockPrepareApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
   mockBulkMoveCollectionsParent,
   mockListApiCollectionsForImport,
@@ -20,13 +21,15 @@ const {
   mockRunInTransaction,
   mockEnqueueDatasetPermissionSync,
   mockLoggerWarn,
-  mockLoggerError
+  mockLoggerError,
+  mockFindActiveMemberId
 } = vi.hoisted(() => ({
   actualRunInTransaction: {
     current: undefined as typeof import('@fastgpt/dal/db/transaction').runInTransaction | undefined
   },
   mockListFiles: vi.fn(),
   mockCreateApiFileCollectionsBatch: vi.fn(),
+  mockPrepareApiFileCollectionsBatch: vi.fn(async () => ({})),
   mockBulkInsertFolderCollections: vi.fn(),
   mockBulkMoveCollectionsParent: vi.fn(),
   mockListApiCollectionsForImport: vi.fn(),
@@ -37,7 +40,8 @@ const {
   mockRunInTransaction: vi.fn(),
   mockEnqueueDatasetPermissionSync: vi.fn(),
   mockLoggerWarn: vi.fn(),
-  mockLoggerError: vi.fn()
+  mockLoggerError: vi.fn(),
+  mockFindActiveMemberId: vi.fn(async ({ id }: { id: string }) => id)
 }));
 
 vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
@@ -61,8 +65,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       updateSyncScope: mockUpdateSyncScope
     }
   });
-  return createDalRepoContainerMock({
+  const withTeamMember = createDalRepoContainerMock({
     actual: withDataset,
+    tokenName: 'TeamMemberRepository',
+    overrides: {
+      findActiveIdByIdAndTeam: mockFindActiveMemberId
+    }
+  });
+  return createDalRepoContainerMock({
+    actual: withTeamMember,
     tokenName: 'DatasetCollectionRepository',
     overrides: {
       listApiCollectionsForImport: mockListApiCollectionsForImport,
@@ -100,6 +111,7 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', async (importOrig
     cloneCollectionTagLabels: actual.cloneCollectionTagLabels,
     resolveCollectionCreateTxRepos: actual.resolveCollectionCreateTxRepos,
     createApiFileCollectionsBatch: mockCreateApiFileCollectionsBatch,
+    prepareApiFileCollectionsBatch: mockPrepareApiFileCollectionsBatch,
     bulkInsertFolderCollections: mockBulkInsertFolderCollections,
     bulkMoveCollectionsParent: mockBulkMoveCollectionsParent,
     // 整批事务的提交上限；数值本身由 controller 的单测覆盖，这里只要求被显式传入

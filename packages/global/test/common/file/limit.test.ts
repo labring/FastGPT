@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   DATASET_MEDIA_INLINE_MAX_UPLOAD_FILE_SIZE_MB,
-  FileUploadLimitsSchema,
   getDatasetMediaUploadLimits,
   getFileUploadLimits
 } from '../../../common/file/limit';
-import { UpdatePlanBodySchema } from '../../../openapi/admin/wallet/plan/api';
+import { PlanItemSchema, UpdatePlanBodySchema } from '../../../openapi/admin/wallet/plan/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '../../../support/wallet/sub/constants';
 
 describe('getFileUploadLimits', () => {
@@ -42,23 +41,13 @@ describe('getFileUploadLimits', () => {
     ).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });
   });
 
-  it('floors legacy fractional sizes and counts and falls back when below 1', () => {
-    const resolved = getFileUploadLimits({
-      teamPlan: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 },
-      plan,
-      systemLimit
-    });
-    expect(resolved).toEqual({ maxUploadFileSize: 1, maxUploadFileCount: 2 });
-    expect(FileUploadLimitsSchema.parse(resolved)).toEqual(resolved);
-
-    expect(
-      getFileUploadLimits({
-        teamPlan: { maxUploadFileSize: 0.5, maxUploadFileCount: 0.5 },
-        plan,
-        systemLimit
-      })
-    ).toEqual({ maxUploadFileSize: 50, maxUploadFileCount: 10 });
-  });
+  it.each(['maxUploadFileSize', 'maxUploadFileCount'] as const)(
+    'rejects fractional %s instead of silently truncating or inheriting',
+    (field) => {
+      expect(() => getFileUploadLimits({ teamPlan: { [field]: 0.5 }, plan })).toThrow(field);
+      expect(PlanItemSchema.shape[field].safeParse(1.5).success).toBe(false);
+    }
+  );
 
   it('uses default limits when all configuration is missing or zero', () => {
     expect(getFileUploadLimits({})).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });

@@ -9,10 +9,11 @@ import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { resolveTransactionDialect, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { resolveTransactionDialect } from '@fastgpt/dal/db/transaction';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   createSkill,
@@ -24,6 +25,10 @@ import {
   removeSkillPackageTTL
 } from '@fastgpt/service/core/ai/skill/package/storage';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  resolveMemberWriteCheckModeFromAuthType,
+  runMemberResourceWriteTransaction
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -76,7 +81,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   }
 
   // 2. Auth: require write permission on the parent folder, or team-level create permission for root
-  const { tmbId } = skill.parentId
+  const { tmbId, authType } = skill.parentId
     ? await authSkillNode({
         req,
         skillId: String(skill.parentId),
@@ -130,6 +135,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     return Boolean(imageId && isValidEntityId(imageId));
   })();
   const copyRepos = [
+    TeamMemberRepoToken,
     AgentSkillRepoToken,
     AgentSkillsVersionRepoToken,
     ResourcePermissionRepoToken,
@@ -152,9 +158,14 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     imageUrl: skill.avatar
   });
 
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
   // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs
-  const newSkillId = await runInTransaction(
-    async (tx) => {
+  // 写屏障仅包裹落库事务，不包住上方 S3 技能包与头像拷贝。
+  const newSkillId = await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
       const avatar = await copyLegacyMongoAvatar({
         teamId,
         imageUrl: preparedAvatar,
@@ -215,10 +226,10 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
 
       return newId;
     },
-    {
+    options: {
       repos: copyRepos
     }
-  );
+  });
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
 

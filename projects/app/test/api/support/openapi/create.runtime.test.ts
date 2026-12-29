@@ -64,6 +64,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     existsActiveById: async () => true
   };
   const teamMemberOverrides: Partial<TeamMemberRepository> = {
+    findActiveIdByIdAndTeam: async ({ id }) => id,
     existsActiveOrPendingLeaveByIdAndTeam: async () => true,
     existsByIdAndTeam: async () => true
   };

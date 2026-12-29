@@ -8,6 +8,7 @@ import {
   COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
   cloneCollectionTagLabels,
   createApiFileCollectionsBatch,
+  prepareApiFileCollectionsBatch,
   resolveCollectionCreateTxRepos,
   bulkInsertFolderCollections,
   bulkMoveCollectionsParent,
@@ -53,6 +54,10 @@ import {
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
+import {
+  runMemberResourceWriteTransaction,
+  type MemberWriteBarrierCheckMode
+} from '../../../support/user/memberWriteBarrier';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 const datasetRepo = injectRepo(DatasetRepoToken);
@@ -208,6 +213,7 @@ export const createApiDatasetCollection = async ({
   teamId,
   tmbId,
   dataset,
+  memberWriteCheckMode = 'active',
   // 请求体 parentId 被忽略（V2 本地树镜像 server 树），仅显式传入的 targetParentId 生效（供 V1 路由使用）
   parentId: _requestParentId,
   targetParentId,
@@ -221,6 +227,7 @@ export const createApiDatasetCollection = async ({
     modelAuthContext?: DatasetModelAuthContext;
     teamId: string;
     tmbId: string;
+    memberWriteCheckMode?: MemberWriteBarrierCheckMode;
     /** 仅供 V1 内部调用指定落位，V2 HTTP 入参不开放此字段。 */
     targetParentId?: CreateApiCollectionV2BodyType['parentId'];
     dataset: DatasetEntityType & {
@@ -594,7 +601,13 @@ export const createApiDatasetCollection = async ({
     ...parentOptions,
     inheritPermissionOf,
     insertFolders: (docs) =>
-      bulkInsertFolderCollections({ teamId, tmbId, datasetId: String(dataset._id), docs })
+      bulkInsertFolderCollections({
+        teamId,
+        tmbId,
+        datasetId: String(dataset._id),
+        docs,
+        memberWriteCheckMode
+      })
   });
   successCount += folderResult.createdIds.length;
   failedCount += folderResult.failedIds.length + folderResult.skippedIds.length;
@@ -657,16 +670,34 @@ export const createApiDatasetCollection = async ({
   }
 
   if (writable.length > 0) {
-    // 事务前快照标签入参并据此声明完整 repos，防止外层固定 Mongo 事务在回调内撞方言冲突。
+    // 事务与写屏障前完成标签快照、模型参数与向量额度校验，避免冷缓存外部向量统计占用写槽位与事务。
     const requestedTags = cloneCollectionTagLabels(body.tags);
     const txRepos = resolveCollectionCreateTxRepos({
       baseRepos: COLLECTION_ASYNC_STAGING_BASE_TX_REPOS,
       tagLists: [requestedTags]
     });
+    const batchCreateCollectionParams = {
+      ...body,
+      tags: requestedTags,
+      teamId,
+      tmbId,
+      type: DatasetCollectionTypeEnum.apiFile,
+      customPdfParse
+    };
+    const preparedBatch = await prepareApiFileCollectionsBatch({
+      dataset,
+      createCollectionParams: batchCreateCollectionParams,
+      fileCount: writable.length,
+      modelAuthContext
+    });
     let createdCollectionIds: string[] = [];
     try {
-      const result = await runInTransaction(
-        (tx) =>
+      const result = await runMemberResourceWriteTransaction({
+        teamId,
+        tmbId,
+        mode: memberWriteCheckMode,
+        checkAt: 'beforeCommit',
+        write: (tx) =>
           createApiFileCollectionsBatch({
             dataset,
             files: writable.map(({ record, parentId }) => ({
@@ -679,23 +710,17 @@ export const createApiDatasetCollection = async ({
               permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
               metadata: { relatedImgId: record.apiFileId }
             })),
-            createCollectionParams: {
-              ...body,
-              tags: requestedTags,
-              teamId,
-              tmbId,
-              type: DatasetCollectionTypeEnum.apiFile,
-              customPdfParse
-            },
+            createCollectionParams: batchCreateCollectionParams,
             modelAuthContext,
+            prepared: preparedBatch,
             tx
           }),
         // 整批（4w 量级）一个事务，默认 60s 提交上限不够
-        {
+        options: {
           ...withMongoCommitTimeout(txRepos),
           timeoutMs: API_FILE_FILE_COMMIT_TIMEOUT_MS
         }
-      );
+      });
       successCount += writable.length;
       createdCollectionIds = result.collectionIds;
     } catch (error) {

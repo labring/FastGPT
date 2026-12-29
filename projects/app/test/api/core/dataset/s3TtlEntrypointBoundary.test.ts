@@ -20,6 +20,7 @@ import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollect
 import { DatasetDataRepoToken } from '@fastgpt/dal/db/repos/datasetData/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import * as appController from '@fastgpt/service/core/app/controller';
 import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -477,6 +478,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
         expect(staticOkTx).toBeDefined();
         expect(staticOkTx!.callbackRan).toBe(true);
         expect(staticOkTx!.repos).toEqual([
+          TeamMemberRepoToken,
           AppRepoToken,
           ResourcePermissionRepoToken,
           AppVersionRepoToken
@@ -542,6 +544,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           expect(s3CreateTx).toBeDefined();
           expect(s3CreateTx!.callbackRan).toBe(true);
           expect(s3CreateTx!.repos).toEqual([
+            TeamMemberRepoToken,
             AppRepoToken,
             ResourcePermissionRepoToken,
             AppVersionRepoToken,
@@ -607,6 +610,7 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
           expect(missingModelTx).toBeDefined();
           expect(missingModelTx!.callbackRan).toBe(true);
           expect(missingModelTx!.repos).toEqual([
+            TeamMemberRepoToken,
             AppRepoToken,
             ResourcePermissionRepoToken,
             AppVersionRepoToken,
@@ -680,7 +684,11 @@ describe('symmetric app/dataset/training S3-TTL transaction boundary', () => {
         expect(folderCreateOk.code).toBe(200);
         const folderTx = txCalls.slice(folderCallIndex);
         expect(folderTx).toHaveLength(1);
-        expect(folderTx[0]?.repos).toEqual([AppRepoToken, ResourcePermissionRepoToken]);
+        expect(folderTx[0]?.repos).toEqual([
+          TeamMemberRepoToken,
+          AppRepoToken,
+          ResourcePermissionRepoToken
+        ]);
         expect(folderTx[0]?.callbackRan).toBe(true);
         if (hybridRuntime.hasRealOceanBase()) {
           const createdFolder = await injectRepo(AppRepoToken).findById({

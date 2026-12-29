@@ -181,7 +181,7 @@ async function historyFile(w, key, appId, defaultIdentity = false) {
     })
   );
   w.scoped.secrets.add(post.url);
-  const uploaded = await fetch(post.url, {
+  const uploaded = await fetch(new URL(post.url, w.c.fixture.baseUrl), {
     method: 'PUT',
     headers: post.headers,
     body: bytes,
@@ -193,12 +193,14 @@ async function historyFile(w, key, appId, defaultIdentity = false) {
   return { ...chat, file, defaultIdentity };
 }
 async function readFileByKey(w, file) {
-  const url = success(
+  const path = success(
     await w.keyRequest(file.credential, '/api/core/chat/file/presignChatFileGetUrl', {
       chatId: file.chatId,
       key: file.key
     })
   );
+  const url = new URL(path, w.c.fixture.baseUrl).href;
+  w.scoped.secrets.add(path);
   w.scoped.secrets.add(url);
   const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
   assert.equal(response.status, 200);

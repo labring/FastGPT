@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SubPlanSchema } from '../../../support/wallet/sub/type';
 import { FastGPTFeConfigsSchema } from '../../../common/system/types';
-import { BoolSchema, NumSchema } from '../../../common/zod';
+import { BoolSchema, IntSchema } from '../../../common/zod';
 
 /* ============================================================================
  * API: Pro 服务健康检查
@@ -103,8 +103,8 @@ const ClientFeConfigsSchema = FastGPTFeConfigsSchema.partial()
       .partial()
       .strip()
       .extend({
-        uploadFileMaxAmount: NumSchema.optional(),
-        uploadFileMaxSize: NumSchema.optional()
+        uploadFileMaxAmount: IntSchema.optional(),
+        uploadFileMaxSize: IntSchema.optional()
       })
       .optional()
   });

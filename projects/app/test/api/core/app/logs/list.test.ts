@@ -1,6 +1,18 @@
 import { readXlsxRows } from '@test/utils/xlsx';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
+import {
+  AuthUserTypeEnum,
+  PerResourceTypeEnum,
+  ReadRoleVal
+} from '@fastgpt/global/support/permission/constant';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
+import { processError } from '@fastgpt/service/common/response';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import exportLogs from '@/pages/api/core/app/logs/exportLogs';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -1833,5 +1845,149 @@ describe('logs list API - errorFilter', () => {
     expect(annotations.get(newChatId)).toMatchObject([
       { feedback: { dataId: newFeedbackId, feedbackDataId: newFeedbackId, collectionId } }
     ]);
+  });
+
+  it('exportLogs rejects both app API keys and personal API keys, while allowing logged-in members with AppReadChatLogPerVal', async () => {
+    const now = new Date();
+    await insertChatDoc({
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: testAppId,
+      chatId: 'export-auth-chat-1',
+      source: ChatSourceEnum.online,
+      title: 'Export Auth Chat',
+      updateTime: now
+    });
+
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    await openApiRepo.create({
+      data: {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: testAppId,
+        apiKey: 'export-logs-app-key'
+      }
+    });
+    await openApiRepo.create({
+      data: {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'export-logs-personal-key'
+      }
+    });
+
+    const exportBody = {
+      appId: testAppId,
+      dateStart: '2020-01-01',
+      dateEnd: '2099-01-01',
+      title: 'Session',
+      sourcesMap: {},
+      logKeys: [AppLogKeysEnum.SESSION_ID]
+    };
+
+    const actualAuthCommon = await vi.importActual<
+      typeof import('@fastgpt/service/support/permission/auth/common')
+    >('@fastgpt/service/support/permission/auth/common');
+    const mockParseHeaderCert = vi.mocked(parseHeaderCert);
+    const originalImpl = mockParseHeaderCert.getMockImplementation();
+    mockParseHeaderCert.mockImplementation(actualAuthCommon.parseHeaderCert);
+    try {
+      // 1. 单应用 Key 省略 appId 在入参校验阶段即被拒绝。
+      const { appId: _omitted, ...bodyWithoutAppId } = exportBody;
+      const missingAppIdRes = await StreamCall(exportLogs, {
+        headers: { authorization: 'Bearer export-logs-app-key' },
+        body: bodyWithoutAppId
+      });
+      expect(missingAppIdRes.error).toBeInstanceOf(ApiRequestInputParseError);
+
+      // 2. 单应用 Key 与个人 Key 即使携带 appId，也被仅登录态校验拒绝（HTTP 401）。
+      for (const apiKey of ['export-logs-app-key', 'export-logs-personal-key']) {
+        const denied = await StreamCall(exportLogs, {
+          headers: { authorization: `Bearer ${apiKey}` },
+          body: exportBody
+        });
+        expect(denied.error).toBeInstanceOf(Error);
+        expect(denied.error instanceof Error ? denied.error.message : undefined).toBe(
+          SessionErrEnum.accessMissing
+        );
+        expect(processError({ error: denied.error }).httpStatus).toBe(401);
+        expect(denied.buffer.length).toBe(0);
+      }
+    } finally {
+      if (originalImpl) {
+        mockParseHeaderCert.mockImplementation(originalImpl);
+      }
+    }
+
+    // 3. 登录态成员：仅具 ReadRoleVal 被拒绝，具备 AppReadChatLogRoleVal 正常导出 XLSX。
+    const memberUser = await injectRepo(UserRepoToken).create({
+      data: {
+        username: 'test-log-viewer-export',
+        password: 'test-password'
+      }
+    });
+    const memberTmb = await injectRepo(TeamMemberRepoToken).create({
+      data: {
+        teamId: testTeamId,
+        userId: String(memberUser._id),
+        name: 'Log Viewer',
+        nameSortKey: buildTeamMemberNameSortKey('Log Viewer'),
+        status: TeamMemberStatusEnum.active,
+        createTime: new Date()
+      }
+    });
+    const memberAuth = {
+      userId: String(memberUser._id),
+      teamId: testTeamId,
+      tmbId: String(memberTmb._id),
+      appId: '',
+      authType: AuthUserTypeEnum.token,
+      sourceName: undefined,
+      apikey: '',
+      isRoot: false,
+      sessionId: ''
+    };
+    const resourcePerRepo = injectRepo(ResourcePermissionRepoToken);
+    await resourcePerRepo.upsertCollaborator({
+      teamId: testTeamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: testAppId,
+      collaborator: { tmbId: String(memberTmb._id) },
+      permission: ReadRoleVal
+    });
+    const readOnlyDenied = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: exportBody
+    });
+    expect(readOnlyDenied.error).toBe(AppErrEnum.unAuthApp);
+
+    await resourcePerRepo.upsertCollaborator({
+      teamId: testTeamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: testAppId,
+      collaborator: { tmbId: String(memberTmb._id) },
+      permission: AppReadChatLogRoleVal
+    });
+    // 4. 参数层校验与规范化：非法 appId 返回 400；大写合法 ObjectId 规范化并复用鉴权返回的 appId 正常导出。
+    const invalidAppIdRes = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: { ...exportBody, appId: 'invalid' }
+    });
+    expect(invalidAppIdRes.error).toBeInstanceOf(ApiRequestInputParseError);
+    expect(invalidAppIdRes.buffer.length).toBe(0);
+
+    const allowed = await StreamCall(exportLogs, {
+      auth: memberAuth,
+      headers: {},
+      body: { ...exportBody, appId: testAppId.toUpperCase() }
+    });
+    expect(allowed.code, String(allowed.error)).toBe(200);
+    const rows = readXlsxRows(allowed.buffer);
+    expect(rows.slice(1).map((row) => row[0])).toEqual(['export-auth-chat-1']);
   });
 });

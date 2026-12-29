@@ -178,6 +178,9 @@ describe('agentSkill hybrid mode (OceanBase + fallbackMongo)', () => {
     vi.spyOn(skillStorage, 'removeSkillPackageTTL').mockResolvedValue(undefined);
 
     const { db, queries } = createMockOceanBaseKysely((query) => {
+      if (query.sql.includes('from `team_members`')) {
+        return { rows: [{ _id: tmbId }] };
+      }
       if (query.sql.includes('from `agent_skills`')) {
         return { rows: [] };
       }

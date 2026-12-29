@@ -24,7 +24,6 @@ concurrency:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
 
 jobs:
   label:
@@ -35,13 +34,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout PR size script from trusted base
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
 
       - name: Calculate and apply PR size label
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           INPUT_PR_NUMBER: ${{ inputs.prNumber }}
         with:

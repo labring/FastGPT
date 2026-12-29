@@ -103,5 +103,9 @@
   "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft 및 명확히 식별되는 SaaS WeCom)를 배치 스캔하여 기존 username을 변경하지 않고 user_external_accounts 바인딩을 보충합니다. 일반 SSO 및 모호한 wecom- 접두사 계정은 로그인 또는 동기화 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
   "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
   "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
-  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 또는 동기화 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 또는 동기화 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다.",
+  "migrations.20261229_cleanup_legacy_data.name": "잘못된 기존 데이터 정리",
+  "migrations.20261229_cleanup_legacy_data.description": "백업 후 App, Pro 및 모든 쓰기 프로세스를 업그레이드하고 다시 시작하세요. 이전 쓰기가 끝나면 버전 업그레이드에서 마이그레이션을 실행하세요. 시스템 설정, 요금제 및 팀 구독의 파일 크기(MB)와 업로드당 파일 수를 반올림합니다. 시스템 최솟값은 1이고 요금제와 구독에서 0은 상위 한도를 상속합니다.",
+  "migrations.20261229_cleanup_legacy_data.uploadLimits": "파일 업로드 제한 설정 처리",
+  "migrations.20261229_cleanup_legacy_data.result": "기록 {{scanned}}건을 확인하고 {{updated}}건을 업데이트했습니다."
 }

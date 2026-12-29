@@ -30,8 +30,6 @@ type SandboxDownloadClientBody = SandboxClientBody<SandboxDownloadBody>;
 type SandboxCheckExistClientBody = SandboxClientBody<SandboxCheckExistBody>;
 type SandboxGetTicketClientBody = SandboxClientBody<SandboxGetTicketBody>;
 type SandboxGetHtmlPreviewLinkClientBody = SandboxClientBody<SandboxGetHtmlPreviewLinkBody>;
-type SandboxExtractZipClientBody = SandboxClientBody<SandboxExtractZipBody>;
-type SandboxUploadClientQuery = SandboxClientBody<SandboxUploadQuery>;
 
 /**
  * share 模式下后端 schema 要求只传 outLinkAuthData，真实 appId 由鉴权解析。
@@ -109,23 +107,20 @@ export const getSandboxTicket = async (data: SandboxGetTicketClientBody) =>
 /**
  * 解压沙盒会话工作区内的 .zip 文件到不冲突的同名目录
  */
-export const extractSandboxZip = async (data: SandboxExtractZipClientBody) =>
+export const extractSandboxZip = async (data: SandboxExtractZipBody) =>
   POST<SandboxExtractZipResponse>({
     url: '/core/ai/sandbox/extractZip',
-    data: normalizeSandboxRequest(data)
+    data
   });
 
 /**
  * 将文件作为原始请求体流式写入 sandbox，避免 WebSocket base64 和主站临时文件。
  */
-export const uploadSandboxFile = async ({
-  file,
-  ...data
-}: SandboxUploadClientQuery & { file: File }) => {
+export const uploadSandboxFile = async ({ file, ...data }: SandboxUploadQuery & { file: File }) => {
   return POSTRawFile<SandboxUploadResponse>({
     url: '/core/ai/sandbox/upload',
     file,
-    query: normalizeSandboxRequest(data),
+    query: data,
     config: {
       timeout: 10 * 60 * 1000
     }

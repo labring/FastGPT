@@ -16,16 +16,9 @@ export const FileUploadLimitsSchema = z.object({
 });
 export type FileUploadLimitsType = z.infer<typeof FileUploadLimitsSchema>;
 
-const normalizePositiveInt = (value?: number | null) => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  // 兼容存量配置可能存在的小数，统一向下取整为正整数；取整后不足 1 视为未配置并继续回退。
-  const normalized = Math.floor(value);
-  return normalized >= 1 ? normalized : undefined;
-};
-
 /**
  * 解析用户上传额度：团队覆盖值 → 套餐配置 → 系统配置 → 默认值。
- * 大小单位为 MB；大小与数量均向下取整为正整数以兼容存量配置，0 或不足 1 均视为未配置并继续回退。
+ * 大小单位为 MB。0 或空值继承下一级，非整数拒绝使用。
  * 此处只处理用户额度，工作流模块的文件数量上限仍由模块逻辑单独约束。
  */
 export const getFileUploadLimits = ({
@@ -38,18 +31,19 @@ export const getFileUploadLimits = ({
   systemLimit?: Partial<
     Pick<FastGPTFeConfigsType['limit'], 'uploadFileMaxSize' | 'uploadFileMaxAmount'>
   >;
-}): FileUploadLimitsType => ({
-  maxUploadFileSize:
-    normalizePositiveInt(teamPlan?.maxUploadFileSize) ??
-    normalizePositiveInt(plan?.maxUploadFileSize) ??
-    normalizePositiveInt(systemLimit?.uploadFileMaxSize) ??
-    1000,
-  maxUploadFileCount:
-    normalizePositiveInt(teamPlan?.maxUploadFileCount) ??
-    normalizePositiveInt(plan?.maxUploadFileCount) ??
-    normalizePositiveInt(systemLimit?.uploadFileMaxAmount) ??
-    1000
-});
+}): FileUploadLimitsType =>
+  FileUploadLimitsSchema.parse({
+    maxUploadFileSize:
+      teamPlan?.maxUploadFileSize ||
+      plan?.maxUploadFileSize ||
+      systemLimit?.uploadFileMaxSize ||
+      1000,
+    maxUploadFileCount:
+      teamPlan?.maxUploadFileCount ||
+      plan?.maxUploadFileCount ||
+      systemLimit?.uploadFileMaxAmount ||
+      1000
+  });
 
 export const DATASET_MEDIA_MAX_UPLOAD_FILE_COUNT = 10;
 export const DATASET_AUDIO_MAX_UPLOAD_FILE_SIZE_MB = 100;

@@ -103,5 +103,9 @@
   "migrations.20261203_backfill_user_external_accounts.description": "يعمل بشكل مستقل في الخلفية بعد بدء التشغيل لفحص مستخدمي المصادقة الخارجية الحاليين (WeChat وGitHub وGoogle وMicrosoft وWeCom SaaS المحدد بوضوح) على دفعات واستكمال روابط user_external_accounts دون تعديل أسماء المستخدمين. يتم تخطي حسابات SSO العامة وحسابات wecom- الملتبسة لاستكمالها تلقائياً عند تسجيل الدخول أو المزامنة، يلي ذلك التحقق الكامل من الروابط.",
   "migrations.20261203_backfill_user_external_accounts.users": "استكمال روابط الهويات الخارجية",
   "migrations.20261203_backfill_user_external_accounts.validation": "التحقق من روابط الهويات الخارجية",
-  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول أو المزامنة."
+  "migrations.20261203_backfill_user_external_accounts.result": "تم فحص {{scannedCount}} مستخدم، واستكمال {{backfilledCount}} رابط هوية خارجية، وتخطي {{skippedAmbiguousWecomCount}} حساب wecom- ملتبس بانتظار تسجيل الدخول أو المزامنة.",
+  "migrations.20261229_cleanup_legacy_data.name": "تنظيف البيانات القديمة غير الصالحة",
+  "migrations.20261229_cleanup_legacy_data.description": "أنشئ نسخة احتياطية ثم رقِّ جميع عمليات الكتابة، بما فيها App وPro، وأعد تشغيلها. بعد انتهاء عمليات الكتابة السابقة شغّل الترحيل من ترقية الإصدار. يُقرَّب حجم الملف (MB) وعدد الملفات لكل عملية رفع في إعدادات النظام والخطط واشتراكات الفرق. الحد الأدنى للنظام 1 والصفر يعني التوريث للخطط والاشتراكات.",
+  "migrations.20261229_cleanup_legacy_data.uploadLimits": "معالجة إعدادات حدود رفع الملفات",
+  "migrations.20261229_cleanup_legacy_data.result": "تم فحص {{scanned}} من السجلات وتحديث {{updated}} منها."
 }

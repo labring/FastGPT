@@ -1,7 +1,12 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import {
+  resolveMemberWriteCheckModeFromAuthType,
+  runMemberResourceWriteTransaction
+} from '@fastgpt/service/support/user/memberWriteBarrier';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -28,24 +33,38 @@ async function handler(
     bodySchema: UpdatePlaygroundVisibilityConfigParamsSchema
   }).body;
 
-  const { teamId, tmbId } = await authApp({
+  const { teamId, tmbId, authType } = await authApp({
     req,
     authToken: true,
     appId,
     per: WritePermissionVal
   });
 
-  await injectRepo(OutLinkRepoToken).upsertPlaygroundConfig({
-    data: {
-      teamId,
-      tmbId,
-      appId,
-      showRunningStatus,
-      showSkillReferences,
-      showCite,
-      showFullText,
-      canDownloadSource,
-      showWholeResponse
+  const memberWriteCheckMode = resolveMemberWriteCheckModeFromAuthType(authType);
+  // 首次保存配置会通过 upsert 新建归属于 tmbId 的 Playground OutLink，必须纳入成员写屏障并原子校验，
+  // 防止与离职交接竞态产生旧成员归属残留；已有配置更新仍只写展示字段、保留原所有者。
+  await runMemberResourceWriteTransaction({
+    teamId,
+    tmbId,
+    mode: memberWriteCheckMode,
+    write: async (tx) => {
+      await injectRepo(OutLinkRepoToken).upsertPlaygroundConfig({
+        data: {
+          teamId,
+          tmbId,
+          appId,
+          showRunningStatus,
+          showSkillReferences,
+          showCite,
+          showFullText,
+          canDownloadSource,
+          showWholeResponse
+        },
+        tx
+      });
+    },
+    options: {
+      repos: [TeamMemberRepoToken, OutLinkRepoToken]
     }
   });
 

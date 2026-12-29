@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { configureRedisRuntime as configureTestRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { evalMemberWriteBarrierScriptInMemory } from '@fastgpt/dal/test/redis/memberWriteBarrierMockHelper';
 import { evalWorkflowRunStateScriptInMemory } from '@fastgpt/dal/test/redis/workflow/runStateMockHelper';
 
 // In-memory storage for mock Redis
@@ -270,6 +271,46 @@ const createRedisStorage = () => {
       });
       if (runStateEval.handled) {
         return runStateEval.result;
+      }
+
+      const barrierEval = evalMemberWriteBarrierScriptInMemory({
+        script: _script,
+        keys,
+        argv,
+        getString: (targetKey) => {
+          if (isExpired(targetKey)) return null;
+          const val = storage.get(targetKey);
+          return typeof val === 'string' ? val : null;
+        },
+        setStringWithPx: (targetKey, value, ttlMs) => {
+          storage.set(targetKey, value);
+          expiryMap.set(targetKey, Date.now() + ttlMs);
+        },
+        deleteString: (targetKey) => {
+          if (!storage.has(targetKey)) return 0;
+          storage.delete(targetKey);
+          expiryMap.delete(targetKey);
+          return 1;
+        },
+        getZSet: (targetKey) => {
+          if (isExpired(targetKey)) zsets.delete(targetKey);
+          return getZSet(targetKey);
+        },
+        getExistingZSet: (targetKey) => {
+          if (isExpired(targetKey)) return undefined;
+          return zsets.get(targetKey);
+        },
+        deleteZSet: (targetKey) => {
+          zsets.delete(targetKey);
+          expiryMap.delete(targetKey);
+        },
+        pruneZSet,
+        setExpiryAtMs: (targetKey, expireAtMs) => {
+          expiryMap.set(targetKey, expireAtMs);
+        }
+      });
+      if (barrierEval.handled) {
+        return barrierEval.result;
       }
 
       if (
@@ -608,11 +649,9 @@ const createSharedMockRedisClient = () => {
       globalRedisStorage.clear();
       return Promise.resolve('OK');
     }),
-    eval: vi
-      .fn()
-      .mockImplementation((script: string, numberOfKeys: number, ...args: any[]) =>
-        Promise.resolve(globalRedisStorage.eval(script, numberOfKeys, ...args))
-      ),
+    eval: vi.fn((script: string, numberOfKeys: number, ...args: any[]) =>
+      Promise.resolve(globalRedisStorage.eval(script, numberOfKeys, ...args))
+    ),
     call: vi.fn().mockImplementation((command: string, ...args: any[]) => {
       const upper = String(command).toUpperCase();
       if (upper === 'GETDEL') {

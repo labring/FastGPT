@@ -23,7 +23,7 @@ jobs:
     steps:
       # install env
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
           EOF
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           driver-opts: |
             network=host
@@ -63,14 +63,6 @@ jobs:
             env.HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             env.NO_PROXY=${{ env.REGISTRY_HOST }}
           config: /tmp/buildkit/buildkitd.toml
-
-      - name: Cache Docker layers
-        uses: actions/cache@v4
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-marketplace-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-marketplace-buildx-
 
       - name: Set platform variables
         run: |
@@ -82,7 +74,7 @@ jobs:
 
       # login docker
       - name: Login to Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
@@ -90,7 +82,7 @@ jobs:
 
       - name: Build for ${{ matrix.arch }}
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         env:
           GODEBUG: madvdontneed=0
         with:
@@ -109,8 +101,6 @@ jobs:
             org.opencontainers.image.source=${{ env.SOURCE_URL }}
             org.opencontainers.image.description=fastgpt-marketplace image
           outputs: type=image,"name=${{ env.REGISTRY }}/${{ github.repository_owner }}/fastgpt-marketplace",push-by-digest=true,push=true
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache
 
       - name: Export digest
         run: |
@@ -119,7 +109,7 @@ jobs:
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: forgejo/upload-artifact@v4
+        uses: forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
         with:
           name: digests-fastgpt-marketplace-${{ github.sha }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
@@ -168,26 +158,26 @@ jobs:
           EOF
 
       - name: Login to Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.REGISTRY_TOKEN }}
 
       - name: Download digests
-        uses: forgejo/download-artifact@v4
+        uses: forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
         with:
           name: digests-fastgpt-marketplace-${{ github.sha }}-amd64
           path: ${{ runner.temp }}/digests
 
       - name: Download digests
-        uses: forgejo/download-artifact@v4
+        uses: forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
         with:
           name: digests-fastgpt-marketplace-${{ github.sha }}-arm64
           path: ${{ runner.temp }}/digests
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           driver-opts: |
             env.GODEBUG=madvdontneed=0
