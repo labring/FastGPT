@@ -63,7 +63,7 @@ const MyApps = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
   } = useContextSelector(AppListContext, (v) => v);
   const [editFolder, setEditFolder] = useState<EditFolderFormType>();
   const { userInfo } = useUserStore();
-  const { feConfigs } = useSystemStore();
+  const { feConfigs, initd } = useSystemStore();
   const maxFolderDepth = feConfigs?.limit?.maxFolderDepth ?? DEFAULT_MAX_FOLDER_DEPTH;
   const canCreateFolder = canCreateSubFolder({
     parentId,
@@ -123,7 +123,9 @@ const MyApps = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
           overflowX={'hidden'}
         >
           {/* Only shown on pc root page */}
-          {!parentId && isPc && hasCreatePer && <TemplateCreatePanel type={appType} />}
+          {initd && feConfigs.isPlus && !parentId && isPc && hasCreatePer && (
+            <TemplateCreatePanel type={appType} />
+          )}
           <Flex alignItems={'center'} gap={3} minW={0} flexWrap={'wrap'} flexShrink={0}>
             {!isPc && MenuIcon}
             {paths.length > 0 && isPc ? (

@@ -6,12 +6,6 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { AppTemplateData } from '@fastgpt/service/core/app/templates/service';
 
-vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
-  pluginClient: {
-    listWorkflows: vi.fn(async () => [])
-  }
-}));
-
 vi.mock('@fastgpt/dal/redis/caches', () => ({
   systemVersionCache: {
     getOrInitialize: vi.fn(async () => 'v1'),

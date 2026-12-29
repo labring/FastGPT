@@ -9,7 +9,8 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { navbarWidth } from '@/components/Layout';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTemplateMarketItemList, getTemplateTagList } from '@/web/core/app/api/template';
+import { getTemplateMarketItemList } from '@/web/core/app/api/template';
+import { getTemplateTypes } from '@/web/core/app/templates/api';
 import type { TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
 import TeamPlanStatusCard from './TeamPlanStatusCard';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -38,10 +39,10 @@ const DashboardContainer = ({
   const router = useRouter();
   const { t } = useTranslation();
   const { isPc } = useSystem();
-  const { feConfigs } = useSystemStore();
+  const { feConfigs, initd } = useSystemStore();
   const { isOpen: isOpenSidebar, onOpen: onOpenSidebar, onClose: onCloseSidebar } = useDisclosure();
   const { userInfo } = useUserStore();
-  const hasAppCreatePer = !!userInfo?.team.permission.hasAppCreatePer;
+  const canUseTemplates = initd && feConfigs.isPlus && userInfo?.team.permission.hasAppCreatePer;
 
   // First tab
   const currentTab = useMemo(() => {
@@ -57,16 +58,16 @@ const DashboardContainer = ({
   };
 
   useEffect(() => {
-    if (userInfo && currentTab === TabEnum.app_templates && !hasAppCreatePer) {
+    if (initd && userInfo && currentTab === TabEnum.app_templates && !canUseTemplates) {
       router.replace('/dashboard/agent');
     }
-  }, [currentTab, hasAppCreatePer, router, userInfo]);
+  }, [currentTab, canUseTemplates, initd, router, userInfo]);
 
   // Template market
   const { data: templateTags = [] } = useRequest(
     () =>
-      currentTab === TabEnum.app_templates && hasAppCreatePer
-        ? getTemplateTagList().then((res) => [
+      currentTab === TabEnum.app_templates && canUseTemplates
+        ? getTemplateTypes().then((res) => [
             {
               typeId: AppTemplateTypeEnum.recommendation,
               typeName: userInfo?.team.isWecomTeam
@@ -79,17 +80,17 @@ const DashboardContainer = ({
         : Promise.resolve([]),
     {
       manual: false,
-      refreshDeps: [currentTab, hasAppCreatePer, userInfo?.team.isWecomTeam]
+      refreshDeps: [currentTab, canUseTemplates, userInfo?.team.isWecomTeam]
     }
   );
   const { data: templateData } = useRequest(
     () =>
-      currentTab === TabEnum.app_templates && hasAppCreatePer
+      currentTab === TabEnum.app_templates && canUseTemplates
         ? getTemplateMarketItemList({ type: 'all' })
         : Promise.resolve({ list: [], total: 0 }),
     {
       manual: false,
-      refreshDeps: [currentTab, hasAppCreatePer]
+      refreshDeps: [currentTab, canUseTemplates]
     }
   );
   const templateList = useMemo(() => templateData?.list ?? [], [templateData?.list]);
@@ -134,7 +135,7 @@ const DashboardContainer = ({
         groupName: t('common:system_tools'),
         children: []
       },
-      ...(hasAppCreatePer
+      ...(canUseTemplates
         ? [
             {
               groupId: TabEnum.app_templates,
@@ -162,7 +163,7 @@ const DashboardContainer = ({
           ]
         : [])
     ];
-  }, [feConfigs.isPlus, hasAppCreatePer, t]);
+  }, [feConfigs.isPlus, canUseTemplates, t]);
 
   const MenuIcon = useMemo(
     () => (
@@ -184,6 +185,8 @@ const DashboardContainer = ({
     ),
     [isOpenSidebar, onCloseSidebar, onOpenSidebar]
   );
+
+  if (currentTab === TabEnum.app_templates && !canUseTemplates) return null;
 
   return (
     <Box h={'100%'}>

@@ -42,7 +42,7 @@ export const migrateAppTemplateWorkflowToCurrent = (
   }
 
   const workflow = template.workflow;
-  // 插件模板是不可信边界；单条坏快照不能触发严格迁移异常并清空整个模板目录。
+  // 历史模板的单条坏快照不能触发严格迁移异常并清空整个模板目录。
   const rawReferenceSnapshots = Array.isArray(workflow.referenceSnapshots)
     ? workflow.referenceSnapshots
     : [];
