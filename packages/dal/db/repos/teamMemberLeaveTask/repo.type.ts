@@ -1,4 +1,5 @@
 import z from 'zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
@@ -15,11 +16,10 @@ const TeamMemberLeaveTaskBaseReadSchema = z.object({
   fallbackReason: optionalNullToUndefined(z.string()),
   runId: optionalNullToUndefined(z.string()),
   leaseUntil: optionalNullToUndefined(PersistedDateSchema),
-  collectionOwnerCursor: optionalNullToUndefined(EntityIdSchema),
-  collectionOwnersCompletedAt: optionalNullToUndefined(PersistedDateSchema),
-  collectionAclCursor: optionalNullToUndefined(EntityIdSchema),
-  collectionsCompletedAt: optionalNullToUndefined(PersistedDateSchema),
-  channelCleanupCompletedAt: optionalNullToUndefined(PersistedDateSchema),
+  stage: strictEnum(['owners', 'acls'] as const, {
+    reason: '交接阶段决定游标含义与末页删除条件，未知阶段必须隔离'
+  }),
+  cursor: optionalNullToUndefined(EntityIdSchema),
   isolatedAt: optionalNullToUndefined(PersistedDateSchema),
   isolationError: optionalNullToUndefined(z.string()),
   createTime: nullishToDefault(PersistedDateSchema, () => new Date(0)),
@@ -32,11 +32,7 @@ export const TeamMemberLeaveTaskReadSchema = TeamMemberLeaveTaskBaseReadSchema.t
     fallbackReason,
     runId,
     leaseUntil,
-    collectionOwnerCursor,
-    collectionOwnersCompletedAt,
-    collectionAclCursor,
-    collectionsCompletedAt,
-    channelCleanupCompletedAt,
+    cursor,
     isolatedAt,
     isolationError,
     ...requiredFields
@@ -47,11 +43,7 @@ export const TeamMemberLeaveTaskReadSchema = TeamMemberLeaveTaskBaseReadSchema.t
       fallbackReason,
       runId,
       leaseUntil,
-      collectionOwnerCursor,
-      collectionOwnersCompletedAt,
-      collectionAclCursor,
-      collectionsCompletedAt,
-      channelCleanupCompletedAt,
+      cursor,
       isolatedAt,
       isolationError
     })
@@ -104,51 +96,22 @@ export type ClaimTeamMemberLeaveTaskResult =
   | { status: 'corrupted'; taskId: string; runId: string; errorMessage: string };
 
 /**
- * 判别联合进度推进契约：强制按阶段流转（Owner 分页 → ACL 分页 → 外部清理），
- * 禁止跨阶段推进、跳过前置阶段或缺少预期游标/回退原因的非法写组合。
+ * 仅保留当前阶段和一个游标。nextCursor 为 null 表示本阶段末页：
+ * 所有权末页转入权限阶段，权限末页在同一事务删除任务。
  */
 export type AdvanceTeamMemberLeaveTaskProgressInput = {
   id: string;
   teamId: string;
   runId: string;
-  leaseMs: number;
 } & (
   | {
-      stage: 'collectionOwners';
-      expectedOwnerCursor: string | null;
-      collectionOwnerCursor: string;
-      markOwnersCompleted?: false;
+      stage: TeamMemberLeaveTaskDTO['stage'];
+      expectedCursor: string | null;
+      nextCursor: string | null;
+      leaseMs: number;
       fallback?: TeamMemberLeaveTaskFallbackInput;
     }
-  | {
-      stage: 'collectionOwners';
-      expectedOwnerCursor: string | null;
-      markOwnersCompleted: true;
-      collectionOwnerCursor?: never;
-      fallback?: TeamMemberLeaveTaskFallbackInput;
-    }
-  | {
-      stage: 'collectionAcls';
-      expectedAclCursor: string | null;
-      collectionAclCursor: string;
-      markCollectionsCompleted?: false;
-      fallback?: TeamMemberLeaveTaskFallbackInput;
-    }
-  | {
-      stage: 'collectionAcls';
-      expectedAclCursor: string | null;
-      markCollectionsCompleted: true;
-      collectionAclCursor?: never;
-      fallback?: TeamMemberLeaveTaskFallbackInput;
-    }
-  | {
-      stage: 'channelCleanup';
-      markChannelCleanupCompleted: true;
-    }
-  | {
-      stage: 'abandonTeamDeleted';
-      markAllCompleted: true;
-    }
+  | { stage: 'abandonTeamDeleted' }
 ) &
   DbWriteOptions;
 
@@ -188,7 +151,7 @@ export type TeamMemberLeaveTaskRepository = {
   }) => Promise<ClaimTeamMemberLeaveTaskResult>;
 
   /**
-   * 以 `{ _id, teamId, runId, isolatedAt: null, leaseUntil > $$NOW }` 与严格阶段/游标预期 CAS 推进任务进度并续租；
+   * 以 `{ _id, teamId, runId, isolatedAt: null, leaseUntil > $$NOW }` 与严格阶段/游标预期 CAS 续租推进或删除任务；
    * 命中且更新返回 `true`，失租、被抢占、条件不匹配或 ID 非法返回 `false`。
    */
   advanceProgress: (params: AdvanceTeamMemberLeaveTaskProgressInput) => Promise<boolean>;
@@ -213,14 +176,6 @@ export type TeamMemberLeaveTaskRepository = {
    */
   reopenPendingCollectionsForTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 
-  /**
-   * 在满足 `runId` 匹配、租约未过期且集合交接与外部清理双完成时原子删除任务；
-   * 未命中或 ID 非法返回 `false`。
-   */
-  deleteCompletedByRun: (
-    params: { id: string; teamId: string; runId: string } & DbWriteOptions
-  ) => Promise<boolean>;
-
   /** 按团队批量删除该团队全部残余离职交接任务（供整队删除/注销在团队锁内调用）；非法 ID 返回 0。 */
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 
@@ -230,7 +185,7 @@ export type TeamMemberLeaveTaskRepository = {
   ) => Promise<boolean>;
 
   /**
-   * 主库检查指定成员是否正作为其他未完成集合交接任务的当前生效接收人（`collectionsCompletedAt === null`）；
+   * 主库检查指定成员是否正作为其他未完成集合交接任务的当前生效接收人；
    * 非法 ID 返回 `false`。
    */
   existsPendingCollectionTarget: (

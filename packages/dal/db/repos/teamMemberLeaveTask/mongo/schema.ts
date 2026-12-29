@@ -14,11 +14,8 @@ export type TeamMemberLeaveTaskMongoDoc = {
   fallbackReason?: string | null;
   runId?: string | null;
   leaseUntil?: Date | null;
-  collectionOwnerCursor?: Types.ObjectId | null;
-  collectionOwnersCompletedAt?: Date | null;
-  collectionAclCursor?: Types.ObjectId | null;
-  collectionsCompletedAt?: Date | null;
-  channelCleanupCompletedAt?: Date | null;
+  stage: 'owners' | 'acls';
+  cursor?: Types.ObjectId | null;
   isolatedAt?: Date | null;
   isolationError?: string | null;
   createTime: Date;
@@ -59,26 +56,8 @@ const TeamMemberLeaveTaskMongoSchema = new Schema<TeamMemberLeaveTaskMongoDoc>(
       type: Date,
       default: null
     },
-    collectionOwnerCursor: {
-      type: Schema.Types.ObjectId,
-      default: null
-    },
-    collectionOwnersCompletedAt: {
-      type: Date,
-      default: null
-    },
-    collectionAclCursor: {
-      type: Schema.Types.ObjectId,
-      default: null
-    },
-    collectionsCompletedAt: {
-      type: Date,
-      default: null
-    },
-    channelCleanupCompletedAt: {
-      type: Date,
-      default: null
-    },
+    stage: { type: String, enum: ['owners', 'acls'], required: true },
+    cursor: { type: Schema.Types.ObjectId, default: null },
     isolatedAt: {
       type: Date,
       default: null
@@ -111,12 +90,11 @@ const TEAM_MEMBER_LEAVE_TASK_MONGO_INDEXES: readonly MongoCollectionIndexDef[] =
       background: true
     }
   },
-  // 仅对集合交接尚未完成的任务拦截接收人再次离职
+  // 任务完成即删除，所有存续任务都要保护接收人
   {
     key: { teamId: 1, effectiveTargetTmbId: 1 },
     options: {
-      name: 'fg_tmlt_team_target',
-      partialFilterExpression: { collectionsCompletedAt: null },
+      name: 'fg_tmlt_team_recipient',
       background: true
     }
   },

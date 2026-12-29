@@ -81,16 +81,6 @@ export class TeamMemberLeaveTaskLeaseLostError extends Error {
   }
 }
 
-type TeamMemberLeaveExternalCleanupContext = {
-  task: TeamMemberLeaveTaskDTO;
-  runId: string;
-  leaseMs: number;
-};
-
-type TeamMemberLeaveExternalCleanupFn = (
-  ctx: TeamMemberLeaveExternalCleanupContext
-) => Promise<void>;
-
 /**
  * 统一判定当前事务方言或主数据库运行时是否支持 `team_member_leave_tasks` 异步交接仓储：
  * OceanBase 过渡期返回 `false` 并回落原同步交接路径，避免混入 Mongo 专用仓储破坏事务方言推导。
@@ -221,54 +211,291 @@ const resolveTargetInheritedCollaboratorsInTx = async ({
   ];
 };
 
-/**
- * 团队软删/已删时，在当前有效 run 租约内安全废弃并删除临时任务；
- * 若团队已消失则直接双完成并删表，避免死循环重试。
- */
-const abandonTaskForInactiveTeamInTx = async ({
-  taskId,
-  teamId,
-  runId,
-  leaseMs,
-  tx
-}: {
-  taskId: string;
+type BatchContext = {
+  teamId: string;
+  fromTmbId: string;
+  target: ResolvedEffectiveTarget;
+  cursor?: string;
+  batchSize: number;
+  maxDatasetsPerBatch: number;
+  tx: DbSession;
+};
+
+// 两种分页均按原顺序截取前缀。即使整页为外部托管，也要按原始记录推进游标。
+const lockBatch = async <T>(
+  ctx: BatchContext,
+  page: { items: T[]; nextCursor?: string },
+  datasetOf: (row: T) => string | undefined,
+  idOf: (row: T) => string
+) => {
+  const datasetIds = new Set<string>();
+  const items: T[] = [];
+  for (const row of page.items) {
+    const datasetId = datasetOf(row);
+    if (datasetId && !datasetIds.has(datasetId)) {
+      if (datasetIds.size >= ctx.maxDatasetsPerBatch) break;
+      datasetIds.add(datasetId);
+    }
+    items.push(row);
+  }
+  const states = await lockDatasetCollectionPermissionMeta({
+    teamId: ctx.teamId,
+    datasetIds: [...datasetIds],
+    tx: ctx.tx
+  });
+  const nextCursor =
+    items.length < page.items.length ? idOf(items[items.length - 1]) : page.nextCursor;
+  return { items, states, nextCursor: nextCursor ?? null };
+};
+
+const removeSourcePermissions = async (
+  { teamId, fromTmbId, tx }: BatchContext,
+  resourceIds: string[]
+) => {
+  if (!resourceIds.length) return;
+  await resourcePermissionService.deleteCollaboratorPermissions({
+    teamId,
+    collaborator: { tmbId: fromTmbId },
+    resourceType: PerResourceTypeEnum.collection,
+    resourceIds,
+    tx
+  });
+};
+
+// 转移所有权、清理来源个人权限及授予新 Owner 必须同批提交。
+const transferOwned = async (ctx: BatchContext, owned: { id: string; grantOwner: boolean }[]) => {
+  if (!owned.length) return;
+  const { teamId, fromTmbId, target, tx } = ctx;
+  const collectionIds = owned.map((row) => row.id);
+  await injectRepo(DatasetCollectionRepoToken).transferOwnerByIds({
+    teamId,
+    collectionIds,
+    fromTmbId,
+    toTmbId: target.targetTmbId,
+    tx
+  });
+  await removeSourcePermissions(ctx, collectionIds);
+  const resourceIds = owned.filter((row) => row.grantOwner).map((row) => row.id);
+  if (resourceIds.length) {
+    await resourcePermissionService.grantCollaboratorOnResources({
+      teamId,
+      resourceTypes: [PerResourceTypeEnum.collection],
+      resourceIds,
+      collaborator: { tmbId: target.targetTmbId },
+      permission: OwnerRoleVal,
+      tx
+    });
+  }
+};
+
+const transferOwnerPage = async (ctx: BatchContext) => {
+  const page = await injectRepo(DatasetCollectionRepoToken).listOwnedIdAndDatasetPage({
+    teamId: ctx.teamId,
+    tmbId: ctx.fromTmbId,
+    afterId: ctx.cursor,
+    limit: ctx.batchSize,
+    onRowError: 'strict',
+    tx: ctx.tx
+  });
+  const { items, states, nextCursor } = await lockBatch(
+    ctx,
+    page,
+    (row) => row.datasetId,
+    (row) => row._id
+  );
+  const owned = [];
+  for (const row of items) {
+    const state = states.get(row.datasetId);
+    if (!state?.isPermissionSync) {
+      owned.push({ id: row._id, grantOwner: Boolean(state?.collectionPermissionEnabled) });
+    }
+  }
+  await transferOwned(ctx, owned);
+  return nextCursor;
+};
+
+const transferAclPage = async (ctx: BatchContext) => {
+  const { teamId, fromTmbId, target, tx } = ctx;
+  const permRepo = injectRepo(ResourcePermissionRepoToken);
+  const page = await permRepo.findCollaboratorResourcePage({
+    teamId,
+    collaborator: { tmbId: fromTmbId },
+    resourceType: PerResourceTypeEnum.collection,
+    afterId: ctx.cursor,
+    onRowError: 'strict',
+    limit: ctx.batchSize,
+    tx
+  });
+  if (!page.items.length) return null;
+  const rows = await injectRepo(DatasetCollectionRepoToken).findPermissionSourcesByIds({
+    ids: [...new Set(page.items.map((row) => row.resourceId))],
+    tx
+  });
+  const collections = new Map(
+    rows
+      .filter((row) => normalizeEntityId(row.teamId) === teamId)
+      .map((row) => [
+        normalizeEntityId(row._id),
+        {
+          datasetId: normalizeEntityId(row.datasetId),
+          owner: normalizeEntityId(row.tmbId)
+        }
+      ])
+  );
+  const { items, states, nextCursor } = await lockBatch(
+    ctx,
+    page,
+    (row) => collections.get(row.resourceId)?.datasetId,
+    (row) => row.id
+  );
+  const sources = await permRepo.listByTeamAndTmbs({
+    teamId,
+    tmbIds: [fromTmbId],
+    resourceTypes: [PerResourceTypeEnum.collection],
+    resourceIds: [...new Set(items.map((row) => row.resourceId))],
+    tx
+  });
+  const sourceById = new Map(sources.map((row) => [row._id, row]));
+  const owned = [];
+  const merge: string[] = [];
+  const remove: string[] = [];
+  for (const { id, resourceId } of items) {
+    const collection = collections.get(resourceId);
+    const state = collection && states.get(collection.datasetId);
+    if (state?.isPermissionSync) continue;
+
+    // 必须逐行核对，避免同一集合的另一条 ACL 掩盖损坏的来源记录。
+    const source = sourceById.get(id);
+    if (!source || source.resourceId !== resourceId) {
+      throw new DbRecordCorruptedError({
+        table: 'resource_permissions',
+        recordId: id,
+        issues: [{ message: 'Cannot resolve source collection ACL during handover' }]
+      });
+    }
+    if (collection?.owner === fromTmbId) {
+      owned.push({ id: resourceId, grantOwner: Boolean(state?.collectionPermissionEnabled) });
+    } else if (
+      !state?.collectionPermissionEnabled ||
+      target.isTargetTeamOwner ||
+      source.permission === OwnerRoleVal
+    ) {
+      // 属于第三人的集合不能把残留 Owner 权限授予接收人。
+      remove.push(resourceId);
+    } else {
+      merge.push(resourceId);
+    }
+  }
+  await transferOwned(ctx, owned);
+  if (merge.length) {
+    await resourcePermissionService.transferTmbPermissions({
+      teamId,
+      oldTmbId: fromTmbId,
+      newTmbId: target.targetTmbId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: merge,
+      newTmbInheritedCollaborators: await resolveTargetInheritedCollaboratorsInTx({
+        teamId,
+        targetTmbId: target.targetTmbId,
+        tx
+      }),
+      tx
+    });
+  }
+  await removeSourcePermissions(ctx, remove);
+  return nextCursor;
+};
+
+type HandoverRun = {
+  id: string;
   teamId: string;
   runId: string;
   leaseMs: number;
-  tx: DbSession;
-}): Promise<void> => {
-  const taskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
-  const marked = await taskRepo.advanceProgress({
-    id: taskId,
+  batchSize: number;
+  maxDatasetsPerBatch: number;
+};
+
+// 关闭外部托管会原子重置阶段和游标。每批只在事务内读取一次任务，以这个快照为准。
+const processBatch = async (run: HandoverRun, tx: DbSession) => {
+  const { id, teamId, runId, leaseMs, batchSize, maxDatasetsPerBatch } = run;
+  const repo = injectRepo(TeamMemberLeaveTaskRepoToken);
+  const task = await repo.findById({ id, teamId, tx });
+  if (!task) return { done: true };
+  if (task.runId !== runId) throw new TeamMemberLeaveTaskLeaseLostError(id);
+
+  if (!(await injectRepo(TeamRepoToken).existsActiveById({ id: teamId, tx }))) {
+    const removed = await repo.advanceProgress({
+      id,
+      teamId,
+      runId,
+      stage: 'abandonTeamDeleted',
+      tx
+    });
+    if (!removed) throw new TeamMemberLeaveTaskLeaseLostError(id);
+    return { done: true };
+  }
+  const fromTmbId = task.tmbId;
+  const member = await injectRepo(TeamMemberRepoToken).findByTeamAndId({
+    teamId,
+    id: fromTmbId,
+    tx
+  });
+  if (!member || member.status !== TeamMemberStatusEnum.leave) {
+    throw new TeamMemberLeaveTaskUnrecoverableError(
+      member
+        ? `Leave handover member ${fromTmbId} is no longer in leave status (${member.status})`
+        : `Leave handover source member ${fromTmbId} missing in active team ${teamId}`
+    );
+  }
+  const target = await resolveEffectiveTargetInTx({ teamId, fromTmbId, task, tx });
+  const ctx = {
+    teamId,
+    fromTmbId,
+    target,
+    cursor: task.cursor,
+    batchSize,
+    maxDatasetsPerBatch,
+    tx
+  };
+  const nextCursor =
+    task.stage === 'owners' ? await transferOwnerPage(ctx) : await transferAclPage(ctx);
+  const fallback =
+    target.didFallback && target.fallbackReason
+      ? { effectiveTargetTmbId: target.targetTmbId, reason: target.fallbackReason }
+      : undefined;
+  const advanced = await repo.advanceProgress({
+    id,
     teamId,
     runId,
     leaseMs,
-    stage: 'abandonTeamDeleted',
-    markAllCompleted: true,
+    stage: task.stage,
+    expectedCursor: task.cursor ?? null,
+    nextCursor,
+    fallback,
     tx
   });
-  if (!marked) {
-    throw new TeamMemberLeaveTaskLeaseLostError(taskId);
-  }
-  await taskRepo.deleteCompletedByRun({ id: taskId, teamId, runId, tx });
+  if (!advanced) throw new TeamMemberLeaveTaskLeaseLostError(id);
+
+  const audit: PendingFallbackAudit | undefined = fallback && {
+    teamId,
+    taskId: id,
+    leavingTmbId: fromTmbId,
+    leavingMemberName: member.name?.trim() || '',
+    leavingMemberAvatar: member.avatar,
+    originalTargetTmbId: task.targetTmbId,
+    effectiveTargetTmbId: fallback.effectiveTargetTmbId,
+    effectiveTargetName: target.targetMemberName,
+    fallbackReason: fallback.reason
+  };
+  return { done: task.stage === 'acls' && nextCursor === null, audit };
 };
 
-/**
- * 执行单条成员离职异步交接任务（单执行权串行协议）：
- * - 前置基于数据库 `$$NOW` 原子抢占执行租约；
- * - 单元 A：短团队锁 + 短事务分批交接自有集合（循环 1）与剩余集合协作者 ACL（循环 2），
- *   受单批集合上限与不同 Dataset 上限双约束，关闭托管时由更新事务重置游标，每批 CAS 续租；
- * - 单元 B：锁外调用可选外部清理钩子并标记 `channelCleanupCompletedAt`；
- * - 单元 C：双完成后在短团队锁内校验租约并删除临时任务。
- */
 export const processTeamMemberLeaveHandoverTask = async (
   data: TeamMemberLeaveHandoverJobData,
   options?: {
     batchSize?: number;
     maxDatasetsPerBatch?: number;
     leaseMs?: number;
-    runExternalCleanup?: TeamMemberLeaveExternalCleanupFn;
   }
 ): Promise<void> => {
   if (!supportsTeamMemberLeaveTask()) {
@@ -287,7 +514,6 @@ export const processTeamMemberLeaveHandoverTask = async (
     options?.maxDatasetsPerBatch ?? DEFAULT_LEAVE_HANDOVER_MAX_DATASETS_PER_BATCH
   );
   const leaseMs = options?.leaseMs ?? DEFAULT_LEAVE_HANDOVER_LEASE_MS;
-  const runExternalCleanup = options?.runExternalCleanup;
   const runId = randomUUID();
 
   const taskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
@@ -330,416 +556,28 @@ export const processTeamMemberLeaveHandoverTask = async (
     return;
   }
 
-  let task = claimResult.task;
-  const fromTmbId = task.tmbId;
-
-  // 两个阶段共用一把团队锁和一个批次事务。关闭托管会重置两个游标，必须在事务内重读后再选阶段。
-  const processBatch = async () => {
-    let fallbackAuditToEmit: PendingFallbackAudit | undefined;
-    const updated = await withTeamLock(normalizedTeamId, async (lock) =>
-      runInTransaction(
-        async (tx) => {
-          const currentTask = await taskRepo.findById({
-            id: normalizedTaskId,
-            teamId: normalizedTeamId,
-            tx
-          });
-          if (!currentTask) {
-            return null;
-          }
-          if (currentTask.runId !== runId) {
-            throw new TeamMemberLeaveTaskLeaseLostError(normalizedTaskId);
-          }
-          if (currentTask.collectionsCompletedAt) return currentTask;
-          const teamActive = await injectRepo(TeamRepoToken).existsActiveById({
-            id: normalizedTeamId,
-            tx
-          });
-          if (!teamActive) {
-            await abandonTaskForInactiveTeamInTx({
-              taskId: normalizedTaskId,
-              teamId: normalizedTeamId,
-              runId,
-              leaseMs,
-              tx
-            });
-            lock.assertValid();
-            return null;
-          }
-
-          const sourceMember = await injectRepo(TeamMemberRepoToken).findByTeamAndId({
-            teamId: normalizedTeamId,
-            id: fromTmbId,
-            tx
-          });
-          if (!sourceMember) {
-            logger.error('Source member missing in active team during collection handover', {
-              taskId: normalizedTaskId,
-              teamId: normalizedTeamId,
-              tmbId: fromTmbId
-            });
-            throw new TeamMemberLeaveTaskUnrecoverableError(
-              `Leave handover source member ${fromTmbId} missing in active team ${normalizedTeamId}`
-            );
-          }
-          if (sourceMember.status !== TeamMemberStatusEnum.leave) {
-            throw new TeamMemberLeaveTaskUnrecoverableError(
-              `Leave handover member ${fromTmbId} is no longer in leave status (${String(sourceMember.status)})`
-            );
-          }
-
-          const resolvedTarget = await resolveEffectiveTargetInTx({
-            teamId: normalizedTeamId,
-            fromTmbId,
-            task: currentTask,
-            tx
-          });
-
-          const collectionRepo = injectRepo(DatasetCollectionRepoToken);
-          const fallbackInput =
-            resolvedTarget.didFallback && resolvedTarget.fallbackReason
-              ? {
-                  effectiveTargetTmbId: resolvedTarget.targetTmbId,
-                  reason: resolvedTarget.fallbackReason
-                }
-              : undefined;
-
-          const progress = {
-            id: normalizedTaskId,
-            teamId: normalizedTeamId,
-            runId,
-            leaseMs,
-            tx,
-            ...(fallbackInput ? { fallback: fallbackInput } : {})
-          };
-
-          const transferOwners = async () => {
-            const expectedOwnerCursor = currentTask.collectionOwnerCursor ?? null;
-            const page = await collectionRepo.listOwnedIdAndDatasetPage({
-              teamId: normalizedTeamId,
-              tmbId: fromTmbId,
-              ...(expectedOwnerCursor !== null ? { afterId: expectedOwnerCursor } : {}),
-              onRowError: 'strict',
-              limit: batchSize,
-              tx
-            });
-
-            // 按出现顺序以不同 Dataset 上限截断本批，保证单批顺序写锁数严格 <= maxDatasetsPerBatch。
-            const seenDatasetIds = new Set<string>();
-            const batchItems: typeof page.items = [];
-            let truncatedByDatasetLimit = false;
-            for (const item of page.items) {
-              if (
-                !seenDatasetIds.has(item.datasetId) &&
-                seenDatasetIds.size >= maxDatasetsPerBatch
-              ) {
-                truncatedByDatasetLimit = true;
-                break;
-              }
-              seenDatasetIds.add(item.datasetId);
-              batchItems.push(item);
-            }
-            const effectiveNextCursor = truncatedByDatasetLimit
-              ? batchItems[batchItems.length - 1]?._id
-              : page.nextCursor;
-
-            const batchDatasetIds = Array.from(seenDatasetIds);
-            const datasetStates = await lockDatasetCollectionPermissionMeta({
-              teamId: normalizedTeamId,
-              datasetIds: batchDatasetIds,
-              tx
-            });
-
-            // 过滤外部托管知识库集合；游标始终按原始页推进，保证全托管批次安全前进不死循环。
-            const transferableCollections = batchItems.filter(
-              (col) => !datasetStates.get(col.datasetId)?.isPermissionSync
-            );
-
-            if (transferableCollections.length > 0) {
-              const transferableIds = transferableCollections.map((col) => col._id);
-              await collectionRepo.transferOwnerByIds({
-                teamId: normalizedTeamId,
-                collectionIds: transferableIds,
-                fromTmbId,
-                toTmbId: resolvedTarget.targetTmbId,
-                tx
-              });
-
-              // 同事务原子清理来源成员在该批集合的全部个人 ACL，避免游标跨批后遗留旧 Owner 权限行。
-              await resourcePermissionService.deleteCollaboratorPermissions({
-                teamId: normalizedTeamId,
-                collaborator: { tmbId: fromTmbId },
-                resourceType: PerResourceTypeEnum.collection,
-                resourceIds: transferableIds,
-                tx
-              });
-
-              // 仅对开启集合级权限的知识库授予新 Owner 个人 ACL（即便接收人是团队 Owner 也须补齐）。
-              const enabledCollectionIds = transferableCollections
-                .filter((col) => datasetStates.get(col.datasetId)?.collectionPermissionEnabled)
-                .map((col) => col._id);
-              if (enabledCollectionIds.length > 0) {
-                await resourcePermissionService.grantCollaboratorOnResources({
-                  teamId: normalizedTeamId,
-                  resourceTypes: [PerResourceTypeEnum.collection],
-                  resourceIds: enabledCollectionIds,
-                  collaborator: { tmbId: resolvedTarget.targetTmbId },
-                  permission: OwnerRoleVal,
-                  tx
-                });
-              }
-            }
-
-            return taskRepo.advanceProgress({
-              ...progress,
-              stage: 'collectionOwners',
-              expectedOwnerCursor,
-              ...(effectiveNextCursor !== undefined
-                ? { collectionOwnerCursor: effectiveNextCursor }
-                : { markOwnersCompleted: true })
-            });
-          };
-
-          const transferAcls = async () => {
-            const permRepo = injectRepo(ResourcePermissionRepoToken);
-            const expectedAclCursor = currentTask.collectionAclCursor ?? null;
-            const page = await permRepo.findCollaboratorResourcePage({
-              teamId: normalizedTeamId,
-              collaborator: { tmbId: fromTmbId },
-              resourceType: PerResourceTypeEnum.collection,
-              ...(expectedAclCursor !== null ? { afterId: expectedAclCursor } : {}),
-              onRowError: 'strict',
-              limit: batchSize,
-              tx
-            });
-
-            const uniqueResourceIds = Array.from(
-              new Set(page.items.map((item) => item.resourceId))
-            );
-            const collectionInfos =
-              uniqueResourceIds.length > 0
-                ? await collectionRepo.findPermissionSourcesByIds({
-                    ids: uniqueResourceIds,
-                    tx
-                  })
-                : [];
-            const collectionById = new Map<string, { datasetId: string; ownerTmbId: string }>();
-            for (const row of collectionInfos) {
-              if (normalizeEntityId(String(row.teamId)) !== normalizedTeamId) continue;
-              collectionById.set(normalizeEntityId(String(row._id)), {
-                datasetId: normalizeEntityId(String(row.datasetId)),
-                ownerTmbId: normalizeEntityId(String(row.tmbId))
-              });
-            }
-
-            // 同样按不同 Dataset 上限截断本批 ACL，保证顺序写锁数严格 <= maxDatasetsPerBatch 且游标精确推进。
-            const seenDatasetIds = new Set<string>();
-            const batchItems: typeof page.items = [];
-            let truncatedByDatasetLimit = false;
-            for (const item of page.items) {
-              const colInfo = collectionById.get(item.resourceId);
-              if (
-                colInfo &&
-                !seenDatasetIds.has(colInfo.datasetId) &&
-                seenDatasetIds.size >= maxDatasetsPerBatch
-              ) {
-                truncatedByDatasetLimit = true;
-                break;
-              }
-              if (colInfo) {
-                seenDatasetIds.add(colInfo.datasetId);
-              }
-              batchItems.push(item);
-            }
-            const effectiveNextCursor = truncatedByDatasetLimit
-              ? batchItems[batchItems.length - 1]?.id
-              : page.nextCursor;
-
-            if (batchItems.length > 0) {
-              const batchResourceIds = Array.from(
-                new Set(batchItems.map((item) => item.resourceId))
-              );
-              const batchDatasetIds = Array.from(seenDatasetIds);
-              const datasetStates = await lockDatasetCollectionPermissionMeta({
-                teamId: normalizedTeamId,
-                datasetIds: batchDatasetIds,
-                tx
-              });
-
-              // 读取来源成员在这批集合上的实际权限值，用于按真实 Owner 精确分类处理。
-              const sourceRows = await permRepo.listByTeamAndTmbs({
-                teamId: normalizedTeamId,
-                tmbIds: [fromTmbId],
-                resourceTypes: [PerResourceTypeEnum.collection],
-                resourceIds: batchResourceIds,
-                tx
-              });
-              // 只按 resourceId 判断会把同集合的另一行误当成来源。回查被跳过或引用类型不匹配时整批回滚。
-              const sourceById = new Map(sourceRows.map((row) => [row._id, row]));
-              const sourcePermByColId = new Map<string, number>();
-              for (const { id, resourceId } of batchItems) {
-                const info = collectionById.get(resourceId);
-                if (info && datasetStates.get(info.datasetId)?.isPermissionSync) continue;
-                const row = sourceById.get(id);
-                if (!row || row.resourceId !== resourceId) {
-                  throw new DbRecordCorruptedError({
-                    table: 'resource_permissions',
-                    recordId: id,
-                    issues: [{ message: 'Cannot resolve source collection ACL during handover' }]
-                  });
-                }
-                sourcePermByColId.set(resourceId, row.permission);
-              }
-
-              const ownedFallbackTransferIds: string[] = [];
-              const ownedFallbackGrantOwnerAclIds: string[] = [];
-              const mergeBatchIds: string[] = [];
-              const deleteOnlyBatchIds: string[] = [];
-
-              for (const colId of batchResourceIds) {
-                const colInfo = collectionById.get(colId);
-                if (!colInfo) {
-                  deleteOnlyBatchIds.push(colId);
-                  continue;
-                }
-                const state = datasetStates.get(colInfo.datasetId);
-                // 外部托管的集合 ACL 保留，关闭托管会在同一事务内重置任务游标。
-                if (state?.isPermissionSync) continue;
-
-                // 兜底防漏：若集合仍归离职成员本人且所属库已关闭外部托管，必须先补转所有权再清理/重授 Owner ACL，严禁静默丢弃。
-                if (colInfo.ownerTmbId === fromTmbId) {
-                  ownedFallbackTransferIds.push(colId);
-                  if (state?.collectionPermissionEnabled) {
-                    ownedFallbackGrantOwnerAclIds.push(colId);
-                  }
-                  continue;
-                }
-
-                // 若集合实际 Owner 已是第三人或接收人，来源残留的 OwnerRoleVal 仅删除，严禁把 Owner 权限合并给接收人。
-                const sourcePerm = sourcePermByColId.get(colId);
-                if (sourcePerm === OwnerRoleVal) {
-                  deleteOnlyBatchIds.push(colId);
-                  continue;
-                }
-
-                if (!state?.collectionPermissionEnabled || resolvedTarget.isTargetTeamOwner) {
-                  deleteOnlyBatchIds.push(colId);
-                } else {
-                  mergeBatchIds.push(colId);
-                }
-              }
-
-              if (ownedFallbackTransferIds.length > 0) {
-                await collectionRepo.transferOwnerByIds({
-                  teamId: normalizedTeamId,
-                  collectionIds: ownedFallbackTransferIds,
-                  fromTmbId,
-                  toTmbId: resolvedTarget.targetTmbId,
-                  tx
-                });
-                await resourcePermissionService.deleteCollaboratorPermissions({
-                  teamId: normalizedTeamId,
-                  collaborator: { tmbId: fromTmbId },
-                  resourceType: PerResourceTypeEnum.collection,
-                  resourceIds: ownedFallbackTransferIds,
-                  tx
-                });
-                if (ownedFallbackGrantOwnerAclIds.length > 0) {
-                  await resourcePermissionService.grantCollaboratorOnResources({
-                    teamId: normalizedTeamId,
-                    resourceTypes: [PerResourceTypeEnum.collection],
-                    resourceIds: ownedFallbackGrantOwnerAclIds,
-                    collaborator: { tmbId: resolvedTarget.targetTmbId },
-                    permission: OwnerRoleVal,
-                    tx
-                  });
-                }
-              }
-
-              if (mergeBatchIds.length > 0) {
-                const targetInheritedCollaborators = await resolveTargetInheritedCollaboratorsInTx({
-                  teamId: normalizedTeamId,
-                  targetTmbId: resolvedTarget.targetTmbId,
-                  tx
-                });
-                await resourcePermissionService.transferTmbPermissions({
-                  teamId: normalizedTeamId,
-                  oldTmbId: fromTmbId,
-                  newTmbId: resolvedTarget.targetTmbId,
-                  resourceType: PerResourceTypeEnum.collection,
-                  resourceIds: mergeBatchIds,
-                  newTmbInheritedCollaborators: targetInheritedCollaborators,
-                  tx
-                });
-              }
-
-              if (deleteOnlyBatchIds.length > 0) {
-                await resourcePermissionService.deleteCollaboratorPermissions({
-                  teamId: normalizedTeamId,
-                  collaborator: { tmbId: fromTmbId },
-                  resourceType: PerResourceTypeEnum.collection,
-                  resourceIds: deleteOnlyBatchIds,
-                  tx
-                });
-              }
-            }
-
-            return taskRepo.advanceProgress({
-              ...progress,
-              stage: 'collectionAcls',
-              expectedAclCursor,
-              ...(effectiveNextCursor !== undefined
-                ? { collectionAclCursor: effectiveNextCursor }
-                : { markCollectionsCompleted: true })
-            });
-          };
-
-          const advanced = currentTask.collectionOwnersCompletedAt
-            ? await transferAcls()
-            : await transferOwners();
-          if (!advanced) {
-            throw new TeamMemberLeaveTaskLeaseLostError(normalizedTaskId);
-          }
-
-          const updatedTask = await taskRepo.findById({
-            id: normalizedTaskId,
-            teamId: normalizedTeamId,
-            tx
-          });
-          if (fallbackInput) {
-            const auditPayload: PendingFallbackAudit = {
-              teamId: normalizedTeamId,
-              taskId: normalizedTaskId,
-              leavingTmbId: fromTmbId,
-              leavingMemberName: sourceMember.name?.trim() || '',
-              ...(sourceMember.avatar ? { leavingMemberAvatar: sourceMember.avatar } : {}),
-              originalTargetTmbId: currentTask.targetTmbId,
-              effectiveTargetTmbId: fallbackInput.effectiveTargetTmbId,
-              ...(resolvedTarget.targetMemberName
-                ? { effectiveTargetName: resolvedTarget.targetMemberName }
-                : {}),
-              fallbackReason: fallbackInput.reason
-            };
-            tx.afterCommit(() => {
-              fallbackAuditToEmit = auditPayload;
-            });
-          }
-          lock.assertValid();
-
-          return updatedTask;
-        },
-        { repos: COLLECTION_BATCH_TX_REPOS }
-      )
-    );
-    if (fallbackAuditToEmit) await emitFallbackAuditLog(fallbackAuditToEmit);
-    return updated;
+  const run = {
+    id: normalizedTaskId,
+    teamId: normalizedTeamId,
+    runId,
+    leaseMs,
+    batchSize,
+    maxDatasetsPerBatch
   };
-
-  while (!task.collectionsCompletedAt) {
+  while (true) {
     try {
-      const updated = await processBatch();
-      if (!updated) return;
-      task = updated;
+      const result = await withTeamLock(run.teamId, async (lock) =>
+        runInTransaction(
+          async (tx) => {
+            const batch = await processBatch(run, tx);
+            lock.assertValid();
+            return batch;
+          },
+          { repos: COLLECTION_BATCH_TX_REPOS }
+        )
+      );
+      if (result.audit) await emitFallbackAuditLog(result.audit);
+      if (result.done) return;
     } catch (error) {
       if (
         error instanceof DbRecordCorruptedError ||
@@ -751,40 +589,6 @@ export const processTeamMemberLeaveHandoverTask = async (
       throw error;
     }
   }
-
-  // 单元 B：锁外外部清理扩展点（PR A 默认无外部清理，直接标记 channelCleanupCompletedAt；PR B 注入 AI Proxy 清理）。
-  if (!task.channelCleanupCompletedAt) {
-    if (runExternalCleanup) {
-      await runExternalCleanup({ task, runId, leaseMs });
-    }
-    const markedCleanup = await taskRepo.advanceProgress({
-      id: normalizedTaskId,
-      teamId: normalizedTeamId,
-      runId,
-      leaseMs,
-      stage: 'channelCleanup',
-      markChannelCleanupCompleted: true
-    });
-    if (!markedCleanup) {
-      throw new TeamMemberLeaveTaskLeaseLostError(normalizedTaskId);
-    }
-  }
-
-  // 单元 C：集合交接与外部清理双完成后，在短团队锁内校验当前执行权并删除临时任务，解除复邀与同步守卫。
-  await withTeamLock(normalizedTeamId, async (lock) => {
-    const deleted = await taskRepo.deleteCompletedByRun({
-      id: normalizedTaskId,
-      teamId: normalizedTeamId,
-      runId
-    });
-    if (!deleted) {
-      const remaining = await taskRepo.findById({ id: normalizedTaskId, teamId: normalizedTeamId });
-      if (remaining) {
-        throw new TeamMemberLeaveTaskLeaseLostError(normalizedTaskId);
-      }
-    }
-    lock.assertValid();
-  });
 };
 
 export const teamMemberLeaveHandoverProcessor: Processor<TeamMemberLeaveHandoverJobData> = async (

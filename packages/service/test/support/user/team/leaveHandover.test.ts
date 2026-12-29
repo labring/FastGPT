@@ -324,19 +324,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
     });
 
-    const cleanupCalls: string[] = [];
-    await processTeamMemberLeaveHandoverTask(
-      { taskId: task._id, teamId },
-      {
-        batchSize: 3,
-        runExternalCleanup: async ({ task: currentTask }) => {
-          cleanupCalls.push(currentTask._id);
-          expect(currentTask.collectionsCompletedAt).toBeInstanceOf(Date);
-        }
-      }
-    );
-
-    expect(cleanupCalls).toEqual([task._id]);
+    await processTeamMemberLeaveHandoverTask({ taskId: task._id, teamId }, { batchSize: 3 });
     expect(await taskRepo.findById({ id: task._id, teamId })).toBeNull();
 
     const collectionRepo = injectRepo(DatasetCollectionRepoToken);
@@ -443,7 +431,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     ).toBeNull();
   });
 
-  it.each(['valid', 'missing permission', 'string reference'] as const)(
+  it.each(['valid', 'last page rollback', 'missing permission', 'string reference'] as const)(
     'only finishes after processing the exact source ACL row (%s)',
     async (kind) => {
       const {
@@ -481,13 +469,31 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       const task = await repo.create({
         data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
       });
-      await processTeamMemberLeaveHandoverTask({ teamId, taskId: task._id });
-      const valid = kind === 'valid';
+      const processTask = () => processTeamMemberLeaveHandoverTask({ teamId, taskId: task._id });
+      if (kind === 'last page rollback') {
+        // 权限写入并删除任务后、事务提交前中断，复邀守卫与来源权限必须一起恢复。
+        taskRepoOverrides.advanceProgress = async (params) => {
+          const advanced = await realTaskRepo.current!.advanceProgress(params);
+          if (advanced && params.stage === 'acls' && params.nextCursor === null) {
+            throw new Error('interrupt after final ACL write');
+          }
+          return advanced;
+        };
+        await expect(processTask()).rejects.toThrow('interrupt after final ACL write');
+        resetDalRepoOverrides(taskRepoOverrides);
+        expect((await repo.findById({ teamId, id: task._id }))?.stage).toBe('acls');
+        expect(await permissions.countDocuments({ _id: source._id, tmbId: source.tmbId })).toBe(1);
+        await connectionMongo.connection
+          .collection('team_member_leave_tasks')
+          .updateOne({ _id: new Types.ObjectId(task._id) }, { $set: { leaseUntil: new Date(0) } });
+      }
+      await processTask();
+      const valid = kind === 'valid' || kind === 'last page rollback';
       const remaining = await repo.findById({ teamId, id: task._id });
       if (valid) expect(remaining).toBeNull();
       else {
         expect(remaining?.isolatedAt).toBeInstanceOf(Date);
-        expect(remaining?.collectionAclCursor).toBeUndefined();
+        expect(remaining?.cursor).toBeUndefined();
         expect(remaining?.isolationError).toContain(String(source._id));
       }
       expect(await repo.existsByTeamAndTmb({ teamId, tmbId: leaving.tmbId })).toBe(!valid);
@@ -592,7 +598,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       })
     ).toBeNull();
     const unchangedTask = await realTaskRepo.current!.findById({ id: task2._id, teamId });
-    expect(unchangedTask?.collectionOwnersCompletedAt).toBeUndefined();
+    expect(unchangedTask?.stage).toBe('owners');
   });
 
   it('rolls back and retries on collectionPermissionBusy, and persists owner fallback without oscillating B -> D -> B', async () => {
@@ -743,7 +749,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     });
   });
 
-  it('skips Unit A on retry after Unit B fails, abandons cleanly when team is soft-deleted, and recovers stale tasks only', async () => {
+  it('recovers only stale tasks and discards work for a deleted team', async () => {
     const {
       owner,
       members: [leaving1, leaving2, target]
@@ -754,45 +760,6 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
 
     const taskRepo = injectRepo(TeamMemberLeaveTaskRepoToken);
 
-    // 1. 单元 B 首次失败后重试直接跳过单元 A 并完成删除
-    const task1 = await taskRepo.create({
-      data: { teamId, tmbId: leaving1.tmbId, targetTmbId: target.tmbId }
-    });
-    await expect(
-      processTeamMemberLeaveHandoverTask(
-        { taskId: task1._id, teamId },
-        {
-          runExternalCleanup: async () => {
-            throw new Error('AI Proxy 503');
-          }
-        }
-      )
-    ).rejects.toThrow('AI Proxy 503');
-
-    const afterUnitBFail = await taskRepo.findById({ id: task1._id, teamId });
-    expect(afterUnitBFail?.collectionsCompletedAt).toBeInstanceOf(Date);
-    expect(afterUnitBFail?.channelCleanupCompletedAt).toBeUndefined();
-    // 集合完成后不阻断接收人离职
-    expect(
-      await taskRepo.existsPendingCollectionTarget({ teamId, targetTmbId: target.tmbId })
-    ).toBe(false);
-
-    // 模拟租约过期后重试，仅单元 C 获取一次短团队锁删表，单元 A 零执行
-    await connectionMongo.connection
-      .collection('team_member_leave_tasks')
-      .updateOne(
-        { _id: new Types.ObjectId(task1._id) },
-        { $set: { leaseUntil: new Date(Date.now() - 60_000) } }
-      );
-    withTeamLockMock.mockClear();
-    await processTeamMemberLeaveHandoverTask(
-      { taskId: task1._id, teamId },
-      { runExternalCleanup: async () => undefined }
-    );
-    expect(withTeamLockMock).toHaveBeenCalledTimes(1);
-    expect(await taskRepo.findById({ id: task1._id, teamId })).toBeNull();
-
-    // 2. recoverTeamMemberLeaveHandoverJobs 仅补投超过 1 分钟的旧任务
     const staleTask = await taskRepo.create({
       data: {
         teamId,
@@ -817,7 +784,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       teamId
     });
 
-    // 3. 团队被软删后 Worker 自动收敛删除任务
+    // 团队被软删后 Worker 自动收敛删除任务
     await injectRepo(TeamRepoToken).markDeletedById({ id: teamId });
     await processTeamMemberLeaveHandoverTask({ taskId: freshTask._id, teamId });
     expect(await taskRepo.findById({ id: freshTask._id, teamId })).toBeNull();
@@ -990,10 +957,14 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         fn: (ctx: ReturnType<typeof createMockLeaseContext>) => Promise<unknown>
       ) => {
         const snapshot = await taskRepo.findById({ id: task._id, teamId });
-        if (snapshot?.collectionOwnersCompletedAt && !turnedOffNoAclAfterOwners) {
+        if (snapshot?.stage === 'acls' && !turnedOffNoAclAfterOwners) {
           turnedOffNoAclAfterOwners = true;
           await disableSync(managedNoAclDs._id);
-        } else if (snapshot?.collectionAclCursor && !turnedOffPastAclAfterCursorPassed) {
+        } else if (
+          snapshot?.stage === 'acls' &&
+          snapshot.cursor &&
+          !turnedOffPastAclAfterCursorPassed
+        ) {
           turnedOffPastAclAfterCursorPassed = true;
           await disableSync(managedPastAclDs._id);
         }
@@ -1116,7 +1087,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     expect(isolatedBadTask).not.toBeNull();
     expect(isolatedBadTask?.isolatedAt).toBeInstanceOf(Date);
     expect(isolatedBadTask?.isolationError).toContain('dataset_collections');
-    expect(isolatedBadTask?.collectionOwnersCompletedAt).toBeUndefined();
+    expect(isolatedBadTask?.stage).toBe('owners');
     expect(isolatedBadTask?.runId).toBeUndefined();
     // 复邀与同步守卫继续有效
     expect(await taskRepo.existsByTeamAndTmb({ teamId, tmbId: leavingBadCol.tmbId })).toBe(true);
@@ -1153,7 +1124,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       tmbId: corruptedTaskTmbId,
       targetTmbId: new Types.ObjectId(target.tmbId),
       effectiveTargetTmbId: 'corrupted-not-oid',
-      collectionsCompletedAt: null,
+      stage: 'owners',
       createTime: oldCreateTime,
       updateTime: oldCreateTime
     });

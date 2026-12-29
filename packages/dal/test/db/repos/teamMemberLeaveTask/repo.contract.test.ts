@@ -67,16 +67,15 @@ describe('TeamMemberLeaveTaskRepository runtime & dialect boundaries', () => {
           repo.advanceProgress({
             ...stale,
             leaseMs: 1000,
-            stage: 'collectionOwners',
-            expectedOwnerCursor: null,
-            markOwnersCompleted: true,
+            stage: 'owners',
+            expectedCursor: null,
+            nextCursor: null,
             tx
           })
         );
         await assertRejectsOceanBaseTx((tx) =>
           repo.isolateTask({ ...stale, reason: 'invalid', tx })
         );
-        await assertRejectsOceanBaseTx((tx) => repo.deleteCompletedByRun({ ...stale, tx }));
         await assertRejectsOceanBaseTx((tx) => repo.deleteByTeam({ teamId, tx }));
         await assertRejectsOceanBaseTx((tx) =>
           repo.reopenPendingCollectionsForTeam({ teamId, tx })
@@ -197,8 +196,8 @@ describe.each(
     expect(created.tmbId).toBe(tmbId);
     expect(created.targetTmbId).toBe(targetTmbId);
     expect(created.effectiveTargetTmbId).toBe(targetTmbId);
-    expect(created.collectionsCompletedAt).toBeUndefined();
-    expect(created.channelCleanupCompletedAt).toBeUndefined();
+    expect(created.stage).toBe('owners');
+    expect(created.cursor).toBeUndefined();
 
     // 同团队同成员重复创建必须抛 DbUniqueConflictError
     await expect(
@@ -267,16 +266,16 @@ describe.each(
       })
     ).toEqual({ status: 'busy' });
 
-    // 2. 错误 runId、错误 expectedOwnerCursor 或跨阶段推进一律拒绝。
+    // 2. 错误 runId、错误 expectedCursor 或跨阶段推进一律拒绝。
     expect(
       await repo.advanceProgress({
         id: task._id,
         teamId,
         runId: 'run-wrong',
         leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: null,
-        collectionOwnerCursor: ownerCursor1
+        stage: 'owners',
+        expectedCursor: null,
+        nextCursor: ownerCursor1
       })
     ).toBe(false);
     expect(
@@ -285,9 +284,9 @@ describe.each(
         teamId,
         runId: literalRunId,
         leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: createEntityId(),
-        collectionOwnerCursor: ownerCursor1
+        stage: 'owners',
+        expectedCursor: createEntityId(),
+        nextCursor: ownerCursor1
       })
     ).toBe(false);
     expect(
@@ -296,9 +295,9 @@ describe.each(
         teamId,
         runId: literalRunId,
         leaseMs: 60_000,
-        stage: 'collectionAcls',
-        expectedAclCursor: null,
-        collectionAclCursor: aclCursor1
+        stage: 'acls',
+        expectedCursor: null,
+        nextCursor: aclCursor1
       })
     ).toBe(false);
 
@@ -312,9 +311,9 @@ describe.each(
             teamId,
             runId: literalRunId,
             leaseMs: 60_000,
-            stage: 'collectionOwners',
-            expectedOwnerCursor: null,
-            collectionOwnerCursor: ownerCursor1,
+            stage: 'owners',
+            expectedCursor: null,
+            nextCursor: ownerCursor1,
             fallback: {
               effectiveTargetTmbId: fallbackOwnerId,
               reason: literalFallbackReason
@@ -329,7 +328,7 @@ describe.each(
     ).rejects.toThrow('force rollback');
 
     const afterRollback = await repo.findById({ id: task._id, teamId });
-    expect(afterRollback?.collectionOwnerCursor).toBeUndefined();
+    expect(afterRollback?.cursor).toBeUndefined();
     expect(afterRollback?.effectiveTargetTmbId).toBe(targetTmbId);
 
     // 正常提交推进 + 回退持久化
@@ -340,9 +339,9 @@ describe.each(
           teamId,
           runId: literalRunId,
           leaseMs: 60_000,
-          stage: 'collectionOwners',
-          expectedOwnerCursor: null,
-          collectionOwnerCursor: ownerCursor1,
+          stage: 'owners',
+          expectedCursor: null,
+          nextCursor: ownerCursor1,
           fallback: {
             effectiveTargetTmbId: fallbackOwnerId,
             reason: literalFallbackReason
@@ -371,9 +370,9 @@ describe.each(
         teamId,
         runId: literalRunId,
         leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: ownerCursor1,
-        markOwnersCompleted: true
+        stage: 'owners',
+        expectedCursor: ownerCursor1,
+        nextCursor: null
       })
     ).toBe(false);
 
@@ -396,16 +395,16 @@ describe.each(
     expect(takeover.task.fallbackReason).toBe(literalFallbackReason);
     expect(takeover.task.fallbackAt).toBeInstanceOf(Date);
 
-    // 5. 完成 Owner → 校验错误 expectedAclCursor 拒写 → 推进 ACL → 末页完结
+    // 5. 完成 Owner → 校验错误 expectedCursor 拒写 → 推进 ACL → 末页完结
     expect(
       await repo.advanceProgress({
         id: task._id,
         teamId,
         runId: 'run-2',
         leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: ownerCursor1,
-        markOwnersCompleted: true
+        stage: 'owners',
+        expectedCursor: ownerCursor1,
+        nextCursor: null
       })
     ).toBe(true);
     expect(
@@ -414,9 +413,9 @@ describe.each(
         teamId,
         runId: 'run-2',
         leaseMs: 60_000,
-        stage: 'collectionAcls',
-        expectedAclCursor: createEntityId(),
-        collectionAclCursor: aclCursor1
+        stage: 'acls',
+        expectedCursor: createEntityId(),
+        nextCursor: aclCursor1
       })
     ).toBe(false);
     expect(
@@ -425,57 +424,57 @@ describe.each(
         teamId,
         runId: 'run-2',
         leaseMs: 60_000,
-        stage: 'collectionAcls',
-        expectedAclCursor: null,
-        collectionAclCursor: aclCursor1
+        stage: 'acls',
+        expectedCursor: null,
+        nextCursor: aclCursor1
       })
     ).toBe(true);
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60000,
-        stage: 'collectionAcls',
-        expectedAclCursor: aclCursor1,
-        markCollectionsCompleted: true
-      })
-    ).toBe(true);
-
+    // ACL 末页删除任务和这批业务写入必须同事务提交，失败后可从原游标接管。
+    const finish = (runId: string, expectedCursor = aclCursor1) => ({
+      id: task._id,
+      teamId,
+      runId,
+      leaseMs: 60_000,
+      stage: 'acls' as const,
+      expectedCursor,
+      nextCursor: null
+    });
+    expect(await repo.advanceProgress(finish('run-2', createEntityId()))).toBe(false);
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          expect(await repo.advanceProgress({ ...finish('run-2'), tx })).toBe(true);
+          expect(await repo.findById({ id: task._id, teamId, tx })).toBeNull();
+          throw new Error('rollback last page');
+        },
+        { repos: [TeamMemberLeaveTaskRepoToken] }
+      )
+    ).rejects.toThrow('rollback last page');
     expect(await repo.existsPendingCollectionTarget({ teamId, targetTmbId: fallbackOwnerId })).toBe(
-      false
+      true
     );
     expect(await repo.existsByTeamAndTmb({ teamId, tmbId })).toBe(true);
-    expect(await repo.deleteCompletedByRun({ id: task._id, teamId, runId: 'run-2' })).toBe(false);
-
-    // 标记外部清理完成后，若租约已过期则 deleteCompletedByRun 必须返回 false；重新抢占后再删成功。
-    expect(
-      await repo.advanceProgress({
-        id: task._id,
-        teamId,
-        runId: 'run-2',
-        leaseMs: 60_000,
-        stage: 'channelCleanup',
-        markChannelCleanupCompleted: true
-      })
-    ).toBe(true);
     await getTaskModel().updateOne(
       { _id: new Types.ObjectId(task._id) },
       { $set: { leaseUntil: new Date(Date.now() - 10_000) } }
     );
-    expect(await repo.deleteCompletedByRun({ id: task._id, teamId, runId: 'run-2' })).toBe(false);
-    expect(await repo.findById({ id: task._id, teamId })).not.toBeNull();
-
+    expect(await repo.advanceProgress(finish('run-2'))).toBe(false);
     const finalClaim = await repo.claimExecution({
       id: task._id,
       teamId,
       runId: 'run-3',
       leaseMs: 60_000
     });
-    expect(finalClaim.status).toBe('claimed');
-    expect(await repo.deleteCompletedByRun({ id: task._id, teamId, runId: 'run-2' })).toBe(false);
-    expect(await repo.deleteCompletedByRun({ id: task._id, teamId, runId: 'run-3' })).toBe(true);
-    expect(await repo.findById({ id: task._id, teamId })).toBeNull();
+    expect(finalClaim).toMatchObject({
+      status: 'claimed',
+      task: { stage: 'acls', cursor: aclCursor1 }
+    });
+    expect(await repo.advanceProgress(finish('run-2'))).toBe(false);
+    expect(await repo.advanceProgress(finish('run-3'))).toBe(true);
+    expect(await repo.existsPendingCollectionTarget({ teamId, targetTmbId: fallbackOwnerId })).toBe(
+      false
+    );
+    expect(await repo.existsByTeamAndTmb({ teamId, tmbId })).toBe(false);
 
     // 6. 损坏任务识别与持久化隔离：
     //    - 损坏任务被 claimExecution 识别为 status: 'corrupted'；
@@ -490,7 +489,7 @@ describe.each(
       tmbId: new Types.ObjectId(corruptedTmbId),
       targetTmbId: new Types.ObjectId(targetTmbId),
       effectiveTargetTmbId: 'not-a-valid-object-id',
-      collectionsCompletedAt: null,
+      stage: 'owners',
       createTime: new Date(Date.now() - 120_000),
       updateTime: new Date()
     });
@@ -582,18 +581,18 @@ describe.each(
       teamId: reopenTeam,
       runId: 'run-reopen-pending',
       leaseMs: 60_000,
-      stage: 'collectionOwners',
-      expectedOwnerCursor: null,
-      markOwnersCompleted: true
+      stage: 'owners',
+      expectedCursor: null,
+      nextCursor: null
     });
     await repo.advanceProgress({
       id: pendingTask._id,
       teamId: reopenTeam,
       runId: 'run-reopen-pending',
       leaseMs: 60_000,
-      stage: 'collectionAcls',
-      expectedAclCursor: null,
-      collectionAclCursor: createEntityId()
+      stage: 'acls',
+      expectedCursor: null,
+      nextCursor: createEntityId()
     });
 
     await repo.claimExecution({
@@ -607,18 +606,18 @@ describe.each(
       teamId: reopenTeam,
       runId: 'run-reopen-done',
       leaseMs: 60_000,
-      stage: 'collectionOwners',
-      expectedOwnerCursor: null,
-      markOwnersCompleted: true
+      stage: 'owners',
+      expectedCursor: null,
+      nextCursor: null
     });
     await repo.advanceProgress({
       id: completedTaskForReopen._id,
       teamId: reopenTeam,
       runId: 'run-reopen-done',
       leaseMs: 60_000,
-      stage: 'collectionAcls',
-      expectedAclCursor: null,
-      markCollectionsCompleted: true
+      stage: 'acls',
+      expectedCursor: null,
+      nextCursor: null
     });
 
     await repo.claimExecution({
@@ -644,9 +643,9 @@ describe.each(
       teamId: otherTeam,
       runId: 'run-other-team',
       leaseMs: 60_000,
-      stage: 'collectionOwners',
-      expectedOwnerCursor: null,
-      markOwnersCompleted: true
+      stage: 'owners',
+      expectedCursor: null,
+      nextCursor: null
     });
 
     const reopenedCount = await runInTransaction(
@@ -656,11 +655,8 @@ describe.each(
     expect(reopenedCount).toBe(1);
     const pendingAfterReopen = await repo.findById({ id: pendingTask._id, teamId: reopenTeam });
     expect(pendingAfterReopen?.runId).toBe('run-reopen-pending');
-    expect(pendingAfterReopen?.collectionOwnerCursor).toBeUndefined();
-    expect(pendingAfterReopen?.collectionOwnersCompletedAt).toBeUndefined();
-    expect(pendingAfterReopen?.collectionAclCursor).toBeUndefined();
-    expect(pendingAfterReopen?.collectionsCompletedAt).toBeUndefined();
-    // 确认 $unset 后原文档仍保持 collectionsCompletedAt: null 以便继续命中 fg_tmlt_team_target，且仍可正常继续阶段 1 推进
+    expect(pendingAfterReopen?.stage).toBe('owners');
+    expect(pendingAfterReopen?.cursor).toBeUndefined();
     expect(
       await repo.existsPendingCollectionTarget({ teamId: reopenTeam, targetTmbId: reopenTarget })
     ).toBe(true);
@@ -670,23 +666,17 @@ describe.each(
         teamId: reopenTeam,
         runId: 'run-reopen-pending',
         leaseMs: 60_000,
-        stage: 'collectionOwners',
-        expectedOwnerCursor: null,
-        markOwnersCompleted: true
+        stage: 'owners',
+        expectedCursor: null,
+        nextCursor: null
       })
     ).toBe(true);
     // 已完成、已隔离、跨团队任务均未受影响
-    expect(
-      (await repo.findById({ id: completedTaskForReopen._id, teamId: reopenTeam }))
-        ?.collectionsCompletedAt
-    ).toBeInstanceOf(Date);
+    expect(await repo.findById({ id: completedTaskForReopen._id, teamId: reopenTeam })).toBeNull();
     expect(
       (await repo.findById({ id: isolatedTaskForReopen._id, teamId: reopenTeam }))?.isolatedAt
     ).toBeInstanceOf(Date);
-    expect(
-      (await repo.findById({ id: otherTeamTask._id, teamId: otherTeam }))
-        ?.collectionOwnersCompletedAt
-    ).toBeInstanceOf(Date);
+    expect((await repo.findById({ id: otherTeamTask._id, teamId: otherTeam }))?.stage).toBe('acls');
   });
 
   it('supports listActiveTmbIdsByTeamAndIds, deleteByTeam, and keyset iteratePendingTasks across 3+ identical createTime boundaries and null/missing createTime', async () => {
@@ -811,66 +801,7 @@ describe.each(
     });
     expect(targetExplain.explain.hasCollscan).toBe(false);
     expect(targetExplain.explain.hasSort).toBe(false);
-    expect(targetExplain.explain.usesIndex('fg_tmlt_team_target')).toBe(true);
-
-    // 对照验证 fg_tmlt_team_target 部分索引（partialFilterExpression: { collectionsCompletedAt: null }）：
-    // - repo.create 显式写入 collectionsCompletedAt: null，命中部分索引且返回 true；
-    // - collectionsCompletedAt 为 Date（已完成）时被部分索引排除，零键扫描返回 false；
-    // - 缺失 collectionsCompletedAt 字段的裸文档在 MongoDB 部分索引上不入索引（验证 create 显式写 null 不变量）。
-    const completedTargetId = createEntityId();
-    const completedTask = await repo.create({
-      data: { teamId, tmbId: createEntityId(), targetTmbId: completedTargetId }
-    });
-    await taskModel.collection.updateOne(
-      { _id: new Types.ObjectId(completedTask._id) },
-      { $set: { collectionsCompletedAt: new Date() } }
-    );
-    let completedTargetHit = true;
-    const completedTargetExplain = await captureAndExplainMongoQuery({
-      model: taskModel,
-      method: 'findOne',
-      run: async () => {
-        completedTargetHit = await repo.existsPendingCollectionTarget({
-          teamId,
-          targetTmbId: completedTargetId
-        });
-      }
-    });
-    expect(completedTargetHit).toBe(false);
-    expect(completedTargetExplain.explain.hasCollscan).toBe(false);
-    expect(completedTargetExplain.explain.usesIndex('fg_tmlt_team_target')).toBe(true);
-    expect(completedTargetExplain.explain.explain.executionStats.totalKeysExamined).toBe(0);
-
-    const missingFieldTargetId = createEntityId();
-    await taskModel.collection.insertOne({
-      _id: new Types.ObjectId(),
-      teamId: new Types.ObjectId(teamId),
-      tmbId: new Types.ObjectId(createEntityId()),
-      targetTmbId: new Types.ObjectId(missingFieldTargetId),
-      effectiveTargetTmbId: new Types.ObjectId(missingFieldTargetId),
-      createTime: new Date(),
-      updateTime: new Date()
-    });
-    // MongoDB 8 部分索引 partialFilterExpression: { collectionsCompletedAt: null } 同时收录显式 null 与缺失该字段的文档；
-    // 验证 repo.create 显式写 null，且历史缺失该字段的文档同样命中 fg_tmlt_team_target 并被保护。
-    const createdRawDoc = await taskModel.collection.findOne({
-      _id: new Types.ObjectId(seededTasks[0]._id)
-    });
-    expect(createdRawDoc?.collectionsCompletedAt).toBeNull();
-    let missingFieldTargetHit = false;
-    const missingFieldExplain = await captureAndExplainMongoQuery({
-      model: taskModel,
-      method: 'findOne',
-      run: async () => {
-        missingFieldTargetHit = await repo.existsPendingCollectionTarget({
-          teamId,
-          targetTmbId: missingFieldTargetId
-        });
-      }
-    });
-    expect(missingFieldExplain.explain.hasCollscan).toBe(false);
-    expect(missingFieldExplain.explain.usesIndex('fg_tmlt_team_target')).toBe(true);
-    expect(missingFieldTargetHit).toBe(true);
+    expect(targetExplain.explain.usesIndex('fg_tmlt_team_recipient')).toBe(true);
 
     let zeroHitTargetResult = true;
     const zeroHitTargetExplain = await captureAndExplainMongoQuery({
@@ -885,7 +816,7 @@ describe.each(
     });
     expect(zeroHitTargetResult).toBe(false);
     expect(zeroHitTargetExplain.explain.hasCollscan).toBe(false);
-    expect(zeroHitTargetExplain.explain.usesIndex('fg_tmlt_team_target')).toBe(true);
+    expect(zeroHitTargetExplain.explain.usesIndex('fg_tmlt_team_recipient')).toBe(true);
     expect(zeroHitTargetExplain.explain.explain.executionStats.totalKeysExamined).toBe(0);
 
     const pendingFirstPageExplain = inspectMongoExplainResult(
@@ -935,7 +866,6 @@ describe.each(
         .find(
           {
             teamId: new Types.ObjectId(teamId),
-            collectionsCompletedAt: null,
             isolatedAt: null
           },
           { _id: 1 }
@@ -945,7 +875,7 @@ describe.each(
     expect(reopenFilterExplain.hasCollscan).toBe(false);
     expect(
       reopenFilterExplain.usesIndex('fg_tmlt_team_tmb') ||
-        reopenFilterExplain.usesIndex('fg_tmlt_team_target')
+        reopenFilterExplain.usesIndex('fg_tmlt_team_recipient')
     ).toBe(true);
 
     // 2. 交错插入 missing deleteTime、显式 deleteTime: null 与 Date 软删（每 1 条有效夹杂 4 条软删），

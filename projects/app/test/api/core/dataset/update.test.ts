@@ -2188,18 +2188,18 @@ describe('configured move depth', () => {
       teamId,
       runId: 'run-acl-page',
       leaseMs: 60_000,
-      stage: 'collectionOwners',
-      expectedOwnerCursor: null,
-      markOwnersCompleted: true
+      stage: 'owners',
+      expectedCursor: null,
+      nextCursor: null
     });
     await taskRepo.advanceProgress({
       id: pendingTask._id,
       teamId,
       runId: 'run-acl-page',
       leaseMs: 60_000,
-      stage: 'collectionAcls',
-      expectedAclCursor: null,
-      collectionAclCursor: new Types.ObjectId().toHexString()
+      stage: 'acls',
+      expectedCursor: null,
+      nextCursor: new Types.ObjectId().toHexString()
     });
 
     // 对照：已隔离任务绝不应被关闭托管误重开
@@ -2234,9 +2234,8 @@ describe('configured move depth', () => {
 
     // 未完成非隔离任务进度已同事务重置，已隔离任务保持隔离
     const afterDisablePending = await taskRepo.findById({ id: pendingTask._id, teamId });
-    expect(afterDisablePending?.collectionOwnersCompletedAt).toBeUndefined();
-    expect(afterDisablePending?.collectionAclCursor).toBeUndefined();
-    expect(afterDisablePending?.collectionsCompletedAt).toBeUndefined();
+    expect(afterDisablePending?.stage).toBe('owners');
+    expect(afterDisablePending?.cursor).toBeUndefined();
     expect((await taskRepo.findById({ id: isolatedTask._id, teamId }))?.isolatedAt).toBeInstanceOf(
       Date
     );

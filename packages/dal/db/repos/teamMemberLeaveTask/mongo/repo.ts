@@ -34,11 +34,8 @@ const TEAM_MEMBER_LEAVE_TASK_PROJECTION = {
   fallbackReason: 1,
   runId: 1,
   leaseUntil: 1,
-  collectionOwnerCursor: 1,
-  collectionOwnersCompletedAt: 1,
-  collectionAclCursor: 1,
-  collectionsCompletedAt: 1,
-  channelCleanupCompletedAt: 1,
+  stage: 1,
+  cursor: 1,
   isolatedAt: 1,
   isolationError: 1,
   createTime: 1,
@@ -112,11 +109,8 @@ export class MongoTeamMemberLeaveTaskRepository
         fallbackReason: null,
         runId: null,
         leaseUntil: null,
-        collectionOwnerCursor: null,
-        collectionOwnersCompletedAt: null,
-        collectionAclCursor: null,
-        collectionsCompletedAt: null,
-        channelCleanupCompletedAt: null,
+        stage: 'owners',
+        cursor: null,
         isolatedAt: null,
         isolationError: null,
         createTime,
@@ -236,103 +230,39 @@ export class MongoTeamMemberLeaveTaskRepository
 
   async advanceProgress(params: AdvanceTeamMemberLeaveTaskProgressInput): Promise<boolean> {
     const txOpts = this.txOpts(params.tx);
-    const safeLeaseMs = assertPositiveLeaseMs(params.leaseMs);
-    const idOid = this.tryOid(params.id);
-    const teamOid = this.tryOid(params.teamId);
-    if (idOid === null || teamOid === null) {
-      return false;
+    const id = this.tryOid(params.id);
+    const teamId = this.tryOid(params.teamId);
+    if (!id || !teamId) return false;
+
+    const run = { _id: id, teamId, ...activeRunFilter(params.runId) };
+    if (params.stage === 'abandonTeamDeleted') {
+      return (await this.deleteOneCount(run, txOpts)) === 1;
+    }
+    const { stage, expectedCursor, nextCursor, fallback } = params;
+    const cursor = expectedCursor === null ? null : this.tryOid(expectedCursor);
+    if (expectedCursor !== null && !cursor) return false;
+    const filter = { ...run, stage, cursor };
+    // 末页和权限写入共用事务。若游标被重置或租约失效，调用方必须回滚整批。
+    if (stage === 'acls' && nextCursor === null) {
+      return (await this.deleteOneCount(filter, txOpts)) === 1;
     }
 
-    const filter: FilterQuery<TeamMemberLeaveTaskMongoDoc> = {
-      _id: idOid,
-      teamId: teamOid,
-      ...activeRunFilter(params.runId)
-    };
-
-    // Mongoose 8 不会自动强转聚合管道更新中的字段类型，所有 ObjectId 显式转换，外部字符串包 $literal。
-    const setFields: Record<string, unknown> = {
-      leaseUntil: { $add: ['$$NOW', safeLeaseMs] },
+    const next = nextCursor === null ? null : this.tryOid(nextCursor);
+    if (nextCursor !== null && !next) return false;
+    const fields: Record<string, unknown> = {
+      stage: nextCursor === null ? 'acls' : stage,
+      cursor: next,
+      leaseUntil: { $add: ['$$NOW', assertPositiveLeaseMs(params.leaseMs)] },
       updateTime: '$$NOW'
     };
-
-    const applyFallback = (fallback?: { effectiveTargetTmbId: string; reason: string }) => {
-      if (!fallback) return;
-      const parsedFallback = TeamMemberLeaveTaskFallbackWriteSchema.parse(fallback);
-      setFields.effectiveTargetTmbId = this.oid(parsedFallback.effectiveTargetTmbId);
-      setFields.fallbackAt = { $ifNull: ['$fallbackAt', '$$NOW'] };
-      setFields.fallbackReason = {
-        $ifNull: ['$fallbackReason', { $literal: parsedFallback.reason }]
-      };
-    };
-
-    switch (params.stage) {
-      case 'collectionOwners': {
-        const expectedOwnerCursorOid =
-          params.expectedOwnerCursor !== null ? this.tryOid(params.expectedOwnerCursor) : null;
-        if (params.expectedOwnerCursor !== null && expectedOwnerCursorOid === null) {
-          return false;
-        }
-        filter.collectionOwnersCompletedAt = null;
-        filter.collectionOwnerCursor = expectedOwnerCursorOid;
-
-        if (params.markOwnersCompleted) {
-          setFields.collectionOwnersCompletedAt = {
-            $ifNull: ['$collectionOwnersCompletedAt', '$$NOW']
-          };
-        } else {
-          const nextOwnerCursorOid = this.tryOid(params.collectionOwnerCursor);
-          if (nextOwnerCursorOid === null) return false;
-          setFields.collectionOwnerCursor = nextOwnerCursorOid;
-        }
-        applyFallback(params.fallback);
-        break;
-      }
-
-      case 'collectionAcls': {
-        const expectedAclCursorOid =
-          params.expectedAclCursor !== null ? this.tryOid(params.expectedAclCursor) : null;
-        if (params.expectedAclCursor !== null && expectedAclCursorOid === null) {
-          return false;
-        }
-        filter.collectionOwnersCompletedAt = { $ne: null };
-        filter.collectionsCompletedAt = null;
-        filter.collectionAclCursor = expectedAclCursorOid;
-
-        if (params.markCollectionsCompleted) {
-          setFields.collectionsCompletedAt = '$$NOW';
-        } else {
-          const nextAclCursorOid = this.tryOid(params.collectionAclCursor);
-          if (nextAclCursorOid === null) return false;
-          setFields.collectionAclCursor = nextAclCursorOid;
-        }
-        applyFallback(params.fallback);
-        break;
-      }
-
-      case 'channelCleanup': {
-        filter.collectionsCompletedAt = { $ne: null };
-        setFields.channelCleanupCompletedAt = {
-          $ifNull: ['$channelCleanupCompletedAt', '$$NOW']
-        };
-        break;
-      }
-
-      case 'abandonTeamDeleted': {
-        setFields.collectionOwnersCompletedAt = {
-          $ifNull: ['$collectionOwnersCompletedAt', '$$NOW']
-        };
-        setFields.collectionsCompletedAt = {
-          $ifNull: ['$collectionsCompletedAt', '$$NOW']
-        };
-        setFields.channelCleanupCompletedAt = {
-          $ifNull: ['$channelCleanupCompletedAt', '$$NOW']
-        };
-        break;
-      }
+    if (fallback) {
+      const parsed = TeamMemberLeaveTaskFallbackWriteSchema.parse(fallback);
+      fields.effectiveTargetTmbId = this.oid(parsed.effectiveTargetTmbId);
+      fields.fallbackAt = { $ifNull: ['$fallbackAt', '$$NOW'] };
+      fields.fallbackReason = { $ifNull: ['$fallbackReason', { $literal: parsed.reason }] };
     }
-
-    const res = await this.model.updateOne(filter, [{ $set: setFields }], txOpts);
-    return (res.matchedCount ?? 0) === 1;
+    const result = await this.model.updateOne(filter, [{ $set: fields }], txOpts);
+    return result.matchedCount === 1;
   }
 
   async isolateTask({
@@ -388,55 +318,12 @@ export class MongoTeamMemberLeaveTaskRepository
       return 0;
     }
 
-    const res = await this.model.updateMany(
-      {
-        teamId: teamOid,
-        collectionsCompletedAt: null,
-        isolatedAt: null
-      },
-      [
-        {
-          $unset: ['collectionOwnerCursor', 'collectionOwnersCompletedAt', 'collectionAclCursor']
-        },
-        {
-          $set: {
-            updateTime: '$$NOW'
-          }
-        }
-      ],
+    const result = await this.model.updateMany(
+      { teamId: teamOid, isolatedAt: null },
+      [{ $set: { stage: 'owners', cursor: null, updateTime: '$$NOW' } }],
       txOpts
     );
-    return res.modifiedCount ?? 0;
-  }
-
-  async deleteCompletedByRun({
-    id,
-    teamId,
-    runId,
-    tx
-  }: {
-    id: string;
-    teamId: string;
-    runId: string;
-  } & DbWriteOptions): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const idOid = this.tryOid(id);
-    const teamOid = this.tryOid(teamId);
-    if (idOid === null || teamOid === null) {
-      return false;
-    }
-
-    const deletedCount = await this.deleteOneCount(
-      {
-        _id: idOid,
-        teamId: teamOid,
-        ...activeRunFilter(runId),
-        collectionsCompletedAt: { $ne: null },
-        channelCleanupCompletedAt: { $ne: null }
-      },
-      txOpts
-    );
-    return deletedCount === 1;
+    return result.modifiedCount;
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string } & DbWriteOptions): Promise<number> {
@@ -489,8 +376,7 @@ export class MongoTeamMemberLeaveTaskRepository
       .findOne(
         {
           teamId: teamOid,
-          effectiveTargetTmbId: targetOid,
-          collectionsCompletedAt: null
+          effectiveTargetTmbId: targetOid
         },
         { _id: 1 },
         readOpts
