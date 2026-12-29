@@ -1,29 +1,53 @@
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { OutLinkQpmReadSchema } from '@fastgpt/global/support/outLink/type';
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ submit: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  submit: vi.fn().mockResolvedValue('id'),
+  toast: vi.fn(),
+  list: vi.fn(),
+  isPlus: true
+}));
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({ default: () => null }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ runAsync: mocks.submit })
+  useRequest: (request: () => Promise<unknown>, options?: { manual?: boolean }) => ({
+    runAsync: request,
+    data: options?.manual === false ? mocks.list() : undefined
+  })
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@/web/common/system/doc', () => ({ getDocPath: () => '' }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ feConfigs: { isPlus: true } })
+  useSystemStore: () => ({ feConfigs: { isPlus: mocks.isPlus } })
 }));
 vi.mock('@fastgpt/web/components/common/MyTooltip/QuestionTip', () => ({ default: () => null }));
-vi.mock('@/web/support/outLink/api', () => ({ putShareChat: vi.fn() }));
+// 在 HTTP 边界观察真实提交内容，保留各渠道的增量更新逻辑。
+vi.mock('@/web/common/api/request', () => ({
+  POST: ({ data }: { data: unknown }) => mocks.submit(data),
+  PUT: ({ data, url }: { data: unknown; url: string }) => mocks.submit(data, url)
+}));
 vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
   useConfirm: () => ({ ConfirmModal: () => null })
 }));
 vi.mock('@fastgpt/web/hooks/useCopyData', () => ({ useCopyData: () => ({ copyData: vi.fn() }) }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/MyMenu', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
+  default: ({
+    menuList
+  }: {
+    menuList: { children: { label: string; onClick: () => void }[] }[];
+  }) => {
+    const edit = menuList
+      .flatMap((group) => group.children)
+      .find((item) => item.label === 'common:Edit');
+    return edit && React.createElement('button', { onClick: edit.onClick }, edit.label);
+  }
+}));
 vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => false }));
 vi.mock('@/pageComponents/app/detail/context', async () => {
   const { createContext } = await import('use-context-selector');
@@ -32,16 +56,19 @@ vi.mock('@/pageComponents/app/detail/context', async () => {
   };
 });
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: [{ _id: 'id', name: 'existing' }] })
+  useQuery: () => ({ data: mocks.list() })
 }));
 vi.mock('@/pageComponents/app/detail/Publish/Link/useShareLinkSelection', () => ({
-  useShareLinkSelection: () => ({ shareChatList: [{ _id: 'id', name: 'existing' }] })
+  useShareLinkSelection: () => ({ shareChatList: mocks.list() })
 }));
-vi.mock('@/pageComponents/app/detail/Publish/components/showShareLinkModal', () => ({}));
-vi.mock('@fastgpt/web/hooks/useStep', () => ({
-  useMyStep: () => ({ activeStep: 0, MyStep: () => null })
+vi.mock('@/pageComponents/app/detail/Publish/components/showShareLinkModal', () => ({
+  ShareLinkContainer: () => null
 }));
-vi.mock('@/web/support/openapi/api', () => ({ delOpenApiById: vi.fn(), copyOpenApiKey: vi.fn() }));
+vi.mock('@/web/support/openapi/api', () => ({
+  delOpenApiById: vi.fn(),
+  copyOpenApiKey: vi.fn(),
+  createAOpenApiKey: mocks.submit
+}));
 
 const dom = new JSDOM('<html><body></body></html>', {
   pretendToBeVisual: true,
@@ -73,6 +100,8 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(async () => {
+  mocks.isPlus = true;
+  mocks.list.mockReturnValue([]);
   const { createRoot } = await import('react-dom/client');
   container = document.createElement('div');
   document.body.append(container);
@@ -170,12 +199,7 @@ it.each([false, true])(
     for (const [modal, fields] of cases) {
       await render(modal);
       await click();
-      expect(invalidFields()).toEqual([
-        'name',
-        ...(fields.length ? ['limit.QPM'] : []),
-        'limit.maxUsagePoints',
-        ...fields
-      ]);
+      expect(invalidFields()).toEqual(['name', 'limit.QPM', 'limit.maxUsagePoints', ...fields]);
       expect(mocks.submit).not.toHaveBeenCalled();
       expect(mocks.toast).not.toHaveBeenCalled();
     }
@@ -209,6 +233,8 @@ it.each(['MCP', 'Link'])(
     expect(document.querySelector('input[name="limit.maxUsagePoints"]')?.getAttribute('role')).toBe(
       'spinbutton'
     );
+    expect(document.querySelector<HTMLInputElement>('input[name="limit.QPM"]')?.value).toBe('100');
+    expect(document.body.textContent).not.toContain('publish:qpm_unset_tips');
     await change('limit.QPM', '-1');
     await click();
     const invalid = invalidFields();
@@ -318,3 +344,142 @@ it.each(['DingTalk', 'Wechat', 'API Key'])(
     }
   }
 );
+
+const editors = {
+  Link: {
+    load: () => import('@/pageComponents/app/detail/Publish/Link'),
+    app: undefined
+  },
+  MCP: {
+    load: () => import('@/pageComponents/app/detail/Publish/MCP'),
+    app: { toolName: 'support', description: 'help', authProxy: false }
+  },
+  Wecom: {
+    load: () => import('@/pageComponents/app/detail/Publish/Wecom'),
+    app: { CallbackToken: 'token', CallbackEncodingAesKey: 'key' }
+  },
+  Wechat: {
+    load: () => import('@/pageComponents/app/detail/Publish/Wechat'),
+    app: { status: 'offline', isBound: false }
+  },
+  OffiAccount: {
+    load: () => import('@/pageComponents/app/detail/Publish/OffiAccount'),
+    app: { appId: 'app', secret: 'secret', CallbackToken: 'token' }
+  },
+  FeiShu: {
+    load: () => import('@/pageComponents/app/detail/Publish/FeiShu'),
+    app: { appId: 'app', appSecret: 'secret' }
+  },
+  DingTalk: {
+    load: () => import('@/pageComponents/app/detail/Publish/DingTalk'),
+    app: { clientId: 'client', clientSecret: 'secret' }
+  }
+};
+
+const openEditor = async ({ load, app }: (typeof editors)[keyof typeof editors], QPM?: number) => {
+  mocks.list.mockReturnValue([
+    {
+      _id: 'id',
+      name: 'existing',
+      usagePoints: 0,
+      limit: { maxUsagePoints: 0, QPM },
+      app
+    }
+  ]);
+  const pageProps = {
+    appId: 'app',
+    onRefreshOutLinkCounts: async () => undefined,
+    type: PublishChannelEnum.share,
+    appName: '',
+    appIntro: ''
+  };
+  const Page: React.ComponentType<typeof pageProps> = (await load()).default;
+  await render(React.createElement(Page, pageProps));
+  await click('common:Edit');
+  await vi.waitFor(() => expect(document.querySelector('input[name="name"]')).toBeTruthy());
+  return document.querySelector<HTMLInputElement>('input[name="limit.QPM"]');
+};
+
+it.each(Object.entries(editors))(
+  'can save a missing QPM directly in %s',
+  async (channel, editor) => {
+    if (channel === 'Wechat') mocks.isPlus = false;
+    const qpm = await openEditor(editor);
+    expect(qpm?.value).toBe('100');
+    const helperId = qpm?.getAttribute('aria-describedby');
+    expect(helperId && document.getElementById(helperId)?.textContent).toBe(
+      'publish:qpm_unset_tips'
+    );
+    expect(mocks.submit).not.toHaveBeenCalled();
+    await click();
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    expect(mocks.submit).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'id', limit: { QPM: 100 } }),
+      '/support/outLink/update'
+    );
+  }
+);
+
+it.each(['Link', 'MCP'] as const)('saves the edited QPM on a legacy %s', async (channel) => {
+  await openEditor(editors[channel]);
+  await checkInvalid('limit.QPM', ['']);
+  await change('limit.QPM', '36');
+  await click();
+  expect(mocks.submit.mock.calls[0][0].limit).toStrictEqual({ QPM: 36 });
+});
+
+it.each(['Link', 'MCP'] as const)(
+  'keeps hidden limits unchanged on a community %s',
+  async (channel) => {
+    mocks.isPlus = false;
+    expect(await openEditor(editors[channel])).toBeNull();
+    expect(document.body.textContent).not.toContain('publish:qpm_unset_tips');
+    await change('name', 'renamed');
+    await click();
+    expect(mocks.submit.mock.calls[0][0]).not.toHaveProperty('limit');
+  }
+);
+
+it.each([
+  ['Link', 0],
+  ['Link', 1000],
+  ['MCP', 0],
+  ['MCP', 1000]
+] as const)('omits unchanged limits when renaming %s with QPM %s', async (channel, QPM) => {
+  const qpm = await openEditor(editors[channel], OutLinkQpmReadSchema.parse(QPM));
+  expect(qpm?.value).toBe(QPM === 0 ? '100' : '1000');
+  expect(document.body.textContent).not.toContain('publish:qpm_unset_tips');
+  await change('name', 'renamed');
+  await click();
+  expect(mocks.submit.mock.calls[0][0]).toMatchObject({ _id: 'id', name: 'renamed' });
+  expect(mocks.submit.mock.calls[0][0]).not.toHaveProperty('limit');
+});
+
+it('does not backfill the same Wecom QPM after returning to the first step', async () => {
+  await openEditor(editors.Wecom);
+  await change('limit.QPM', '36');
+  await click();
+  expect(mocks.submit.mock.calls[0][0].limit).toStrictEqual({ QPM: 36 });
+
+  await click('common:last_step');
+  expect(document.querySelector<HTMLInputElement>('input[name="limit.QPM"]')?.value).toBe('36');
+  expect(document.body.textContent).not.toContain('publish:qpm_unset_tips');
+  await change('name', 'renamed');
+  await click();
+  expect(mocks.submit.mock.calls[1][0]).not.toHaveProperty('limit');
+});
+
+it('includes only changed MCP fields when updating a saved QPM', async () => {
+  await openEditor(editors.MCP, 1000);
+  await change('limit.QPM', '42');
+  await change('limit.QPM', '1000');
+  await click();
+  expect(mocks.submit).not.toHaveBeenCalled();
+  await change('limit.QPM', '42');
+  await change('limit.maxUsagePoints', '10');
+  await click();
+  expect(mocks.submit.mock.calls[0][0]).toStrictEqual({
+    _id: 'id',
+    limit: { QPM: 42, maxUsagePoints: 10 }
+  });
+});

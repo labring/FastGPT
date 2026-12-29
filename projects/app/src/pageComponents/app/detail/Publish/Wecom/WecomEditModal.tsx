@@ -4,6 +4,7 @@ import {
   publishFormStyles
 } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
+import QpmField from '../components/QpmField';
 import React, { useMemo } from 'react';
 import { Flex, Box, Button, Input, Link, Grid } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -21,7 +22,6 @@ import { useMyStep } from '@fastgpt/web/hooks/useStep';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { ShareLinkContainer } from '../components/showShareLinkModal';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
-import { qpmRules } from '../utils';
 
 const WecomEditModal = ({
   appId,
@@ -43,9 +43,10 @@ const WecomEditModal = ({
     control,
     register,
     setValue,
-    formState: { errors },
+    resetField,
+    formState: { errors, defaultValues },
     handleSubmit: submitShareChat
-  } = useForm({
+  } = useForm<OutLinkEditType<WecomAppType>>({
     defaultValues: defaultData
   });
 
@@ -76,7 +77,7 @@ const WecomEditModal = ({
     runAsync: onclickUpdate,
     loading: updating,
     data: updatedShareId
-  } = useRequest((e) => updateShareChat(e, defaultData.limit), {
+  } = useRequest((e) => updateShareChat(e, defaultValues?.limit), {
     errorToast: t('common:update_failed'),
     successToast: t('common:update_success'),
     onSuccess: onEdit
@@ -129,9 +130,12 @@ const WecomEditModal = ({
             isLoading={creating || updating}
             onClick={() => {
               if (activeStep === 0) {
-                submitShareChat((data) =>
-                  (isEditMode ? onclickUpdate(data) : onclickCreate(data)).then(() => goToNext())
-                )();
+                submitShareChat(async (data) => {
+                  await (isEditMode ? onclickUpdate(data) : onclickCreate(data));
+                  // 从第二步返回时，按已保存的 QPM 显示状态并比较后续改动。
+                  resetField('limit.QPM', { defaultValue: data.limit?.QPM });
+                  goToNext();
+                })();
               } else {
                 onClose();
               }
@@ -167,20 +171,9 @@ const WecomEditModal = ({
                     {...register('name', requiredTextRules)}
                   />
                 </Flex>
-                <Flex flexDir={'column'} gap="2">
-                  <FormLabel>
-                    QPM
-                    <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
-                  </FormLabel>
-                  <LimitNumberInput
-                    control={control}
-                    name="limit.QPM"
-                    rules={{
-                      ...qpmRules,
-                      required: t('publish:qpm_is_empty')
-                    }}
-                  />
-                </Flex>
+                <QpmField initialQpm={defaultValues?.limit?.QPM}>
+                  {(props) => <LimitNumberInput control={control} {...props} />}
+                </QpmField>
                 <Flex flexDir={'column'} gap="2">
                   <FormLabel>
                     {t('common:support.outlink.Max usage points')}

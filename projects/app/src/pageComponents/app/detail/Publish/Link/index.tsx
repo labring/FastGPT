@@ -30,11 +30,12 @@ import {
   publishFormStyles
 } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
+import QpmField from '../components/QpmField';
 import type { OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { formatOutLinkUsagePoints, qpmRules } from '../utils';
+import { formatOutLinkUsagePoints } from '../utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import dayjs from 'dayjs';
@@ -380,20 +381,9 @@ function EditLinkModal({
                   }}
                 />
               </Flex>
-              <Flex alignItems={'center'} mt={4}>
-                <Flex flex={'0 0 90px'} alignItems={'center'}>
-                  <FormLabel>QPM</FormLabel>
-                  <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
-                </Flex>
-                <LimitNumberInput
-                  control={control}
-                  name="limit.QPM"
-                  rules={{
-                    ...qpmRules,
-                    required: t('publish:qpm_is_empty')
-                  }}
-                />
-              </Flex>
+              <QpmField initialQpm={defaultData.limit?.QPM} labelWidth="90px" mt={4}>
+                {(props) => <LimitNumberInput control={control} {...props} />}
+              </QpmField>
               <Flex alignItems={'center'} mt={4}>
                 <Flex flex={'0 0 90px'} alignItems={'center'}>
                   <FormLabel>{t('common:support.outlink.Max usage points')}</FormLabel>

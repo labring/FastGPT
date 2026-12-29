@@ -4,6 +4,7 @@ import {
   requiredTextRules
 } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
+import QpmField from '../components/QpmField';
 import React from 'react';
 import { Button, Flex, Grid, Input } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
@@ -101,6 +102,9 @@ const WechatEditModal = ({
           />
         </Flex>
 
+        <QpmField initialQpm={defaultData.limit?.QPM}>
+          {(props) => <LimitNumberInput control={control} {...props} />}
+        </QpmField>
         <Flex flexDir={'column'} gap={2}>
           <FormLabel>
             {t('common:support.outlink.Max usage points')}
