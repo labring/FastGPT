@@ -5,7 +5,12 @@ import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermi
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import {
+  PerResourceTypeEnum,
+  ReadRoleVal,
+  WriteRoleVal
+} from '@fastgpt/global/support/permission/constant';
+import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { insertAppDocs } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDocs } from '@test/utils/chatFixture';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -18,6 +23,8 @@ import updateHistory from '@/pages/api/core/chat/history/updateHistory';
 import clearHistories from '@/pages/api/core/chat/history/clearHistories';
 import listLogs from '@/pages/api/core/app/logs/list';
 import sandboxUpload from '@/pages/api/core/ai/sandbox/upload';
+import sandboxExtractZip from '@/pages/api/core/ai/sandbox/extractZip';
+import sandboxGetTicket from '@/pages/api/core/ai/sandbox/getTicket';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 
 const getSandboxClient = vi.hoisted(() => vi.fn());
@@ -45,6 +52,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
 }));
 
 const origSandboxEnabled = getTestInstanceConfig().subservice.agentSandbox.enabled;
+const origProxySecret = getTestInstanceConfig().subservice.agentSandbox.proxy.secret;
+const origProxyWsUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.wsUrl;
 
 let appId: string;
 let otherAppId: string;
@@ -118,6 +127,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   getTestInstanceConfig().subservice.agentSandbox.enabled = origSandboxEnabled;
+  getTestInstanceConfig().subservice.agentSandbox.proxy.secret = origProxySecret;
+  getTestInstanceConfig().subservice.agentSandbox.proxy.wsUrl = origProxyWsUrl;
 });
 
 describe('app API key implicit targets through real request handlers', () => {
@@ -274,8 +285,11 @@ describe('app API key implicit targets through real request handlers', () => {
     ).toBeFalsy();
   });
 
-  it('allows bound-session sandbox upload for app API keys while blocking read-only personal keys', async () => {
+  it('rejects sandbox writes for app API keys and read-only personal keys while keeping sandbox reads and writable personal keys working', async () => {
     getTestInstanceConfig().subservice.agentSandbox.enabled = true;
+    getTestInstanceConfig().subservice.agentSandbox.proxy.secret =
+      'proxy-secret-at-least-32-characters';
+    getTestInstanceConfig().subservice.agentSandbox.proxy.wsUrl = 'wss://sandbox-proxy.example.com';
     getSandboxClient.mockReset().mockResolvedValue({
       opensandbox: {
         sandboxId: 'sandbox-1',
@@ -283,6 +297,10 @@ describe('app API key implicit targets through real request handlers', () => {
         createDirectories: vi.fn(async () => undefined),
         writeFiles: vi.fn(async ([entry]) => [{ path: entry.path, bytesWritten: 5, error: null }])
       },
+      getRuntimePaths: () => ({
+        workspaceRoot: '/workspace',
+        sessionWorkDirectory: '/workspace/sessions/bound-api'
+      }),
       getEventContext: () => ({}),
       runWithRecovery: async (fn: () => Promise<unknown>) => fn(),
       resolveRuntimePath: (path: string) => `/workspace/sessions/${path}`
@@ -305,25 +323,64 @@ describe('app API key implicit targets through real request handlers', () => {
       return sandboxUpload(req, res);
     };
 
-    // 1. 无写 ACL 的应用 Key 可上传到绑定会话，且传冲突 otherAppId 时仍锁死 boundAppId。
+    // 1. 单应用 Key 调用 sandbox/upload 与 sandbox/extractZip：缺 appId 被 Schema 拒绝，显式传 appId 抛 unAuthApp 且不触达沙盒客户端。
+    const implicitUpload = await uploadFile(headers, {
+      chatId: 'bound-api',
+      customUid: 'customer-42',
+      path: 'test.txt'
+    });
+    expect(implicitUpload).toMatchObject({ code: 500 });
+    expect(
+      typeof implicitUpload === 'object' &&
+        implicitUpload !== null &&
+        'error' in implicitUpload &&
+        implicitUpload.error instanceof ApiRequestInputParseError
+    ).toBe(true);
+
     for (const query of [
-      { chatId: 'bound-api', customUid: 'customer-42', path: 'test.txt' },
-      { appId: otherAppId, chatId: 'other-api', path: 'test.txt' }
+      { appId, chatId: 'bound-api', path: 'test.txt' },
+      { appId: otherAppId, chatId: 'bound-api', path: 'test.txt' }
     ]) {
       await expect(uploadFile(headers, query)).resolves.toMatchObject({
-        code: 200,
-        data: { path: 'test.txt', bytesWritten: 5 }
+        error: AppErrEnum.unAuthApp
       });
-      expect(getSandboxClient).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: appId,
-          chatId: query.chatId
-        })
-      );
     }
 
-    // 2. 授予 ReadRoleVal 的个人 Key 对本人会话发起上传，越过 ReadPermissionVal 后被 !canWrite 拦截。
+    const implicitExtract = await Call(sandboxExtractZip, {
+      headers,
+      body: { chatId: 'bound-api', path: 'demo.zip' }
+    });
+    expect(implicitExtract.error).toBeInstanceOf(ApiRequestInputParseError);
+
+    const explicitExtract = await Call(sandboxExtractZip, {
+      headers,
+      body: { appId, chatId: 'bound-api', path: 'demo.zip' }
+    });
+    expect(explicitExtract.error).toBe(AppErrEnum.unAuthApp);
+
+    const writeTicket = await Call(sandboxGetTicket, {
+      headers,
+      body: { chatId: 'bound-api', channel: 'fs', permission: 'write' }
+    });
+    expect(writeTicket.error).toBe(AppErrEnum.unAuthApp);
+    expect(getSandboxClient).not.toHaveBeenCalled();
+
+    // 2. 单应用 Key 调用沙盒只读接口（getTicket read，可省略 appId）保持正常放行。
+    const readTicket = await Call(sandboxGetTicket, {
+      headers,
+      body: { chatId: 'bound-api', channel: 'fs', permission: 'read' }
+    });
+    expect(readTicket.error).toBeUndefined();
+    expect(readTicket.data.wsUrl).toMatch(/^wss:\/\/sandbox-proxy\.example\.com\/fs\?ticket=/);
+    expect(getSandboxClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'bound-api'
+      })
+    );
+
+    // 3. 授予 ReadRoleVal 的个人 Key 对本人会话发起上传被拒绝；升级为 WriteRoleVal 后正常上传。
     await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
       teamId: owner.teamId,
       resourceType: PerResourceTypeEnum.app,
@@ -351,5 +408,60 @@ describe('app API key implicit targets through real request handlers', () => {
       )
     ).resolves.toMatchObject({ error: AppErrEnum.unAuthApp });
     expect(getSandboxClient).not.toHaveBeenCalled();
+
+    await injectRepo(ResourcePermissionRepoToken).upsertCollaborator({
+      teamId: owner.teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: appId,
+      collaborator: { tmbId: user.tmbId },
+      permission: WriteRoleVal
+    });
+    // 即使携带具备写权限的个人 Key，混传已弃用的 outLinkAuthData 与内部目标也在参数层返回 400 且不触达沙盒。
+    const writablePersonalHeaders = { authorization: 'Bearer personal-target-fixture-key' };
+    const shareAuth = { shareId: 'share-1', outLinkUid: 'user-1' };
+    for (const mixedTarget of [{ appId }, { skillId: appId }]) {
+      const mixedUpload = await uploadFile(writablePersonalHeaders, {
+        ...mixedTarget,
+        chatId: 'member-readonly-api',
+        path: 'test.txt',
+        outLinkAuthData: JSON.stringify(shareAuth)
+      });
+      expect(
+        typeof mixedUpload === 'object' &&
+          mixedUpload !== null &&
+          'error' in mixedUpload &&
+          mixedUpload.error instanceof ApiRequestInputParseError
+      ).toBe(true);
+
+      const mixedExtract = await Call(sandboxExtractZip, {
+        headers: writablePersonalHeaders,
+        body: {
+          ...mixedTarget,
+          chatId: 'member-readonly-api',
+          path: 'demo.zip',
+          outLinkAuthData: shareAuth
+        }
+      });
+      expect(mixedExtract.error).toBeInstanceOf(ApiRequestInputParseError);
+    }
+    expect(getSandboxClient).not.toHaveBeenCalled();
+
+    await expect(
+      uploadFile(writablePersonalHeaders, {
+        appId,
+        chatId: 'member-readonly-api',
+        path: 'test.txt'
+      })
+    ).resolves.toMatchObject({
+      code: 200,
+      data: { path: 'test.txt', bytesWritten: 5 }
+    });
+    expect(getSandboxClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: 'member-readonly-api'
+      })
+    );
   });
 });

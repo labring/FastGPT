@@ -1,9 +1,5 @@
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import {
-  AuthUserTypeEnum,
-  ReadPermissionVal,
-  WritePermissionVal
-} from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 import { getAgentSandboxProxyConfig } from '@fastgpt/service/core/ai/sandbox/config';
@@ -11,7 +7,6 @@ import { timingSafeEqual } from 'crypto';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { EDIT_DEBUG_SANDBOX_CHAT_ID } from '@fastgpt/service/core/ai/skill/edit/config';
 import type { ChatInitDetailDTO } from '@fastgpt/dal/db/repos/chat/repo.type';
 
@@ -53,9 +48,6 @@ export async function authSandboxSession({
     throw new Error('Skill edit sandbox only supports edit-debug chat');
   }
 
-  // 普通 App 沙盒文件写操作区分于通用应用编辑权限：先在会话鉴权阶段按读权限解析可信凭据与绑定应用，
-  // 再按实际凭据类型放行单应用 API Key 的绑定会话沙盒写，其余凭据继续严格校验应用权限，外链始终只读。
-  const isAppSandboxFileWrite = sourceType === ChatSourceTypeEnum.app && per === WritePermissionVal;
   const authResult = await authChatTargetCrud({
     allowMissingChat: true,
     req,
@@ -67,15 +59,14 @@ export async function authSandboxSession({
     customUid,
     authProxy,
     outLinkAuthData,
-    per: isAppSandboxFileWrite && !authProxy ? ReadPermissionVal : per
+    per
   });
 
+  // authChatTargetCrud 的外链分支不校验 per；普通 App 非读操作在此拒绝外链。
   if (
     sourceType === ChatSourceTypeEnum.app &&
     per !== ReadPermissionVal &&
-    !authResult.isProxy &&
-    !(per === WritePermissionVal && authResult.apiKeyType === ApiKeyTypeEnum.app) &&
-    (authResult.authType === AuthUserTypeEnum.outLink || !authResult.canWrite)
+    authResult.authType === AuthUserTypeEnum.outLink
   ) {
     throw AppErrEnum.unAuthApp;
   }

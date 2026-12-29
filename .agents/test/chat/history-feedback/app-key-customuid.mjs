@@ -367,16 +367,16 @@ async function runtimeScope(w, context) {
     ['download', { path: '.' }, 'POST'],
     ['getTicket', { channel: 'fs', permission: 'read' }, 'POST'],
     ['getHtmlPreviewLink', { filePath: 'index.html' }, 'POST'],
-    ['upload', { path: 'FG-TEST.txt' }, 'GET']
+    ...(proxy ? [['upload', { path: 'FG-TEST.txt' }, 'GET']] : [])
   ]) {
-    // upload 的业务路由固定 POST，二进制流独立构造；错误 UID 在连接沙盒前拒绝。
+    // upload 的业务路由固定 POST，二进制流独立构造；代理错误成员与只读错误 UID 在连接沙盒前拒绝。
     const input = { ...proxy?.target, chatId: f.chatId, ...badIdentity, ...payload };
     const result =
       name === 'upload'
         ? await w.c.request({
             role: 'A',
             kind: 'key',
-            keyValue: proxy?.key.value ?? w.Ka.value,
+            keyValue: proxy.key.value,
             route:
               '/api/core/ai/sandbox/upload?' +
               new URLSearchParams(
@@ -388,7 +388,17 @@ async function runtimeScope(w, context) {
             body: 'denied',
             method: 'POST'
           })
-        : await f.request('/core/ai/sandbox/' + name, input, method);
+        : name === 'getTicket' || name === 'getHtmlPreviewLink'
+          ? await w.c.request({
+              role: 'A',
+              kind: 'key',
+              keyValue: (proxy?.key ?? w.Ka).value,
+              metadataOnly: true,
+              route: '/api/core/ai/sandbox/' + name,
+              body: input,
+              method
+            })
+          : await f.request('/core/ai/sandbox/' + name, input, method);
     permissionDenied(result);
   }
   const disabled = await f.call('/core/ai/sandbox/checkExist', {
@@ -448,36 +458,78 @@ async function runtimeScope(w, context) {
       .updateOne({ _id: sandboxVersion._id }, { $set: { nodes: sandboxVersion.nodes } })
   );
   context.resources.set('sandbox:' + w.W, true);
+  const sandboxPath = w.label('sandbox-user') + '.txt';
   const sandboxTarget = {
     ...proxy?.target,
     ...goodIdentity,
     chatId: f.chatId,
-    path: w.label('sandbox-user') + '.txt'
+    path: sandboxPath
   };
   const bytes = Buffer.from(w.label('sandbox-identity'));
-  const upload = await fetch(
-    w.c.fixture.baseUrl +
-      '/api/core/ai/sandbox/upload?' +
-      new URLSearchParams(
-        Object.entries(sandboxTarget).map(([key, value]) => [
-          key,
-          typeof value === 'object' ? JSON.stringify(value) : value
-        ])
-      ),
-    {
-      method: 'POST',
-      headers: {
-        authorization: 'Bearer ' + (proxy?.key.value ?? w.Ka.value),
-        'content-type': 'application/octet-stream'
-      },
-      body: bytes,
-      signal: AbortSignal.timeout(120000)
-    }
-  );
-  const uploaded = await upload.json();
-  assert.equal(upload.status, 200);
-  assert.equal(uploaded.code, 200);
-  assert.equal(uploaded.data.bytesWritten, bytes.length);
+  const uploadToSandbox = async (credential, query) => {
+    const response = await fetch(
+      w.c.fixture.baseUrl +
+        '/api/core/ai/sandbox/upload?' +
+        new URLSearchParams(
+          Object.entries(query).map(([key, value]) => [
+            key,
+            typeof value === 'object' ? JSON.stringify(value) : value
+          ])
+        ),
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + credential,
+          'content-type': 'application/octet-stream'
+        },
+        body: bytes,
+        signal: AbortSignal.timeout(120000)
+      }
+    );
+    const json = await response.json();
+    return {
+      http: response.status,
+      json,
+      error: response.status >= 400 || json.code !== 200
+    };
+  };
+
+  if (proxy) {
+    // 代理具备写权限成员 B 可直接上传并下载，沙盒归属 userId=B。
+    const uploaded = await uploadToSandbox(proxy.key.value, sandboxTarget);
+    assert.equal(uploaded.http, 200);
+    assert.equal(uploaded.json.code, 200);
+    assert.equal(uploaded.json.data.bytesWritten, bytes.length);
+  } else {
+    // 单应用 Key 对沙盒仅只读：省略 appId 触发 Schema 400，显式传 appId 或 write ticket 返回权限拒绝。
+    await w.denied(await uploadToSandbox(w.Ka.value, sandboxTarget), true);
+    await w.denied(await uploadToSandbox(w.Ka.value, { appId: w.W, ...sandboxTarget }));
+    permissionDenied(
+      await w.c.request({
+        role: 'A',
+        kind: 'key',
+        keyValue: w.Ka.value,
+        metadataOnly: true,
+        route: '/api/core/ai/sandbox/getTicket',
+        body: {
+          chatId: f.chatId,
+          ...goodIdentity,
+          channel: 'fs',
+          permission: 'write'
+        }
+      })
+    );
+    // 由具备写权限的 owner 个人 Key 预置文件后，验证单应用 Key 按 customUid 正常只读下载。
+    const ownerKey = await w.createKey('owner');
+    const seeded = await uploadToSandbox(ownerKey.value, {
+      appId: w.W,
+      chatId: f.chatId,
+      path: sandboxPath
+    });
+    assert.equal(seeded.http, 200);
+    assert.equal(seeded.json.code, 200);
+    assert.equal(seeded.json.data.bytesWritten, bytes.length);
+  }
   const download = await w.c.request({
     role: 'A',
     kind: 'key',
@@ -511,7 +563,9 @@ async function runtimeScope(w, context) {
     stt: stt.json?.data,
     sandbox: disabled
   });
-  return '真实运行中错误 UID 无法恢复/停止，正确 UID 完成并释放租约；真实 TTS/STT 成功且错误 UID 拒绝，5 个沙盒入口均在下游前校验用户';
+  return proxy
+    ? '真实运行中错误代理无法恢复/停止，正确代理 B 完成并释放租约；真实 TTS/STT 成功，沙盒读写均按 B 身份校验并落实例 userId=B'
+    : '真实运行中错误 UID 无法恢复/停止，正确 UID 完成并释放租约；真实 TTS/STT 成功且错误 UID 拒绝，单应用 Key 沙盒写拒绝、只读入口均在下游前校验用户并落实例 userId=U1';
 }
 
 export async function runCustomUidCoverage(w, context) {

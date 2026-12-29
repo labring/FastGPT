@@ -23,7 +23,7 @@ import { InitChatQueryRawSchema } from '../../openapi/core/chat/controler/api';
 import { ResumeStreamParamsRawSchema } from '../../openapi/core/ai/api';
 import { SandboxUploadQueryRawSchema } from '../../openapi/core/ai/sandbox/api';
 import { describe, expect, it } from 'vitest';
-import { createDocument, createSchema } from 'zod-openapi';
+import { createDocument, createSchema, type oas31 } from 'zod-openapi';
 import z from 'zod';
 import { setRequiredRequestExamples } from '../../openapi/requiredExamples';
 import { openApiDocumentOptions } from '../../openapi/generation';
@@ -33,6 +33,13 @@ import {
   createOptionalChatTargetInputSchema,
   createPaginatedChatTargetInputSchema
 } from '../../openapi/core/chat/api';
+
+const expectSchemaObject = (
+  node: oas31.SchemaObject | oas31.ReferenceObject | undefined
+): oas31.SchemaObject => {
+  if (!node || '$ref' in node) throw new Error('Expected SchemaObject');
+  return node;
+};
 
 /** 用真实 zod-openapi 输出验证示例处理，确保文档约束和响应不被修改。 */
 const build = (schema: z.ZodType) => {
@@ -90,23 +97,27 @@ describe('setRequiredRequestExamples', () => {
   );
 
   it('names authentication and pagination choices and hides incompatible fields', () => {
-    const { schema } = createSchema(createPaginatedChatTargetInputSchema({ chatId: z.string() }), {
-      io: 'input',
-      opts: openApiDocumentOptions
-    });
-    expect(schema.anyOf?.map((branch) => branch.title)).toEqual([
+    const schema = expectSchemaObject(
+      createSchema(createPaginatedChatTargetInputSchema({ chatId: z.string() }), {
+        io: 'input',
+        opts: openApiDocumentOptions
+      }).schema
+    );
+    const branches = (schema.anyOf ?? []).map(expectSchemaObject);
+    expect(branches.map((branch) => branch.title)).toEqual([
       '应用会话',
       'Skill 调试会话',
       '外链会话',
       '应用 API Key（无需 appId）'
     ]);
-    const app = schema.anyOf![0];
-    expect(app.anyOf?.map((branch) => branch.title)).toEqual([
+    const app = branches[0];
+    const identities = (app.anyOf ?? []).map(expectSchemaObject);
+    expect(identities.map((branch) => branch.title)).toEqual([
       '默认身份',
       '自定义使用者',
       '代理团队成员'
     ]);
-    for (const identity of app.anyOf!) {
+    for (const identity of identities) {
       const field =
         identity.title === '默认身份'
           ? undefined
@@ -117,13 +128,11 @@ describe('setRequiredRequestExamples', () => {
         expect(Object.keys(identity.properties!)).toEqual([field]);
         expect(identity.properties![field]).toHaveProperty('x-fastgpt-union-parameter', true);
       }
-      const pagination = field ? identity.allOf![0] : identity;
-      expect(pagination.anyOf?.map((branch) => branch.title)).toEqual([
-        '按偏移量获取',
-        '按页码获取'
-      ]);
+      const pagination = field ? expectSchemaObject(identity.allOf?.[0]) : identity;
+      const pages = (pagination.anyOf ?? []).map(expectSchemaObject);
+      expect(pages.map((branch) => branch.title)).toEqual(['按偏移量获取', '按页码获取']);
       for (const [index, pageField] of ['offset', 'pageNum'].entries()) {
-        const page = pagination.anyOf![index];
+        const page = pages[index];
         expect(Object.keys(page.properties!)[0]).toBe(pageField);
         expect(page.properties![pageField]).toHaveProperty('x-fastgpt-union-parameter', true);
         expect(page.properties).toHaveProperty('appId');
@@ -137,17 +146,18 @@ describe('setRequiredRequestExamples', () => {
       [1, 'skillId'],
       [2, 'outLinkAuthData']
     ] as const) {
-      const [target, pagination] = schema.anyOf![index].allOf!;
+      const [target, pagination] = (branches[index].allOf ?? []).map(expectSchemaObject);
       expect(Object.keys(target.properties!)[0]).toBe(field);
       expect(target.properties).not.toHaveProperty('appId');
       expect(target.required).toContain(field);
+      const pages = (pagination.anyOf ?? []).map(expectSchemaObject);
       for (const [pageIndex, pageField] of ['offset', 'pageNum'].entries()) {
-        const properties = pagination.anyOf![pageIndex].properties!;
+        const properties = pages[pageIndex].properties!;
         expect(Object.keys(properties)[0]).toBe(pageField);
         expect(properties).not.toHaveProperty(field);
       }
     }
-    expect(schema.anyOf![3].anyOf?.map((branch) => branch.title)).toEqual([
+    expect((branches[3].anyOf ?? []).map((branch) => expectSchemaObject(branch).title)).toEqual([
       '默认身份',
       '自定义使用者'
     ]);
@@ -280,18 +290,23 @@ describe('conditional required API examples', () => {
         style: 'form',
         explode: true
       });
+      const parameterSchema = expectSchemaObject(parameter.schema);
       // 文档保留所有分支及字段说明，示例只选首个分支，不把其他身份拼进同一请求。
-      expect(parameter.schema).toEqual(
+      expect(parameterSchema).toEqual(
         createSchema(schema, { io: 'input', opts: openApiDocumentOptions }).schema
       );
-      if (path !== '/core/chat/init') {
-        expect(parameter.schema).toHaveProperty('anyOf');
-        expect(
-          parameter.schema?.anyOf?.find((branch) => branch.title === '外链会话')
-        ).toMatchObject({
+      const parameterBranches = (parameterSchema.anyOf ?? []).map(expectSchemaObject);
+      if (path === '/core/ai/sandbox/upload') {
+        expect(parameterBranches.map((branch) => branch.title)).toEqual([
+          '应用会话',
+          'Skill 调试会话'
+        ]);
+      } else if (path !== '/core/chat/init') {
+        expect(parameterSchema).toHaveProperty('anyOf');
+        expect(parameterBranches.find((branch) => branch.title === '外链会话')).toMatchObject({
           properties: { outLinkAuthData: { type: 'string' } }
         });
-        expect(parameter.schema).not.toHaveProperty('anyOf.2.properties.outLinkAuthData.anyOf');
+        expect(parameterSchema).not.toHaveProperty('anyOf.2.properties.outLinkAuthData.anyOf');
       }
       expect(Object.keys(parameter.examples!)).toEqual(['default']);
       const example = parameter.examples!.default;
@@ -303,11 +318,15 @@ describe('conditional required API examples', () => {
   );
 
   it('documents Body outLinkAuthData as an object without a transport format selector', () => {
-    const { schema } = createSchema(createOutLinkChatTargetInputSchema({ chatId: z.string() }), {
-      io: 'input',
-      opts: openApiDocumentOptions
-    });
-    expect(schema.anyOf?.find((branch) => branch.title === '外链会话')).toMatchObject({
+    const schema = expectSchemaObject(
+      createSchema(createOutLinkChatTargetInputSchema({ chatId: z.string() }), {
+        io: 'input',
+        opts: openApiDocumentOptions
+      }).schema
+    );
+    expect(
+      (schema.anyOf ?? []).map(expectSchemaObject).find((branch) => branch.title === '外链会话')
+    ).toMatchObject({
       properties: {
         outLinkAuthData: {
           type: 'object',

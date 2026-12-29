@@ -1910,7 +1910,6 @@ export const useSandboxFileStore = ({
           await uploadSandboxFile({
             ...sandboxTarget,
             chatId,
-            outLinkAuthData,
             path: task.path,
             file: task.file
           });
@@ -1929,17 +1928,7 @@ export const useSandboxFileStore = ({
         }
       }
     },
-    [
-      chatId,
-      fileTree,
-      maxFileBytes,
-      maxFileSizeMB,
-      outLinkAuthData,
-      refreshWorkspace,
-      sandboxTarget,
-      toast,
-      t
-    ]
+    [chatId, fileTree, maxFileBytes, maxFileSizeMB, refreshWorkspace, sandboxTarget, toast, t]
   );
 
   // 展开折叠目录
