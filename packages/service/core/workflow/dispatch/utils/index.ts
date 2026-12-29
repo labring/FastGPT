@@ -481,7 +481,7 @@ export const rewriteRuntimeWorkFlow = async ({
   tmbId,
   nodes,
   edges,
-  lang: _lang
+  lang
 }: {
   teamId: string;
   tmbId: string;
@@ -633,7 +633,8 @@ export const rewriteRuntimeWorkFlow = async ({
           const children = await getSystemToolRunTimeNodeFromSystemToolset({
             toolSetNode,
             teamId,
-            tmbId
+            tmbId,
+            lang
           });
           children.forEach((node) => {
             const runtimeNode = initToolSetChildNode(node);

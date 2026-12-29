@@ -112,6 +112,44 @@ describe('tool set child descriptions', () => {
       }
     });
   });
+
+  it('preserves saved non-empty system child names when preserveSavedSystemChildName is enabled', () => {
+    const savedToolConfig = {
+      systemToolSet: {
+        toolId: 'systemTool-metaso',
+        toolList: [
+          { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+          { toolId: 'emptyName', name: '', description: '空名保留描述' }
+        ]
+      }
+    } as any;
+    const templateToolConfig = {
+      systemToolSet: {
+        toolId: 'systemTool-metaso',
+        toolList: [
+          { toolId: 'metasoSearch', name: 'Metaso Search', description: 'Default description' },
+          { toolId: 'emptyName', name: 'Fallback Name', description: 'Default empty description' },
+          { toolId: 'newChild', name: 'New Child', description: 'New default description' }
+        ]
+      }
+    } as any;
+
+    expect(
+      mergeToolSetChildDescriptions({
+        savedToolConfig,
+        templateToolConfig,
+        preserveSavedSystemChildName: true
+      })
+    ).toMatchObject({
+      systemToolSet: {
+        toolList: [
+          { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' },
+          { toolId: 'emptyName', name: 'Fallback Name', description: '空名保留描述' },
+          { toolId: 'newChild', name: 'New Child', description: 'New default description' }
+        ]
+      }
+    });
+  });
 });
 
 describe('shouldUseLegacyToolDescriptionFallback', () => {

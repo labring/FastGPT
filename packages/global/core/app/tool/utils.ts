@@ -284,33 +284,39 @@ export const getToolSetChildDescription = (
  *
  * 系统工具集用 `toolId` 匹配，MCP/HTTP 工具集用 `name` 匹配；保留用户保存的描述，
  * 以便新增工具和历史缺失值继续使用新模板的工具定义描述。
+ * 传入 `preserveSavedSystemChildName` 时，系统工具集子项也会保留已保存的非空名称。
  */
 export const mergeToolSetChildDescriptions = ({
   savedToolConfig,
-  templateToolConfig
+  templateToolConfig,
+  preserveSavedSystemChildName = false
 }: {
   savedToolConfig?: NodeToolConfigReadType;
   templateToolConfig?: NodeToolConfigType;
+  preserveSavedSystemChildName?: boolean;
 }) => {
   if (!templateToolConfig) return templateToolConfig;
 
-  const mergeToolList = <T extends { description: string }>({
+  const mergeToolList = <T extends { description: string; name: string }>({
     templateList,
     savedList,
-    getKey
+    getKey,
+    preserveSavedName = false
   }: {
     templateList: T[];
     savedList: T[] | undefined;
     getKey: (tool: T) => string;
+    preserveSavedName?: boolean;
   }) => {
-    const savedDescriptionMap = new Map(savedList?.map((tool) => [getKey(tool), tool.description]));
+    const savedToolMap = new Map(savedList?.map((tool) => [getKey(tool), tool]));
 
     return templateList.map((tool) => {
-      const description = getToolSetChildDescription(
-        savedDescriptionMap.get(getKey(tool)),
-        tool.description
-      );
-      return description === tool.description ? tool : { ...tool, description };
+      const savedTool = savedToolMap.get(getKey(tool));
+      const description = getToolSetChildDescription(savedTool?.description, tool.description);
+      const name = preserveSavedName ? savedTool?.name || tool.name : tool.name;
+      return description === tool.description && name === tool.name
+        ? tool
+        : { ...tool, description, name };
     });
   };
 
@@ -323,7 +329,8 @@ export const mergeToolSetChildDescriptions = ({
             toolList: mergeToolList({
               templateList: templateToolConfig.systemToolSet.toolList,
               savedList: savedToolConfig?.systemToolSet?.toolList,
-              getKey: (tool) => tool.toolId
+              getKey: (tool) => tool.toolId,
+              preserveSavedName: preserveSavedSystemChildName
             })
           }
         }

@@ -35,11 +35,14 @@ import {
   createUnconfiguredSystemToolInputConfig,
   isUnconfiguredSystemToolInputConfig
 } from '@fastgpt/global/core/app/tool/systemTool/secret';
+import type { localeType } from '@fastgpt/global/common/i18n/type';
+import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import {
   getAgentToolSource,
   getSystemToolSecretToolId,
   isDebugToolSource,
   isTeamPluginSource,
+  mergeToolSetChildDescriptions,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -307,14 +310,16 @@ const canShowVersionSelect = (tool: FlowNodeTemplateType) => {
   return source !== AppToolSourceEnum.mcp && source !== AppToolSourceEnum.http;
 };
 
-const mergeConfiguredTool = ({
+export const mergeConfiguredTool = ({
   nextTool,
   prevTool,
-  formValues
+  formValues,
+  uiLocale
 }: {
   nextTool: FlowNodeTemplateType;
   prevTool: SelectedToolItemType;
   formValues: Record<string, any>;
+  uiLocale?: localeType;
 }): SelectedToolItemType => {
   // 切换版本时，新版本新增的系统工具参数也需要按工具定义恢复默认输入方式。
   const sourceTool = {
@@ -356,11 +361,22 @@ const mergeConfiguredTool = ({
     })
   };
 
+  const { metadataLocale: _nextMetadataLocale, ...mergedToolRest } = mergedTool;
+  void _nextMetadataLocale;
+  const toolConfig = mergedTool.toolConfig
+    ? mergeToolSetChildDescriptions({
+        savedToolConfig: prevTool.toolConfig,
+        templateToolConfig: mergedTool.toolConfig,
+        preserveSavedSystemChildName: !prevTool.metadataLocale && (!uiLocale || uiLocale === 'en')
+      })
+    : prevTool.toolConfig;
+
   return {
-    ...mergedTool,
+    ...mergedToolRest,
+    ...(prevTool.metadataLocale !== undefined ? { metadataLocale: prevTool.metadataLocale } : {}),
     name: prevTool.name ?? mergedTool.name,
     intro: prevTool.intro ?? mergedTool.intro,
-    metadataLocale: prevTool.metadataLocale ?? mergedTool.metadataLocale
+    ...(toolConfig !== undefined ? { toolConfig } : {})
   };
 };
 
@@ -873,7 +889,7 @@ const ToolVersionSelect = ({
   getValues: UseFormGetValues<Record<string, any>>;
   onChangeTool: (tool: SelectedToolItemType) => void;
 }) => {
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
   const toolSource = useMemo(
     () => (tool.pluginId ? splitCombineToolId(tool.pluginId).source : undefined),
     [tool.pluginId]
@@ -922,19 +938,20 @@ const ToolVersionSelect = ({
         appId: tool.pluginId,
         versionId,
         source: tool.source,
-        lang: tool.metadataLocale ?? 'en'
+        ...(tool.metadataLocale ? { lang: tool.metadataLocale } : {})
       });
       const mergedTool = mergeConfiguredTool({
         nextTool,
         prevTool: tool,
-        formValues: getValues()
+        formValues: getValues(),
+        uiLocale: parseLocale(i18n.language)
       });
 
       reset(getConfigFormValues(mergedTool));
       onChangeTool(mergedTool);
     },
     {
-      refreshDeps: [tool, getValues, onChangeTool, reset]
+      refreshDeps: [tool, getValues, onChangeTool, reset, i18n.language]
     }
   );
 

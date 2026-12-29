@@ -3,6 +3,7 @@ import { countPromptTokensBatch } from '../../../common/string/tiktoken/index';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { SystemToolRepo } from '../../app/tool/systemTool/systemTool.repo';
 import { jsonSchema2NodeInput, jsonSchema2NodeOutput } from '@fastgpt/global/core/app/jsonschema';
@@ -51,7 +52,8 @@ export const filterSearchResultsByMaxChars = async (
 export async function getSystemToolRunTimeNodeFromSystemToolset({
   toolSetNode,
   teamId,
-  tmbId
+  tmbId,
+  lang
 }: {
   toolSetNode: Pick<
     RuntimeNodeItemType,
@@ -59,8 +61,9 @@ export async function getSystemToolRunTimeNodeFromSystemToolset({
   >;
   teamId?: string;
   tmbId?: string;
+  lang?: localeType;
 }): Promise<RuntimeNodeItemType[]> {
-  const metadataLocale = toolSetNode.metadataLocale ?? 'en';
+  const metadataLocale = toolSetNode.metadataLocale ?? lang ?? 'en';
   const systemToolId = toolSetNode.toolConfig?.systemToolSet?.toolId;
   if (!systemToolId) return [];
   const toolConfigSource = (() => {
@@ -115,6 +118,14 @@ export async function getSystemToolRunTimeNodeFromSystemToolset({
     if (!child) return [];
 
     const pluginId = getSystemToolSetChildId(systemToolId, child.id);
+    const localizedChildName = selectPluginText(child.name, metadataLocale);
+    const shouldHealLegacyFallbackName =
+      !toolSetNode.metadataLocale &&
+      Boolean(lang && lang !== 'en') &&
+      selectedTool.name === selectPluginText(child.name, 'en');
+    const childName = shouldHealLegacyFallbackName
+      ? localizedChildName || selectedTool.name
+      : selectedTool.name || localizedChildName;
     const childDescription = selectPluginText(child.description, metadataLocale);
     const intro = getToolSetChildDescription(selectedTool.description, childDescription);
     const childInputs = jsonSchema2NodeInput({
@@ -132,7 +143,7 @@ export async function getSystemToolRunTimeNodeFromSystemToolset({
       avatar: tool.avatar,
       inputs: toolsetInputConfig ? [toolsetInputConfig, ...childInputs] : childInputs,
       outputs: childOutputs,
-      name: selectedTool.name || selectPluginText(child.name, metadataLocale),
+      name: childName,
       intro,
       metadataLocale,
       nodeId: `${toolSetNode.nodeId}${child.id}`,

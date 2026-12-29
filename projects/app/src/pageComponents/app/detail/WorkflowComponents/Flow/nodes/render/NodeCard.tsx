@@ -24,6 +24,7 @@ import {
 } from '@/web/core/workflow/issueView';
 import { getToolErrorMessage } from '@/web/core/workflow/check/message';
 import { Box, Button, Flex, type FlexProps } from '@chakra-ui/react';
+import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
@@ -153,7 +154,7 @@ const getCurrentSystemToolTemplate = async (node?: WorkflowNodeData) => {
       appId: node.pluginId,
       versionId: node.version ?? '',
       source: node.source,
-      lang: node.metadataLocale ?? 'en'
+      ...(node.metadataLocale ? { lang: node.metadataLocale } : {})
     });
   } catch {
     return;
@@ -850,7 +851,7 @@ const NodeIntro = React.memo(function NodeIntro({
 });
 
 const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNodeData }) {
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
 
   const nodeActions = useNodeActions(node.nodeId);
   const { openConfirm: openKeepLatestConfirm, ConfirmModal: KeepLatestConfirmModal } = useConfirm({
@@ -907,12 +908,16 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
           appId: node.pluginId,
           versionId,
           source: node.source,
-          lang: node.metadataLocale ?? 'en'
+          ...(node.metadataLocale ? { lang: node.metadataLocale } : {})
         });
 
         if (!!template) {
+          const currentUiLocale = parseLocale(i18n.language);
+          const { metadataLocale: _templateLocale, ...templateRest } = template;
+          void _templateLocale;
           const versionTemplate = {
-            ...template,
+            ...templateRest,
+            ...(node.metadataLocale !== undefined ? { metadataLocale: node.metadataLocale } : {}),
             colorSchema:
               template.colorSchema ?? getColorSchemaByFlowNodeType(template.flowNodeType),
             name: node.name,
@@ -920,7 +925,9 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
             avatar: node.avatar,
             toolConfig: mergeToolSetChildDescriptions({
               savedToolConfig: node.toolConfig,
-              templateToolConfig: template.toolConfig
+              templateToolConfig: template.toolConfig,
+              preserveSavedSystemChildName:
+                !node.metadataLocale && (!currentUiLocale || currentUiLocale === 'en')
             })
           };
           // 切换版本 = 用新版本模板整体覆盖节点数据，保留位置、折叠与已配置的工具输入。
@@ -947,7 +954,7 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
       }
     },
     {
-      refreshDeps: [node, nodeActions]
+      refreshDeps: [node, nodeActions, i18n.language]
     }
   );
   const onSelectVersion = useCallback(
