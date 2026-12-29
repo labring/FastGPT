@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/common/system/config/schemas/providers';
 import {
   type SystemInstanceConfigDomainKey,
+  type SystemInstanceConfigScopeKey,
   type SystemInstanceConfigDomainMap,
   getDomainDefaultConfig,
   parseAdminDomainOverrides,
@@ -48,6 +49,21 @@ import { serviceEnv } from '../../../env';
 import { ApiHttpError } from '../../http/apiError';
 import { decryptDomainSecrets, encryptDomainSecrets } from './secrets';
 import { validateSystemInstanceConfigOverrides } from './validation';
+import { set } from 'lodash-es';
+import { getStoredUploadLimitPatch } from './uploadLimits';
+
+// 仅在解密后的副本上兼容旧限额，管理员新提交的数据仍由严格 Schema 校验。
+const readStoredOverrides = <T>(domain: SystemInstanceConfigScopeKey, stored: T): T => {
+  const data = decryptDomainSecrets(domain, stored);
+  if (isRecord(data)) {
+    for (const [path, value] of Object.entries(
+      getStoredUploadLimitPatch({ domain, overrides: data })
+    )) {
+      set(data, path, value);
+    }
+  }
+  return data;
+};
 
 export type GetDomainConfigResult<T extends SystemInstanceConfigDomainKey> = {
   domain: T;
@@ -268,7 +284,7 @@ export const getDomainConfig = async <T extends SystemInstanceConfigDomainKey>(
   const doc = await injectRepo(SystemInstanceConfigRepoToken).findByDomain({ domain });
 
   const revision = doc?.revision ?? 0;
-  const overrides = decryptDomainSecrets(domain, doc ? doc.overrides : {}) as DeepPartial<
+  const overrides = readStoredOverrides(domain, doc ? doc.overrides : {}) as DeepPartial<
     SystemInstanceConfigDomainMap[T]
   >;
   const effectiveConfig = resolveDomainEffectiveConfig({
@@ -630,7 +646,7 @@ export const batchUpdateDomainConfigs = async (
 
     const existingDecryptedOverrides = normalizeSubserviceLimits(
       domain,
-      decryptDomainSecrets(domain, existingOverridesRecord ?? {})
+      readStoredOverrides(domain, existingOverridesRecord ?? {})
     );
     // 合并前仅归一化库中可能残留的历史越界 retentionHours（如旧版 0 或 1440），
     // 避免同域局部保存被旧值阻断；显式提交非法值已在上方提交边界严格拒绝。
@@ -839,7 +855,7 @@ export const getSystemInstanceConfigSnapshot = async ({
 
   const domainOverridesMap: Record<string, unknown> = {};
   for (const doc of docs) {
-    domainOverridesMap[doc.domain] = decryptDomainSecrets(doc.domain, doc.overrides);
+    domainOverridesMap[doc.domain] = readStoredOverrides(doc.domain, doc.overrides);
   }
 
   const snapshot = resolveSystemInstanceConfig(domainOverridesMap, { strict: false });

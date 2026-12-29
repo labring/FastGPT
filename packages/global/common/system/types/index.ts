@@ -293,8 +293,8 @@ export const FastGPTFeConfigsSchema = z.looseObject({
     .meta({ description: '第三方 OAuth 快捷登录配置' }),
   limit: z
     .looseObject({
-      uploadFileMaxAmount: NumSchema.default(1000).meta({ description: '单次最多上传文件数量' }),
-      uploadFileMaxSize: NumSchema.default(1000).meta({ description: '单文件最大大小限制（MB）' }),
+      uploadFileMaxAmount: IntSchema.default(1000).meta({ description: '单次最多上传文件数量' }),
+      uploadFileMaxSize: IntSchema.default(1000).meta({ description: '单文件最大大小限制（MB）' }),
       exportDatasetLimitMinutes: NumSchema.optional().meta({
         description: '知识库数据集导出频次限制（分钟）'
       }),

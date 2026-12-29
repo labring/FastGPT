@@ -334,22 +334,24 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileCount: 10
     });
 
-    // 存量小数大小/数量覆盖值统一向下取整，分享页与登录套餐状态接口响应契约一致且均可通过校验
-    await repo.updateById({
-      id: plan._id,
-      data: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 }
-    });
+    // 绕过新写入校验模拟迁移前的存量数据，分享页与登录态必须使用相同的四舍五入结果。
+    await connectionMongo.connection
+      .collection('team_subscriptions')
+      .updateOne(
+        { _id: new Types.ObjectId(plan._id) },
+        { $set: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 } }
+      );
     const normalizedLimits = await getTeamFileUploadLimits(teamId);
     expect(normalizedLimits).toEqual({
-      maxUploadFileSize: 1,
-      maxUploadFileCount: 2
+      maxUploadFileSize: 2,
+      maxUploadFileCount: 3
     });
     expect(FileUploadLimitsSchema.parse(normalizedLimits)).toEqual(normalizedLimits);
 
     const planStatusWithLegacyDecimals = await getTeamPlanStatus({ teamId });
     expect(planStatusWithLegacyDecimals.standard).toMatchObject({
-      maxUploadFileSize: 1,
-      maxUploadFileCount: 2
+      maxUploadFileSize: 2,
+      maxUploadFileCount: 3
     });
     expect(
       GetTeamPlanStatusResponseSchema.parse({
@@ -362,8 +364,8 @@ describe('getTeamFileUploadLimits', () => {
       })
     ).toMatchObject({
       standard: {
-        maxUploadFileSize: 1,
-        maxUploadFileCount: 2
+        maxUploadFileSize: 2,
+        maxUploadFileCount: 3
       }
     });
 

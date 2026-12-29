@@ -74,7 +74,7 @@ export type TeamSubscriptionReadPreference = z.infer<typeof TeamSubscriptionRead
 /**
  * 持久化订阅数值读契约：
  * - 允许历史无限值（`Infinity` / `-Infinity`，由业务层 `normalizeUnlimitedValue` 归约为 `null`）；
- * - 允许历史小数值（如 `totalPoints: 1000.25`、`surplusPoints: 750.125`、`maxUploadFileSize: 1.5`）；
+ * - 允许历史小数值（如 `totalPoints: 1000.25`、`surplusPoints: 750.125`）；
  * - 显式拒绝 `NaN`、字符串、布尔等非数值脏数据，并将 `-0` 规整为 `0`。
  */
 const PersistedSubscriptionNumberSchema = z
@@ -91,6 +91,11 @@ const QuotaValueReadSchema = z.preprocess(
       : value,
   PersistedSubscriptionNumberSchema
 );
+
+// 4.19 手动迁移完成前，旧订阅仍可能包含小数。读出与迁移共用取整规则，写入始终严格校验。
+export const SubscriptionUploadLimitReadSchema = QuotaValueReadSchema.pipe(z.number().nonnegative())
+  .transform(Math.round)
+  .pipe(z.int());
 
 /** 写路径数值契约：拒绝 `NaN` 与非有限数值（`Infinity`），允许小数（兼容历史积分余额与管理后台输入）。 */
 const FiniteWriteNumberSchema = z.number().finite();
@@ -126,8 +131,8 @@ const TeamSubscriptionBaseReadSchema = z.object({
   ticketResponseTime: QuotaValueReadSchema.nullish(),
   customDomain: QuotaValueReadSchema.nullish(),
 
-  maxUploadFileSize: QuotaValueReadSchema.nullish(),
-  maxUploadFileCount: QuotaValueReadSchema.nullish(),
+  maxUploadFileSize: SubscriptionUploadLimitReadSchema.nullish(),
+  maxUploadFileCount: SubscriptionUploadLimitReadSchema.nullish(),
 
   canHideShareBrandOverride: optionalNullToUndefined(z.boolean()),
   enableSandbox: optionalNullToUndefined(z.boolean()),
@@ -291,8 +296,8 @@ const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   ticketResponseTime: FiniteWriteNumberSchema.nullable().optional(),
   customDomain: FiniteWriteNumberSchema.nullable().optional(),
 
-  maxUploadFileSize: FiniteWriteNumberSchema.nullable().optional(),
-  maxUploadFileCount: FiniteWriteNumberSchema.nullable().optional(),
+  maxUploadFileSize: z.int().nonnegative().nullish(),
+  maxUploadFileCount: z.int().nonnegative().nullish(),
 
   totalPoints: FiniteWriteNumberSchema.optional(),
   surplusPoints: FiniteWriteNumberSchema.optional(),

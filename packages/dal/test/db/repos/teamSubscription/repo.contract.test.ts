@@ -62,6 +62,22 @@ const legacyTeamSubscriptionIndexes = [
   }
 ] as const;
 
+it.each(['maxUploadFileSize', 'maxUploadFileCount'] as const)(
+  'rejects fractional %s on subscription creation and update',
+  (field) => {
+    const data = { [field]: 1.5 };
+    expect(() => UpdateTeamSubscriptionWriteSchema.parse(data)).toThrow(field);
+    expect(() =>
+      CreateTeamSubscriptionWriteSchema.parse({
+        teamId: createEntityId(),
+        type: SubTypeEnum.standard,
+        expiredTime: new Date(),
+        ...data
+      })
+    ).toThrow(field);
+  }
+);
+
 describe.each(
   createContractBackends({
     mongoCollections: [teamSubscriptionMongoCollection],
@@ -937,8 +953,8 @@ describe.each(
         totalPoints: Infinity,
         surplusPoints: Infinity,
         maxDatasetSize: Infinity,
-        maxUploadFileSize: 1.5,
-        maxUploadFileCount: 2.5,
+        maxUploadFileSize: 2,
+        maxUploadFileCount: 3,
         maxTeamMember: null
       });
       expect(infinityDoc).not.toHaveProperty('currentMode');
@@ -1011,8 +1027,8 @@ describe.each(
       const fractionalDoc = await repo.findById({ id: legacyInfinityId.toHexString() });
       expect(fractionalDoc).toMatchObject({
         _id: legacyInfinityId.toHexString(),
-        maxUploadFileSize: 1.5,
-        maxUploadFileCount: 2.5
+        maxUploadFileSize: 2,
+        maxUploadFileCount: 3
       });
       expect(fractionalDoc?.maxTeamMember).toBeUndefined();
       expect(Object.hasOwn(fractionalDoc!, 'maxTeamMember')).toBe(false);
