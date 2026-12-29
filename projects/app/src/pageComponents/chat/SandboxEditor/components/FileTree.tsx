@@ -709,7 +709,6 @@ const FileTree = ({
       await extractSandboxZip({
         ...sandboxTarget,
         chatId,
-        outLinkAuthData,
         path
       });
 

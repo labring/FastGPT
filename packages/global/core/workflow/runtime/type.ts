@@ -157,10 +157,11 @@ export const DispatchNodeResponseSchema = z
       .optional()
       .meta({ description: '知识库引用列表' }),
     reasoningText: z.string().optional().meta({ description: '思考文本' }),
+    /** @deprecated 已停止后端新写入（排障改由 llmRequestIds 替代）；仅保留历史反序列化与回看兼容。 */
     historyPreview: z
       .array(DispatchHistoryPreviewItemReadSchema)
       .optional()
-      .meta({ description: '上下文预览' }), // completion context array. history will slice
+      .meta({ description: '上下文预览', deprecated: true }), // completion context array. history will slice
     finishReason: CompletionFinishReasonSchema.optional(),
 
     // dataset search

@@ -133,7 +133,6 @@ describe('sandbox upload API', () => {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: '507f1f77bcf86cd799439011',
       chatId: 'chat-1',
-      outLinkAuthData: undefined,
       per: WritePermissionVal
     });
     expect(mocks.getAgentSandboxDiskBytes).toHaveBeenCalledWith(ChatSourceTypeEnum.app);

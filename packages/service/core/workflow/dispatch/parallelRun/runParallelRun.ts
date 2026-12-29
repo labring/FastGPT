@@ -1,4 +1,3 @@
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { createWorkflowRuntimeSummary } from '../utils/summary';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -8,7 +7,10 @@ import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/ru
 
 import { runWorkflow } from '..';
 import { getWorkflowMaxLoopTimes, getWorkflowParallelMaxConcurrency } from '../../constants';
-import { getNodeResponseChildResponseCount } from '../../../chat/nodeResponseStorage';
+import {
+  getNodeResponseChildResponseCount,
+  isUnrecoverableWorkflowPersistenceError
+} from '../../../chat/nodeResponseStorage';
 import {
   clampParallelConcurrency,
   clampParallelRetryTimes,
@@ -203,10 +205,8 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
 
           lastResult = taskResult;
         } catch (err) {
-          // DAL I3 提交结果未知异常（如 OB 6225）严禁重试，避免新 attempt / memoKey 下重复执行外部写操作。
-          if (isDbTransactionOutcomeUnknownError(err)) {
-            throw err;
-          }
+          // 不可恢复持久化异常（含 DAL I3 / 6225 与权威响应 503）严禁重试，避免新 attempt / memoKey 下重复执行外部写操作。
+          if (isUnrecoverableWorkflowPersistenceError(err)) throw err;
           if (isWorkflowStopping(workflowContext)) {
             return (
               lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'))

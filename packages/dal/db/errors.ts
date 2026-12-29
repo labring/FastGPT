@@ -364,6 +364,26 @@ const hasMongoErrorLabel = ({
   return false;
 };
 
+const DOC_TOO_LARGE_ERROR_REGEX =
+  /BSONObjectTooLarge|document is larger than|BSONObj size|maximum BSON/i;
+
+/** 识别单条写入文档超出底层存储引擎体积上限的确定性错误（如 MongoDB 10334 / BSONObjectTooLarge）。 */
+export const isDbDocumentTooLargeError = (error: unknown): boolean => {
+  if (hasDbErrorCode(error, 10334)) {
+    return true;
+  }
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    typeof error.name === 'string' &&
+    DOC_TOO_LARGE_ERROR_REGEX.test(error.name)
+  ) {
+    return true;
+  }
+  return collectErrorMessages(error).some((msg) => DOC_TOO_LARGE_ERROR_REGEX.test(msg));
+};
+
 const TRANSACTION_OUTCOME_UNKNOWN_MESSAGE_REGEX =
   /transaction\s+(?:result|outcome|commit)\s+(?:is\s+)?unknown|unknown\s+transaction\s+commit/i;
 

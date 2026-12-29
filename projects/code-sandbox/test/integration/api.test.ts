@@ -3,7 +3,7 @@
  * 无需启动服务或配置 CODE_SANDBOX_URL
  */
 import { serve, type ServerType } from '@hono/node-server';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import { app, poolReady } from '../../src/index';
 import { env } from '../../src/env';
 
@@ -319,6 +319,18 @@ describe('HTTP queueId integration', () => {
     });
     baseUrl = `http://127.0.0.1:${info.port}`;
   }, 30000);
+
+  beforeEach(async () => {
+    // JS 进程执行一次后会被替换。先确保两个请求都能立即执行，避免把补池等待误判为队列限流。
+    await vi.waitFor(
+      async () => {
+        const res = await app.request('/health');
+        const { pools } = await res.json();
+        expect(pools.js.idle).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 10000 }
+    );
+  });
 
   afterAll(async () => {
     if (server) {

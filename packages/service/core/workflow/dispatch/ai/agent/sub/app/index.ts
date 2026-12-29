@@ -7,7 +7,13 @@ import {
   isDbTransactionOutcomeUnknownError,
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
+import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatSubagentItemRepoToken } from '@fastgpt/dal/db/repos/chatSubagentItem/repo';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { getS3ChatResponseOffloadSource } from '../../../../../../../common/s3/sources/chatResponseOffload';
+import { offloadSubagentRunPayload } from '../../../../../../chat/offload';
 import { appData2FlowNodeIO } from '@fastgpt/global/common/app/workflow';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -579,25 +585,80 @@ export const dispatchSubAgentTool = async (
           settled = true;
           try {
             if (!shouldCommit) return;
-            await injectRepo(ChatSubagentItemRepoToken).insertRun({
-              run: {
-                teamId: subAgentScope!.teamId,
-                subSessionId: subSessionId!,
-                targetAppId,
-                rootSourceType: subAgentScope!.sourceType,
-                rootSourceId: subAgentScope!.sourceId,
-                rootChatId: subAgentScope!.chatId,
-                rootChatItemDataId: subAgentScope!.responseChatItemId,
-                runSeq: runSeq!,
-                // 线性续跑（parentRunSeq === runSeq - 1）省略落盘，仅在回退分叉时持久化 parentRunSeq。
-                ...(parentRunSeq !== undefined && parentRunSeq !== runSeq! - 1
-                  ? { parentRunSeq }
-                  : {}),
-                status,
-                input: freshQuery,
-                steps: mergedSteps
-              }
-            });
+            const rowId = createEntityId();
+            const subagentRepo = injectRepo(ChatSubagentItemRepoToken);
+            const chatRepo = injectRepo(ChatRepoToken);
+            const supportsOffload =
+              typeof subagentRepo.deleteBySourceWithOffloadKeys === 'function' &&
+              typeof chatRepo.touchActiveRoundForPersist === 'function';
+            const offloaded = supportsOffload
+              ? await offloadSubagentRunPayload({
+                  rowId,
+                  sourceType: subAgentScope!.sourceType,
+                  sourceId: subAgentScope!.sourceId,
+                  input: freshQuery,
+                  steps: mergedSteps
+                })
+              : { input: freshQuery, steps: mergedSteps, offloadKey: undefined };
+            const runData = {
+              _id: rowId,
+              teamId: subAgentScope!.teamId,
+              subSessionId: subSessionId!,
+              targetAppId,
+              rootSourceType: subAgentScope!.sourceType,
+              rootSourceId: subAgentScope!.sourceId,
+              rootChatId: subAgentScope!.chatId,
+              rootChatItemDataId: subAgentScope!.responseChatItemId,
+              runSeq: runSeq!,
+              // 线性续跑（parentRunSeq === runSeq - 1）省略落盘，仅在回退分叉时持久化 parentRunSeq。
+              ...(parentRunSeq !== undefined && parentRunSeq !== runSeq! - 1
+                ? { parentRunSeq }
+                : {}),
+              status,
+              input: offloaded.input,
+              steps: offloaded.steps,
+              ...(offloaded.offloadKey ? { offloadKey: offloaded.offloadKey } : {})
+            };
+            const needParentGuard =
+              Boolean(offloaded.offloadKey) ||
+              (Boolean(parentContext.runtimeControl.guardParentChat) &&
+                typeof chatRepo.touchActiveRoundForPersist === 'function');
+            if (needParentGuard) {
+              const offloadKey = offloaded.offloadKey;
+              await runInTransaction(
+                async (tx) => {
+                  const active = await chatRepo.touchActiveRoundForPersist!({
+                    sourceType: subAgentScope!.sourceType,
+                    sourceId: subAgentScope!.sourceId,
+                    chatId: subAgentScope!.chatId,
+                    ...(execIdentity
+                      ? {
+                          generationGuard: {
+                            genRunId: execIdentity.runId,
+                            genEpoch: execIdentity.epoch
+                          }
+                        }
+                      : {}),
+                    tx
+                  });
+                  if (!active) return;
+                  await subagentRepo.insertRun({ run: runData, tx });
+                  if (offloadKey) {
+                    await getS3ChatResponseOffloadSource().confirmPersisted({
+                      keys: [offloadKey],
+                      tx
+                    });
+                  }
+                },
+                {
+                  repos: offloadKey
+                    ? [ChatRepoToken, ChatSubagentItemRepoToken, S3TtlRepoToken]
+                    : [ChatRepoToken, ChatSubagentItemRepoToken]
+                }
+              );
+            } else {
+              await subagentRepo.insertRun({ run: runData });
+            }
           } catch (error) {
             if (isDbTransactionOutcomeUnknownError(error)) throw error;
             if (isDbUniqueConflictError(error)) {

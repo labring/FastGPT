@@ -16,6 +16,8 @@ import { reconcileDatasetStorage } from './tasks/4190/20261213_reconcile_dataset
 import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup_invalid_models_and_init_issues';
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
+import { cleanupLegacyData } from './tasks/4190/20261229_cleanup_legacy_data';
+
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
   warn: (message: string, metadata?: Record<string, unknown>) => void;
@@ -250,6 +252,22 @@ export const systemMigrations = [
       }
     ],
     run: backfillUserExternalAccounts
+  },
+  {
+    id: '20261229_cleanup_legacy_data',
+    version: '4.19.0',
+    manual: true,
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261229_cleanup_legacy_data.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261229_cleanup_legacy_data.description'),
+    resultKey: i18nT('system_migration:migrations.20261229_cleanup_legacy_data.result'),
+    progressSteps: [
+      {
+        key: 'uploadLimits',
+        labelKey: i18nT('system_migration:migrations.20261229_cleanup_legacy_data.uploadLimits')
+      }
+    ],
+    run: cleanupLegacyData
   }
 ] as const satisfies readonly SystemMigration[];
 

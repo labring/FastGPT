@@ -1,5 +1,5 @@
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../../chat/nodeResponseStorage';
 import type { AgentToolType } from '@fastgpt/global/core/app/tool/type';
 import type { DispatchSubAppResponse, GetSubAppInfoFnType, SubAppRuntimeType } from '../type';
 import { getAgentRuntimeTools } from './tool/utils';
@@ -322,7 +322,7 @@ export const getExecuteTool = ({
         const response = 'Invalid tool type';
         return { response, errorMessage: response };
       } catch (error) {
-        if (isDbTransactionOutcomeUnknownError(error)) throw error;
+        if (isUnrecoverableWorkflowPersistenceError(error)) throw error;
         const response = `Tool error: ${getErrText(error)}`;
         return { response, errorMessage: response };
       }

@@ -15,6 +15,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { RepositoryBase } from '../base';
 import {
+  DbConfigurationError,
   DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError
@@ -684,6 +685,44 @@ export abstract class MongoRepositoryBase<
   protected async deleteManyCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
     const res = await this.model.deleteMany(filter, txOpts);
     return res.deletedCount ?? 0;
+  }
+
+  /**
+   * 强事务分页删除并返回轻量投影列（仅允许在活跃事务内调用，fail-closed 拒绝无事务或非法 limit），
+   * 保证返回的元数据（如 S3 外置对象键）与本事务实际删除的行严格一致。
+   */
+  protected async deleteManyPageReturning({
+    filter,
+    limit,
+    extraProjection,
+    txOpts
+  }: {
+    filter: FilterQuery<TDoc>;
+    limit: number;
+    extraProjection?: Record<string, 1>;
+    txOpts: MongoTxOpts;
+  }): Promise<{ deletedCount: number; rows: Array<Record<string, unknown>> }> {
+    if (!this.isInActiveTransaction(txOpts)) {
+      throw new DbConfigurationError(
+        `deleteManyPageReturning on Mongo collection "${this.tableName}" requires an active transaction`
+      );
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MONGO_DELETE_BATCH_LIMIT) {
+      throw new RangeError('Invalid deletion page size');
+    }
+    const projection: Record<string, 1> = extraProjection
+      ? { _id: 1, ...extraProjection }
+      : { _id: 1 };
+    const rows = await this.model
+      .find(filter, projection, { ...txOpts, limit, batchSize: limit })
+      .read('primary')
+      .lean<Array<Record<string, unknown>>>();
+    if (!rows.length) return { deletedCount: 0, rows: [] };
+    const result = await this.model.deleteMany(
+      { ...filter, _id: { $in: rows.map((row) => row._id) } },
+      { ...txOpts, hint: { _id: 1 } }
+    );
+    return { deletedCount: result.deletedCount ?? 0, rows };
   }
 
   /**

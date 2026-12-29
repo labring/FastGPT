@@ -11,6 +11,10 @@ import {
   getSubapps,
   getExecuteTool
 } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/utils';
+import {
+  ApiHttpError,
+  ChatResponseStorageUnavailableError
+} from '@fastgpt/service/common/http/apiError';
 import { READ_FILES_TOOL_NAME } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { createReadFilesTool } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/readFile';
 
@@ -387,6 +391,26 @@ describe('Agent read_files tool protocol', () => {
 
     expect(result.response).toBe('plain result');
     expect(result.content).toBeUndefined();
+
+    const storageErr = new ChatResponseStorageUnavailableError();
+    dispatchSubAgentToolMock.mockRejectedValueOnce(storageErr);
+    const subExec = createExecuteToolForTest({
+      getSubApp: () => ({ type: 'workflow', id: 'sub', name: 'S', avatar: '', params: {} })
+    });
+    const wfCtx = {
+      fileContext: await createTestWorkflowFileContext(),
+      mcpClientMemory: {},
+      checkIsStopping: () => false
+    };
+    const runInCtx = <T>(fn: () => Promise<T>) => runWithTestWorkflowContext(wfCtx, fn);
+    await expect(
+      runInCtx(() => subExec({ callId: 'c1', toolId: 'sub', args: '{"userChatInput":"hi"}' }))
+    ).rejects.toBe(storageErr);
+    dispatchToolMock.mockRejectedValueOnce(new ApiHttpError(503, 'upstream gateway 503'));
+    expect(
+      (await runInCtx(() => executeTool({ callId: 'c2', toolId: 'system-tool', args: '{}' })))
+        .response
+    ).toBe('Tool error: upstream gateway 503');
   });
 
   it('strictly validates SubAppRuntimeSchema dispatch tool type and rejects unknown types', () => {

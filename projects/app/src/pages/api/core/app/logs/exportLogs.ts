@@ -67,11 +67,10 @@ const schema = z.object({
   filename: z.string()
 });
 const ticket = createExportTicket({ path: exportPaths.exportLogs, schema });
-const authorize = (req: ApiRequestProps, appId?: string) =>
+const authorize = (req: ApiRequestProps, appId: string) =>
   authApp({
     req,
     authToken: true,
-    authAppApiKey: true,
     appId,
     per: AppReadChatLogPerVal
   });

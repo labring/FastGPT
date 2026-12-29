@@ -177,9 +177,9 @@ describe('model issue scan with MongoDB', () => {
     });
     vi.spyOn(client, 'startSession').mockImplementationOnce((options) => {
       const session = startSession(options);
-      const withTransaction = session.withTransaction.bind(session);
-      vi.spyOn(session, 'withTransaction').mockImplementationOnce(async (callback, options) => {
-        await withTransaction(callback, options);
+      const commit = session.commitTransaction.bind(session);
+      vi.spyOn(session, 'commitTransaction').mockImplementationOnce(async () => {
+        await commit();
         throw uncertainCommit;
       });
       return session;

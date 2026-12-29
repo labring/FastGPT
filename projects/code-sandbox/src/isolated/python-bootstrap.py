@@ -109,7 +109,12 @@ _FORBIDDEN_BUILTINS = frozenset({
 
 
 def _write_result(payload):
-    sys.stdout.write(_original_json_dumps({'type': 'result', **payload}, ensure_ascii=False, default=str) + '\n')
+    line = (
+        _original_json_dumps({'type': 'result', **payload}, ensure_ascii=False, default=str)
+        .replace('\u2028', '\\u2028')
+        .replace('\u2029', '\\u2029')
+    )
+    sys.stdout.write(line + '\n')
     sys.stdout.flush()
 
 
@@ -1202,7 +1207,7 @@ def _create_user_helpers():
             body_text = None
         rpc_seq[0] += 1
         req_id = f'http-{rpc_seq[0]}'
-        stdout_write(json_dumps_fn({
+        request_line = json_dumps_fn({
             'type': 'http_request',
             'id': req_id,
             'payload': {
@@ -1213,7 +1218,8 @@ def _create_user_helpers():
                 'timeout': timeout,
                 'timeoutMs': timeout_ms
             }
-        }, ensure_ascii=False, default=str) + '\n')
+        }, ensure_ascii=False, default=str).replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
+        stdout_write(request_line + '\n')
         stdout_flush()
 
         while True:

@@ -17,6 +17,7 @@ import type {
 } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { chatCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { serviceEnv } from '@fastgpt/service/env';
 import { insertAppDoc } from '@test/utils/appFixture';
 import { findOneChatDoc, insertChatDoc, updateOneChatDoc } from '@test/utils/chatFixture';
@@ -645,6 +646,7 @@ describe('saveChat', () => {
             value: []
           },
           workflowRuntimeSummary: {
+            ...createWorkflowRuntimeSummary(),
             citeCollectionIds: [],
             errorCount: 0,
             totalPoints: 15,
@@ -670,6 +672,7 @@ describe('saveChat', () => {
             value: []
           },
           workflowRuntimeSummary: {
+            ...createWorkflowRuntimeSummary(),
             citeCollectionIds: ['collection-summary'],
             errorCount: 1,
             totalPoints: 9,
@@ -703,6 +706,7 @@ describe('saveChat', () => {
         {
           chatId: 'runtime-chat-summary',
           workflowRuntimeSummary: {
+            ...createWorkflowRuntimeSummary(),
             citeCollectionIds: [],
             errorCount: 0,
             totalPoints: 3,
@@ -717,7 +721,8 @@ describe('saveChat', () => {
       await runPreparedRound({
         ...firstProps,
         workflowRuntimeSummary: {
-          ...firstProps.workflowRuntimeSummary!,
+          ...createWorkflowRuntimeSummary(),
+          ...firstProps.workflowRuntimeSummary,
           llmInputTokens: 3,
           llmOutputTokens: 5
         }
@@ -743,6 +748,7 @@ describe('saveChat', () => {
       const aiDataId = 'log-push-ai-data-id';
       const props = createMockProps(
         {
+          durationSeconds: undefined,
           aiContent: {
             dataId: aiDataId,
             obj: ChatRoleEnum.AI,
@@ -782,6 +788,22 @@ describe('saveChat', () => {
       expect(axiosPostMock.mock.calls[0][1]).toMatchObject({
         chatId: props.chatId,
         responseTime: 1250,
+        sourceId: `test-${testAppId}`
+      });
+
+      // 当 chatitems.durationSeconds 存在时优先直读，无需回查响应明细聚合。
+      const directProps = createMockProps(
+        {
+          chatId: `${props.chatId}-direct`,
+          durationSeconds: 2.5
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await runPreparedRound(directProps);
+      await vi.waitFor(() => expect(axiosPostMock).toHaveBeenCalledTimes(2));
+      expect(axiosPostMock.mock.calls[1][1]).toMatchObject({
+        chatId: directProps.chatId,
+        responseTime: 2500,
         sourceId: `test-${testAppId}`
       });
     });
@@ -825,6 +847,7 @@ describe('saveChat', () => {
             appSandboxEnabled: true
           },
           workflowRuntimeSummary: {
+            ...createWorkflowRuntimeSummary(),
             citeCollectionIds: [],
             errorCount: 0,
             totalPoints: 0,
@@ -1002,6 +1025,7 @@ describe('saveChat', () => {
             ]
           },
           workflowRuntimeSummary: {
+            ...createWorkflowRuntimeSummary(),
             citeCollectionIds: [],
             errorCount: 0,
             totalPoints: 0,

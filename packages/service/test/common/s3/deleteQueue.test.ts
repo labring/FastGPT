@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidStorageObjectKeyError } from '@fastgpt-sdk/storage';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
 import {
   clearSystemInstanceConfigCollection,
   seedSystemInstanceConfigDocs
@@ -293,8 +294,10 @@ describe('executeS3DeleteJob', () => {
     expect(deleteObjectsByPrefix).toHaveBeenCalled();
   });
 
-  it('does not derive another parsed prefix from a new parsed object key', async () => {
-    const key = 'dataset/team/parsed/0123456789abcdef0123456789abcdef/image.png';
+  it('does not derive another parsed prefix from a new parsed or chat-response-offload object key', async () => {
+    const parsedKey = 'dataset/team/parsed/0123456789abcdef0123456789abcdef/image.png';
+    const offloadKey = 'chat-response-offload/app/a1/response/r1.json.gz';
+    const normalKey = 'chat/team/file.txt';
     const deleteObjectsByMultiKeys = vi.fn().mockResolvedValue({ keys: [] });
     const deleteObjectsByPrefix = vi.fn().mockResolvedValue({ keys: [] });
 
@@ -304,9 +307,21 @@ describe('executeS3DeleteJob', () => {
       }
     } as any;
 
-    await executeS3DeleteJob({ bucketName: 'fastgpt-private', keys: [key] });
+    await executeS3DeleteJob({
+      bucketName: 'fastgpt-private',
+      keys: [parsedKey, offloadKey, normalKey]
+    });
 
-    expect(deleteObjectsByMultiKeys).toHaveBeenCalledWith({ keys: [key] });
-    expect(deleteObjectsByPrefix).not.toHaveBeenCalled();
+    expect(deleteObjectsByMultiKeys).toHaveBeenCalledWith({
+      keys: [parsedKey, offloadKey, normalKey]
+    });
+    expect(deleteObjectsByPrefix).toHaveBeenCalledTimes(1);
+    expect(deleteObjectsByPrefix).toHaveBeenCalledWith({ prefix: getS3ParsedPrefix(normalKey) });
+
+    vi.resetModules();
+    ['', '/buckets/base', '/buckets/public', '/buckets/private'].forEach((s) =>
+      vi.doUnmock(`@fastgpt/service/common/s3${s}`)
+    );
+    expect(typeof (await import('@fastgpt/service/common/s3')).initS3Buckets).toBe('function');
   });
 });

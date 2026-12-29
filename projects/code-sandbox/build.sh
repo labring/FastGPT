@@ -17,7 +17,7 @@ if [ "${SANDBOX_BUILD_NATIVE_JS:-}" = "true" ]; then
 fi
 
 # 编译入口（配置见 tsdown.config.ts）：
-#   - 同时打包 index 和 worker 两个独立 bundle
+#   - 打包 index、scheduler 与 worker 入口
 #   - 所有 npm 依赖均打入 bundle（noExternal），仅保留 Node 内置模块外部化
 #   - 扁平输出到 dist 根目录
 echo "Building entries..."
@@ -25,6 +25,7 @@ pnpm exec tsdown
 
 # package.json 已声明 type:module，直接改后缀为 .js
 mv dist/index.mjs dist/index.js
+mv dist/scheduler.mjs dist/scheduler.js
 mv dist/worker.mjs dist/worker.js
 mv dist/python-isolated-runner.mjs dist/python-isolated-runner.js
 
