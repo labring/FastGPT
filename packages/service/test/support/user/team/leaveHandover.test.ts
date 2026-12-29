@@ -432,8 +432,14 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
     ).toBeNull();
   });
 
-  it.each(['valid', 'last page rollback', 'missing permission', 'string reference'] as const)(
-    'only finishes after processing the exact source ACL row (%s)',
+  it.each([
+    'valid',
+    'last page rollback',
+    'missing permission',
+    'string reference',
+    'corrupt recipient'
+  ] as const)(
+    'only finishes after validating both sides of the ACL transfer (%s)',
     async (kind) => {
       const {
         owner,
@@ -466,6 +472,16 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       };
       const permissions = connectionMongo.connection.collection('resource_permissions');
       await permissions.insertOne(source);
+      const corruptRecipient = kind === 'corrupt recipient' ? new Types.ObjectId() : undefined;
+      if (corruptRecipient) {
+        await permissions.insertOne({
+          _id: corruptRecipient,
+          teamId: source.teamId,
+          tmbId: new Types.ObjectId(target.tmbId),
+          resourceType: source.resourceType,
+          resourceId: source.resourceId
+        });
+      }
       const repo = injectRepo(TeamMemberLeaveTaskRepoToken);
       const task = await repo.create({
         data: { teamId, tmbId: leaving.tmbId, targetTmbId: target.tmbId }
@@ -495,7 +511,10 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
       else {
         expect(remaining?.isolatedAt).toBeInstanceOf(Date);
         expect(remaining?.cursor).toBeUndefined();
-        expect(remaining?.isolationError).toContain(String(source._id));
+        expect(remaining?.isolationError).toContain('resource_permissions');
+        expect(remaining?.isolationError).toContain(String(corruptRecipient ?? source._id));
+        expect(remaining?.runId).toBeUndefined();
+        expect(remaining?.leaseUntil).toBeUndefined();
       }
       expect(await repo.existsByTeamAndTmb({ teamId, tmbId: leaving.tmbId })).toBe(!valid);
       expect(await permissions.countDocuments({ _id: source._id, tmbId: source.tmbId })).toBe(
@@ -507,6 +526,7 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
         resourceType: PerResourceTypeEnum.collection,
         resourceId: col._id
       });
+      if (corruptRecipient) expect(recipient?._id).toEqual(corruptRecipient);
       expect(recipient?.permission).toBe(valid ? ReadRoleVal : undefined);
     }
   );

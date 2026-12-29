@@ -385,6 +385,8 @@ export type ResourcePermissionRepository = {
       tmbIds: readonly string[];
       resourceTypes?: readonly PerResourceTypeEnum[];
       resourceIds?: readonly string[];
+      /** Mongo 异步交接合并权限时使用 strict，避免将损坏的个人 ACL 当成不存在。 */
+      onRowError?: 'strict' | 'skip';
     } & DbReadOptions
   ) => Promise<ResourcePermissionDTO[]>;
 

@@ -839,6 +839,7 @@ export class MongoResourcePermissionRepository
     tmbIds,
     resourceTypes,
     resourceIds,
+    onRowError,
     tx,
     useReadReplica
   }: {
@@ -846,6 +847,7 @@ export class MongoResourcePermissionRepository
     tmbIds: readonly string[];
     resourceTypes?: readonly PerResourceTypeEnum[];
     resourceIds?: readonly string[];
+    onRowError?: 'strict' | 'skip';
   } & DbReadOptions): Promise<ResourcePermissionDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
@@ -868,11 +870,16 @@ export class MongoResourcePermissionRepository
         : {})
     };
 
+    const parsePermissions = (docs: readonly unknown[]) =>
+      onRowError === 'strict'
+        ? docs.map((doc) => this.parseRow(normalizePermissionDoc(doc)))
+        : this.parseList(docs.map(normalizePermissionDoc));
+
     if (resourceIds === undefined) {
       const docs = await this.model
         .find(baseFilter, RESOURCE_PERMISSION_PROJECTION, readOpts)
         .lean();
-      return this.parseList(docs.map(normalizePermissionDoc));
+      return parsePermissions(docs);
     }
 
     const resourceOids = this.validUniqueOids(resourceIds);
@@ -892,7 +899,7 @@ export class MongoResourcePermissionRepository
           readOpts
         )
         .lean();
-      for (const row of this.parseList(docs.map(normalizePermissionDoc))) {
+      for (const row of parsePermissions(docs)) {
         parsedRows.push(row);
       }
     }

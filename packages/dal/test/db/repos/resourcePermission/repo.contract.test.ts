@@ -227,6 +227,34 @@ describe.each(
     ).rejects.toMatchObject({ recordId: String(id) });
   });
 
+  it('keeps permissive ACL reads by default and identifies a damaged row for strict handover', async () => {
+    if (backend.dialect !== 'mongo') return;
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const resourceId = createEntityId();
+    const id = new Types.ObjectId();
+    await ctx.insertRawRow({
+      table: ResourcePermissionCollectionName,
+      row: {
+        _id: id,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: new Types.ObjectId(resourceId)
+      }
+    });
+    for (const resourceIds of [undefined, [resourceId]]) {
+      const query = { teamId, tmbIds: [tmbId], resourceIds };
+      await expect(repo.listByTeamAndTmbs(query)).resolves.toEqual([]);
+      await expect(
+        repo.listByTeamAndTmbs({ ...query, onRowError: 'strict' })
+      ).rejects.toMatchObject({
+        table: ResourcePermissionCollectionName,
+        recordId: String(id)
+      });
+    }
+  });
+
   it('upserts, finds, lists, filters collaborators, and respects team isolation and invalid IDs', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();

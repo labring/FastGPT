@@ -390,6 +390,7 @@ const transferAclPage = async (ctx: BatchContext) => {
       newTmbId: target.targetTmbId,
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: merge,
+      onRowError: 'strict',
       newTmbInheritedCollaborators: await resolveTargetInheritedCollaboratorsInTx({
         teamId,
         targetTmbId: target.targetTmbId,
