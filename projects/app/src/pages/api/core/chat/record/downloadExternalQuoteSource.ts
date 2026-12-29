@@ -4,8 +4,10 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import type { NextApiResponse } from 'next';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { downloadExternalDatasetSourceDocument } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 import { DownloadExternalQuoteSourceBodySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -46,23 +48,32 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const verifiedQuote = await assertExternalQuoteInChatItem({
-    sourceType,
-    sourceId: authRes.sourceId,
-    chatId,
-    chatItemDataId,
-    datasetId,
-    documentId,
-    quoteId
-  });
+  const isOutLink =
+    authRes.authType === AuthUserTypeEnum.outLink || Boolean(outLinkAuthData?.shareId);
 
-  const downloaded = await downloadExternalDatasetSourceDocument({
-    teamId: authRes.teamId,
-    tmbId: authRes.tmbId,
-    datasetId,
-    documentId,
-    expectedTargetFingerprint: verifiedQuote.externalTargetFingerprint
-  });
+  let verifiedQuote: Awaited<ReturnType<typeof assertExternalQuoteInChatItem>>;
+  let downloaded: Awaited<ReturnType<typeof downloadExternalDatasetSourceDocument>>;
+  try {
+    verifiedQuote = await assertExternalQuoteInChatItem({
+      sourceType: authRes.sourceType,
+      sourceId: authRes.sourceId,
+      chatId,
+      chatItemDataId,
+      datasetId,
+      documentId,
+      quoteId
+    });
+
+    downloaded = await downloadExternalDatasetSourceDocument({
+      teamId: authRes.teamId,
+      tmbId: authRes.tmbId,
+      datasetId,
+      documentId,
+      expectedTargetFingerprint: verifiedQuote.externalTargetFingerprint
+    });
+  } catch (error) {
+    throw isOutLink ? sanitizeOutLinkError(error) : error;
+  }
 
   const filename =
     downloaded.filename || verifiedQuote.sourceName || `${downloaded.documentId}.bin`;

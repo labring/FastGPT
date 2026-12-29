@@ -1,3 +1,5 @@
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 
 /**
@@ -10,6 +12,9 @@ export const PLUGIN_SECRET_MASKED_VALUE = '******';
 /** 判断值是否为已加密的插件密文对象 `{ secret: string }`。 */
 export const isPluginSecretCipherObject = (value: unknown): value is { secret: string } =>
   isPlainRecord(value) && 'secret' in value && typeof value.secret === 'string';
+
+const isClientSecretCipherEnvelope = (value: unknown): boolean =>
+  value !== null && typeof value === 'object' && 'secret' in value;
 
 const tryDecryptCipherObject = (
   value: unknown,
@@ -45,6 +50,7 @@ export const hasConfiguredPluginSecretValue = (value: unknown): boolean => {
 
 /**
  * 将前端提交的配置与既有配置合并：
+ * - 严禁客户端在 `incoming` 中直接传入内部密文对象 `{ secret }`（仅允许数据库 `existing` 持有）；
  * - 密钥字段传入脱敏占位值：保留既有密文，不拿掩码覆盖真实密钥；
  * - 传入空值（`undefined` / `null` / `''`）：删除该字段；
  * - 传入新值：交给后续加密步骤处理。
@@ -65,6 +71,13 @@ export const mergePluginSecretsForUpdate = ({
   const result: Record<string, unknown> = { ...(existing ?? {}) };
 
   for (const [key, value] of Object.entries(incoming)) {
+    if (isClientSecretCipherEnvelope(value)) {
+      throw new UserConfigError(
+        `Client secret payload field "${key}" must not contain an encrypted cipher object`,
+        i18nT('common:error.invalid_params')
+      );
+    }
+
     if (secretKeys.has(key) && value === maskedValue) {
       const existingValue = existing?.[key];
       if (hasConfiguredPluginSecretValue(existingValue)) {

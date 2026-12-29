@@ -3,7 +3,9 @@ import { assertExternalQuotesForChunksInChatItem } from '@/service/support/permi
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { getExternalDatasetSourceChunks } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   GetExternalQuoteChunksBodySchema,
   GetExternalQuoteChunksResponseSchema,
@@ -39,22 +41,29 @@ async function handler(req: ApiRequestProps): Promise<GetExternalQuoteChunksResp
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const verifiedQuotes = await assertExternalQuotesForChunksInChatItem({
-    sourceType,
-    sourceId: authRes.sourceId,
-    chatId,
-    chatItemDataId,
-    quoteIds,
-    allowAllQuoteList: Boolean(authRes.showFullText)
-  });
+  const isOutLink =
+    authRes.authType === AuthUserTypeEnum.outLink || Boolean(outLinkAuthData?.shareId);
 
-  const result = await getExternalDatasetSourceChunks({
-    teamId: authRes.teamId,
-    tmbId: authRes.tmbId,
-    items: verifiedQuotes
-  });
+  try {
+    const verifiedQuotes = await assertExternalQuotesForChunksInChatItem({
+      sourceType: authRes.sourceType,
+      sourceId: authRes.sourceId,
+      chatId,
+      chatItemDataId,
+      quoteIds,
+      allowAllQuoteList: Boolean(authRes.showFullText)
+    });
 
-  return GetExternalQuoteChunksResponseSchema.parse(result);
+    const result = await getExternalDatasetSourceChunks({
+      teamId: authRes.teamId,
+      tmbId: authRes.tmbId,
+      items: verifiedQuotes
+    });
+
+    return GetExternalQuoteChunksResponseSchema.parse(result);
+  } catch (error) {
+    throw isOutLink ? sanitizeOutLinkError(error) : error;
+  }
 }
 
 export default NextAPI(handler);

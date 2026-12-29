@@ -153,6 +153,53 @@ describe('externalDataset config helpers', () => {
     });
   });
 
+  it('rejects client-submitted { secret } cipher objects on both secret and non-secret keys', () => {
+    const secretKeys = getExternalDatasetSecretKeys(sampleSecretSchema);
+
+    // 攻击场景 1：客户端对密钥字段直接提交 { secret: "..." } 试图绕过加密或伪造密文
+    expect(() =>
+      mergeExternalDatasetSecretsForUpdate({
+        incoming: {
+          baseUrl: 'https://dify.example.com',
+          apiKey: { secret: 'forged-cipher-text' }
+        },
+        existing: undefined,
+        secretKeys,
+        secretSchema: sampleSecretSchema
+      })
+    ).toThrow(UserConfigError);
+
+    // 攻击场景 2：客户端对非密钥字段提交 { secret: "<ciphertext>" } 试图利用 decryptCipherObjectsFallback 充当解密预言机
+    expect(() =>
+      mergeExternalDatasetSecretsForUpdate({
+        incoming: {
+          baseUrl: { secret: 'leaked-aes-gcm-ciphertext' },
+          apiKey: 'plain-key'
+        },
+        existing: undefined,
+        secretKeys,
+        secretSchema: sampleSecretSchema
+      })
+    ).toThrow(UserConfigError);
+
+    // 攻击场景 3：客户端对未声明字段或非字符串 secret 载荷同样拒绝
+    expect(() =>
+      mergeExternalDatasetSecretsForUpdate({
+        incoming: {
+          baseUrl: 'https://dify.example.com',
+          apiKey: 'plain-key',
+          extraField: { secret: 123 }
+        },
+        existing: {
+          baseUrl: 'https://dify.example.com',
+          apiKey: { secret: 'enc:trusted-db-cipher' }
+        },
+        secretKeys,
+        secretSchema: sampleSecretSchema
+      })
+    ).toThrow(UserConfigError);
+  });
+
   it('validates all required secrets (including those with default values) while allowing optional fields', () => {
     expect(() =>
       assertRequiredExternalDatasetSecrets({

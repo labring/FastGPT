@@ -743,7 +743,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-1' });
 
-    // 3. 工具分享（responseAllData=true, isPublicShare=true）：保留工具输出字段，但 showFullText=false 时不提前泄露引用与候选、并剥离审核记录
+    // 3. 工具分享（isOutLink=true, isPlugin=true, isPublicShare=true, responseAllData=false）：命中工具外链出口，保留工具输出字段，但 showFullText=false 时不提前泄露引用与候选、并剥离审核记录
     const toolStream = vi.fn();
     await runWithTestWorkflowContext(
       {
@@ -756,9 +756,11 @@ describe('createWorkflowEntryNodeResponseSink', () => {
         const sink = createWorkflowEntryNodeResponseSink({
           writer: createWriter(),
           apiVersion: 'v2',
-          responseAllData: true,
+          responseAllData: false,
           responseDetail: true,
           showFullText: false,
+          isOutLink: true,
+          isPlugin: true,
           isPublicShare: true
         });
         await sink.publish([
@@ -903,7 +905,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-replay-1' });
 
-    // 3. 公开 workflowTool 分享（responseAllData=true, isPublicShare=true, showFullText=false）：剥离引用、候选、指纹与审核记录
+    // 3. 公开 workflowTool 分享（isOutLink=true, isPlugin=true, isPublicShare=true, responseAllData=false, showFullText=false）：命中工具外链分支，剥离引用、候选、指纹与审核记录
     const publicToolStream = vi.fn();
     await runWithTestWorkflowContext(
       {
@@ -916,9 +918,11 @@ describe('createWorkflowEntryNodeResponseSink', () => {
         const sink = createWorkflowEntryNodeResponseSink({
           writer: createWriter(),
           apiVersion: 'v2',
-          responseAllData: true,
+          responseAllData: false,
           responseDetail: true,
           showFullText: false,
+          isOutLink: true,
+          isPlugin: true,
           isPublicShare: true
         });
         sink.emitOnly([preloadedDatasetResponse]);

@@ -5,8 +5,10 @@ import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type'
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { buildExternalDatasetTargetFingerprint } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
@@ -280,5 +282,59 @@ describe('POST /api/core/chat/record/downloadExternalQuoteSource', () => {
       `filename*=UTF-8''${encodeURIComponent('差旅制度.pdf')}`
     );
     expect(String(fallbackCtx.res.getHeader('content-disposition'))).not.toContain('doc-1.bin');
+  });
+
+  it('sanitizes unexpected upstream errors for outLink visitors and forwards auth-normalized sourceType', async () => {
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      authType: AuthUserTypeEnum.outLink,
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
+      chat: { chatId: 'chat-1' },
+      showCite: true,
+      showFullText: true,
+      canDownloadSource: true
+    });
+    mocks.downloadExternalDatasetDocument.mockRejectedValueOnce(
+      new Error('RAGFlow 500 internal trace http://10.0.0.9:9380/download')
+    );
+
+    const outLinkCtx = buildHttpContext({
+      outLinkAuthData: { shareId: 'share-abc', outLinkUid: 'uid-1' }
+    });
+    await expect(handler(outLinkCtx.req, outLinkCtx.res)).rejects.toThrow(
+      PUBLIC_OUTLINK_ERROR_TEXT
+    );
+    expect(mocks.findChatItemByDataId).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.workflowBuilder
+      })
+    );
+    expect(mocks.listChatItemResponseByDataIds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.workflowBuilder
+      })
+    );
+
+    // 鉴权团队成员仍保留诊断错误
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      authType: AuthUserTypeEnum.token,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chat: { chatId: 'chat-1' },
+      showCite: true,
+      showFullText: true,
+      canDownloadSource: true
+    });
+    mocks.downloadExternalDatasetDocument.mockRejectedValueOnce(
+      new Error('RAGFlow upstream download timed out')
+    );
+    const teamCtx = buildHttpContext();
+    await expect(handler(teamCtx.req, teamCtx.res)).rejects.toThrow(
+      'RAGFlow upstream download timed out'
+    );
   });
 });

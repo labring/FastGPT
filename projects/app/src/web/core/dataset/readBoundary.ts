@@ -25,6 +25,7 @@ import {
   DatasetStatusReadSchema,
   DatasetTagSchema,
   DatasetTypeReadSchema,
+  ExternalDatasetSupportedEventReadSchema,
   SearchScoreTypeReadSchema,
   TrainingModeReadSchema,
   type ChunkSettingsType,
@@ -122,6 +123,20 @@ export const normalizeDatasetListItem = (item: DatasetListItemType): DatasetList
   };
 };
 
+const normalizeExternalDatasetMeta = (
+  meta: NonNullable<DatasetItemType['externalDatasetMeta']>
+): NonNullable<DatasetItemType['externalDatasetMeta']> => {
+  if (!Array.isArray(meta.supportedEvents)) {
+    return meta;
+  }
+  return {
+    ...meta,
+    supportedEvents: meta.supportedEvents.map((event) =>
+      ExternalDatasetSupportedEventReadSchema.parse(event)
+    )
+  };
+};
+
 /** 归一化知识库详情响应。 */
 export const normalizeDatasetDetail = (item: DatasetItemType): DatasetItemType => {
   const valid = assertResponseObject(item, 'dataset detail');
@@ -135,6 +150,11 @@ export const normalizeDatasetDetail = (item: DatasetItemType): DatasetItemType =
     ...(isPlainRecord(valid.chunkSettings)
       ? {
           chunkSettings: normalizeChunkSettingsFields(valid.chunkSettings)
+        }
+      : {}),
+    ...(isPlainRecord(valid.externalDatasetMeta)
+      ? {
+          externalDatasetMeta: normalizeExternalDatasetMeta(valid.externalDatasetMeta)
         }
       : {})
   };

@@ -223,7 +223,7 @@ export const ExternalDatasetConfigSchema = z
   .meta({ description: '第三方只读知识库插件配置' });
 export type ExternalDatasetConfigType = z.infer<typeof ExternalDatasetConfigSchema>;
 
-const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
+export const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
   'search',
   'validate',
   'listDatasets',

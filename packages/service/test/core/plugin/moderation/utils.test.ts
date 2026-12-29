@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import {
   decryptModerationSecrets,
   encryptModerationSecrets,
@@ -166,6 +167,24 @@ describe('mergeModerationSecretsForUpdate', () => {
     const merged = mergeModerationSecretsForUpdate({ incoming: undefined, existing, secretKeys });
 
     expect(merged).toEqual(existing);
+  });
+
+  it('rejects client-submitted { secret } cipher envelopes in incoming secretsVal', () => {
+    expect(() =>
+      mergeModerationSecretsForUpdate({
+        incoming: { accessKeyId: { secret: 'forged-cipher' } },
+        existing: undefined,
+        secretKeys
+      })
+    ).toThrow(UserConfigError);
+
+    expect(() =>
+      mergeModerationSecretsForUpdate({
+        incoming: { strategyId: { secret: 'leaked-cipher' } },
+        existing: { accessKeyId: { secret: 'trusted-db-cipher' } },
+        secretKeys
+      })
+    ).toThrow(UserConfigError);
   });
 });
 

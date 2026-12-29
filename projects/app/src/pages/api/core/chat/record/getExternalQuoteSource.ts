@@ -3,7 +3,9 @@ import { assertExternalQuoteInChatItem } from '@/service/support/permission/auth
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { getExternalDatasetSourceDocument } from '@fastgpt/service/core/dataset/externalDataset/service';
+import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
 import {
   GetExternalQuoteSourceBodySchema,
   GetExternalQuoteSourceResponseSchema,
@@ -43,29 +45,36 @@ async function handler(req: ApiRequestProps): Promise<GetExternalQuoteSourceResp
     return Promise.reject(ChatErrEnum.unAuthChat);
   }
 
-  const verifiedQuote = await assertExternalQuoteInChatItem({
-    sourceType,
-    sourceId: authRes.sourceId,
-    chatId,
-    chatItemDataId,
-    datasetId,
-    documentId,
-    quoteId
-  });
+  const isOutLink =
+    authRes.authType === AuthUserTypeEnum.outLink || Boolean(outLinkAuthData?.shareId);
 
-  const result = await getExternalDatasetSourceDocument({
-    teamId: authRes.teamId,
-    tmbId: authRes.tmbId,
-    datasetId,
-    documentId,
-    expectedTargetFingerprint: verifiedQuote.externalTargetFingerprint,
-    remoteChunkId: verifiedQuote.remoteChunkId,
-    chunkIndex: verifiedQuote.chunkIndex,
-    page,
-    pageSize
-  });
+  try {
+    const verifiedQuote = await assertExternalQuoteInChatItem({
+      sourceType: authRes.sourceType,
+      sourceId: authRes.sourceId,
+      chatId,
+      chatItemDataId,
+      datasetId,
+      documentId,
+      quoteId
+    });
 
-  return GetExternalQuoteSourceResponseSchema.parse(result);
+    const result = await getExternalDatasetSourceDocument({
+      teamId: authRes.teamId,
+      tmbId: authRes.tmbId,
+      datasetId,
+      documentId,
+      expectedTargetFingerprint: verifiedQuote.externalTargetFingerprint,
+      remoteChunkId: verifiedQuote.remoteChunkId,
+      chunkIndex: verifiedQuote.chunkIndex,
+      page,
+      pageSize
+    });
+
+    return GetExternalQuoteSourceResponseSchema.parse(result);
+  } catch (error) {
+    throw isOutLink ? sanitizeOutLinkError(error) : error;
+  }
 }
 
 export default NextAPI(handler);

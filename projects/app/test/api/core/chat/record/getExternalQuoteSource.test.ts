@@ -5,8 +5,10 @@ import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type'
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { buildExternalDatasetTargetFingerprint } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
@@ -399,5 +401,57 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
         result.chunks[0] !== null &&
         'metadata' in result.chunks[0]
     ).toBe(false);
+  });
+
+  it('sanitizes unexpected upstream errors for outLink visitors and forwards auth-normalized sourceType', async () => {
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      authType: AuthUserTypeEnum.outLink,
+      sourceType: ChatSourceTypeEnum.workflowBuilder,
+      sourceId: appId,
+      chat: { chatId: 'chat-1' },
+      showCite: true,
+      showFullText: true
+    });
+    mocks.getExternalDatasetDocument.mockRejectedValueOnce(
+      new Error('Upstream Dify 502 from http://10.0.0.12:8080/v1/secret-internal-path')
+    );
+
+    const outLinkCtx = buildHttpContext({
+      outLinkAuthData: { shareId: 'share-abc', outLinkUid: 'uid-1' }
+    });
+    await expect(handler(outLinkCtx.req, outLinkCtx.res)).rejects.toThrow(
+      PUBLIC_OUTLINK_ERROR_TEXT
+    );
+    expect(mocks.findChatItemByDataId).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.workflowBuilder
+      })
+    );
+    expect(mocks.listChatItemResponseByDataIds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.workflowBuilder
+      })
+    );
+
+    // 鉴权团队成员仍保留诊断错误，便于排查插件连接问题
+    mocks.authChatTargetCrud.mockResolvedValueOnce({
+      teamId,
+      tmbId,
+      authType: AuthUserTypeEnum.token,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chat: { chatId: 'chat-1' },
+      showCite: true,
+      showFullText: true
+    });
+    mocks.getExternalDatasetDocument.mockRejectedValueOnce(
+      new Error('Dify upstream returned 502 Bad Gateway')
+    );
+    const teamCtx = buildHttpContext();
+    await expect(handler(teamCtx.req, teamCtx.res)).rejects.toThrow(
+      'Dify upstream returned 502 Bad Gateway'
+    );
   });
 });
