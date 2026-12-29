@@ -211,6 +211,38 @@ describe('splitText2Chunks withRanges（切分器给出实际区间）', () => {
     });
   });
 
+  it('自定义分隔符互相重叠：正文 replaceAll 顺序与区间定位同一口径（首块不借后文同文段页码）', () => {
+    // '##|。##'：先替换全部 '##'（左到右非重叠），再替换 '。##'（已无命中）→ 三段 '第一章。' / '概述' / '第一章。'
+    const rawText = '第一章。##概述##第一章。';
+    const { chunks, ranges } = splitText2Chunks({
+      text: rawText,
+      chunkSize: 512,
+      maxSize: 8192,
+      overlapRatio: 0.2,
+      chunkTriggerType: ChunkTriggerConfigTypeEnum.forceChunk,
+      customReg: ['##|。##'],
+      withRanges: true
+    });
+    expect(chunks).toEqual(['第一章。', '概述', '第一章。']);
+    expect(ranges).toEqual([
+      { start: 0, end: 4 },
+      { start: 6, end: 8 },
+      { start: 10, end: 14 }
+    ]);
+    // 与页面页码换算同一算法：第 1 页 [0,10)，第 2 页 [10, …)
+    const pageBoundaries = [0, 10];
+    expect(
+      ranges!.map((r) => {
+        const page = resolvePageRange({ pageBoundaries, startChar: r!.start, endChar: r!.end });
+        return page ? [page.pageStart, page.pageEnd] : null;
+      })
+    ).toEqual([
+      [1, 1],
+      [1, 1],
+      [2, 2]
+    ]);
+  });
+
   it('代码块：行标记不吞换行与下一行首字（57a 首块 [0,63) 第 1 页；56a 首块含 b）', async () => {
     const makeText = (aCount: number) =>
       '~~~js\n' + 'a'.repeat(aCount) + '\n' + 'b'.repeat(225) + '\n~~~';

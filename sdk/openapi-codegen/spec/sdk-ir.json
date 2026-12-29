@@ -36151,7 +36151,7 @@
                       "variants": [
                         {
                           "kind": "primitive",
-                          "type": "number"
+                          "type": "integer"
                         },
                         {
                           "kind": "primitive",
@@ -36170,7 +36170,7 @@
                       "variants": [
                         {
                           "kind": "primitive",
-                          "type": "number"
+                          "type": "integer"
                         },
                         {
                           "kind": "primitive",
@@ -36425,7 +36425,7 @@
                               "variants": [
                                 {
                                   "kind": "primitive",
-                                  "type": "number"
+                                  "type": "integer"
                                 },
                                 {
                                   "kind": "primitive",
@@ -36444,7 +36444,7 @@
                               "variants": [
                                 {
                                   "kind": "primitive",
-                                  "type": "number"
+                                  "type": "integer"
                                 },
                                 {
                                   "kind": "primitive",
@@ -70697,7 +70697,7 @@
               "variants": [
                 {
                   "kind": "primitive",
-                  "type": "number"
+                  "type": "integer"
                 },
                 {
                   "kind": "primitive",
@@ -70716,7 +70716,7 @@
               "variants": [
                 {
                   "kind": "primitive",
-                  "type": "number"
+                  "type": "integer"
                 },
                 {
                   "kind": "primitive",
@@ -70971,7 +70971,7 @@
                       "variants": [
                         {
                           "kind": "primitive",
-                          "type": "number"
+                          "type": "integer"
                         },
                         {
                           "kind": "primitive",
@@ -70990,7 +70990,7 @@
                       "variants": [
                         {
                           "kind": "primitive",
-                          "type": "number"
+                          "type": "integer"
                         },
                         {
                           "kind": "primitive",

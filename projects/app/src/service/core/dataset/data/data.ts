@@ -166,6 +166,33 @@ export class DatasetDataOperation {
   }
 
   /**
+   * 正文写入后是否需要清空页码（必须在写事务内、锁集合之后调用）。
+   * - 正文没变：不清原页码，不读库；
+   * - 问题变了：原页码必然失效，直接清，不读库；
+   * - 只改答案：QA 拆分集合的页码只跟随问题文本，保留；其它集合需读集合训练类型再决定（同一事务内读取）。
+   */
+  private async resolveClearPageRange({
+    tx,
+    teamId,
+    collectionId,
+    qChanged,
+    isContentChanged
+  }: {
+    tx: DbSession;
+    teamId: string;
+    collectionId: string;
+    qChanged: boolean;
+    isContentChanged: boolean;
+  }) {
+    if (!isContentChanged) return false;
+    if (qChanged) return true;
+    const collectionTrainingType = (
+      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId, tx })
+    )?.trainingType;
+    return collectionTrainingType !== DatasetCollectionDataProcessModeEnum.qa;
+  }
+
+  /**
    * 创建一条 dataset data。
    *
    * 流程顺序：
@@ -436,14 +463,11 @@ export class DatasetDataOperation {
     const hasUpdateS3Ttl =
       getChunkImageReferences([{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }])
         .size > 0;
-    // QA 拆分集合：页码只跟随问题文本变化
-    const collectionTrainingType = (
-      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId })
-    )?.trainingType;
-    const isQaTraining = collectionTrainingType === DatasetCollectionDataProcessModeEnum.qa;
+    // 页码失效判定在写事务内、lockDatasetCollectionForChunkWrite 之后进行（见 resolveClearPageRange）
     const updateRepos: DialectAwareRepoToken[] = [
-      ...(!commit ? [DatasetRepoToken, DatasetCollectionRepoToken] : []),
       DatasetDataRepoToken,
+      DatasetCollectionRepoToken,
+      ...(!commit ? [DatasetRepoToken] : []),
       ...(!commit && isDocumentTraining ? [DatasetQaTrainingRepoToken] : []),
       VectorTaskRepoToken,
       ...(recordUsage ? [UsageTaskRepoToken] : []),
@@ -471,7 +495,13 @@ export class DatasetDataOperation {
         // 重试只改变状态、不更新 updateTime；失败修复还需校验状态，不能覆盖已恢复的任务。
         const qChanged = nextQ !== (mongoData.q ?? '');
         const isContentChanged = qChanged || nextA !== (mongoData.a ?? '');
-        const clearPageRange = isContentChanged && (!isQaTraining || qChanged);
+        const clearPageRange = await this.resolveClearPageRange({
+          tx,
+          teamId,
+          collectionId,
+          qChanged,
+          isContentChanged
+        });
         const modifiedCount = await datasetDataRepo.updateContentAndIndexes({
           id: mongoData._id,
           q: nextQ,
@@ -798,12 +828,6 @@ export class DatasetDataOperation {
     const updateTime = mongoData.updateTime === undefined ? new Date() : mongoData.updateTime;
     const qChanged = nextQ !== (mongoData.q ?? '');
     const isDataChanged = qChanged || nextA !== (mongoData.a ?? '');
-    // QA 拆分集合只看问题是否变化（只改答案保留页码），普通分块按正文内容变化
-    const collectionTrainingType = (
-      await injectRepo(DatasetCollectionRepoToken).findById({ id: collectionId, teamId })
-    )?.trainingType;
-    const clearPageRange =
-      isDataChanged && (collectionTrainingType === DatasetCollectionDataProcessModeEnum.qa ? qChanged : true);
     const { tokens, writingId } = await this.indexOperation.insertVectorForPatch({
       patchResult,
       teamId,
@@ -879,6 +903,14 @@ export class DatasetDataOperation {
 
       const documentTraining =
         isDocumentTraining && (await touchDatasetTrainingRound(mongoData, tx));
+      // 页码失效判定必须在事务内、锁集合之后（见 resolveClearPageRange）
+      const clearPageRange = await this.resolveClearPageRange({
+        tx,
+        teamId,
+        collectionId,
+        qChanged,
+        isContentChanged: isDataChanged
+      });
       const modifiedCount = await datasetDataRepo.updateSystemIndexesAndContent({
         id: mongoData._id,
         q: nextQ,

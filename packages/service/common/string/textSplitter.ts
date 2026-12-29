@@ -1055,8 +1055,49 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       return splitByCodeBlocks(text, maxLen);
     }
 
+    // 自定义分隔符步：正文与区间必须同一口径。
+    // 正文按配置顺序逐个 replaceAll（左到右非重叠），这里单遍手工扫描同一语义，同时记录
+    // 「当前串下标 → 原文下标」映射（替换进去的 splitMarker 字符记 -1），按 marker 切段后直接取段起点，
+    // 不再另起正则重扫原文（分隔符互相重叠时两套口径会错位，首块会借到后文同文段的页码）。
+    let customOrigin: number[] | undefined;
+
     const replaceText = (() => {
       if (typeof reg === 'string') {
+        if (isCustomStep) {
+          const seps = reg.split('|');
+          const marker = splitMarker;
+          // work[i] 对应原文 origin[i]；origin[i] < 0 表示该字符是被替换进去的 marker
+          let work = text;
+          let origin = Array.from({ length: text.length }, (_, i) => i);
+
+          seps.forEach((sep) => {
+            if (maxChunks !== undefined) {
+              const occurrenceCount = countOccurrencesUpTo(work, sep, maxChunks);
+              assertChunkLimit(occurrenceCount + 1, maxChunks);
+            }
+
+            const next: string[] = [];
+            const nextOrigin: number[] = [];
+            let i = 0;
+            while (i < work.length) {
+              if (work.startsWith(sep, i)) {
+                next.push(marker);
+                for (let k = 0; k < marker.length; k++) nextOrigin.push(-1);
+                i += sep.length;
+                continue;
+              }
+              next.push(work[i]);
+              nextOrigin.push(origin[i]);
+              i++;
+            }
+            work = next.join('');
+            origin = nextOrigin;
+          });
+
+          customOrigin = origin;
+          return work;
+        }
+
         let tmpText = text;
         reg.split('|').forEach((itemReg) => {
           if (maxChunks !== undefined) {
@@ -1067,7 +1108,6 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
           tmpText = tmpText.replaceAll(
             itemReg,
             (() => {
-              if (isCustomStep) return splitMarker;
               if (isMarkdownSplit) return `${splitMarker}$1`;
               return `$1${splitMarker}`;
             })()
@@ -1096,25 +1136,27 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       assertChunkLimit(markerCount + 1, maxChunks);
     }
 
-    const splitTexts = replaceText.split(splitMarker).filter((part) => part.trim());
-
-    // 自定义分隔符步：分隔符被 replaceAll 删掉后，indexOf 从上一段末尾回查可能在分隔符内部命中同文。
-    // 直接按原文扫描分隔符，得到每段在原文中的真实区间（段与原文顺序一致）。
-    const customSegments: Array<{ start: number; end: number }> = [];
-    if (props.withRanges && isCustomStep && typeof reg === 'string') {
-      const seps = reg.split('|').filter(Boolean).map((sep) => sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      if (seps.length) {
-        const sepRe = new RegExp(seps.join('|'), 'g');
-        let segStart = 0;
-        let match: RegExpExecArray | null;
-        while ((match = sepRe.exec(text))) {
-          customSegments.push({ start: segStart, end: match.index });
-          segStart = match.index + match[0].length;
-          if (match[0].length === 0) sepRe.lastIndex++;
+    // 自定义分隔符步：按 marker 切段时同步记录每段在 replaceText 中的起点，
+    // 再经 customOrigin 映射回原文（前缀里含被替换掉的 marker → 段起点不可确定，记 undefined）。
+    const customSegments: Array<{ text: string; rawStart: number | undefined }> = [];
+    {
+      const origin = customOrigin;
+      let segStart = 0;
+      for (;;) {
+        const at = replaceText.indexOf(splitMarker, segStart);
+        const part = at >= 0 ? replaceText.slice(segStart, at) : replaceText.slice(segStart);
+        if (part.trim()) {
+          const rawStart = origin?.[segStart];
+          customSegments.push({
+            text: part,
+            rawStart: rawStart !== undefined && rawStart >= 0 ? rawStart : undefined
+          });
         }
-        customSegments.push({ start: segStart, end: text.length });
+        if (at < 0) break;
+        segStart = at + splitMarker.length;
       }
     }
+    const splitTexts = customSegments.map((segment) => segment.text);
     let customSegCursor = 0;
 
     // split 丢了位置：按顺序回查每段在原始 text 中的起点（段与原文顺序一致，title 留在原处）
@@ -1132,14 +1174,9 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         let start: number | undefined;
         if (props.withRanges) {
           if (isCustomStep) {
-            // 自定义分隔符：取原文扫描出的对应段起点（内容完全相等才算）
-            while (customSegCursor < customSegments.length) {
-              const seg = customSegments[customSegCursor++];
-              if (text.slice(seg.start, seg.end) === part) {
-                start = seg.start;
-                break;
-              }
-            }
+            // 自定义分隔符：直接取单遍扫描得到的段起点
+            const segment = customSegments[customSegCursor++];
+            start = segment?.rawStart;
           } else {
             const probe = matchTitle + body;
             const at = probe ? text.indexOf(probe, cursor) : -1;
