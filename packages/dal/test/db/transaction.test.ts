@@ -1,4 +1,4 @@
-import { type ClientSession, Mongoose, Schema } from 'mongoose';
+import { type ClientSession, mongo, Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
@@ -650,6 +650,63 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
+  it('retries only the original commit and preserves success when session cleanup fails', async () => {
+    const col = defineMongoCollection<{ key: string }>({
+      name: 'tx_commit_retry',
+      schema: new Schema({ key: String }, { versionKey: false })
+    });
+    const harness = await createMongoTestHarness({ collections: [col] });
+    try {
+      const model = harness.getModel(col);
+      const hook = vi.fn();
+      let executions = 0;
+      let commit: ClientSession['commitTransaction'] | undefined;
+      const result = await runInTransaction(async (tx) => {
+        executions += 1;
+        const session = unwrapMongoSession(tx)!;
+        tx.afterCommit(hook);
+        await model.create([{ key: 'once' }], { session });
+        const unknown = new mongo.MongoServerError({
+          message: 'Commit acknowledgement unavailable',
+          errorLabels: ['UnknownTransactionCommitResult']
+        });
+        commit = vi.spyOn(session, 'commitTransaction').mockRejectedValueOnce(unknown);
+        session.once('ended', () => {
+          throw new Error('Session cleanup failed');
+        });
+        return 'committed';
+      });
+      expect(result).toBe('committed');
+      expect(executions).toBe(1);
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(await model.countDocuments({ key: 'once' })).toBe(1);
+      expect(hook).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves the original commit timeout when session cleanup fails', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    const timeout = new mongo.MongoOperationTimeoutError('Commit timed out');
+    const hook = vi.fn();
+    try {
+      await expect(
+        runInTransaction(async (tx) => {
+          const session = unwrapMongoSession(tx)!;
+          tx.afterCommit(hook);
+          vi.spyOn(session, 'commitTransaction').mockRejectedValueOnce(timeout);
+          session.once('ended', () => {
+            throw new Error('Session cleanup failed');
+          });
+        })
+      ).rejects.toMatchObject({ code: 'DB_TRANSACTION_OUTCOME_UNKNOWN', cause: timeout });
+      expect(hook).not.toHaveBeenCalled();
+    } finally {
+      await harness.close();
+    }
+  });
+
   it('uses driver retries for commit-only scope and maps commit writeConcern MaxTimeMSExpired to DbTransactionOutcomeUnknownError', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     const seenWithTxOptions: Array<NonNullable<Parameters<ClientSession['withTransaction']>[1]>> =
@@ -665,6 +722,9 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           getMainClient: () => ({
             startSession: async () => {
               const session = await harness.client.startSession();
+              session.once('ended', () => {
+                throw new Error('Session cleanup failed');
+              });
               const origWithTransaction = session.withTransaction.bind(session);
               vi.spyOn(session, 'withTransaction').mockImplementation(async (fn, options) => {
                 if (options !== undefined) {

@@ -1,9 +1,11 @@
 import { mongo, type ClientSession, type Connection } from 'mongoose';
 import {
+  buildSafeDbErrorLogFields,
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
   isDbTransactionOutcomeUnknownError
 } from '../errors';
+import { getDbLogger } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
 import { collectMongoErrorChain } from './errors';
@@ -68,6 +70,15 @@ const isMongoTimeoutError = (error: unknown): boolean =>
         node.writeConcernError !== null &&
         hasMongoTimeoutSignal(node.writeConcernError))
   );
+
+/** 串行释放会话。清理失败不能覆盖已确认的提交结果、原始错误或提交结果未知状态。 */
+const endMongoSession = async (session: ClientSession): Promise<void> => {
+  try {
+    await session.endSession();
+  } catch (error) {
+    getDbLogger().warn('Failed to end MongoDB session', buildSafeDbErrorLogFields(error));
+  }
+};
 
 type MongoTransactionOptions = NonNullable<Parameters<ClientSession['startTransaction']>[0]>;
 
@@ -164,7 +175,7 @@ const runWithDeadline = async <T>({
   });
   const work = run().finally(() => {
     clearTimeout(timer);
-    return session.endSession();
+    return endMongoSession(session);
   });
   return Promise.race([work, timeout]);
 };
@@ -222,7 +233,7 @@ export const createMongoTransactionRunner = ({
       }
       throw error;
     } finally {
-      await session.endSession();
+      await endMongoSession(session);
     }
   };
 };
