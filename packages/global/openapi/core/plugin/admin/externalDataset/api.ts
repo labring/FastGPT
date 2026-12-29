@@ -12,6 +12,10 @@ import { PluginTextSchema } from '../../../../../core/plugin/type';
 export const AdminExternalDatasetPluginItemSchema = z.object({
   pluginId: z.string().meta({ description: '插件 ID', example: 'dify' }),
   version: z.string().meta({ description: '当前版本号', example: '1.0.0' }),
+  etag: z.string().optional().meta({
+    description: '插件包内容标识，用于识别同版本重发包更新',
+    example: 'sha256:abc123'
+  }),
   name: PluginTextSchema.meta({
     description: '插件名称',
     example: { en: 'Dify Knowledge Base', 'zh-CN': 'Dify 知识库' }

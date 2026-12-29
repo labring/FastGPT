@@ -29,6 +29,7 @@ export async function handler(
     orderedPlugins.map(async (plugin) => ({
       pluginId: plugin.pluginId,
       version: plugin.version,
+      etag: plugin.etag,
       name: plugin.name,
       description: plugin.description,
       avatar: 'icon' in plugin ? (plugin as { icon?: string }).icon : undefined,

@@ -21,6 +21,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import Avatar from '@fastgpt/web/components/common/Avatar';
+import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import DndDrag, { Draggable, getDraggableItemProps } from '@fastgpt/web/components/common/DndDrag';
@@ -257,10 +258,10 @@ const ExternalDatasetProvider = () => {
                 fontWeight={'medium'}
                 color={'myGray.600'}
               >
-                <Box w={2.2 / 10} pl={8}>
+                <Box w={2.5 / 10} pl={8}>
                   {t('admin:name')}
                 </Box>
-                <Box w={4.4 / 10}>{t('admin:description')}</Box>
+                <Box w={4.1 / 10}>{t('admin:description')}</Box>
                 <Box w={1.1 / 10}>{t('app:toolkit_status')}</Box>
                 <Box w={1.3 / 10}>{t('admin:external_dataset_referenced_count')}</Box>
                 <Box w={1 / 10} pl={3}>
@@ -302,8 +303,8 @@ const ExternalDatasetProvider = () => {
                         }}
                       >
                         <colgroup>
-                          <col style={{ width: '22%' }} />
-                          <col style={{ width: '44%' }} />
+                          <col style={{ width: '25%' }} />
+                          <col style={{ width: '41%' }} />
                           <col style={{ width: '11%' }} />
                           <col style={{ width: '13%' }} />
                           <col style={{ width: '10%' }} />
@@ -313,6 +314,12 @@ const ExternalDatasetProvider = () => {
                             const isDisabled = item.installationStatus === 'disabled';
                             const displayName =
                               selectPluginText(item.name, i18n.language) || item.pluginId;
+                            const trimmedVersion = item.version?.trim();
+                            const displayVersion = trimmedVersion
+                              ? /^v/i.test(trimmedVersion)
+                                ? trimmedVersion
+                                : `v${trimmedVersion}`
+                              : '';
                             const displayDescription =
                               selectPluginText(item.description, i18n.language) || '-';
 
@@ -344,11 +351,11 @@ const ExternalDatasetProvider = () => {
                                       }}
                                     >
                                       <Td px={2}>
-                                        <Flex alignItems={'center'} minW={0}>
+                                        <Flex alignItems={'center'} minW={0} gap={1.5}>
                                           <Flex
                                             h={'full'}
                                             rounded={'xs'}
-                                            mr={2.5}
+                                            mr={1}
                                             opacity={isDragDisabled ? 0.35 : 1}
                                             _hover={{ bg: 'myGray.05' }}
                                             {...dragHandleProps}
@@ -371,16 +378,22 @@ const ExternalDatasetProvider = () => {
                                             showOnlyWhenOverflow
                                             shouldWrapChildren={false}
                                           >
-                                            <Box
-                                              pl={1.5}
-                                              flex={1}
-                                              minW={0}
-                                              fontWeight={'medium'}
-                                              isTruncated
-                                            >
+                                            <Box minW={0} fontWeight={'medium'} isTruncated>
                                               {displayName}
                                             </Box>
                                           </MyTooltip>
+                                          {displayVersion && (
+                                            <MyTag
+                                              colorSchema={'gray'}
+                                              type={'borderFill'}
+                                              px={1.5}
+                                              py={0.5}
+                                              fontSize={'11px'}
+                                              flexShrink={0}
+                                            >
+                                              {displayVersion}
+                                            </MyTag>
+                                          )}
                                         </Flex>
                                       </Td>
                                       <Td px={0} pr={6}>

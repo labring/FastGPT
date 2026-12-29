@@ -386,7 +386,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             ? PluginStatusEnum.Offline
             : PluginStatusEnum.Normal,
         version: item.version || '',
-        etag: '',
+        etag: item.etag || '',
         name: item.name,
         description: item.description ?? '',
         icon: item.avatar || '',
@@ -839,8 +839,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const updatableTools = useMemo(() => {
     if (!systemInstalledPlugins || !marketplaceVersions) return [];
 
-    // Create a map for quick lookup of marketplace versions
-    const marketplaceVersionMap = new Map(marketplaceVersions.map((item) => [item.toolId, item]));
+    // 仅匹配当前 Tab 类型的市场版本，防止切 Tab 刷新间隙用旧 Tab 的同名插件版本误判可更新。
+    const marketplaceVersionMap = new Map(
+      marketplaceVersions
+        .filter((item) => (item.type ?? 'tool') === activeTab)
+        .map((item) => [item.toolId, item])
+    );
 
     // Filter installed plugins that match the current tab and have updates available
     const updatableList = systemInstalledPlugins.list
@@ -882,7 +886,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       if (toolIds.length === 0) return [];
 
       // 1. Batch get download URLs
-      const downloadUrls = await getMarketplaceDownloadURLs(toolIds);
+      const downloadUrls = await getMarketplaceDownloadURLs(toolIds, activeTab);
       if (
         downloadUrls.length !== toolIds.length ||
         downloadUrls.some((url) => typeof url !== 'string' || !url)
@@ -1041,11 +1045,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           />
           {!showCompactSearch && (
             <Flex gap={3} position={'absolute'} right={4} top={4}>
-              {activeTab === 'tool' && updatableTools.length > 0 && (
-                <Button variant="whitePrimary" onClick={() => setShowBatchUpdateDrawer(true)}>
-                  {t('marketplace:toolkit_updatable')} ({updatableTools.length})
-                </Button>
-              )}
+              {(activeTab === 'tool' || activeTab === 'externalDataset') &&
+                updatableTools.length > 0 && (
+                  <Button variant="whitePrimary" onClick={() => setShowBatchUpdateDrawer(true)}>
+                    {t('marketplace:toolkit_updatable')} ({updatableTools.length})
+                  </Button>
+                )}
               {feConfigs?.docUrl && (
                 <>
                   <Button

@@ -1,28 +1,23 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import {
   GetMarketplaceDownloadUrlQuerySchema,
-  GetMarketplaceDownloadUrlsBodySchema
+  GetMarketplaceDownloadUrlsBodySchema,
+  type GetMarketplaceDownloadUrlQueryType,
+  type GetMarketplaceDownloadUrlsBodyType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
-import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
 import { getToolList } from '@/service/tool/data';
 import { getPkgdownloadURL } from '@/service/s3';
 import { increaseDownloadCount } from '@/service/downloadCount';
 
-export type GetDownloadURLQuery = {
-  toolId?: string;
-  version?: string;
-  type?: MarketplacePluginType;
-};
-export type GetDownloadURLBody = {
-  toolIds?: string[];
-};
+export type GetDownloadURLQuery = Partial<GetMarketplaceDownloadUrlQueryType>;
+export type GetDownloadURLBody = Partial<GetMarketplaceDownloadUrlsBodyType>;
 export type GetDownloadURLResponse = string | string[];
 
 async function handler(
   req: ApiRequestProps<GetDownloadURLBody, GetDownloadURLQuery>,
-  res: ApiResponseType<any>
+  _res: ApiResponseType<any>
 ): Promise<GetDownloadURLResponse> {
   const { query, body } =
     req.method === 'POST'
@@ -38,8 +33,9 @@ async function handler(
           }).query,
           body: {} as Partial<GetDownloadURLBody>
         };
-  const { toolId, version, type } = query;
-  const { toolIds } = body;
+  const { toolId, version, type: queryType } = query;
+  const { toolIds, type: bodyType } = body;
+  const targetType = bodyType ?? queryType;
   if (!toolId && !toolIds) {
     throw new Error('toolId or toolIds is required');
   }
@@ -47,16 +43,25 @@ async function handler(
   const filterTools = toolIds && toolIds.length > 0 ? toolIds : toolId ? [toolId] : [];
   const toolList =
     toolId && version
-      ? await getToolList({ ...(type ? { type } : {}), toolId: toolId.split('/')[0], version })
-      : await (type ? getToolList({ type }) : getToolList());
-  const tools = toolList.filter((item) => filterTools.includes(item.toolId));
+      ? await getToolList({
+          ...(targetType ? { type: targetType } : {}),
+          toolId: toolId.split('/')[0],
+          version
+        })
+      : await (targetType ? getToolList({ type: targetType }) : getToolList());
+  // 按请求顺序映射结果，确保批量更新时 downloadUrls 与 toolIds 的数组下标一一对应。
+  const toolMap = new Map(toolList.map((item) => [item.toolId, item]));
+  const tools = filterTools.flatMap((id) => {
+    const matched = toolMap.get(id);
+    return matched ? [matched] : [];
+  });
 
   if (toolId && version && tools.length === 0) {
     throw new Error('tool not found');
   }
 
   for await (const tool of tools) {
-    await increaseDownloadCount(tool.toolId, tool.type ?? type ?? 'tool');
+    await increaseDownloadCount(tool.toolId, tool.type ?? targetType ?? 'tool');
   }
 
   return toolId

@@ -234,4 +234,69 @@ describe('/api/tool/getDownloadUrl', () => {
     expect(dataMocks.getToolList).not.toHaveBeenCalled();
     expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
   });
+
+  it('filters batch download URLs by body type and preserves requested toolIds order', async () => {
+    dataMocks.getToolList.mockResolvedValue([
+      {
+        toolId: 'dify-dataset',
+        type: 'externalDataset',
+        downloadUrl: 'https://cdn.example.com/dify-dataset/1.0.1.pkg'
+      },
+      {
+        toolId: 'ragflow-dataset',
+        type: 'externalDataset',
+        downloadUrl: 'https://cdn.example.com/ragflow-dataset/1.2.0.pkg'
+      }
+    ]);
+
+    const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/tool/getDownloadUrl',
+      query: {},
+      body: {
+        toolIds: ['ragflow-dataset', 'dify-dataset'],
+        type: 'externalDataset'
+      }
+    });
+    await handler(req, res);
+
+    expect(dataMocks.getToolList).toHaveBeenCalledWith({ type: 'externalDataset' });
+    expect(downloadMocks.increaseDownloadCount).toHaveBeenNthCalledWith(
+      1,
+      'ragflow-dataset',
+      'externalDataset'
+    );
+    expect(downloadMocks.increaseDownloadCount).toHaveBeenNthCalledWith(
+      2,
+      'dify-dataset',
+      'externalDataset'
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.json).toHaveBeenCalledWith({
+      code: 200,
+      data: [
+        'https://cdn.example.com/ragflow-dataset/1.2.0.pkg',
+        'https://cdn.example.com/dify-dataset/1.0.1.pkg'
+      ]
+    });
+  });
+
+  it('rejects invalid batch body type with 400 without querying tools', async () => {
+    const { default: handler } = await import('../../../../src/pages/api/tool/getDownloadUrl');
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/tool/getDownloadUrl',
+      query: {},
+      body: {
+        toolIds: ['dify-dataset'],
+        type: 'invalid-type'
+      }
+    });
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(dataMocks.getToolList).not.toHaveBeenCalled();
+    expect(downloadMocks.increaseDownloadCount).not.toHaveBeenCalled();
+  });
 });

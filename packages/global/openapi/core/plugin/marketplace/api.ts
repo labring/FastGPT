@@ -289,7 +289,11 @@ export const GetMarketplaceDownloadUrlsBodySchema = z.object({
     .meta({
       example: ['fastgpt-web-search', 'fastgpt-image-tool'],
       description: '需要下载的工具 ID 列表'
-    })
+    }),
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
+    example: 'tool',
+    description: '插件类型（tool / moderation / externalDataset）；省略时默认查询系统工具'
+  })
 });
 export type GetMarketplaceDownloadUrlsBodyType = z.infer<
   typeof GetMarketplaceDownloadUrlsBodySchema
