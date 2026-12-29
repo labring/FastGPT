@@ -79,7 +79,6 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
   const { teamId, tmbId, app, appId } = await authApp({
     req,
     authToken: true,
-    authAppApiKey: true,
     appId: requestedAppId,
     per: AppReadChatLogPerVal
   });

@@ -122,7 +122,7 @@ export const AppLogPath: OpenAPIPath = {
   '/core/app/logs/exportLogs': {
     post: {
       summary: '导出应用日志',
-      description: '导出应用的对话日志为 XLSX 文件，支持自定义导出字段和筛选条件',
+      description: '仅支持登录态调用，导出应用的对话日志为 XLSX 文件，支持自定义导出字段和筛选条件',
       tags: [DevApiTagsMap.appLog],
       requestBody: {
         content: {

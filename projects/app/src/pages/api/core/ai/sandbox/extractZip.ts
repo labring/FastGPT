@@ -43,11 +43,10 @@ const isExtractZipPvcDiskFullResult = (result: {
 async function handler(
   req: ApiRequestProps<SandboxExtractZipBody>
 ): Promise<SandboxExtractZipResponse> {
-  const { customUid, authProxy, sourceType, sourceId, chatId, path, outLinkAuthData } =
-    parseApiInput({
-      req,
-      bodySchema: SandboxExtractZipBodySchema
-    }).body;
+  const { customUid, authProxy, sourceType, sourceId, chatId, path } = parseApiInput({
+    req,
+    bodySchema: SandboxExtractZipBodySchema
+  }).body;
 
   const segments = path.split('/');
   const zipRelPath = `./${path}`;
@@ -61,7 +60,6 @@ async function handler(
     sourceType,
     sourceId,
     chatId,
-    outLinkAuthData,
     per: WritePermissionVal
   });
   const { sessionWorkDirectory } = sandbox.getRuntimePaths();

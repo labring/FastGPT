@@ -15,6 +15,7 @@ import {
   AppLogTimespanWriteSchema
 } from '../../../../core/app/logs/type';
 import { SourceMemberSchema } from '../../../../support/user/type';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { BoolSchema, DateSchema, IntSchema, NumSchema } from '../../../../common/zod';
 
 /** 保留 offset/page 两种分页方式，并为每种方式提供应用 Key 免 appId 分支。 */
@@ -269,37 +270,39 @@ export const ExportChatLogsResponseSchema = z.string().meta({
 export type exportChatLogsResponseType = z.infer<typeof ExportChatLogsResponseSchema>;
 
 /* Export chat log */
-export const ExportChatLogsBodySchema = createAppApiKeyInputSchema(
-  AppChatLogsFilterSchema.safeExtend({
-    chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
-      description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
-      example: 'chat123'
-    }),
-    searchType: AppChatLogSearchTypeSchema,
-    title: z.string().meta({
-      example: 'chat logs',
-      description: '标题'
-    }),
-    sourcesMap: z
-      .record(
-        z.string(),
-        z.object({
-          label: z.string().meta({
-            example: 'API',
-            description: '来源在导出文件中的展示名称'
-          })
+export const ExportChatLogsBodySchema = AppChatLogsFilterSchema.safeExtend({
+  appId: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a05',
+    description: '应用 ID'
+  }),
+  chatSearch: AppChatLogsFilterSchema.shape.chatSearch.meta({
+    description: '搜索关键词；与 searchType 共同指定标题搜索或会话 ID 精确匹配',
+    example: 'chat123'
+  }),
+  searchType: AppChatLogSearchTypeSchema,
+  title: z.string().meta({
+    example: 'chat logs',
+    description: '标题'
+  }),
+  sourcesMap: z
+    .record(
+      z.string(),
+      z.object({
+        label: z.string().meta({
+          example: 'API',
+          description: '来源在导出文件中的展示名称'
         })
-      )
-      .meta({
-        example: { api: { label: 'API' }, online: { label: '在线' } },
-        description: '来源映射'
-      }),
-    logKeys: z.array(AppLogKeyWriteSchema).meta({
-      example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
-      description: '日志键'
-    })
+      })
+    )
+    .meta({
+      example: { api: { label: 'API' }, online: { label: '在线' } },
+      description: '来源映射'
+    }),
+  logKeys: z.array(AppLogKeyWriteSchema).meta({
+    example: [AppLogKeysEnum.SOURCE, AppLogKeysEnum.CREATED_TIME],
+    description: '日志键'
   })
-);
+});
 
 /* Get chart data */
 // Get Chart Data Request Body (based on getChartDataBody)
