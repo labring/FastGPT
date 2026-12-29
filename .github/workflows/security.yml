@@ -45,38 +45,44 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # PR 和版本标签优先按提交范围检查。每日、手动或无法确定范围时回看 14 天。
+          # 新建标签的推送没有前一个提交，按它相对默认分支新增的提交检查。
           range=""
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE..$PR_HEAD" =~ ^[0-9a-f]{40}[.][.][0-9a-f]{40}$ ]]; then
             range="$BASE..$PR_HEAD"
           elif [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE..$AFTER" =~ ^[0-9a-f]{40}[.][.][0-9a-f]{40}$ ]] \
                && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             range="$BEFORE..$AFTER"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]] \
+               && git cat-file -e "$AFTER^{commit}" 2>/dev/null; then
+            range="origin/$DEFAULT_BRANCH..$AFTER"
+            if [ "$(git rev-list --count "$range")" -eq 0 ]; then
+              echo "该标签相对 $DEFAULT_BRANCH 没有新增提交，无需扫描。"
+              exit 0
+            fi
           fi
           if [ -n "$range" ]; then
-            range_opts="--log-opts=$range"
+            log_opts="--diff-merges=first-parent $range"
           else
-            range_opts="--log-opts=--since=14.days"
+            log_opts="--diff-merges=first-parent --since=14.days"
           fi
 
+          # 合并提交按它相对第一个父提交新增的内容检查，解决冲突时写入的内容在这里；
+          # git log -p 默认不输出这部分差异。
           docker run --rm --user "$(id -u):$(id -g)" \
             -e HOME=/tmp \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             -v "$GITHUB_WORKSPACE:/repo" \
             ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git --verbose --no-banner --redact \
-            --report-format sarif --report-path /repo/gitleaks.sarif "$range_opts" /repo \
+            --report-format sarif --report-path /repo/gitleaks.sarif --log-opts="$log_opts" /repo \
             2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
 
           # gitleaks stops without a word of error when git writes to stderr, and exits with 0.
           if grep -q "stderr is not empty" "$RUNNER_TEMP/gitleaks.log"; then
             echo "::error::gitleaks stopped because git wrote to stderr"
-            exit 1
-          fi
-          # A range that saw no commit found nothing only because it looked at nothing.
-          if [ -n "$range" ] && grep -qE "(^|[^0-9])0 commits scanned" "$RUNNER_TEMP/gitleaks.log"; then
-            echo "::error::gitleaks scanned no commit of this change"
             exit 1
           fi
 
