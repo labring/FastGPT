@@ -560,9 +560,11 @@ export const processTeamMemberLeaveHandoverTask = async (
     batchSize,
     maxDatasetsPerBatch
   };
+  // 批次间遇到短暂的成员操作时限时等锁，避免已领取的任务进入队列退避。
+  const lockTarget = { teamId: run.teamId, waitTimeoutMs: 5000 };
   while (true) {
     try {
-      const result = await withTeamLock(run.teamId, async (lock) =>
+      const result = await withTeamLock(lockTarget, async (lock) =>
         runInTransaction(
           async (tx) => {
             const batch = await processBatch(run, tx);

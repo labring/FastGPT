@@ -625,6 +625,10 @@ describe('teamMemberLeaveHandover processor & recovery', () => {
 
     const firstPromise = processTeamMemberLeaveHandoverTask({ taskId: task._id, teamId });
     await firstWorkerEntered;
+    expect(withTeamLockMock).toHaveBeenCalledWith(
+      { teamId, waitTimeoutMs: 5000 },
+      expect.any(Function)
+    );
 
     await expect(processTeamMemberLeaveHandoverTask({ taskId: task._id, teamId })).rejects.toThrow(
       TeamMemberLeaveTaskBusyError
