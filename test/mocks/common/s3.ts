@@ -101,39 +101,6 @@ global.s3BucketMap = {
   'fastgpt-private': mockBucket
 } as any;
 
-// Mock minio Client to prevent real connections
-const createMockMinioClient = vi.hoisted(() => {
-  return vi.fn().mockImplementation(() => ({
-    bucketExists: vi.fn().mockResolvedValue(true),
-    makeBucket: vi.fn().mockResolvedValue(undefined),
-    setBucketPolicy: vi.fn().mockResolvedValue(undefined),
-    copyObject: vi.fn().mockResolvedValue(undefined),
-    removeObject: vi.fn().mockResolvedValue(undefined),
-    putObject: vi.fn().mockResolvedValue({ etag: 'mock-etag' }),
-    getFileStream: vi.fn().mockResolvedValue(null),
-    statObject: vi.fn().mockResolvedValue({ size: 0, etag: 'mock-etag' }),
-    presignedGetObject: vi.fn().mockResolvedValue('http://localhost:9000/mock-bucket/mock-object'),
-    presignedPostPolicy: vi.fn().mockResolvedValue({
-      postURL: 'http://localhost:9000/mock-bucket',
-      formData: { key: 'mock-key' }
-    }),
-    newPostPolicy: vi.fn(() => ({
-      setKey: vi.fn().mockReturnThis(),
-      setBucket: vi.fn().mockReturnThis(),
-      setContentType: vi.fn().mockReturnThis(),
-      setContentLengthRange: vi.fn().mockReturnThis(),
-      setExpires: vi.fn().mockReturnThis(),
-      setUserMetaData: vi.fn().mockReturnThis()
-    }))
-  }));
-});
-
-vi.mock('minio', () => ({
-  Client: createMockMinioClient(),
-  S3Error: class S3Error extends Error {},
-  CopyConditions: vi.fn()
-}));
-
 // Simplified S3 bucket class mock
 const createMockBucketClass = (defaultName: string) => {
   return class MockS3Bucket {

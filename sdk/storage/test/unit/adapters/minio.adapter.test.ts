@@ -1,65 +1,7 @@
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NotFound } from '@aws-sdk/client-s3';
-import {
-  createMinioTimeoutTransport,
-  MinioS3NotFound,
-  MinioStorageAdapter
-} from '../../../src/adapters/minio.adapter';
-
-describe('createMinioTimeoutTransport', () => {
-  it('exports the AWS SDK named NotFound constructor', () => {
-    expect(MinioS3NotFound).toBe(NotFound);
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('destroys the underlying request when the request timeout expires', () => {
-    vi.useFakeTimers();
-    const destroy = vi.fn();
-    const request = {
-      once: vi.fn(),
-      destroy
-    };
-    const transport = {
-      request: vi.fn(() => request)
-    };
-    const timeoutTransport = createMinioTimeoutTransport({
-      transport: transport as any,
-      timeoutMs: 1234
-    });
-
-    expect(timeoutTransport.request({} as any)).toBe(request);
-    vi.advanceTimersByTime(1234);
-
-    expect(destroy).toHaveBeenCalledOnce();
-    expect(destroy.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ message: 'MinIO request timeout after 1234ms' })
-    );
-  });
-
-  it('clears the timeout when the request closes', () => {
-    vi.useFakeTimers();
-    const destroy = vi.fn();
-    const request = {
-      once: vi.fn(),
-      destroy
-    };
-    const timeoutTransport = createMinioTimeoutTransport({
-      transport: { request: vi.fn(() => request) } as any,
-      timeoutMs: 1234
-    });
-
-    timeoutTransport.request({} as any);
-    expect(request.once).toHaveBeenCalledWith('close', expect.any(Function));
-    request.once.mock.calls[0]?.[1]();
-    vi.advanceTimersByTime(1234);
-
-    expect(destroy).not.toHaveBeenCalled();
-  });
-});
+import { DeleteObjectCommand, DeleteObjectsCommand, NotFound } from '@aws-sdk/client-s3';
+import { MinioStorageAdapter } from '../../../src/adapters/minio.adapter';
 
 const createAdapter = () =>
   new MinioStorageAdapter({
@@ -112,59 +54,66 @@ describe('MinioStorageAdapter.constructor', () => {
   );
 });
 
-describe('MinioStorageAdapter.deleteObject', () => {
-  it('deletes one object with the MinIO client', async () => {
+describe('MinioStorageAdapter deletion', () => {
+  it('deletes one object using the configured bucket', async () => {
     const adapter = createAdapter();
-    const removeObject = vi.fn().mockResolvedValue(undefined);
-    (adapter as any).minioClient.removeObject = removeObject;
+    const send = vi.fn().mockResolvedValue({});
+    adapter['client'].send = send;
 
     await expect(adapter.deleteObject({ key: 'dataset/file.txt' })).resolves.toEqual({
       bucket: 'fastgpt-private',
       key: 'dataset/file.txt'
     });
-    expect(removeObject).toHaveBeenCalledWith('fastgpt-private', 'dataset/file.txt');
+    expect(send.mock.calls[0][0]).toBeInstanceOf(DeleteObjectCommand);
+    expect(send.mock.calls[0][0].input).toEqual({
+      Bucket: 'fastgpt-private',
+      Key: 'dataset/file.txt'
+    });
   });
-});
 
-describe('MinioStorageAdapter.deleteObjectsByMultiKeys', () => {
-  it('returns without calling MinIO for an empty key list', async () => {
+  it('only accepts legacy keys through raw deletion and skips empty batches', async () => {
     const adapter = createAdapter();
-    const removeObjects = vi.fn().mockResolvedValue(undefined);
-    (adapter as any).minioClient.removeObjects = removeObjects;
-
+    const send = vi.fn().mockResolvedValue({});
+    adapter['client'].send = send;
+    const keys = ['legacy/file\r\nname.svg'];
     await expect(adapter.deleteObjectsByMultiKeys({ keys: [] })).resolves.toEqual({
       bucket: 'fastgpt-private',
       keys: []
     });
-    expect(removeObjects).not.toHaveBeenCalled();
+    await expect(adapter.deleteObjectsByMultiKeys({ keys })).rejects.toMatchObject({
+      name: 'InvalidStorageObjectKeyError'
+    });
+    expect(send).not.toHaveBeenCalled();
+    await expect(adapter.deleteObjectsByRawKeys({ keys })).resolves.toMatchObject({ keys: [] });
+    expect(send.mock.calls[0][0].input.Delete.Objects).toEqual([{ Key: keys[0] }]);
   });
 
-  it('splits deletion into batches of at most 1000 keys', async () => {
+  it('splits 1001 keys and reports errors from each batch', async () => {
     const adapter = createAdapter();
-    const removeObjects = vi
+    const send = vi
       .fn()
-      .mockResolvedValueOnce([{ Key: 'dataset/file-3.txt' }])
-      .mockResolvedValueOnce([{ Error: { Key: 'dataset/file-1000.txt' } }]);
+      .mockResolvedValueOnce({ Errors: [{ Key: 'dataset/file-3.txt' }] })
+      .mockResolvedValueOnce({ Errors: [{ Key: 'dataset/file-1000.txt' }] });
+    adapter['client'].send = send;
     const keys = Array.from({ length: 1001 }, (_, index) => `dataset/file-${index}.txt`);
-    (adapter as any).minioClient.removeObjects = removeObjects;
 
     await expect(adapter.deleteObjectsByMultiKeys({ keys })).resolves.toEqual({
       bucket: 'fastgpt-private',
       keys: ['dataset/file-3.txt', 'dataset/file-1000.txt']
     });
-    expect(removeObjects).toHaveBeenNthCalledWith(1, 'fastgpt-private', keys.slice(0, 1000));
-    expect(removeObjects).toHaveBeenNthCalledWith(2, 'fastgpt-private', keys.slice(1000));
+    expect(send.mock.calls.map(([command]) => command.input.Delete.Objects)).toEqual([
+      keys.slice(0, 1000).map((Key) => ({ Key })),
+      [{ Key: keys[1000] }]
+    ]);
   });
 
   it.each([
-    ['an error without a key', [{ Code: 'AccessDenied', Message: 'permission denied' }]],
-    ['an error for an unexpected key', [{ Key: 'another-prefix/file.txt' }]],
-    ['a non-array response', undefined]
-  ])('marks the whole batch as failed for %s', async (_case, response) => {
+    { Code: 'AccessDenied', Message: 'permission denied' },
+    { Key: 'another-prefix/file.txt' }
+  ])('retains the batch for an unidentified error %j', async (error) => {
     const adapter = createAdapter();
     const keys = ['dataset/first.txt', 'dataset/second.txt'];
-    (adapter as any).minioClient.removeObjects = vi.fn().mockResolvedValue(response);
-
+    adapter['client'].send = vi.fn().mockResolvedValue({ Errors: [error] });
     await expect(adapter.deleteObjectsByMultiKeys({ keys })).resolves.toEqual({
       bucket: 'fastgpt-private',
       keys
@@ -174,18 +123,23 @@ describe('MinioStorageAdapter.deleteObjectsByMultiKeys', () => {
 
 describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
   let adapter: MinioStorageAdapter;
-  let listObjects: ReturnType<typeof vi.fn>;
-  let removeObjects: ReturnType<typeof vi.fn>;
+  let listObjects: ReturnType<
+    typeof vi.fn<(command: unknown, options: { abortSignal: AbortSignal }) => Promise<unknown>>
+  >;
+  let removeObjects: ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<unknown>>>;
 
   beforeEach(() => {
     adapter = createAdapter();
     listObjects = vi.fn();
-    removeObjects = vi.fn().mockResolvedValue([]);
-    (adapter as any).client.send = listObjects;
-    (adapter as any).minioClient.listObjectsV2 = vi.fn(() => {
-      throw new Error('Entity expansion limit exceeded: 1002 > 1000');
-    });
-    (adapter as any).minioClient.removeObjects = removeObjects;
+    removeObjects = vi.fn().mockResolvedValue({});
+    adapter['client'].send = vi.fn((command, options) =>
+      command instanceof DeleteObjectsCommand
+        ? removeObjects(
+            command.input.Bucket,
+            command.input.Delete?.Objects?.map(({ Key }) => Key)
+          )
+        : listObjects(command, options)
+    );
   });
 
   afterEach(() => {
@@ -208,8 +162,8 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
       { length: 101 },
       (_, index) => `dataset/team%20%26%20one/file-${index + 400}.txt`
     );
-    let resolveFirstDelete: ((value: []) => void) | undefined;
-    const firstDelete = new Promise<[]>((resolve) => {
+    let resolveFirstDelete: ((value: object) => void) | undefined;
+    const firstDelete = new Promise<object>((resolve) => {
       resolveFirstDelete = resolve;
     });
 
@@ -223,7 +177,7 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
         Contents: secondPageKeys.map((Key) => ({ Key })),
         IsTruncated: false
       });
-    removeObjects.mockReturnValueOnce(firstDelete).mockResolvedValueOnce([]);
+    removeObjects.mockReturnValueOnce(firstDelete).mockResolvedValueOnce({});
 
     const resultPromise = adapter.deleteObjectsByPrefix({ prefix: 'dataset/team & one/' });
     await vi.waitFor(() => expect(removeObjects).toHaveBeenCalledTimes(1));
@@ -246,7 +200,7 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
       firstPageKeys.map((key) => decodeURIComponent(key))
     );
 
-    resolveFirstDelete?.([]);
+    resolveFirstDelete?.({});
     await expect(resultPromise).resolves.toEqual({ bucket: 'fastgpt-private', keys: [] });
 
     expect(listObjects).toHaveBeenCalledTimes(2);
@@ -262,7 +216,6 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
       'fastgpt-private',
       secondPageKeys.map((key) => decodeURIComponent(key))
     );
-    expect((adapter as any).minioClient.listObjectsV2).not.toHaveBeenCalled();
   });
 
   it('collects per-object failures and continues deleting later pages', async () => {
@@ -277,11 +230,10 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
         IsTruncated: false
       });
     removeObjects
-      .mockResolvedValueOnce([
-        { Key: 'parsed/first.txt' },
-        { Error: { Key: 'parsed/file with spaces.txt' } }
-      ])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce({
+        Errors: [{ Key: 'parsed/first.txt' }, { Key: 'parsed/file with spaces.txt' }]
+      })
+      .mockResolvedValueOnce({});
 
     await expect(adapter.deleteObjectsByPrefix({ prefix: 'parsed/' })).resolves.toEqual({
       bucket: 'fastgpt-private',
@@ -308,7 +260,9 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
       Contents: [{ Key: 'failed/first.txt' }, { Key: 'failed/second.txt' }],
       IsTruncated: false
     });
-    removeObjects.mockResolvedValueOnce([{ Code: 'AccessDenied', Message: 'permission denied' }]);
+    removeObjects.mockResolvedValueOnce({
+      Errors: [{ Code: 'AccessDenied', Message: 'permission denied' }]
+    });
 
     await expect(adapter.deleteObjectsByPrefix({ prefix: 'failed/' })).resolves.toEqual({
       bucket: 'fastgpt-private',
@@ -333,6 +287,18 @@ describe('MinioStorageAdapter.deleteObjectsByPrefix', () => {
       'Invalid MinIO list response: missing continuation token'
     );
     expect(removeObjects).not.toHaveBeenCalled();
+  });
+
+  it('stops when a truncated page repeats the cursor', async () => {
+    listObjects.mockResolvedValue({
+      Contents: [],
+      IsTruncated: true,
+      NextContinuationToken: 'same'
+    });
+    await expect(adapter.deleteObjectsByPrefix({ prefix: 'parsed/' })).rejects.toThrow(
+      'continuation token did not advance'
+    );
+    expect(listObjects).toHaveBeenCalledTimes(2);
   });
 
   it('aborts and rejects when listing exceeds the request timeout', async () => {
@@ -374,7 +340,7 @@ describe('MinioStorageAdapter.ensureBucket', () => {
   it('returns the inherited result when the bucket exists', async () => {
     const adapter = createAdapter();
     const send = vi.fn().mockResolvedValue(undefined);
-    (adapter as any).client.send = send;
+    adapter['client'].send = send;
 
     await expect(adapter.ensureBucket()).resolves.toEqual({
       exists: true,
@@ -388,9 +354,9 @@ describe('MinioStorageAdapter.ensureBucket', () => {
     const adapter = createAdapter();
     const send = vi
       .fn()
-      .mockRejectedValueOnce(new MinioS3NotFound({ $metadata: {}, message: 'not found' }))
+      .mockRejectedValueOnce(new NotFound({ $metadata: {}, message: 'not found' }))
       .mockResolvedValueOnce(undefined);
-    (adapter as any).client.send = send;
+    adapter['client'].send = send;
 
     await expect(adapter.ensureBucket()).resolves.toEqual({
       exists: false,
@@ -408,7 +374,7 @@ describe('MinioStorageAdapter.ensureBucket', () => {
   it('preserves errors other than NotFound', async () => {
     const adapter = createAdapter();
     const error = new Error('permission denied');
-    (adapter as any).client.send = vi.fn().mockRejectedValue(error);
+    adapter['client'].send = vi.fn().mockRejectedValue(error);
 
     await expect(adapter.ensureBucket()).rejects.toBe(error);
   });
@@ -418,7 +384,7 @@ describe('MinioStorageAdapter.ensurePublicBucketPolicy', () => {
   it('applies a public object-read policy', async () => {
     const adapter = createAdapter();
     const send = vi.fn().mockResolvedValue(undefined);
-    (adapter as any).client.send = send;
+    adapter['client'].send = send;
 
     await adapter.ensurePublicBucketPolicy();
 
@@ -447,7 +413,7 @@ describe('MinioStorageAdapter.removeBucketLifecycle', () => {
   it('removes the lifecycle with the AWS client', async () => {
     const adapter = createAdapter();
     const send = vi.fn().mockResolvedValue(undefined);
-    (adapter as any).client.send = send;
+    adapter['client'].send = send;
 
     await adapter.removeBucketLifecycle();
 
@@ -464,7 +430,7 @@ describe('MinioStorageAdapter.downloadObject', () => {
     const adapter = createAdapter();
     const body = Readable.from([Buffer.from('minio-slice')]);
     const send = vi.fn().mockResolvedValue({ Body: body });
-    (adapter as any).client.send = send;
+    adapter['client'].send = send;
 
     const result = await adapter.downloadObject({
       key: 'dataset/team/file.zip',

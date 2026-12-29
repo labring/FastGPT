@@ -8,7 +8,6 @@ import {
 } from '@aws-sdk/client-s3';
 import OSS from 'ali-oss';
 import COS from 'cos-nodejs-sdk-v5';
-import * as Minio from 'minio';
 import { createStorage } from '../../src/factory';
 import type { IStorage } from '../../src/interface';
 import type { EnsureBucketResult } from '../../src/types';
@@ -160,6 +159,21 @@ const createContextResult = async ({
   }
 });
 
+const createS3BucketAdmin = (adminClient: S3Client, bucket: string) => {
+  const bucketExists = async () => {
+    try {
+      await adminClient.send(new HeadBucketCommand({ Bucket: bucket }));
+      return true;
+    } catch (error) {
+      if (isBucketNotFoundError(error)) return false;
+      throw error;
+    }
+  };
+  const deleteBucket = () =>
+    adminClient.send(new DeleteBucketCommand({ Bucket: bucket })).then(() => undefined);
+  return { bucketExists, deleteBucket };
+};
+
 const createMinioProvider = (): StorageIntegrationProvider => ({
   name: 'minio',
   enabled: isEnabled('STORAGE_TEST_MINIO_ENABLED'),
@@ -168,18 +182,14 @@ const createMinioProvider = (): StorageIntegrationProvider => ({
     const region = getRequiredEnv('STORAGE_TEST_MINIO_REGION');
     const accessKeyId = getRequiredEnv('STORAGE_TEST_MINIO_ACCESS_KEY_ID');
     const secretAccessKey = getRequiredEnv('STORAGE_TEST_MINIO_SECRET_ACCESS_KEY');
-    const endpointUrl = new URL(endpoint);
-    const useSSL = endpointUrl.protocol === 'https:';
     const bucket = getTestBucket('STORAGE_TEST_MINIO_PRIVATE_BUCKET');
     const publicBucket = getTestBucket('STORAGE_TEST_MINIO_PUBLIC_BUCKET');
     const publicEndpoint = getRequiredEnv('STORAGE_TEST_MINIO_PUBLIC_ENDPOINT');
-    const adminClient = new Minio.Client({
-      endPoint: endpointUrl.hostname,
-      port: endpointUrl.port ? Number(endpointUrl.port) : useSSL ? 443 : 80,
-      useSSL,
-      accessKey: accessKeyId,
-      secretKey: secretAccessKey,
-      region
+    const adminClient = new S3Client({
+      endpoint,
+      region,
+      forcePathStyle: true,
+      credentials: { accessKeyId, secretAccessKey }
     });
     const createMinioStorage = () =>
       createStorage({
@@ -203,8 +213,7 @@ const createMinioProvider = (): StorageIntegrationProvider => ({
       credentials: { accessKeyId, secretAccessKey }
     });
     await publicStorage.ensureBucket();
-    const bucketExists = () => adminClient.bucketExists(bucket);
-    const deleteBucket = () => adminClient.removeBucket(bucket);
+    const { bucketExists, deleteBucket } = createS3BucketAdmin(adminClient, bucket);
     await removeIntegrationBucketIfExists({ storage, bucketExists, deleteBucket });
     const initialEnsureResult = await storage.ensureBucket();
 
@@ -216,7 +225,8 @@ const createMinioProvider = (): StorageIntegrationProvider => ({
       initialEnsureResult,
       createStorage: createMinioStorage,
       bucketExists,
-      deleteBucket
+      deleteBucket,
+      destroyProvider: () => adminClient.destroy()
     });
   }
 });
@@ -239,17 +249,7 @@ const createAwsS3Provider = (): StorageIntegrationProvider => ({
       forcePathStyle,
       credentials: { accessKeyId, secretAccessKey }
     });
-    const bucketExists = async () => {
-      try {
-        await adminClient.send(new HeadBucketCommand({ Bucket: bucket }));
-        return true;
-      } catch (error) {
-        if (isBucketNotFoundError(error)) return false;
-        throw error;
-      }
-    };
-    const deleteBucket = () =>
-      adminClient.send(new DeleteBucketCommand({ Bucket: bucket })).then(() => undefined);
+    const { bucketExists, deleteBucket } = createS3BucketAdmin(adminClient, bucket);
     const createAwsStorage = () =>
       createStorage({
         vendor: 'aws-s3',
@@ -324,17 +324,7 @@ const createR2Provider = (): StorageIntegrationProvider => ({
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED'
     });
-    const bucketExists = async () => {
-      try {
-        await adminClient.send(new HeadBucketCommand({ Bucket: bucket }));
-        return true;
-      } catch (error) {
-        if (isBucketNotFoundError(error)) return false;
-        throw error;
-      }
-    };
-    const deleteBucket = () =>
-      adminClient.send(new DeleteBucketCommand({ Bucket: bucket })).then(() => undefined);
+    const { bucketExists, deleteBucket } = createS3BucketAdmin(adminClient, bucket);
     const createR2Storage = () =>
       createStorage({
         vendor: 'r2',

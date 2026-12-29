@@ -1,4 +1,3 @@
-import { InvalidObjectNameError, InvalidXMLError, S3Error } from 'minio';
 import {
   assertStorageObjectKey,
   type MultipartUploadPart,
@@ -89,20 +88,6 @@ export const isFileNotFoundError = (error: unknown): boolean => {
     }
   }
 
-  if (error instanceof S3Error) {
-    return (
-      error.code === 'NoSuchKey' ||
-      error.code === 'InvalidObjectName' ||
-      error.message === 'Not Found' ||
-      error.message ===
-        'The request signature we calculated does not match the signature you provided. Check your key and signing method.' ||
-      error.message.includes('Resource name contains bad components') ||
-      error.message.includes('Object name contains unsupported characters.')
-    );
-  }
-  if (error instanceof InvalidObjectNameError || error instanceof InvalidXMLError) {
-    return true;
-  }
   return false;
 };
 
