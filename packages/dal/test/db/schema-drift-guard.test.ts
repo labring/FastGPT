@@ -4,6 +4,8 @@ import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  CORE_CQRS_READ_VIEW_REPOS,
+  CORE_LEGACY_MONGO_ONLY_REPOS,
   inspectDalRegistryCompleteness,
   inspectOceanBaseCoverage,
   verifyMongoCollectionsIndexSync,
@@ -20,18 +22,20 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
  */
 const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set<string>();
 
-/** 独立跨集合只读 CQRS 视图仓储白名单（不拥有物理集合写契约与索引定义）。 */
-const CQRS_READ_VIEW_REPOS = new Set([
-  'adminTeamSelector',
-  'datasetTrainingError',
-  'evaluationRecovery'
-]);
+/** 独立跨集合只读 CQRS 视图仓储白名单（复用 `@fastgpt/dal/testing/schemaGuard` 单一事实源）。 */
+const CQRS_READ_VIEW_REPOS = CORE_CQRS_READ_VIEW_REPOS;
 
 /** 跳过 OceanBase 建表的历史 Mongo-only 遗留表白名单（业务路径须经 `hasLegacyMongoSource()` 旁路）。 */
-const LEGACY_MONGO_ONLY_REPOS = new Set(['datasetCollectionTag']);
+const LEGACY_MONGO_ONLY_REPOS = CORE_LEGACY_MONGO_ONLY_REPOS;
 
 /** 存量仓储已适配完成。新增仓储沿用独立 OceanBase 适配流程。 */
 const PENDING_OCEANBASE_REPOS = new Set<string>();
+
+/**
+ * OceanBase GA 正式发布后冻结的已发布迁移校验和表（GA 前为空，并开启 `forbidAlterMigrations: true` 锁死原地 DDL 逐字对齐；
+ * GA 发版时由 `$release-version` 写入已发布迁移 SHA-256 并关闭 `forbidAlterMigrations`，强制后续表变更走 Expand-Contract 增量迁移）。
+ */
+const FROZEN_PUBLISHED_OCEANBASE_MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {};
 
 describe('CI schema & registry guardrails (Main OSS)', () => {
   afterEach(async () => {
@@ -60,6 +64,7 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
     await verifyOceanBaseDdlMigrationsIdempotent({
       scope: 'core',
       migrations: coreOceanBaseDdlMigrations,
+      expectedDdls: coreOceanBaseDdls,
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
@@ -86,7 +91,8 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
       oceanBaseMigrations: coreOceanBaseDdlMigrations,
       legacyMongoOnlyRepos: LEGACY_MONGO_ONLY_REPOS,
       cqrsReadViewRepos: CQRS_READ_VIEW_REPOS,
-      pendingOceanBaseRepos: PENDING_OCEANBASE_REPOS
+      pendingOceanBaseRepos: PENDING_OCEANBASE_REPOS,
+      frozenMigrationChecksums: FROZEN_PUBLISHED_OCEANBASE_MIGRATION_CHECKSUMS
     });
 
     expect(coverage.violations).toEqual([]);

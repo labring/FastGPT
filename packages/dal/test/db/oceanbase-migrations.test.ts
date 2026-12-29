@@ -639,7 +639,10 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
       });
       expect(downOnlyCoverage.coveredTableRepos).toEqual([]);
-      expect(downOnlyCoverage.violations).toEqual([expect.stringContaining('migrationsUp=false')]);
+      expect(downOnlyCoverage.violations).toEqual([
+        expect.stringContaining('migrationsUp=false'),
+        expect.stringContaining('must declare exactly one CREATE TABLE IF NOT EXISTS statement')
+      ]);
 
       // 历史迁移冻结后，table.ts 扩列、DDL 数组调整顺序并追加 ALTER 迁移时，旧账本不触发 checksum_mismatch 且守卫通过
       const expandedParentDdl =
@@ -685,11 +688,15 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
       });
       expect(evolvedReport.datasources[0]?.applied).toEqual(['20261220_0001_parent_expand']);
       expect(evolvedReport.datasources[0]?.skippedApplied).toEqual(['20261215_0100_infra_locks']);
+      const frozenInitialChecksums = {
+        [validMigrations[0]!.id]: computeOceanBaseMigrationChecksum(validMigrations[0]!)
+      };
       const reorderedCoverage = inspectOceanBaseCoverage({
         reposRoot,
         oceanBaseDdls: [CHILD_DDL, expandedParentDdl],
         oceanBaseMigrations: evolvedMigrations,
-        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb']),
+        frozenMigrationChecksums: frozenInitialChecksums
       });
       expect(reorderedCoverage.coveredTableRepos).toEqual(['multiTableDomain']);
       expect(reorderedCoverage.violations).toEqual([]);
@@ -851,7 +858,8 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         reposRoot,
         oceanBaseDdls: [expandedParentDdl, CHILD_DDL, TRACK_DDL, TELEMETRY_DDL],
         oceanBaseMigrations: validMatchedMigrations,
-        pendingOceanBaseRepos: new Set(['newTableWithoutOb'])
+        pendingOceanBaseRepos: new Set(['newTableWithoutOb']),
+        frozenMigrationChecksums: frozenInitialChecksums
       });
       expect(explicitAfterSpreadCoverage.coveredTableRepos).toEqual([
         'multiTableDomain',
@@ -2211,18 +2219,36 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
     expect(parseOceanBaseInspectCliArgs(['--scope', 'all', '--json'])).toEqual({
       help: false,
       json: true,
+      gaps: false,
       scope: 'all'
     });
     expect(parseOceanBaseInspectCliArgs(['--', '--scope=pro', '--json'])).toEqual({
       help: false,
       json: true,
+      gaps: false,
       scope: 'pro'
     });
     expect(parseOceanBaseInspectCliArgs(['--', '--help'])).toEqual({
       help: true,
       json: false,
+      gaps: false,
       scope: 'core'
     });
+    expect(parseOceanBaseInspectCliArgs(['--', '--gaps'])).toEqual({
+      help: false,
+      json: false,
+      gaps: true,
+      scope: 'all'
+    });
+    expect(parseOceanBaseInspectCliArgs(['--', '--gaps', '--scope=core', '--json'])).toEqual({
+      help: false,
+      json: true,
+      gaps: true,
+      scope: 'core'
+    });
+    expect(() => parseOceanBaseInspectCliArgs(['--gaps=LEAK_SECRET'])).toThrow(
+      'Option --gaps does not accept a value'
+    );
     expect(() =>
       parseOceanBaseInspectCliArgs(['--main-uri=mysql://root:LEAK_SECRET@127.0.0.1:2881/db'])
     ).toThrow(/^Unknown option: --main-uri$/);

@@ -596,12 +596,12 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
     await closeDbRuntime();
   });
 
-  it('matches every core Mongo TTL collection 1:1 with coreOceanBaseTtlRegistry and OB DDLs', () => {
+  it('matches every OB-covered core Mongo TTL collection 1:1 with coreOceanBaseTtlRegistry and OB DDLs', () => {
     const corePolicies = coreOceanBaseTtlRegistry.snapshot();
     expect(() => validateOceanBaseTtlPolicies(corePolicies)).not.toThrow();
 
     const ddlByTable = buildDdlMap(coreOceanBaseDdls);
-    const mongoTtlCollections = coreMongoCollections.flatMap((collection) => {
+    const allMongoTtlCollections = coreMongoCollections.flatMap((collection) => {
       const ttlIndexes = (collection.indexes ?? []).filter(
         (idx) => idx.options?.expireAfterSeconds !== undefined
       );
@@ -610,8 +610,22 @@ describe('Core OceanBase TTL policies (WP 2.3b)', () => {
         index: idx
       }));
     });
+    // 仅对已适配 OceanBase（存在 coreOceanBaseDdls）的集合强制 1:1 TTL 策略对齐；
+    // 尚未适配 OB 的新增 Mongo-only 集合由 `db:ob:inspect --gaps` 追踪，且不得提前挂悬空 OB TTL 策略。
+    const mongoTtlCollections = allMongoTtlCollections.filter(({ collection }) =>
+      ddlByTable.has(collection.name)
+    );
+    const pendingMongoTtlCollections = allMongoTtlCollections.filter(
+      ({ collection }) => !ddlByTable.has(collection.name)
+    );
+    for (const { collection } of pendingMongoTtlCollections) {
+      expect(
+        coreOceanBaseTtlRegistry.has(`core.${collection.name}`),
+        `Unadapted Mongo-only collection "${collection.name}" must not register a dangling OceanBase TTL policy`
+      ).toBe(false);
+    }
 
-    // Every core Mongo TTL collection must have an exact corresponding OB TTL policy per datasource.
+    // Every OB-covered core Mongo TTL collection must have an exact corresponding OB TTL policy per datasource.
     expect(corePolicies.length).toBe(mongoTtlCollections.length);
     expect(corePolicies.map((p) => p.table).sort()).toEqual(
       MAIN_LOG_FIXTURES.map((f) => f.table).sort()

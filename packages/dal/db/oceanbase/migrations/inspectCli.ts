@@ -15,11 +15,17 @@ export type OceanBaseInspectScopeFilter = OceanBaseMigrationScope | 'all';
 export type ParsedOceanBaseInspectCliArgs = {
   help: boolean;
   json: boolean;
+  gaps: boolean;
   scope: OceanBaseInspectScopeFilter;
 };
 
 export type CliTextWriter = {
   write: (chunk: string) => unknown;
+};
+
+export type OceanBaseInspectGapsResult = {
+  report: unknown;
+  formattedText: string;
 };
 
 export type RunOceanBaseMigrationInspectCliOptions = {
@@ -31,6 +37,11 @@ export type RunOceanBaseMigrationInspectCliOptions = {
   loadScopeMigrations?: (
     scope: OceanBaseMigrationScope
   ) => Promise<readonly OceanBaseDdlMigration[] | undefined>;
+  /** 仅 `--gaps` 离线静态缺口扫描时调用，由 CLI 入口按需注入（避免生产模块反向依赖 testing/typescript）。 */
+  inspectGaps?: (params: {
+    scopes: readonly OceanBaseMigrationScope[];
+    requestedScope: OceanBaseInspectScopeFilter;
+  }) => Promise<OceanBaseInspectGapsResult | undefined> | OceanBaseInspectGapsResult | undefined;
   /** 仅用于单测注入隔离 `DbRuntime`；生产默认基于 `OCEANBASE_DB_URI` 建立只读临时连接并在 `finally` 关闭。 */
   createRuntime?: (params: {
     mainWriteUrl: string;
@@ -40,16 +51,19 @@ export type RunOceanBaseMigrationInspectCliOptions = {
 
 const HELP_TEXT = `Usage:
   OCEANBASE_DB_URI="mysql://..." pnpm --silent db:ob:inspect -- [options]
+  pnpm --silent db:ob:inspect -- --gaps [--scope <core|pro|all>] [--json]
   OCEANBASE_DB_URI="mysql://..." node ./scripts/db/inspect-oceanbase-migrations.mjs [options]
 
-Read-only inspection of OceanBase _fg_migrations ledger state (no DDL writes, no locks).
+Read-only inspection of OceanBase _fg_migrations ledger state (no DDL writes, no locks),
+or offline static AST scan of pending OceanBase adaptation gaps (--gaps).
 
 Environment:
-  OCEANBASE_DB_URI         Main OceanBase mysql:// URI (required; never falls back to vector DB URIs)
+  OCEANBASE_DB_URI         Main OceanBase mysql:// URI (required unless --gaps; never falls back to vector DB URIs)
   OCEANBASE_LOG_DB_URI     Optional separate OceanBase log mysql:// URI
 
 Options:
-  --scope <core|pro|all>   Migration scope to inspect (default: core)
+  --gaps                   Offline static AST scan of OceanBase adaptation gaps (no DB connection required)
+  --scope <core|pro|all>   Scope to inspect (default: core; with --gaps defaults to all)
   --json                   Output machine-readable JSON (use \`pnpm --silent\` or \`node\` directly for clean stdout)
   -h, --help               Show this help message
 `;
@@ -197,7 +211,9 @@ export const parseOceanBaseInspectCliArgs = (
 ): ParsedOceanBaseInspectCliArgs => {
   let help = false;
   let json = false;
+  let gaps = false;
   let scope: OceanBaseInspectScopeFilter = 'core';
+  let scopeExplicit = false;
 
   const readOptionValue = ({
     index,
@@ -252,12 +268,20 @@ export const parseOceanBaseInspectCliArgs = (
       json = true;
       continue;
     }
+    if (flag === '--gaps') {
+      if (inlineValue !== undefined) {
+        throw new Error(`Option ${flag} does not accept a value`);
+      }
+      gaps = true;
+      continue;
+    }
     if (flag === '--scope') {
       const resolved = readOptionValue({ index: i, flag: '--scope', inlineValue });
       if (resolved.value !== 'core' && resolved.value !== 'pro' && resolved.value !== 'all') {
         throw new Error('Invalid --scope value (expected core, pro, or all)');
       }
       scope = resolved.value;
+      scopeExplicit = true;
       i = resolved.nextIndex;
       continue;
     }
@@ -268,7 +292,11 @@ export const parseOceanBaseInspectCliArgs = (
     throw new Error('Unknown option');
   }
 
-  return { help, json, scope };
+  if (gaps && !scopeExplicit) {
+    scope = 'all';
+  }
+
+  return { help, json, gaps, scope };
 };
 
 /** 将只读巡检报告格式化为面向运维人员的可读文本输出。 */
@@ -356,6 +384,7 @@ export const runOceanBaseMigrationInspectCli = async ({
   stdout,
   stderr,
   loadScopeMigrations,
+  inspectGaps,
   createRuntime = defaultCreateIsolatedOceanBaseRuntime
 }: RunOceanBaseMigrationInspectCliOptions): Promise<number> => {
   let parsed: ParsedOceanBaseInspectCliArgs;
@@ -370,6 +399,38 @@ export const runOceanBaseMigrationInspectCli = async ({
   if (parsed.help) {
     stdout.write(HELP_TEXT);
     return 0;
+  }
+
+  if (parsed.gaps) {
+    if (inspectGaps === undefined) {
+      stderr.write('Error: OceanBase gap inspection handler is not configured\n');
+      return 1;
+    }
+    const requestedGapScopes: OceanBaseMigrationScope[] =
+      parsed.scope === 'all' ? ['core', 'pro'] : [parsed.scope];
+    try {
+      const gapResult = await inspectGaps({
+        scopes: requestedGapScopes,
+        requestedScope: parsed.scope
+      });
+      if (gapResult === undefined) {
+        stderr.write(
+          'Error: Pro OceanBase repository directory is not available in this workspace\n'
+        );
+        return 1;
+      }
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(gapResult.report, null, 2)}\n`);
+      } else {
+        stdout.write(gapResult.formattedText);
+      }
+      return 0;
+    } catch (error) {
+      const fields = extractFilteredDbErrorFields({ error });
+      const suffix = fields.code !== undefined ? ` (code=${fields.code})` : '';
+      stderr.write(`Error: Failed to inspect OceanBase adaptation gaps${suffix}\n`);
+      return 1;
+    }
   }
 
   // 严格只读环境变量 OCEANBASE_DB_URI / OCEANBASE_LOG_DB_URI，避免 CLI 参数泄露密码且绝不回退向量库 URI。

@@ -25,7 +25,46 @@ import {
   inspectOceanBaseRepoRedlines,
   inspectOceanBaseRootDirectoryPurity
 } from './oceanbaseGuard';
+import {
+  CORE_CQRS_READ_VIEW_REPOS,
+  CORE_LEGACY_MONGO_ONLY_REPOS,
+  diffOceanBaseSchemaSnapshots,
+  formatOceanBaseGapReport,
+  inspectOceanBaseDdlMigrationParity,
+  inspectOceanBaseScopeGaps,
+  inspectWorkspaceOceanBaseGaps,
+  PRO_CQRS_READ_VIEW_REPOS,
+  type OceanBaseDomainGap,
+  type OceanBaseGapReport,
+  type OceanBaseGapScopeReport,
+  type OceanBaseLiveColumnMeta,
+  type OceanBaseLiveIndexMeta,
+  type OceanBaseLiveSchemaSnapshot,
+  type OceanBasePendingAnnotation,
+  type OceanBaseSkippedTestEntry
+} from './oceanbaseGaps';
 import { parseOceanBaseCreateTableNames } from './oceanbaseSql';
+
+export {
+  CORE_CQRS_READ_VIEW_REPOS,
+  CORE_LEGACY_MONGO_ONLY_REPOS,
+  diffOceanBaseSchemaSnapshots,
+  formatOceanBaseGapReport,
+  inspectOceanBaseDdlMigrationParity,
+  inspectOceanBaseScopeGaps,
+  inspectWorkspaceOceanBaseGaps,
+  PRO_CQRS_READ_VIEW_REPOS
+};
+export type {
+  OceanBaseDomainGap,
+  OceanBaseGapReport,
+  OceanBaseGapScopeReport,
+  OceanBaseLiveColumnMeta,
+  OceanBaseLiveIndexMeta,
+  OceanBaseLiveSchemaSnapshot,
+  OceanBasePendingAnnotation,
+  OceanBaseSkippedTestEntry
+};
 
 /** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
 export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {
@@ -114,18 +153,98 @@ export const verifyOceanBaseDdlsIdempotent = async ({
   }
 };
 
+const readLiveOceanBaseSchemaSnapshot = async (
+  db: QueryExecutorProvider
+): Promise<OceanBaseLiveSchemaSnapshot> => {
+  const columnResult = await sql<{
+    table_name: string;
+    column_name: string;
+    column_type: string;
+    is_nullable: string;
+    column_default: string | null;
+    extra: string;
+    generation_expression: string | null;
+    character_set_name: string | null;
+    collation_name: string | null;
+  }>`SELECT
+    TABLE_NAME AS table_name,
+    COLUMN_NAME AS column_name,
+    COLUMN_TYPE AS column_type,
+    IS_NULLABLE AS is_nullable,
+    COLUMN_DEFAULT AS column_default,
+    EXTRA AS extra,
+    GENERATION_EXPRESSION AS generation_expression,
+    CHARACTER_SET_NAME AS character_set_name,
+    COLLATION_NAME AS collation_name
+  FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+  ORDER BY TABLE_NAME, COLUMN_NAME`.execute(db);
+
+  const indexResult = await sql<{
+    table_name: string;
+    index_name: string;
+    non_unique: number | string;
+    seq_in_index: number | string;
+    column_name: string | null;
+    sub_part: number | string | null;
+    collation: string | null;
+    index_type: string;
+  }>`SELECT
+    TABLE_NAME AS table_name,
+    INDEX_NAME AS index_name,
+    NON_UNIQUE AS non_unique,
+    SEQ_IN_INDEX AS seq_in_index,
+    COLUMN_NAME AS column_name,
+    SUB_PART AS sub_part,
+    COLLATION AS collation,
+    INDEX_TYPE AS index_type
+  FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE()
+  ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX`.execute(db);
+
+  return {
+    columns: columnResult.rows.map((row) => ({
+      tableName: String(row.table_name),
+      columnName: String(row.column_name),
+      columnType: String(row.column_type),
+      isNullable: String(row.is_nullable),
+      columnDefault: row.column_default === null ? null : String(row.column_default),
+      extra: String(row.extra ?? ''),
+      generationExpression:
+        row.generation_expression === null || row.generation_expression === ''
+          ? null
+          : String(row.generation_expression),
+      characterSetName: row.character_set_name === null ? null : String(row.character_set_name),
+      collationName: row.collation_name === null ? null : String(row.collation_name)
+    })),
+    indexes: indexResult.rows.map((row) => ({
+      tableName: String(row.table_name),
+      indexName: String(row.index_name),
+      nonUnique: Number(row.non_unique),
+      seqInIndex: Number(row.seq_in_index),
+      columnName: row.column_name === null ? null : String(row.column_name),
+      subPart: row.sub_part === null ? null : Number(row.sub_part),
+      collation: row.collation === null ? null : String(row.collation),
+      indexType: String(row.index_type)
+    }))
+  };
+};
+
 /**
  * 校验给定 OceanBase 版本化 DDL 迁移注册表的静态完整性（排序、唯一性、非空 SQL），
- * 并在提供真实 `uri`（或 `required: true`）时于隔离实库中执行双轮幂等迁移与只读巡检校验。
+ * 并在提供真实 `uri`（或 `required: true`）时于隔离实库中执行双轮幂等迁移、只读巡检校验，
+ * 以及（传入 `expectedDdls` 时）对拍迁移终态与 `table.ts` 直建结构的 `information_schema` 列/索引一致性。
  */
 export const verifyOceanBaseDdlMigrationsIdempotent = async ({
   scope,
   migrations,
+  expectedDdls,
   uri,
   required = false
 }: {
   scope: OceanBaseMigrationScope;
   migrations: readonly OceanBaseDdlMigration[];
+  expectedDdls?: readonly string[];
   uri?: string;
   required?: boolean;
 }): Promise<void> => {
@@ -140,6 +259,7 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
     return;
   }
 
+  let migratedSnapshot: OceanBaseLiveSchemaSnapshot | undefined;
   const harness = await createOceanBaseTestHarness({
     uri: trimmedUri,
     tables: [],
@@ -183,8 +303,33 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
         `OceanBase DDL migration inspect failed after apply for scope "${scope}" (healthy=${inspected.healthy}, upToDate=${inspected.upToDate}, firstApplied=${first.datasources.map((d) => d.applied.join(',')).join(';')})`
       );
     }
+    if (expectedDdls !== undefined && expectedDdls.length > 0) {
+      migratedSnapshot = await readLiveOceanBaseSchemaSnapshot(harness.db);
+    }
   } finally {
     await harness.close();
+  }
+
+  if (migratedSnapshot !== undefined && expectedDdls !== undefined && expectedDdls.length > 0) {
+    const expectedHarness = await createOceanBaseTestHarness({
+      uri: trimmedUri,
+      tables: [],
+      ddls: expectedDdls
+    });
+    try {
+      const expectedSnapshot = await readLiveOceanBaseSchemaSnapshot(expectedHarness.db);
+      const schemaDiffs = diffOceanBaseSchemaSnapshots({
+        expected: expectedSnapshot,
+        actual: migratedSnapshot
+      });
+      if (schemaDiffs.length > 0) {
+        throw new Error(
+          `OceanBase migrations final schema diverged from table.ts DDLs for scope "${scope}":\n${schemaDiffs.join('\n')}`
+        );
+      }
+    } finally {
+      await expectedHarness.close();
+    }
   }
 };
 
@@ -466,6 +611,7 @@ const collectOceanBaseDdlInfo = (
   ddlConstants: string[];
   unsupportedDdlConstants: string[];
   tableNames: string[];
+  ddlByTable: Map<string, string>;
   duplicateTableNames: string[];
   createTableCount: number;
 } => {
@@ -473,6 +619,7 @@ const collectOceanBaseDdlInfo = (
   const ddlConstants: string[] = [];
   const unsupportedDdlConstants: string[] = [];
   const tableNames: string[] = [];
+  const ddlByTable = new Map<string, string>();
   const seenTables = new Set<string>();
   const duplicateTableNames: string[] = [];
   let createTableCount = 0;
@@ -509,6 +656,7 @@ const collectOceanBaseDdlInfo = (
           } else {
             seenTables.add(tableName);
             tableNames.push(tableName);
+            ddlByTable.set(tableName, text);
           }
         }
       }
@@ -519,6 +667,7 @@ const collectOceanBaseDdlInfo = (
     ddlConstants,
     unsupportedDdlConstants,
     tableNames,
+    ddlByTable,
     duplicateTableNames,
     createTableCount
   };
@@ -809,7 +958,9 @@ export const inspectOceanBaseCoverage = ({
   cqrsReadViewRepos = new Set<string>(),
   pendingOceanBaseRepos = new Set<string>(),
   allowedOceanBaseRootEntries,
-  requireNewReposOceanBase = DEFAULT_REQUIRE_NEW_REPOS_OCEANBASE
+  requireNewReposOceanBase = DEFAULT_REQUIRE_NEW_REPOS_OCEANBASE,
+  frozenMigrationChecksums = {},
+  forbidAlterMigrations
 }: {
   reposRoot: string;
   oceanBaseDdls: readonly string[];
@@ -819,6 +970,8 @@ export const inspectOceanBaseCoverage = ({
   pendingOceanBaseRepos?: ReadonlySet<string>;
   allowedOceanBaseRootEntries?: ReadonlySet<string>;
   requireNewReposOceanBase?: boolean;
+  frozenMigrationChecksums?: Readonly<Record<string, string>>;
+  forbidAlterMigrations?: boolean;
 }): OceanBaseCoverageReport => {
   const violations: string[] = [
     ...inspectOceanBaseRootDirectoryPurity({ reposRoot, allowedOceanBaseRootEntries })
@@ -913,6 +1066,7 @@ export const inspectOceanBaseCoverage = ({
   const pendingViewRepos: string[] = [];
   const matchedLegacyRepos: string[] = [];
   const declaredTablesAcrossDomains = new Set<string>();
+  const declaredTableDdlsAcrossDomains = new Map<string, string>();
 
   for (const domain of repoDomains) {
     const repoPath = path.join(reposRoot, domain, 'repo.ts');
@@ -996,6 +1150,7 @@ export const inspectOceanBaseCoverage = ({
           ddlConstants: [],
           unsupportedDdlConstants: [],
           tableNames: [],
+          ddlByTable: new Map<string, string>(),
           duplicateTableNames: [],
           createTableCount: 0
         };
@@ -1006,6 +1161,10 @@ export const inspectOceanBaseCoverage = ({
     }
     for (const tableName of ddlInfo.tableNames) {
       declaredTablesAcrossDomains.add(tableName);
+      const tableDdl = ddlInfo.ddlByTable.get(tableName);
+      if (tableDdl !== undefined) {
+        declaredTableDdlsAcrossDomains.set(tableName, tableDdl);
+      }
     }
     if (ddlInfo.duplicateTableNames.length > 0) {
       violations.push(
@@ -1106,6 +1265,15 @@ export const inspectOceanBaseCoverage = ({
       );
     }
   }
+
+  violations.push(
+    ...inspectOceanBaseDdlMigrationParity({
+      tableDdlsByTable: declaredTableDdlsAcrossDomains,
+      migrations: oceanBaseMigrations,
+      frozenMigrationChecksums,
+      forbidAlterMigrations
+    })
+  );
 
   return {
     totalRepos: repoDomains.length,

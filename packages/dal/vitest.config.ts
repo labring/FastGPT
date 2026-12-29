@@ -33,7 +33,6 @@ export default defineConfig({
     },
     outputFile: 'test-results.json',
     include: ['test/**/*.test.ts'],
-    // 暂缓校验 OceanBase TTL 策略与新增 Mongo TTL 集合的 1:1 对齐，后续统一开启
-    exclude: [...configDefaults.exclude, 'test/db/oceanbase-ttl-policies.test.ts']
+    exclude: [...configDefaults.exclude]
   }
 });
