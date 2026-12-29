@@ -1,15 +1,19 @@
 import { timingSafeEqual } from 'node:crypto';
 import { env } from './env';
 import { Hono, type Context } from 'hono';
-import { serve } from '@hono/node-server';
-import { z } from 'zod';
-import { ProcessPool } from './pool/process-pool';
-import { PythonIsolatedRunner } from './isolated/python-isolated-runner';
-import type { ExecuteOptions } from './types';
+import { serve, type ServerType } from '@hono/node-server';
+import { createPools, executeSchema } from './pool/runtime';
+import { startScheduler } from './pool/ipc';
 import { getErrText } from './utils';
 import { configureLogger, getLogger, LogCategories } from './utils/logger';
 import { QueueIdLimiter } from './utils/queue-id-limiter';
 import { getSeccompConfig } from './isolated/seccomp-config';
+
+let server: ServerType | undefined;
+const pools =
+  process.platform === 'linux' && process.env.NODE_ENV !== 'test'
+    ? startScheduler(() => server?.close())
+    : createPools();
 
 await configureLogger();
 
@@ -72,27 +76,8 @@ async function readLimitedJsonBody(c: Context): Promise<unknown> {
   }
 }
 
-/** 请求体校验 schema */
-const queueIdSchema = z.preprocess((value) => {
-  if (typeof value !== 'string') return value;
-  const queueId = value.trim();
-  return queueId || undefined;
-}, z.string().max(128).optional());
-
-const executeSchema = z.object({
-  code: z
-    .string()
-    .min(1)
-    .max(5 * 1024 * 1024), // 最大 5MB 代码
-  variables: z.record(z.string(), z.any()).default({}),
-  queueId: queueIdSchema
-});
-
 const app = new Hono();
 
-/** 进程池 */
-const jsPool = new ProcessPool(env.SANDBOX_POOL_SIZE);
-const pythonRunner = new PythonIsolatedRunner();
 const queueIdLimiter = new QueueIdLimiter(env.SANDBOX_QUEUE_ID_CONCURRENCY);
 
 if (!getSeccompConfig().enableSeccomp) {
@@ -107,7 +92,7 @@ if (queueIdLimiter.enabled) {
   );
 }
 
-const poolReady = Promise.all([jsPool.init(), pythonRunner.init()])
+const poolReady = pools.ready
   .then(() => {
     serverLogger.info(`Process pools ready: JS=${env.SANDBOX_POOL_SIZE}, Python=isolated`);
   })
@@ -117,9 +102,10 @@ const poolReady = Promise.all([jsPool.init(), pythonRunner.init()])
   });
 
 /** 健康检查（不需要认证） */
-app.get('/health', (c) => {
-  const jsStats = jsPool.stats;
-  const pythonStats = pythonRunner.stats;
+app.get('/health', async (c) => {
+  const stats = await pools.dispatch({ method: 'health' });
+  if ('success' in stats) throw new Error('Missing pool stats');
+  const { js: jsStats, python: pythonStats } = stats;
   const isReady = jsStats.ready && pythonStats.ready;
   return c.json(
     {
@@ -221,7 +207,7 @@ app.post('/sandbox/js', async (c) => {
       );
     }
     const result = await queueIdLimiter.run(parsed.data.queueId, () =>
-      jsPool.execute(parsed.data as ExecuteOptions)
+      pools.dispatch({ method: 'js', task: parsed.data })
     );
     return c.json(result);
   } catch (err: any) {
@@ -251,7 +237,7 @@ app.post('/sandbox/python', async (c) => {
       );
     }
     const result = await queueIdLimiter.run(parsed.data.queueId, () =>
-      pythonRunner.execute(parsed.data as ExecuteOptions)
+      pools.dispatch({ method: 'python', task: parsed.data })
     );
     return c.json(result);
   } catch (err: any) {
@@ -282,7 +268,7 @@ app.get('/sandbox/modules', (c) => {
 serverLogger.info(`Sandbox server starting on port ${env.SANDBOX_PORT}...`);
 
 if (process.env.NODE_ENV !== 'test') {
-  serve({ fetch: app.fetch, port: env.SANDBOX_PORT }, (info) => {
+  server = serve({ fetch: app.fetch, port: env.SANDBOX_PORT }, (info) => {
     serverLogger.info(`Sandbox server listening on port ${info.port}`);
   });
 }
