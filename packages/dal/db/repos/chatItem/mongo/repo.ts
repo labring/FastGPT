@@ -673,6 +673,7 @@ export class MongoChatItemRepository
           obj: 1,
           dataId: 1,
           value: 1,
+          durationSeconds: 1,
           userGoodFeedback: 1,
           userBadFeedback: 1,
           time: 1

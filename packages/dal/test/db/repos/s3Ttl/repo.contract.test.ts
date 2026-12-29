@@ -1583,7 +1583,9 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(pendingSummary.hasCollscan).toBe(false);
     expect(pendingSummary.hasSort).toBe(false);
     expect(pendingSummary.usesIndex('bucketName_1_minioKey_1')).toBe(true);
-    expect(pendingSummary.explain.executionStats.totalDocsExamined).toBe(1);
+    expect(pendingSummary.explain.executionStats.nReturned).toBe(1);
+    expect(pendingSummary.explain.executionStats.totalKeysExamined).toBe(1);
+    expect(pendingSummary.explain.executionStats.totalDocsExamined).toBe(0);
 
     const { explain: deleteKeySummary } = await captureAndExplainMongoQuery({
       model,

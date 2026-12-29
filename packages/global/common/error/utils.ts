@@ -166,7 +166,7 @@ export const isServerConfigError = (error: unknown): error is ServerConfigError 
     serverConfigErrorBrand in error &&
     (error as Record<symbol, unknown>)[serverConfigErrorBrand] === true);
 
-const getRegisteredErrorResponseEntry = (error: unknown) => {
+export const getRegisteredErrorResponseEntry = (error: unknown) => {
   if (typeof error === 'string') {
     return Object.hasOwn(ERROR_RESPONSE, error) ? ERROR_RESPONSE[error] : undefined;
   }

@@ -785,87 +785,125 @@ export function mergeNodeResponseDataByIdAndParent(
   return sparseNodeResponseMerger.mergeList(responseDataList);
 }
 
-/**
- * 聊天列表 `mode: 'preview'` 平铺窄行按 `(runId, runEpoch)` 去重：
- * 1. 同 `(id, parentId, runId)` 仅保留最高 `runEpoch` 的行（同代次多行保留原序），防旧代次 `errorText`/`quoteList` 污染列表徽标；
- * 2. 若某行任一非容器祖先在同 `runId` 下存在更高 `runEpoch`，同步剔除该旧代次残留子行，并维持原有平铺输出形态。
- */
-export const dedupePreviewNodeResponsesByRunEpoch = <
-  T extends {
-    id?: string;
-    parentId?: string;
-    moduleType?: unknown;
-    runId?: string;
-    runEpoch?: number;
-  }
->(
-  items: readonly T[]
-): T[] => {
-  const maxEpochByIdentityAndRun = new Map<string, number>();
+type NodeResponseEpochRowData = {
+  id?: string;
+  parentId?: string;
+  moduleType?: unknown;
+  runId?: string;
+  runEpoch?: number;
+} & Partial<Record<ChildrenResponseField, unknown>>;
+
+const CONTAINER_SKELETON_KEYS = new Set<string>([
+  'id',
+  'parentId',
+  'nodeId',
+  'moduleName',
+  'moduleType',
+  'runId',
+  'runEpoch',
+  ...childrenResponseFields
+]);
+
+const analyzeNodeResponseEpochs = (items: readonly (NodeResponseEpochRowData | undefined)[]) => {
+  const maxEpochByIdRun = new Map<string, number>();
   const nodeMetaById = new Map<
     string,
     { parentId?: string; moduleType?: unknown; maxEpochByRun: Map<string, number> }
   >();
 
   for (const item of items) {
+    if (!item?.id) continue;
     const epoch = getNodeResponseRunEpoch(item);
     const runKey = getNodeResponseRunKey(item);
-    if (item.id) {
-      const idRunKey = `${getNodeResponseIdentityKey(item)}\u0000${runKey}`;
-      const prev = maxEpochByIdentityAndRun.get(idRunKey) ?? -1;
-      if (epoch > prev) {
-        maxEpochByIdentityAndRun.set(idRunKey, epoch);
-      }
+    const idRunKey = `${getNodeResponseIdentityKey(item)}\u0000${runKey}`;
+    if (epoch > (maxEpochByIdRun.get(idRunKey) ?? -1)) maxEpochByIdRun.set(idRunKey, epoch);
 
-      let meta = nodeMetaById.get(item.id);
-      if (!meta) {
-        meta = {
-          parentId: item.parentId,
-          moduleType: item.moduleType,
-          maxEpochByRun: new Map()
-        };
-        nodeMetaById.set(item.id, meta);
-      } else {
-        if (item.parentId !== undefined) meta.parentId = item.parentId;
-        if (item.moduleType !== undefined) meta.moduleType = item.moduleType;
-      }
-      if (epoch > (meta.maxEpochByRun.get(runKey) ?? 0)) {
-        meta.maxEpochByRun.set(runKey, epoch);
-      }
+    let meta = nodeMetaById.get(item.id);
+    if (!meta) {
+      meta = { parentId: item.parentId, moduleType: item.moduleType, maxEpochByRun: new Map() };
+      nodeMetaById.set(item.id, meta);
+    } else {
+      if (item.parentId !== undefined) meta.parentId = item.parentId;
+      if (item.moduleType !== undefined) meta.moduleType = item.moduleType;
     }
+    if (epoch > (meta.maxEpochByRun.get(runKey) ?? 0)) meta.maxEpochByRun.set(runKey, epoch);
   }
 
-  const hasStaleNonContainerAncestor = (item: T): boolean => {
+  const isSupersededSelf = (item: NodeResponseEpochRowData): boolean =>
+    Boolean(item.id) &&
+    getNodeResponseRunEpoch(item) <
+      (maxEpochByIdRun.get(
+        `${getNodeResponseIdentityKey(item)}\u0000${getNodeResponseRunKey(item)}`
+      ) ?? 0);
+
+  const hasStaleNonContainerAncestor = (item: NodeResponseEpochRowData): boolean => {
     const childEpoch = getNodeResponseRunEpoch(item);
     const runKey = getNodeResponseRunKey(item);
     const visited = new Set<string>();
-    let currentParentId = item.parentId;
-    while (currentParentId && !visited.has(currentParentId)) {
-      visited.add(currentParentId);
-      const parentMeta = nodeMetaById.get(currentParentId);
-      if (!parentMeta) break;
-      const parentEpoch = parentMeta.maxEpochByRun.get(runKey);
-      if (
-        parentEpoch !== undefined &&
-        parentEpoch > 0 &&
-        childEpoch < parentEpoch &&
-        !isCrossEpochMemoContainer(parentMeta.moduleType)
-      ) {
+    for (let parentId = item.parentId; parentId && !visited.has(parentId); ) {
+      visited.add(parentId);
+      const meta = nodeMetaById.get(parentId);
+      if (!meta) break;
+      const parentEpoch = meta.maxEpochByRun.get(runKey);
+      if (parentEpoch && childEpoch < parentEpoch && !isCrossEpochMemoContainer(meta.moduleType)) {
         return true;
       }
-      currentParentId = parentMeta.parentId;
+      parentId = meta.parentId;
     }
     return false;
   };
 
-  return items.filter((item) => {
-    if (item.id) {
-      const idRunKey = `${getNodeResponseIdentityKey(item)}\u0000${getNodeResponseRunKey(item)}`;
-      const maxEpoch = maxEpochByIdentityAndRun.get(idRunKey) ?? 0;
-      if (getNodeResponseRunEpoch(item) < maxEpoch) {
-        return false;
-      }
+  return { isSupersededSelf, hasStaleNonContainerAncestor };
+};
+
+/** 聊天列表 `mode: 'preview'` 平铺窄行按 `(runId, runEpoch)` 去重并剔除非容器旧代残留子行。 */
+export const dedupePreviewNodeResponsesByRunEpoch = <T extends NodeResponseEpochRowData>(
+  items: readonly T[]
+): T[] => {
+  const { isSupersededSelf, hasStaleNonContainerAncestor } = analyzeNodeResponseEpochs(items);
+  return items.filter((item) => !isSupersededSelf(item) && !hasStaleNonContainerAncestor(item));
+};
+
+/**
+ * 外置回读前按与 `composeNodeResponseDetail` 同源的 `(runId, runEpoch, nodeIdentity)` 规则筛选胜出有效行：
+ * 丢弃被覆盖的旧代次普通行与无内联子节点的容器行（避免失效旧代次 `offloadKey` 回源触发 503），
+ * 对仍含内联子节点的被覆盖容器行仅保留最小容器骨架供后续子树合并。
+ */
+export const selectEffectiveNodeResponseRows = <
+  T extends { data?: NodeResponseEpochRowData; offloadKey?: string }
+>(
+  rows: readonly T[]
+): T[] => {
+  const { isSupersededSelf, hasStaleNonContainerAncestor } = analyzeNodeResponseEpochs(
+    rows.map((row) => row.data)
+  );
+  const slots: T[][] = [];
+  const slotByIdentity = new Map<string, T[]>();
+  for (const row of rows) {
+    const data = row.data;
+    if (!data) {
+      if (row.offloadKey !== undefined) slots.push([row]);
+      continue;
     }
-    return !hasStaleNonContainerAncestor(item);
-  });
+    if (hasStaleNonContainerAncestor(data)) continue;
+    const identity = data.id ? getNodeResponseIdentityKey(data) : undefined;
+    let bucket = identity ? slotByIdentity.get(identity) : undefined;
+    if (!bucket) {
+      slots.push((bucket = []));
+      if (identity) slotByIdentity.set(identity, bucket);
+    }
+    if (!isSupersededSelf(data)) {
+      bucket.push(row);
+    } else if (
+      isCrossEpochMemoContainer(data.moduleType) &&
+      childrenResponseFields.some((f) => Array.isArray(data[f]) && data[f].length > 0)
+    ) {
+      const nextData = { ...data };
+      for (const k of Object.keys(nextData)) {
+        if (!CONTAINER_SKELETON_KEYS.has(k)) Reflect.deleteProperty(nextData, k);
+      }
+      bucket.push({ ...row, data: nextData });
+    }
+  }
+  return slots.flat();
 };

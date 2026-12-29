@@ -40,7 +40,10 @@ import { getIpFromRequest } from '@fastgpt/service/common/geo';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getWorkflowRunTransport } from '@fastgpt/service/core/workflow/transport';
-import { isWorkflowServiceUnavailableError } from '@fastgpt/service/core/workflow/transport/errors';
+import {
+  isWorkflowServiceUnavailableError,
+  sanitizeOutLinkError
+} from '@fastgpt/service/core/workflow/transport/errors';
 import {
   assertWorkflowInputWithinTransportLimit,
   settleUnstartedPreparedRound,
@@ -432,25 +435,26 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         error: err
       });
     }
-    if (isWorkflowServiceUnavailableError(err) && !res.headersSent) {
+    const visibleErr = shareId ? sanitizeOutLinkError(err) : err;
+    if (isWorkflowServiceUnavailableError(visibleErr) && !res.headersSent) {
       await releaseGenerationLeaseOnce();
       jsonRes(res, {
         code: 503,
-        error: err
+        error: visibleErr
       });
       return;
     }
     if (stream) {
       if (streamResponseContext) {
-        streamResponseContext.writeStreamError(err);
+        streamResponseContext.writeStreamError(visibleErr);
       } else {
-        sseErrRes(res, err);
+        sseErrRes(res, visibleErr);
       }
     } else {
       await releaseGenerationLeaseOnce();
       jsonRes(res, {
         code: 500,
-        error: err
+        error: visibleErr
       });
     }
   } finally {

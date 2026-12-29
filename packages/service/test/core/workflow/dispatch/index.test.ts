@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MCPClient } from '@fastgpt/service/core/app/mcp';
 import * as secretUtils from '@fastgpt/service/common/secret/utils';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopSignal';
+import { WorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { setAgentRuntimeStop, shouldWorkflowStop } from '@fastgpt/service/core/chat/stop';
-import { ChatSourceTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatSourceTypeEnum,
+  ChatRoleEnum,
+  NO_RECORD_CHAT_ID
+} from '@fastgpt/global/core/chat/constants';
 import {
   createTestWorkflowDispatch,
   createTestVariableContext
@@ -811,6 +817,48 @@ describe('dispatchWorkFlow explicit stop lifecycle', () => {
     } finally {
       callbackMap[FlowNodeTypeEnum.tool] = originalTool;
     }
+  });
+
+  it('propagates closeWorkflowSinks persistence error on ordinary failure while preserving primary unrecoverable persistence error', async () => {
+    const closeErr = new DbTransactionOutcomeUnknownError(
+      Object.assign(new Error('tx outcome unknown'), { errno: 6225 })
+    );
+    vi.spyOn(WorkflowQueue.prototype, 'run').mockRejectedValueOnce(new Error('ordinary node fail'));
+    vi.spyOn(WorkflowNodeResponseWriter.prototype, 'close').mockRejectedValueOnce(closeErr);
+    await expect(dispatchWorkFlow(createParams())).rejects.toBe(closeErr);
+
+    const primaryErr = new DbTransactionOutcomeUnknownError(
+      Object.assign(new Error('primary tx unknown'), { errno: 6225 })
+    );
+    vi.spyOn(WorkflowQueue.prototype, 'run').mockRejectedValueOnce(primaryErr);
+    vi.spyOn(WorkflowNodeResponseWriter.prototype, 'close').mockRejectedValueOnce(
+      new Error('secondary close fail')
+    );
+    await expect(dispatchWorkFlow(createParams())).rejects.toBe(primaryErr);
+
+    const seenGuards: Array<boolean | undefined> = [];
+    vi.spyOn(WorkflowQueue.prototype, 'run').mockImplementation(async () => {
+      seenGuards.push(getWorkflowContext().runtimeControl.guardParentChat);
+    });
+    const baseP = createParams();
+    for (const ov of [
+      { nodeResponseWriteConfig: { persistToDb: true, retainInMemory: false } },
+      {
+        chatId: NO_RECORD_CHAT_ID,
+        nodeResponseWriteConfig: { persistToDb: true, retainInMemory: false }
+      },
+      { nodeResponseWriteConfig: { persistToDb: false, retainInMemory: false } },
+      {
+        nodeResponseWriteConfig: {
+          persistToDb: true,
+          retainInMemory: false,
+          guardParentChat: false
+        }
+      }
+    ]) {
+      await dispatchWorkFlow({ ...baseP, ...ov });
+    }
+    expect(seenGuards).toEqual([true, undefined, undefined, undefined]);
   });
 });
 

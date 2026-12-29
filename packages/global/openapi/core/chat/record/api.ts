@@ -39,6 +39,10 @@ const GetRecordTypeSchema = strictEnum(
   }
 );
 
+const ResponseDetailModeSchema = strictEnum(['preview', 'full'] as const, {
+  reason: '响应详情返回模式不可静默降级，非法值会破坏插件轻量预览与旧 OpenAPI 全量兼容契约'
+});
+
 /* ============================================================================
  * API: 获取对话响应详细数据
  * Route: GET /api/core/chat/record/getResData
@@ -214,6 +218,11 @@ const GetRecordPropsSchema = {
   includeDeleted: z.boolean().optional().meta({
     example: false,
     description: '是否包含已删除的记录'
+  }),
+  responseDetailMode: ResponseDetailModeSchema.optional().meta({
+    example: 'preview',
+    description:
+      '响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）'
   })
 };
 export const GetPaginationRecordsBodyRawSchema =

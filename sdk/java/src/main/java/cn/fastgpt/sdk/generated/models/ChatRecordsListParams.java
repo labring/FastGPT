@@ -46,6 +46,9 @@ public final class ChatRecordsListParams {
   @JsonProperty("includeDeleted")
   private final JsonField<Boolean> includeDeleted;
 
+  @JsonProperty("responseDetailMode")
+  private final JsonField<String> responseDetailMode;
+
   @JsonProperty("pageNum")
   private final JsonField<Long> pageNum;
 
@@ -63,6 +66,7 @@ public final class ChatRecordsListParams {
     this.loadCustomFeedbacks = builder.loadCustomFeedbacks;
     this.type = builder.type;
     this.includeDeleted = builder.includeDeleted;
+    this.responseDetailMode = builder.responseDetailMode;
     this.pageNum = builder.pageNum;
     this.customUid = builder.customUid;
     this.authProxy = builder.authProxy;
@@ -81,6 +85,7 @@ public final class ChatRecordsListParams {
     b.loadCustomFeedbacks = this.loadCustomFeedbacks;
     b.type = this.type;
     b.includeDeleted = this.includeDeleted;
+    b.responseDetailMode = this.responseDetailMode;
     b.pageNum = this.pageNum;
     b.customUid = this.customUid;
     b.authProxy = this.authProxy;
@@ -145,6 +150,15 @@ public final class ChatRecordsListParams {
   }
 
   /**
+   * 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+   * Allowed values: "preview", "full".
+   */
+  @JsonProperty("responseDetailMode")
+  public JsonField<String> responseDetailMode() {
+    return responseDetailMode;
+  }
+
+  /**
    * 页码，从 1 开始；传入 offset 时忽略
    */
   @JsonProperty("pageNum")
@@ -173,6 +187,7 @@ public final class ChatRecordsListParams {
     private JsonField<Boolean> loadCustomFeedbacks = JsonField.ofMissing();
     private JsonField<String> type = JsonField.ofMissing();
     private JsonField<Boolean> includeDeleted = JsonField.ofMissing();
+    private JsonField<String> responseDetailMode = JsonField.ofMissing();
     private JsonField<Long> pageNum = JsonField.ofMissing();
     private JsonField<String> customUid = JsonField.ofMissing();
     private JsonField<AuthProxy> authProxy = JsonField.ofMissing();
@@ -348,6 +363,30 @@ public final class ChatRecordsListParams {
 
     public Builder omitIncludeDeleted() {
       this.includeDeleted = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 响应详情模式：preview 仅返回轻量摘要（前端按需调用 getResData 懒加载）；full 返回完整 responseData（插件旧 OpenAPI 默认兼容行为）
+     * Allowed values: "preview", "full".
+     */
+    public Builder responseDetailMode(String value) {
+      this.responseDetailMode = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder responseDetailModeField(JsonField<String> field) {
+      this.responseDetailMode = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder responseDetailModeNull() {
+      this.responseDetailMode = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitResponseDetailMode() {
+      this.responseDetailMode = JsonField.ofMissing();
       return this;
     }
 
