@@ -35,6 +35,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 
 import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
 import {
+  WorkflowRunInputPayloadSchema,
   workflowRunPayloadStore,
   type WorkflowAppChatRunInput
 } from '@fastgpt/dal/redis/workflow/runPayload';
@@ -1715,6 +1716,20 @@ describe('Cross-process context propagation & error/auth contracts', () => {
         .map((i) => i.objectKey)
         .sort()
     ).toEqual([kC, kH, kQ, kV].sort());
+    expect(manifest.find((i) => i.sourceType === 'externalHttp')).toEqual({
+      sourceType: 'externalHttp',
+      url: 'https://example.com/pub.pdf',
+      name: 'pub.pdf'
+    });
+    expect(
+      manifest.find((i) => i.sourceType === 'chatObject' && i.objectKey === kQ)?.fileType
+    ).toBeUndefined();
+    expect(
+      manifest.find((i) => i.sourceType === 'chatObject' && i.objectKey === kH)?.fileType
+    ).toBe(ChatFileTypeEnum.image);
+    expect(
+      manifest.find((i) => i.sourceType === 'chatObject' && i.objectKey === kV)?.fileType
+    ).toBe(ChatFileTypeEnum.audio);
 
     const getPreviewUrl = vi.fn(async (key: string) => `https://signed.internal/${key}`);
     const { fileContext } = fromAuthorizedManifest({
@@ -1763,6 +1778,25 @@ describe('Cross-process context propagation & error/auth contracts', () => {
     expect((sanitized.variables as Record<string, any>).privateFile.url).toBe('');
     expect(JSON.stringify(sanitized.activeCheckpoint)).not.toContain('token=leak');
     expect(JSON.stringify(sanitized.answeringInterrupt)).not.toContain('token=leak');
+    expect(() => WorkflowRunInputPayloadSchema.parse(sanitized)).not.toThrow();
+    expect(() =>
+      WorkflowRunInputPayloadSchema.parse(
+        createAppChatInput({
+          authorizedFiles: [
+            {
+              sourceType: 'externalHttp',
+              url: 'https://example.com/legacy-unknown',
+              fileType: ChatFileTypeEnum.unknown
+            },
+            {
+              sourceType: 'externalHttp',
+              url: 'https://example.com/legacy-file',
+              fileType: ChatFileTypeEnum.file
+            }
+          ]
+        })
+      )
+    ).not.toThrow();
   });
 
   it('entry moderation, W3C trace carrier, auxiliary stream, error mapping, and 4-mode auth policy', async () => {
