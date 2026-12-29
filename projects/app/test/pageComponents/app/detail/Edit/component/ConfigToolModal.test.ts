@@ -177,10 +177,9 @@ describe('mergeConfiguredTool', () => {
     });
 
     const merged = mergeConfiguredTool({
-      prevTool: prevTool as any,
+      prevTool,
       nextTool,
-      formValues: {},
-      uiLocale: 'zh-CN'
+      formValues: {}
     });
 
     expect(merged).not.toHaveProperty('metadataLocale');
@@ -189,26 +188,26 @@ describe('mergeConfiguredTool', () => {
     ]);
   });
 
-  it('preserves saved Chinese child name when legacy tool switches version under en or missing uiLocale', () => {
+  it('preserves saved Chinese child name when legacy tool switches version under en or missing template metadataLocale', () => {
     const prevTool = createSystemToolSet();
-    const nextTool = createSystemToolSet({
-      metadataLocale: 'en',
-      toolConfig: {
-        systemToolSet: {
-          toolId: 'systemTool-metaso',
-          toolList: [
-            { toolId: 'metasoSearch', name: 'Metaso Search', description: 'English default' }
-          ]
-        }
-      }
-    });
 
-    for (const uiLocale of ['en', undefined] as const) {
+    for (const metadataLocale of ['en', undefined] as const) {
+      const nextTool = createSystemToolSet({
+        metadataLocale,
+        toolConfig: {
+          systemToolSet: {
+            toolId: 'systemTool-metaso',
+            toolList: [
+              { toolId: 'metasoSearch', name: 'Metaso Search', description: 'English default' }
+            ]
+          }
+        }
+      });
+
       const merged = mergeConfiguredTool({
-        prevTool: prevTool as any,
+        prevTool,
         nextTool,
-        formValues: {},
-        uiLocale
+        formValues: {}
       });
 
       expect(merged).not.toHaveProperty('metadataLocale');
@@ -238,10 +237,9 @@ describe('mergeConfiguredTool', () => {
     });
 
     const healed = mergeConfiguredTool({
-      prevTool: corruptedLegacyTool as any,
+      prevTool: corruptedLegacyTool,
       nextTool: zhNextTool,
-      formValues: {},
-      uiLocale: 'zh-CN'
+      formValues: {}
     });
     expect(healed).not.toHaveProperty('metadataLocale');
     expect(healed.toolConfig?.systemToolSet?.toolList).toEqual([
@@ -270,14 +268,52 @@ describe('mergeConfiguredTool', () => {
     });
 
     const pinnedMerged = mergeConfiguredTool({
-      prevTool: pinnedPrevTool as any,
+      prevTool: pinnedPrevTool,
       nextTool: enNextTool,
-      formValues: {},
-      uiLocale: 'zh-CN'
+      formValues: {}
     });
     expect(pinnedMerged.metadataLocale).toBe('en');
     expect(pinnedMerged.toolConfig?.systemToolSet?.toolList).toEqual([
       { toolId: 'metasoSearch', name: 'Metaso Search v2', description: 'Pinned desc' }
+    ]);
+  });
+
+  it('preserves saved Chinese child name and description when legacy tool uses full child ID under en template', () => {
+    const prevTool = createSystemToolSet({
+      toolConfig: {
+        systemToolSet: {
+          toolId: 'systemTool-metaso',
+          toolList: [
+            {
+              toolId: 'systemTool-metaso/metasoSearch',
+              name: '秘塔搜索',
+              description: '自定义描述'
+            }
+          ]
+        }
+      }
+    });
+    const nextTool = createSystemToolSet({
+      metadataLocale: 'en',
+      toolConfig: {
+        systemToolSet: {
+          toolId: 'systemTool-metaso',
+          toolList: [
+            { toolId: 'metasoSearch', name: 'Metaso Search', description: 'English default' }
+          ]
+        }
+      }
+    });
+
+    const merged = mergeConfiguredTool({
+      prevTool,
+      nextTool,
+      formValues: {}
+    });
+
+    expect(merged).not.toHaveProperty('metadataLocale');
+    expect(merged.toolConfig?.systemToolSet?.toolList).toEqual([
+      { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义描述' }
     ]);
   });
 });

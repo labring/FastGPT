@@ -745,7 +745,8 @@ export const getAgentRuntimeTools = async ({
               ? mergeToolSetChildDescriptions({
                   savedToolConfig: tool.toolConfig,
                   templateToolConfig: toolNode.toolConfig,
-                  preserveSavedSystemChildName: !tool.metadataLocale && (!lang || lang === 'en')
+                  savedMetadataLocale: tool.metadataLocale,
+                  templateMetadataLocale: tool.metadataLocale ?? lang
                 })
               : toolNode.toolConfig;
             const children = await getSystemToolRunTimeNodeFromSystemToolset({

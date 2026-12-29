@@ -469,7 +469,8 @@ export async function rewriteAppWorkflowToDetail({
           node.toolConfig = mergeToolSetChildDescriptions({
             savedToolConfig: node.toolConfig,
             templateToolConfig: preview.toolConfig,
-            preserveSavedSystemChildName: !node.metadataLocale && (!lang || lang === 'en')
+            savedMetadataLocale: node.metadataLocale,
+            templateMetadataLocale: preview.metadataLocale ?? lang
           });
 
           // Latest version
@@ -573,7 +574,6 @@ export async function rewriteAppWorkflowToDetail({
                 formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
                 // 缺少历史 metadataLocale 时用请求语言重建缺失文案，但不把回退语言写成历史 metadataLocale。
                 const { metadataLocale: previewLocale, ...toolData } = data;
-                void previewLocale;
 
                 return {
                   ...toolData,
@@ -588,8 +588,8 @@ export async function rewriteAppWorkflowToDetail({
                     ? mergeToolSetChildDescriptions({
                         savedToolConfig: tool.toolConfig,
                         templateToolConfig: data.toolConfig,
-                        preserveSavedSystemChildName:
-                          !tool.metadataLocale && (!lang || lang === 'en')
+                        savedMetadataLocale: tool.metadataLocale,
+                        templateMetadataLocale: previewLocale ?? lang
                       })
                     : (tool.toolConfig?.mcpToolSet && 'toolId' in tool.toolConfig.mcpToolSet) ||
                         (tool.toolConfig?.httpToolSet && 'toolId' in tool.toolConfig.httpToolSet) ||

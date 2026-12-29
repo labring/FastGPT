@@ -24,7 +24,6 @@ import {
 } from '@/web/core/workflow/issueView';
 import { getToolErrorMessage } from '@/web/core/workflow/check/message';
 import { Box, Button, Flex, type FlexProps } from '@chakra-ui/react';
-import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
@@ -851,7 +850,7 @@ const NodeIntro = React.memo(function NodeIntro({
 });
 
 const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNodeData }) {
-  const { t, i18n } = useSafeTranslation();
+  const { t } = useSafeTranslation();
 
   const nodeActions = useNodeActions(node.nodeId);
   const { openConfirm: openKeepLatestConfirm, ConfirmModal: KeepLatestConfirmModal } = useConfirm({
@@ -912,9 +911,7 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
         });
 
         if (!!template) {
-          const currentUiLocale = parseLocale(i18n.language);
-          const { metadataLocale: _templateLocale, ...templateRest } = template;
-          void _templateLocale;
+          const { metadataLocale: templateMetadataLocale, ...templateRest } = template;
           const versionTemplate = {
             ...templateRest,
             ...(node.metadataLocale !== undefined ? { metadataLocale: node.metadataLocale } : {}),
@@ -926,8 +923,8 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
             toolConfig: mergeToolSetChildDescriptions({
               savedToolConfig: node.toolConfig,
               templateToolConfig: template.toolConfig,
-              preserveSavedSystemChildName:
-                !node.metadataLocale && (!currentUiLocale || currentUiLocale === 'en')
+              savedMetadataLocale: node.metadataLocale,
+              templateMetadataLocale
             })
           };
           // 切换版本 = 用新版本模板整体覆盖节点数据，保留位置、折叠与已配置的工具输入。
@@ -954,7 +951,7 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
       }
     },
     {
-      refreshDeps: [node, nodeActions, i18n.language]
+      refreshDeps: [node, nodeActions]
     }
   );
   const onSelectVersion = useCallback(

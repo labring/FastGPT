@@ -294,4 +294,77 @@ describe('rewriteAppWorkflowToDetail - systemToolSet child name locale', () => {
       { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义 Agent 描述' }
     ]);
   });
+
+  it('preserves legacy Agent Chinese child name and custom description for full child IDs under en request', async () => {
+    getClientToolPreviewNodeMock.mockResolvedValue({
+      id: 'systemTool-metaso',
+      pluginId: 'systemTool-metaso',
+      flowNodeType: FlowNodeTypeEnum.toolSet,
+      name: 'Metaso Tool Set',
+      avatar: 'metaso.svg',
+      intro: 'Metaso intro',
+      metadataLocale: 'en',
+      inputs: [],
+      outputs: [],
+      version: '0.0.1',
+      isLatestVersion: true,
+      toolConfig: {
+        systemToolSet: {
+          toolId: 'systemTool-metaso',
+          toolList: [{ toolId: 'metasoSearch', name: 'Metaso Search', description: 'Search web' }]
+        }
+      }
+    });
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'agent-1',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        name: 'Agent',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            label: '',
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-metaso',
+                name: '秘塔搜索工具集',
+                config: {},
+                toolConfig: {
+                  systemToolSet: {
+                    toolId: 'systemTool-metaso',
+                    toolList: [
+                      {
+                        toolId: 'systemTool-metaso/metasoSearch',
+                        name: '秘塔搜索',
+                        description: '自定义 Agent 描述'
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    await rewriteAppWorkflowToDetail({
+      nodes,
+      teamId: 'team-1',
+      ownerTmbId: 'tmb-1',
+      isRoot: false,
+      lang: 'en'
+    });
+
+    expect(getClientToolPreviewNodeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: 'systemTool-metaso', lang: 'en' })
+    );
+    const agentTool = (nodes[0].inputs[0].value as AgentSelectedToolValue)[0];
+    expect(agentTool).not.toHaveProperty('metadataLocale');
+    expect(agentTool.toolConfig?.systemToolSet?.toolList).toEqual([
+      { toolId: 'metasoSearch', name: '秘塔搜索', description: '自定义 Agent 描述' }
+    ]);
+  });
 });

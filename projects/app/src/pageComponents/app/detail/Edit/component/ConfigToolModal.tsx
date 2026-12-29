@@ -35,8 +35,6 @@ import {
   createUnconfiguredSystemToolInputConfig,
   isUnconfiguredSystemToolInputConfig
 } from '@fastgpt/global/core/app/tool/systemTool/secret';
-import type { localeType } from '@fastgpt/global/common/i18n/type';
-import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import {
   getAgentToolSource,
   getSystemToolSecretToolId,
@@ -313,13 +311,11 @@ const canShowVersionSelect = (tool: FlowNodeTemplateType) => {
 export const mergeConfiguredTool = ({
   nextTool,
   prevTool,
-  formValues,
-  uiLocale
+  formValues
 }: {
   nextTool: FlowNodeTemplateType;
   prevTool: SelectedToolItemType;
   formValues: Record<string, any>;
-  uiLocale?: localeType;
 }): SelectedToolItemType => {
   // 切换版本时，新版本新增的系统工具参数也需要按工具定义恢复默认输入方式。
   const sourceTool = {
@@ -361,13 +357,13 @@ export const mergeConfiguredTool = ({
     })
   };
 
-  const { metadataLocale: _nextMetadataLocale, ...mergedToolRest } = mergedTool;
-  void _nextMetadataLocale;
+  const { metadataLocale: templateMetadataLocale, ...mergedToolRest } = mergedTool;
   const toolConfig = mergedTool.toolConfig
     ? mergeToolSetChildDescriptions({
         savedToolConfig: prevTool.toolConfig,
         templateToolConfig: mergedTool.toolConfig,
-        preserveSavedSystemChildName: !prevTool.metadataLocale && (!uiLocale || uiLocale === 'en')
+        savedMetadataLocale: prevTool.metadataLocale,
+        templateMetadataLocale
       })
     : prevTool.toolConfig;
 
@@ -889,7 +885,7 @@ const ToolVersionSelect = ({
   getValues: UseFormGetValues<Record<string, any>>;
   onChangeTool: (tool: SelectedToolItemType) => void;
 }) => {
-  const { t, i18n } = useSafeTranslation();
+  const { t } = useSafeTranslation();
   const toolSource = useMemo(
     () => (tool.pluginId ? splitCombineToolId(tool.pluginId).source : undefined),
     [tool.pluginId]
@@ -943,15 +939,14 @@ const ToolVersionSelect = ({
       const mergedTool = mergeConfiguredTool({
         nextTool,
         prevTool: tool,
-        formValues: getValues(),
-        uiLocale: parseLocale(i18n.language)
+        formValues: getValues()
       });
 
       reset(getConfigFormValues(mergedTool));
       onChangeTool(mergedTool);
     },
     {
-      refreshDeps: [tool, getValues, onChangeTool, reset, i18n.language]
+      refreshDeps: [tool, getValues, onChangeTool, reset]
     }
   );
 

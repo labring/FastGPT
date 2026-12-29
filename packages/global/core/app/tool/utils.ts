@@ -3,6 +3,7 @@ import { FlowNodeTypeEnum } from '../../workflow/node/constant';
 import type { NodeToolConfigReadType, NodeToolConfigType } from '../../workflow/type/node';
 import type { SelectedToolItemType } from '../formEdit/type';
 import { hashStr } from '../../../common/string/tools';
+import type { localeType } from '../../../common/i18n/type';
 
 /**
   Tool id rule:
@@ -282,20 +283,26 @@ export const getToolSetChildDescription = (
 /**
  * 将当前节点保存的子工具描述合并到新模板配置。
  *
- * 系统工具集用 `toolId` 匹配，MCP/HTTP 工具集用 `name` 匹配；保留用户保存的描述，
- * 以便新增工具和历史缺失值继续使用新模板的工具定义描述。
- * 传入 `preserveSavedSystemChildName` 时，系统工具集子项也会保留已保存的非空名称。
+ * 系统工具集按归一化后的 `toolId` 匹配（兼容完整 ID 与相对 ID，保留子 ID 内部斜线），
+ * MCP/HTTP 工具集用 `name` 匹配；保留用户保存的描述，以便新增工具和历史缺失值继续使用新模板的工具定义描述。
+ * 当未显式保存 `savedMetadataLocale` 且模板语言为空或 `'en'` 时，系统工具集子项也会保留已保存的非空名称。
  */
 export const mergeToolSetChildDescriptions = ({
   savedToolConfig,
   templateToolConfig,
-  preserveSavedSystemChildName = false
+  savedMetadataLocale,
+  templateMetadataLocale
 }: {
   savedToolConfig?: NodeToolConfigReadType;
   templateToolConfig?: NodeToolConfigType;
-  preserveSavedSystemChildName?: boolean;
+  savedMetadataLocale?: localeType;
+  templateMetadataLocale?: localeType;
 }) => {
   if (!templateToolConfig) return templateToolConfig;
+
+  const preserveSavedSystemChildName =
+    !savedMetadataLocale && (!templateMetadataLocale || templateMetadataLocale === 'en');
+  const templateSystemToolSet = templateToolConfig.systemToolSet;
 
   const mergeToolList = <T extends { description: string; name: string }>({
     templateList,
@@ -322,14 +329,14 @@ export const mergeToolSetChildDescriptions = ({
 
   return {
     ...templateToolConfig,
-    ...(templateToolConfig.systemToolSet
+    ...(templateSystemToolSet
       ? {
           systemToolSet: {
-            ...templateToolConfig.systemToolSet,
+            ...templateSystemToolSet,
             toolList: mergeToolList({
-              templateList: templateToolConfig.systemToolSet.toolList,
+              templateList: templateSystemToolSet.toolList,
               savedList: savedToolConfig?.systemToolSet?.toolList,
-              getKey: (tool) => tool.toolId,
+              getKey: (tool) => getSystemToolSetChildId(templateSystemToolSet.toolId, tool.toolId),
               preserveSavedName: preserveSavedSystemChildName
             })
           }
