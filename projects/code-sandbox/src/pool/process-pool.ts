@@ -20,7 +20,7 @@ import {
 import { getSeccompConfig } from '../isolated/seccomp-config';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const isCompiled = import.meta.url.endsWith('.js');
+const isCompiled = /\.m?js$/.test(import.meta.url);
 
 const WORKER_SCRIPT = join(__dirname, isCompiled ? 'worker.js' : 'worker.ts');
 const SPAWN_RUNTIME = isCompiled ? 'node' : 'tsx';

@@ -128,12 +128,12 @@ RUN set -eux; \
     chmod 755 "$root/tmp"
 
 
-# 创建沙箱用户。code-sandbox 主进程默认保留 root，以便 Python 子进程
-# 在 native 隔离初始化阶段执行 chroot/setuid；用户代码会降权到 sandbox。
+# 启动时先派生隔离调度器，随后 HTTP 进程切换到镜像自带的 node 用户。
+# 仅调度器需要为每个新 worker 执行 chroot/setuid 并跨用户清理任务目录。
 RUN groupadd -g 65537 sandbox && useradd -u 65537 -g 65537 -M -r -s /usr/sbin/nologin sandbox && \
     groupadd -g 65538 js-sandbox && useradd -u 65538 -g 65538 -M -r -s /usr/sbin/nologin js-sandbox && \
     mkdir -p /tmp/fastgpt-python-sandbox && \
-    chown -R sandbox:sandbox /app && \
+    chown -R root:root /app && \
     chown root:root /tmp/fastgpt-python-sandbox && \
     chmod 755 /tmp/fastgpt-python-sandbox && \
     chown root:root /tmp/fastgpt-python-sandbox/tmp && \
@@ -150,4 +150,4 @@ ENV PYTHONDONTWRITEBYTECODE=1
 
 EXPOSE 3000
 
-CMD ["node", "/app/code-sandbox/index.js"]
+CMD ["setpriv", "--no-new-privs", "node", "/app/code-sandbox/index.js"]

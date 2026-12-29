@@ -13,6 +13,7 @@ import { defineConfig } from 'tsdown';
 export default defineConfig({
   entry: {
     index: 'src/index.ts',
+    scheduler: 'src/scheduler.ts',
     worker: 'src/pool/worker.ts',
     'python-isolated-runner': 'src/isolated/python-isolated-runner.ts'
   },
