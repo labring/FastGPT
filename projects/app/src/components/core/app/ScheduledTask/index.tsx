@@ -40,6 +40,7 @@ import {
   type ScheduledTaskClientItemType,
   type ScheduledTaskInputType
 } from '@fastgpt/global/core/app/scheduledTask/type';
+import { nextRunAt } from '@fastgpt/global/core/app/scheduledTask/schedule';
 
 /** 工作副本任务项；新建草稿在创建前没有客户端 ID。 */
 type AppScheduledTaskType = Omit<ScheduledTaskClientItemType, 'id'> & { id?: string };
@@ -178,7 +179,8 @@ const validateRuleOnly = (
 
   if (rule.type === 'cron') {
     const fields = rule.cronString.trim().split(/\s+/).filter(Boolean);
-    if (fields.length !== 5) {
+    // 5 段之外还要求能被 cron 解析（如 0 25 * * * 段数对但小时越界 → 表达式无效）
+    if (fields.length !== 5 || !nextRunAt(rule)) {
       issues.push({ path: 'rule.cronString', message: t('app:scheduled_task_cron_invalid') });
     }
   }
@@ -979,7 +981,7 @@ const ScheduledTaskModal = ({
       return [text('Cron · '), text(unset, true)];
     }
     const fields = cronValue.split(/\s+/).filter(Boolean);
-    if (fields.length !== 5) {
+    if (fields.length !== 5 || !nextRunAt(rule)) {
       return [text('Cron · '), text(t('app:scheduled_task_cron_invalid_summary'), true)];
     }
     return [text('Cron · '), text(cronValue)];
