@@ -201,8 +201,8 @@ describe('authSandboxSession', () => {
     );
   });
 
-  it('denies the directory ticket when a shared chat no longer allows source downloads', async () => {
-    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+  it('requires an existing shared chat for directories independently of quote downloads', async () => {
+    const shared = {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'app-1',
       teamId: 'team',
@@ -216,18 +216,37 @@ describe('authSandboxSession', () => {
       showFullText: false,
       authType: AuthUserTypeEnum.outLink,
       canDownloadSource: false
+    };
+    const params = {
+      req: createNextHttpContext().req,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: shared.sourceId,
+      chatId: 'chat',
+      exportDirectory: true
+    };
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
+      ...shared,
+      chat: {
+        _id: 'chat-id',
+        chatId: params.chatId,
+        teamId: shared.teamId,
+        sourceType: shared.sourceType,
+        sourceId: shared.sourceId,
+        outLinkUid: shared.uid
+      }
     });
-    const verifiedShare = { shareId: 'share', uid: 'visitor' };
     await expect(
       authSandboxSession({
-        req: createNextHttpContext().req,
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: 'app-1',
-        chatId: 'chat',
-        exportDirectory: true,
-        verifiedShare
+        ...params,
+        outLinkAuthData: { shareId: 'share', outLinkUid: 'raw-uid' }
       })
-    ).rejects.toBe(AppErrEnum.unAuthApp);
+    ).resolves.toMatchObject({ uid: shared.uid, tmbId: shared.tmbId });
+
+    const verifiedShare = { shareId: 'share', uid: shared.uid };
+    vi.mocked(authChatTargetCrud).mockResolvedValueOnce({ ...shared, canDownloadSource: true });
+    await expect(authSandboxSession({ ...params, verifiedShare })).rejects.toBe(
+      AppErrEnum.unAuthApp
+    );
     expect(authChatTargetCrud).toHaveBeenLastCalledWith(
       expect.objectContaining({ chatId: 'chat' }),
       { verifiedShare }

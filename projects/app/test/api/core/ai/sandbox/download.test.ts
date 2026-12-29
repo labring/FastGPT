@@ -166,6 +166,36 @@ describe('directory download tickets', () => {
     }
   );
 
+  it('downloads an anonymous directory with a stale site cookie using only the verified visitor on GET', async () => {
+    const { sandboxClient: sandbox } = createTestSandboxPair();
+    const session = {
+      teamId: 'team',
+      tmbId: 'publisher',
+      uid: 'visitor',
+      shareId: 'link',
+      sourceType: 'app',
+      sourceId: body.appId
+    };
+    mocks.getClient.mockResolvedValue({ session, sandbox });
+    mocks.resolveTarget.mockResolvedValue({ providerPath: 'sample', isDirectory: true });
+    const result = await StreamCall(withDownloadTicket(sign, exportDirectory), {
+      headers: { cookie: 'fastgpt_access_token=expired' },
+      body: {
+        chatId: body.chatId,
+        path: body.path,
+        outLinkAuthData: { shareId: 'share', outLinkUid: 'raw-uid' }
+      }
+    });
+    expect(mocks.getClient).toHaveBeenCalledTimes(2);
+    expect(mocks.getClient.mock.calls[1][0]).toMatchObject({
+      verifiedShare: { shareId: 'share', uid: session.uid },
+      exportDirectory: true
+    });
+    expect(mocks.getClient.mock.calls[1][0]).not.toHaveProperty('outLinkAuthData');
+    expect(result.headers['Content-Type']).toBe('application/zip');
+    expect(result.buffer.includes(Buffer.from('PK\x05\x06'))).toBe(true);
+  });
+
   it('rejects sandbox replacement between signing and download', async () => {
     const session = { teamId: 'team', uid: 'user', sourceType: 'app', sourceId: body.appId };
     for (const id of ['first', 'replacement'])

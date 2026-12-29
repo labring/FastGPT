@@ -35,7 +35,7 @@ import { ExportCollectionBodySchema } from '@fastgpt/global/openapi/core/dataset
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionExportAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
-import { ExportChatTargetSchema, getExportSessionScope } from '@/service/core/chat/export';
+import { ExportChatTargetSchema } from '@/service/core/chat/export';
 import type { ExportCollectionRuntimeBodyType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 
 // 用判别字段区分两类票据，损坏的聊天参数不能被解析成普通集合导出。
@@ -143,8 +143,7 @@ async function authorize(
         authRes.sourceId,
         authRes.uid ?? authRes.tmbId,
         String(collection.datasetId),
-        ...(authRes.publishSource?.id ? [authRes.publishSource.id] : []),
-        ...(authRes.authType === AuthUserTypeEnum.outLink ? await getExportSessionScope(req) : [])
+        ...(authRes.publishSource?.id ? [authRes.publishSource.id] : [])
       ],
       data: {
         entry: 'quote' as const,

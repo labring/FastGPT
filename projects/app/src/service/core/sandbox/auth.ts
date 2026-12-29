@@ -78,11 +78,7 @@ export async function authSandboxSession({
     },
     ...(exportDirectory ? [{ verifiedShare }] : [])
   );
-  if (
-    exportDirectory &&
-    authResult.authType === AuthUserTypeEnum.outLink &&
-    (!authResult.chat || !authResult.canDownloadSource)
-  )
+  if (exportDirectory && authResult.authType === AuthUserTypeEnum.outLink && !authResult.chat)
     throw AppErrEnum.unAuthApp;
 
   if (

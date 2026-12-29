@@ -24,7 +24,7 @@ import {
 
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 
-import { ExportChatTargetSchema, getExportSessionScope } from '@/service/core/chat/export';
+import { ExportChatTargetSchema } from '@/service/core/chat/export';
 import type { SandboxDownloadRuntimeBody } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
@@ -56,8 +56,7 @@ async function authorize(
     session.sourceId,
     sandbox.getSandboxId(),
     providerPath,
-    ...(session.shareId ? [session.shareId] : []),
-    ...(share ? await getExportSessionScope(req) : [])
+    ...(session.shareId ? [session.shareId] : [])
   ];
   return {
     scope,

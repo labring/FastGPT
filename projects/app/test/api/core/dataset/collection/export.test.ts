@@ -157,10 +157,17 @@ describe('Collection export audit scope', () => {
     );
   });
 
-  it('does not audit exports initiated from a chat quote, including external links', async () => {
+  it('exports an anonymous quote with a stale site cookie without auditing the publisher', async () => {
     const stored = vi.spyOn(redisCacheAdapter, 'set');
     try {
-      await StreamCall(handler, { body: chatBody });
+      const result = await StreamCall(handler, {
+        body: chatBody,
+        headers: { cookie: 'fastgpt_access_token=expired' }
+      });
+      expect(readXlsxRows(result.buffer)).toEqual([
+        ['q', 'a'],
+        ['question', 'answer']
+      ]);
       expect(stored).toHaveBeenCalledOnce();
       expect(stored.mock.calls[0][0].value).not.toContain(chatBody.outLinkAuthData.outLinkUid);
       expect(mocks.authChatTargetCrud).toHaveBeenNthCalledWith(

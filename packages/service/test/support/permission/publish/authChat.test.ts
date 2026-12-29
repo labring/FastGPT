@@ -15,6 +15,7 @@ import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   OutLinkCreateBodySchema,
   ShareOutLinkEditSchema
@@ -102,6 +103,22 @@ describe('authOutLink', () => {
     expect(authOutLinkValid).toHaveBeenCalledTimes(2);
     expect(authOutLinkInit).not.toHaveBeenCalled();
     expect(parseHeaderCert).not.toHaveBeenCalled();
+  });
+
+  it('rechecks login and link-team membership on protected downloads without replaying the hook', async () => {
+    const { req } = createNextHttpContext({ method: 'GET' });
+    const share = { shareId: 'share-id', uid: 'link-team-member-id' };
+    const link = await authOutLinkValid(share);
+    vi.mocked(authOutLinkValid).mockResolvedValue({
+      ...link,
+      outLinkConfig: { ...link.outLinkConfig, allowAnonymous: false }
+    });
+    await expect(recheckExportShare(req, share)).resolves.toMatchObject({ uid: share.uid });
+    vi.mocked(parseHeaderCert).mockRejectedValueOnce(SessionErrEnum.accessExpired);
+    await expect(recheckExportShare(req, share)).rejects.toBe(SessionErrEnum.accessExpired);
+    vi.mocked(teamMemberRepoOverrides.findActiveIdByTeamAndUser!).mockResolvedValueOnce('other');
+    await expect(recheckExportShare(req, share)).rejects.toBe(OutLinkErrEnum.unAuthUser);
+    expect(authOutLinkInit).not.toHaveBeenCalled();
   });
 
   it('refuses an expired export share before invoking the visitor hook and when consuming a ticket', async () => {
