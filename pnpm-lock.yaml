@@ -341,6 +341,7 @@ overrides:
   cli-welcome>clear-any-console: 1.1.0
   hast-util-raw@9: ^9.2.2
   katex@0.16: ^0.18.2
+  mongoose@8>mongodb@6.20: 6.22.0
   parse5@7: ^8.1.1
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
@@ -11049,8 +11050,8 @@ packages:
     resolution: {integrity: sha512-URd78JJmwM5gzid/cJz/QH6RR53nOYQTygTxVEOGs+FIiiicY37oKwv9ak9xU2LBuNL70SZJobzuaPlxnPBsdg==}
     engines: {node: '>=20.19.0'}
 
-  mongodb@6.20.0:
-    resolution: {integrity: sha512-Tl6MEIU3K4Rq3TSHd+sZQqRBoGlFsOgNrH5ltAcFBV62Re3Fd+FcaVf8uSEQFOJ51SDowDVttBTONMfoYWrWlQ==}
+  mongodb@6.22.0:
+    resolution: {integrity: sha512-k9YPpPXZEVyT4kjglCen99LCDToxzM+R89x3cMp8kSWb1gnXDvrsEJQh3FQ4t4jS9+ZA4yBOojHNS1oAB5qwQg==}
     engines: {node: '>=16.20.1'}
     peerDependencies:
       '@aws-sdk/credential-providers': ^3.188.0
@@ -24949,7 +24950,7 @@ snapshots:
       - socks
       - supports-color
 
-  mongodb@6.20.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
+  mongodb@6.22.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
     dependencies:
       '@mongodb-js/saslprep': 1.4.11
       bson: 6.10.4
@@ -24971,7 +24972,7 @@ snapshots:
     dependencies:
       bson: 6.10.4
       kareem: 2.6.3
-      mongodb: 6.20.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+      mongodb: 6.22.0(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       mpath: 0.9.0
       mquery: 5.0.1
       ms: 2.1.3
