@@ -29,13 +29,13 @@ import {
   OceanBaseRepositoryBase,
   compareOceanBaseUtf8,
   decodeOceanBaseThreeStateJson,
-  decodeOceanBaseThreeStateString,
   parseOceanBaseIntegerColumn,
   parseOceanBaseJsonColumn,
   parseOceanBaseTinyIntBoolean,
   parseOceanBaseUtf8Binary,
   sqlOceanBaseBinary,
   sqlOceanBaseJson,
+  sqlOceanBaseNullableUtf8Bin,
   sqlOceanBaseUtf8Bin,
   sqlOceanBaseVarbinaryIn
 } from '../../../oceanbase/base';
@@ -117,8 +117,8 @@ const FIELD_TO_COLUMNS: Record<ChatItemSelectableField, readonly (keyof ChatItem
   value: ['value'],
   memories: ['memories'],
   adminFeedback: ['admin_feedback'],
-  userGoodFeedback: ['user_good_feedback', 'user_good_feedback_is_null'],
-  userBadFeedback: ['user_bad_feedback', 'user_bad_feedback_is_null'],
+  userGoodFeedback: ['user_good_feedback'],
+  userBadFeedback: ['user_bad_feedback'],
   time: ['time'],
   hideInUI: ['hide_in_ui'],
   durationSeconds: ['duration_seconds'],
@@ -156,20 +156,6 @@ const computeValueFlags = (value: unknown) => {
     has_plan: hasPlan,
     has_workflow_builder_version: hasWorkflowBuilderVersion
   };
-};
-
-const encodeThreeStateFeedback = (
-  value: string | null | undefined,
-  col: string,
-  isNullCol: string
-): Record<string, RawBuilder<string> | number | null> => {
-  if (value === undefined) {
-    return { [col]: null, [isNullCol]: 0 };
-  }
-  if (value === null) {
-    return { [col]: null, [isNullCol]: 1 };
-  }
-  return { [col]: sqlOceanBaseUtf8Bin(value), [isNullCol]: 0 };
 };
 
 const decodeThreeStateResponseData = (
@@ -286,22 +272,16 @@ const mapProjectedRow = (
         }
         break;
       }
-      case 'userGoodFeedback': {
-        const fb = decodeOceanBaseThreeStateString(
-          row.user_good_feedback,
-          row.user_good_feedback_is_null
-        );
-        if (fb !== undefined) mapped.userGoodFeedback = fb;
+      case 'userGoodFeedback':
+        if (row.user_good_feedback !== null && row.user_good_feedback !== undefined) {
+          mapped.userGoodFeedback = row.user_good_feedback;
+        }
         break;
-      }
-      case 'userBadFeedback': {
-        const fb = decodeOceanBaseThreeStateString(
-          row.user_bad_feedback,
-          row.user_bad_feedback_is_null
-        );
-        if (fb !== undefined) mapped.userBadFeedback = fb;
+      case 'userBadFeedback':
+        if (row.user_bad_feedback !== null && row.user_bad_feedback !== undefined) {
+          mapped.userBadFeedback = row.user_bad_feedback;
+        }
         break;
-      }
       case 'time':
         if (row.time !== null && row.time !== undefined) mapped.time = row.time;
         break;
@@ -524,16 +504,8 @@ export class OceanBaseChatItemRepository
         error_msg: parsed.errorMsg !== undefined ? sqlOceanBaseUtf8Bin(parsed.errorMsg) : null,
         duration_seconds: parsed.durationSeconds ?? null,
         cite_collection_ids: sqlOceanBaseJson(parsed.citeCollectionIds ?? []),
-        user_good_feedback:
-          parsed.userGoodFeedback !== undefined && parsed.userGoodFeedback !== null
-            ? sqlOceanBaseUtf8Bin(parsed.userGoodFeedback)
-            : null,
-        user_good_feedback_is_null: parsed.userGoodFeedback === null ? 1 : 0,
-        user_bad_feedback:
-          parsed.userBadFeedback !== undefined && parsed.userBadFeedback !== null
-            ? sqlOceanBaseUtf8Bin(parsed.userBadFeedback)
-            : null,
-        user_bad_feedback_is_null: parsed.userBadFeedback === null ? 1 : 0,
+        user_good_feedback: sqlOceanBaseNullableUtf8Bin(parsed.userGoodFeedback),
+        user_bad_feedback: sqlOceanBaseNullableUtf8Bin(parsed.userBadFeedback),
         custom_feedbacks: sqlOceanBaseJson(parsed.customFeedbacks ?? []),
         admin_feedback:
           parsed.adminFeedback !== undefined ? sqlOceanBaseJson(parsed.adminFeedback) : null,
@@ -937,14 +909,7 @@ export class OceanBaseChatItemRepository
 
     const row = await executor
       .selectFrom(ChatItemTableName)
-      .select([
-        '_id',
-        'obj',
-        'user_good_feedback',
-        'user_good_feedback_is_null',
-        'user_bad_feedback',
-        'user_bad_feedback_is_null'
-      ])
+      .select(['_id', 'obj', 'user_good_feedback', 'user_bad_feedback'])
       .where('source_type', '=', validSourceType)
       .where('app_id', '=', appId)
       .where('chat_id', '=', Buffer.from(chatId, 'utf8'))
@@ -958,14 +923,8 @@ export class OceanBaseChatItemRepository
       return null;
     }
 
-    const userGoodFeedback = decodeOceanBaseThreeStateString(
-      row.user_good_feedback,
-      row.user_good_feedback_is_null
-    );
-    const userBadFeedback = decodeOceanBaseThreeStateString(
-      row.user_bad_feedback,
-      row.user_bad_feedback_is_null
-    );
+    const userGoodFeedback = row.user_good_feedback ?? undefined;
+    const userBadFeedback = row.user_bad_feedback ?? undefined;
     return this.parseRow(
       {
         _id: row._id,
@@ -992,17 +951,7 @@ export class OceanBaseChatItemRepository
 
     const row = await executor
       .selectFrom(ChatItemTableName)
-      .select([
-        '_id',
-        'obj',
-        'data_id',
-        'value',
-        'user_good_feedback',
-        'user_good_feedback_is_null',
-        'user_bad_feedback',
-        'user_bad_feedback_is_null',
-        'time'
-      ])
+      .select(['_id', 'obj', 'data_id', 'value', 'user_good_feedback', 'user_bad_feedback', 'time'])
       .where('_id', '=', itemId)
       .executeTakeFirst();
 
@@ -1016,14 +965,8 @@ export class OceanBaseChatItemRepository
         obj: row.obj,
         dataId: row.data_id,
         value: parseOceanBaseJsonColumn(row.value),
-        userGoodFeedback: decodeOceanBaseThreeStateString(
-          row.user_good_feedback,
-          row.user_good_feedback_is_null
-        ),
-        userBadFeedback: decodeOceanBaseThreeStateString(
-          row.user_bad_feedback,
-          row.user_bad_feedback_is_null
-        ),
+        userGoodFeedback: row.user_good_feedback ?? undefined,
+        userBadFeedback: row.user_bad_feedback ?? undefined,
         time: row.time
       },
       ChatItemLogPushReadSchema
@@ -1785,24 +1728,10 @@ export class OceanBaseChatItemRepository
       updateSet.cite_collection_ids = sqlOceanBaseJson(parsedData.citeCollectionIds);
     }
     if (parsedData.userGoodFeedback !== undefined) {
-      Object.assign(
-        updateSet,
-        encodeThreeStateFeedback(
-          parsedData.userGoodFeedback,
-          'user_good_feedback',
-          'user_good_feedback_is_null'
-        )
-      );
+      updateSet.user_good_feedback = sqlOceanBaseNullableUtf8Bin(parsedData.userGoodFeedback);
     }
     if (parsedData.userBadFeedback !== undefined) {
-      Object.assign(
-        updateSet,
-        encodeThreeStateFeedback(
-          parsedData.userBadFeedback,
-          'user_bad_feedback',
-          'user_bad_feedback_is_null'
-        )
-      );
+      updateSet.user_bad_feedback = sqlOceanBaseNullableUtf8Bin(parsedData.userBadFeedback);
     }
     if (parsedData.customFeedbacks !== undefined) {
       updateSet.custom_feedbacks = sqlOceanBaseJson(parsedData.customFeedbacks);
@@ -2139,16 +2068,8 @@ export class OceanBaseChatItemRepository
     return this.updateSingleByDataId(
       { sourceType, sourceId, chatId, dataId, writeTx },
       {
-        ...encodeThreeStateFeedback(
-          parsed.userGoodFeedback,
-          'user_good_feedback',
-          'user_good_feedback_is_null'
-        ),
-        ...encodeThreeStateFeedback(
-          parsed.userBadFeedback,
-          'user_bad_feedback',
-          'user_bad_feedback_is_null'
-        )
+        user_good_feedback: sqlOceanBaseNullableUtf8Bin(parsed.userGoodFeedback),
+        user_bad_feedback: sqlOceanBaseNullableUtf8Bin(parsed.userBadFeedback)
       }
     );
   }
@@ -2747,12 +2668,7 @@ export class OceanBaseChatItemRepository
       cols.push('response_data');
     }
     if (needFeedback) {
-      cols.push(
-        'user_good_feedback',
-        'user_good_feedback_is_null',
-        'user_bad_feedback',
-        'user_bad_feedback_is_null'
-      );
+      cols.push('user_good_feedback', 'user_bad_feedback');
     }
     if (needCustomFeedback) {
       cols.push('custom_feedbacks');
@@ -2827,19 +2743,17 @@ export class OceanBaseChatItemRepository
           );
         }
         if (needFeedback) {
-          const good = decodeOceanBaseThreeStateString(
-            row.user_good_feedback,
-            row.user_good_feedback_is_null
-          );
-          if (good !== null && good !== undefined) {
-            bucket.userGoodFeedbackItems.push({ _id: itemId, userGoodFeedback: good });
+          if (row.user_good_feedback !== null && row.user_good_feedback !== undefined) {
+            bucket.userGoodFeedbackItems.push({
+              _id: itemId,
+              userGoodFeedback: row.user_good_feedback
+            });
           }
-          const bad = decodeOceanBaseThreeStateString(
-            row.user_bad_feedback,
-            row.user_bad_feedback_is_null
-          );
-          if (bad !== null && bad !== undefined) {
-            bucket.userBadFeedbackItems.push({ _id: itemId, userBadFeedback: bad });
+          if (row.user_bad_feedback !== null && row.user_bad_feedback !== undefined) {
+            bucket.userBadFeedbackItems.push({
+              _id: itemId,
+              userBadFeedback: row.user_bad_feedback
+            });
           }
         }
         if (needCustomFeedback) {

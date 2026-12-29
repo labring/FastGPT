@@ -164,21 +164,6 @@ export function parseOceanBaseUtf8Binary(raw: unknown): unknown {
 }
 
 /**
- * 按 `*_is_null` 哨兵列还原 OceanBase 可空字符串三态（`undefined` 缺失 / `null` 显式空值 / `string`），
- * 并透明解码 `VARBINARY` 返回的 `Buffer`。
- */
-export const decodeOceanBaseThreeStateString = (
-  rawValue: unknown,
-  rawIsNull: unknown
-): string | null | undefined => {
-  if (rawValue !== null && rawValue !== undefined) {
-    const decoded = parseOceanBaseUtf8Binary(rawValue);
-    return typeof decoded === 'string' ? decoded : String(decoded);
-  }
-  return parseOceanBaseTinyIntBoolean(rawIsNull) === true ? null : undefined;
-};
-
-/**
  * 按 `JSON_TYPE(col)` 还原 OceanBase 可空 JSON 列的三态语义：
  * - SQL `NULL`（或未选出 `JSON_TYPE`）返回 `undefined`；
  * - 原生 JSON `null`（`JSON_TYPE = 'NULL'`）返回 `null`；
