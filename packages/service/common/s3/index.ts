@@ -1,6 +1,7 @@
 import { S3PublicBucket } from './buckets/public';
 import { S3PrivateBucket } from './buckets/private';
 import { resetS3AvatarSource } from './sources/avatar';
+import { resetS3ChatResponseOffloadSource } from './sources/chatResponseOffload';
 import { getLogger, LogCategories } from '../logger';
 import { startS3DelWorker } from './queue/delete';
 
@@ -21,8 +22,9 @@ export function initS3Buckets() {
     [privateBucket.bucketName]: privateBucket
   };
 
-  // 丢弃旧头像单例，下次 getS3AvatarSource() 会用新的存储配置重新构造
+  // 丢弃旧单例，下次读取会用新的存储配置重新构造
   resetS3AvatarSource();
+  resetS3ChatResponseOffloadSource();
 }
 
 export const initS3MQWorker = async () => {

@@ -20,8 +20,10 @@ import type {
   ChatCleanupBatch,
   ChatExpiredCleanupItemDTO
 } from '@fastgpt/dal/db/repos/chat/repo.type';
+import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
 import { getLogger, LogCategories } from '../../common/logger';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
+import { getS3ChatResponseOffloadSource } from '../../common/s3/sources/chatResponseOffload';
 import { getS3ToolOutputSpillSource } from '../../common/s3/sources/toolOutputSpill';
 import type { ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
@@ -164,7 +166,10 @@ async function deleteChildPage(
   source: ChatSourceParams,
   { chatIds, tx, page }: { chatIds?: string[]; tx?: DbSession; page?: ChildPage } = {}
 ): Promise<ChildPage | undefined> {
-  const repos = [
+  const repos: Array<{
+    deleteBySource: ChatItemResponseRepository['deleteBySource'];
+    deleteBySourceWithOffloadKeys?: ChatItemResponseRepository['deleteBySourceWithOffloadKeys'];
+  }> = [
     injectRepo(ChatItemResponseRepoToken),
     injectRepo(ChatSubagentItemRepoToken),
     injectRepo(ChatItemRepoToken),
@@ -173,7 +178,26 @@ async function deleteChildPage(
   let remaining = DELETE_PAGE_SIZE;
   for (let offset = 0; offset < repos.length; offset++) {
     const table = ((page?.table ?? 0) + offset) % repos.length;
-    const deleted = await repos[table].deleteBySource({ ...source, chatIds, limit: remaining, tx });
+    const repo = repos[table];
+    let deleted: number;
+    // 运行时能力探测：支持带外置键返回的仓储在活跃事务内精准回收 0s Outbox，兼容未适配的 OceanBase 仓储。
+    if (tx && typeof repo.deleteBySourceWithOffloadKeys === 'function') {
+      const res = await repo.deleteBySourceWithOffloadKeys({
+        ...source,
+        chatIds,
+        limit: remaining,
+        tx
+      });
+      deleted = res.deletedCount;
+      if (res.keys.length > 0) {
+        await getS3ChatResponseOffloadSource().scheduleDeletionByKeys({
+          keys: res.keys,
+          tx
+        });
+      }
+    } else {
+      deleted = await repo.deleteBySource({ ...source, chatIds, limit: remaining, tx });
+    }
     remaining -= deleted;
     if (!remaining || (!tx && deleted > 0)) {
       return { table, afterKey: page?.afterKey };
@@ -293,9 +317,11 @@ export async function recoverChatCleanups(assertValid: () => void) {
 /** 批量鉴权与首批事务之间，其他请求可能已开始清理。不能重新标记或提前释放这些会话。 */
 async function confirmSelectedChats(
   source: ChatSourceParams,
-  chats: readonly DeleteChatBatchItem[],
-  scope: ChatAccessScope | undefined,
-  tx: DbSession
+  {
+    chats,
+    scope,
+    tx
+  }: { chats: readonly DeleteChatBatchItem[]; scope?: ChatAccessScope; tx: DbSession }
 ) {
   const rows = await injectRepo(ChatRepoToken).listAccessRecordsBySource({
     ...source,
@@ -325,7 +351,7 @@ export async function deleteChatBatchBySource(
   const source = { sourceType, sourceId: String(sourceId) };
   const chatRepo = injectRepo(ChatRepoToken);
   for (let i = 0; i < params.chats.length; i += CHAT_DELETE_TX_BATCH_SIZE) {
-    const batchSize = Math.min(CHAT_DELETE_TX_BATCH_SIZE, params.chats.length - i);
+    const slice = params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE);
     const pending = await runInTransaction(
       async (tx) => {
         const batchChats: readonly DeleteChatBatchItem[] = params.retention
@@ -338,20 +364,15 @@ export async function deleteChatBatchBySource(
                 tx
               })
             ).map(toDeleteItem)
-          : await confirmSelectedChats(
-              source,
-              params.chats.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE),
-              params.scope,
-              tx
-            );
-        if (params.retention && batchChats.length < batchSize) {
+          : await confirmSelectedChats(source, { chats: slice, scope: params.scope, tx });
+        if (params.retention && batchChats.length < slice.length) {
           getLogger(LogCategories.MODULE.CHAT.HISTORY).warn(
             'Skipped changed or ambiguous expired chats',
             {
               teamId: params.retention.teamId,
               sourceType,
               sourceId: source.sourceId,
-              skipped: batchSize - batchChats.length
+              skipped: slice.length - batchChats.length
             }
           );
         }
@@ -465,6 +486,7 @@ async function deleteWholeSource(source: ChatSourceParams) {
         if (deleted === remaining) return true;
         await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ ...source, tx });
         await getS3ToolOutputSpillSource().scheduleDeletionByPrefix({ ...source, tx });
+        await getS3ChatResponseOffloadSource().scheduleDeletionByPrefix({ ...source, tx });
         return false;
       },
       { repos: cleanupRepos }

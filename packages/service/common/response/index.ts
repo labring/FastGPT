@@ -29,6 +29,7 @@ import {
   isWorkflowServiceUnavailableError,
   isWorkflowTransportError
 } from '../../core/workflow/transport/errors';
+import { isApiHttpError } from '../http/apiError';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
 
@@ -135,6 +136,20 @@ export function processError(params: {
       data: error.data,
       httpStatus: error.httpStatus,
       zodError: error.zodError
+    };
+  }
+  if (isApiHttpError(error)) {
+    const safeMessage = replaceSensitiveText(error.message);
+    if (error.statusCode >= 500) {
+      logger.warn('API HTTP error', { url, code: error.statusCode, message: safeMessage });
+    } else {
+      logger.info('API HTTP error', { url, code: error.statusCode, message: safeMessage });
+    }
+    return {
+      code: error.statusCode,
+      statusText: 'error',
+      message: safeMessage,
+      httpStatus: error.statusCode
     };
   }
 
@@ -351,6 +366,21 @@ export const getSseErrorResponse = (
         message: translateApiMessage(processedError.message, res),
         data: processedError.data,
         httpStatus: processedError.httpStatus
+      })
+    };
+  }
+
+  if (
+    isApiHttpError(error) ||
+    isWorkflowServiceUnavailableError(error) ||
+    isWorkflowTransportError(error)
+  ) {
+    return {
+      event: SseResponseEventEnum.error,
+      data: JSON.stringify({
+        code: processedError.code,
+        httpStatus: processedError.httpStatus,
+        message: translateApiMessage(processedError.message, res)
       })
     };
   }

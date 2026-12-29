@@ -132,6 +132,7 @@ public final class ChatRecordsGetResponseDataResItem {
   @JsonProperty("reasoningText")
   private String reasoningText;
 
+  @Deprecated
   @JsonProperty("historyPreview")
   private List<ChatRecordsGetResponseDataResItemHistoryPreviewItem> historyPreview;
 
@@ -606,7 +607,9 @@ public final class ChatRecordsGetResponseDataResItem {
 
   /**
    * 上下文预览
+   * @deprecated Deprecated endpoint or field.
    */
+  @Deprecated
   @JsonProperty("historyPreview")
   public List<ChatRecordsGetResponseDataResItemHistoryPreviewItem> historyPreview() {
     return historyPreview;

@@ -19,13 +19,17 @@ import {
 import z from 'zod';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import { dedupePreviewNodeResponsesByRunEpoch } from '@fastgpt/global/core/chat/utils/mergeNode';
+import {
+  dedupePreviewNodeResponsesByRunEpoch,
+  selectEffectiveNodeResponseRows
+} from '@fastgpt/global/core/chat/utils/mergeNode';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
   composeChatItemResponseData,
   normalizeChatItemResponsePreviewData
 } from './nodeResponseStorage';
+import { hydrateNodeResponseRows } from './offload';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
 import { normalizeChatItemsInteractive, parseHistoricalCompleteChatItem } from './interactiveCard';
@@ -639,30 +643,57 @@ export async function getChatItems({
     }
 
     const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
-    const rows = await chatItemResponseRepo.listByChatItemDataIds({
+    if (shouldReadNodeResponse === 'preview') {
+      const previewRows = await chatItemResponseRepo.listByChatItemDataIds({
+        sourceType,
+        sourceId,
+        chatId,
+        chatItemDataIds,
+        mode: 'preview'
+      });
+      const groupedPreview = new Map<string, NonNullable<(typeof previewRows)[number]['data']>[]>();
+      previewRows.forEach((row) => {
+        if (!row.data) return;
+        const list = groupedPreview.get(row.chatItemDataId) ?? [];
+        list.push(row.data);
+        groupedPreview.set(row.chatItemDataId, list);
+      });
+      const responsesMap = new Map<string, ChatHistoryItemResType[]>();
+      groupedPreview.forEach((rows, dataId) => {
+        responsesMap.set(
+          dataId,
+          dedupePreviewNodeResponsesByRunEpoch(rows).map(normalizeChatItemResponsePreviewData)
+        );
+      });
+      return responsesMap;
+    }
+
+    const rawFullRows = await chatItemResponseRepo.listByChatItemDataIds({
       sourceType,
       sourceId,
       chatId,
       chatItemDataIds,
-      mode: shouldReadNodeResponse
+      mode: 'full'
     });
-    const grouped = new Map<string, typeof rows>();
-    rows.forEach((row) => {
-      const list = grouped.get(row.chatItemDataId) ?? [];
-      list.push(row);
-      grouped.set(row.chatItemDataId, list);
+    const groupByDataId = <T extends { chatItemDataId: string }>(rows: readonly T[]) => {
+      const map = new Map<string, T[]>();
+      rows.forEach((row) => {
+        const list = map.get(row.chatItemDataId) ?? [];
+        list.push(row);
+        map.set(row.chatItemDataId, list);
+      });
+      return map;
+    };
+    const fullRows = await hydrateNodeResponseRows({
+      rows: [...groupByDataId(rawFullRows).values()].flatMap(selectEffectiveNodeResponseRows),
+      sourceType,
+      sourceId
     });
+    const grouped = groupByDataId(fullRows);
 
     const responsesMap = new Map<string, ChatHistoryItemResType[]>();
     grouped.forEach((itemRows, dataId) => {
-      responsesMap.set(
-        dataId,
-        shouldReadNodeResponse === 'preview'
-          ? dedupePreviewNodeResponsesByRunEpoch(
-              itemRows.flatMap((row) => (row.data ? [row.data] : []))
-            ).map(normalizeChatItemResponsePreviewData)
-          : composeChatItemResponseData({ rows: itemRows })
-      );
+      responsesMap.set(dataId, composeChatItemResponseData({ rows: itemRows }));
     });
     return responsesMap;
   };

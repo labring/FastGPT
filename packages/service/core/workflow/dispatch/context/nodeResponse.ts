@@ -2,6 +2,7 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
   filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
   isToolExecutionResponse
 } from '@fastgpt/global/core/chat/utils';
 import {
@@ -14,7 +15,7 @@ import {
   createWorkflowNodeResponseWriter,
   type WorkflowNodeResponseWriter
 } from '../../../chat/nodeResponseStorage';
-import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { isSkipSaveChatId, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { WorkflowNodeResponseWriteConfig } from '../utils/entry';
 import type { WorkflowRuntimeSummaryType } from '../type';
 import { createWorkflowRuntimeSummary, updateWorkflowRuntimeSummary } from '../utils/summary';
@@ -112,6 +113,8 @@ export const createWorkflowEntryNodeResponseSink = (
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   } & (
       | { writer: WorkflowNodeResponseWriter }
       | { output: WorkflowNodeResponseOutputLike }
@@ -137,14 +140,18 @@ export const createWorkflowEntryNodeResponseSink = (
     const writer = (() => {
       if ('writer' in props && props.writer) return props.writer;
       if ('nodeResponseWriteConfig' in props) {
+        const persistToDb = props.nodeResponseWriteConfig.persistToDb;
         return createWorkflowNodeResponseWriter({
           teamId: props.teamId,
           sourceType: props.sourceType,
           sourceId: props.sourceId,
           chatId: props.chatId,
           chatItemDataId: props.chatItemDataId,
-          persistToDb: props.nodeResponseWriteConfig.persistToDb,
+          persistToDb,
           retainInMemory: props.nodeResponseWriteConfig.retainInMemory,
+          guardParentChat:
+            props.nodeResponseWriteConfig.guardParentChat ??
+            (Boolean(props.chatId) && persistToDb && !isSkipSaveChatId(props.chatId)),
           runId: props.runId,
           runEpoch: props.runEpoch
         });
@@ -332,23 +339,31 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private readonly isOutLink: boolean;
+  private readonly isPlugin: boolean;
   private closed = false;
 
   constructor({
     writer,
     apiVersion,
     responseAllData = true,
-    responseDetail = true
+    responseDetail = true,
+    isOutLink = false,
+    isPlugin = false
   }: {
     writer: WorkflowNodeResponseWriter;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    isOutLink?: boolean;
+    isPlugin?: boolean;
   }) {
     this.writer = writer;
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
+    this.isOutLink = isOutLink;
+    this.isPlugin = isPlugin;
   }
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
@@ -379,14 +394,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
 
       const responsesToEmit = targetResponses.filter((_, index) => inputs[index]?.emit !== false);
-      const visibleResponses = this.responseAllData
-        ? responsesToEmit
-        : filterNodeResponseTreeData({
-            nodeResponses: responsesToEmit,
-            responseDetail: this.responseDetail
-          });
-
-      visibleResponses.forEach((response) => {
+      this.filterVisibleResponses(responsesToEmit).forEach((response) => {
         workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
       });
     };
@@ -420,6 +428,23 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return this.closed;
   }
 
+  private filterVisibleResponses(responses: ChatHistoryItemResType[]): ChatHistoryItemResType[] {
+    if (this.isOutLink && this.isPlugin) {
+      return filterOutLinkPluginNodeResponseData({
+        nodeResponses: responses,
+        responseDetail: this.responseDetail
+      });
+    }
+    if (this.responseAllData && !this.isOutLink) {
+      return responses;
+    }
+    return filterNodeResponseTreeData({
+      nodeResponses: responses,
+      responseDetail: this.responseDetail,
+      isOutLink: this.isOutLink
+    });
+  }
+
   emitOnly(responses: ChatHistoryItemResType[]): void {
     if (this.closed || responses.length === 0 || this.apiVersion !== 'v2') {
       return;
@@ -428,13 +453,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     if (!workflowStreamResponse) {
       return;
     }
-    const visibleResponses = this.responseAllData
-      ? responses
-      : filterNodeResponseTreeData({
-          nodeResponses: responses,
-          responseDetail: this.responseDetail
-        });
-    visibleResponses.forEach((response) => {
+    this.filterVisibleResponses(responses).forEach((response) => {
       workflowStreamResponse(workflowSseEvent.flowNodeResponse(response));
     });
   }

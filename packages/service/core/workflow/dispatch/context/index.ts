@@ -55,6 +55,8 @@ export type WorkflowRuntimeControl = {
   toolCallPath?: readonly string[];
   /** 当前根请求是否允许持久化子 Agent 明细（由 persistToDb !== false && !isSkipSaveChatId 在根入口一次性确定）。 */
   persistSubagent?: boolean;
+  /** 持久化轮次开启父 chats 事务写锁守卫，供内联子 Agent 落库与并发批删互斥。 */
+  guardParentChat?: boolean;
   /** 可选覆盖叶子节点停止宽限期（毫秒），缺省统一为 1000ms，不按层级递减。 */
   leafStopGraceMs?: number;
 };
@@ -66,6 +68,7 @@ export const createWorkflowRuntimeControl = ({
   maxRunTimes,
   maxLeafConcurrency = DEFAULT_WORKFLOW_MAX_CONCURRENCY,
   persistSubagent,
+  guardParentChat,
   leafStopGraceMs
 }: {
   mode: WorkflowRuntimeControl['mode'];
@@ -73,6 +76,7 @@ export const createWorkflowRuntimeControl = ({
   maxRunTimes: number;
   maxLeafConcurrency?: number;
   persistSubagent?: boolean;
+  guardParentChat?: boolean;
   leafStopGraceMs?: number;
 }): WorkflowRuntimeControl => ({
   mode,
@@ -82,6 +86,7 @@ export const createWorkflowRuntimeControl = ({
     leafConcurrency: createWorkflowLeafConcurrencyLimiter(maxLeafConcurrency)
   },
   ...(persistSubagent !== undefined ? { persistSubagent } : {}),
+  ...(guardParentChat !== undefined ? { guardParentChat } : {}),
   ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
 });
 

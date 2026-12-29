@@ -3,7 +3,6 @@ import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
 import { hasLegacyQuoteInputs } from '@fastgpt/global/core/workflow/template/system/aiChat';
 import { AiChatQuoteSettingsSchema } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
-import { getHistoryPreview } from '@fastgpt/global/core/chat/utils';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 
@@ -274,11 +273,6 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
           query: `${userChatInput}`,
           maxToken: max_tokens,
           reasoningText,
-          historyPreview: getHistoryPreview({
-            completeMessages: chatCompleteMessages,
-            size: 10000,
-            useVision: aiChatVision
-          }),
           contextTotalLen: completeMessages.length,
           finishReason: finish_reason,
           llmRequestIds: [requestId], // 记录 LLM 请求追踪 ID
@@ -306,11 +300,6 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
         query: `${userChatInput}`,
         maxToken: max_tokens,
         reasoningText,
-        historyPreview: getHistoryPreview({
-          completeMessages: chatCompleteMessages,
-          size: 10000,
-          useVision: aiChatVision
-        }),
         contextTotalLen: completeMessages.length,
         finishReason: finish_reason,
         llmRequestIds: [requestId], // 记录 LLM 请求追踪 ID

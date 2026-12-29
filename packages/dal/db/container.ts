@@ -84,6 +84,15 @@ export const resolveRepoInstance = <TRepo extends object>(
  */
 export const injectRepo = <TRepo extends object>(token: RepoToken<TRepo>): TRepo =>
   new Proxy({} as TRepo, {
+    has(_target, prop) {
+      if (prop === 'then') {
+        return false;
+      }
+      if (typeof prop === 'symbol') {
+        return prop === Symbol.toStringTag;
+      }
+      return Reflect.has(resolveRepoInstance(token), prop);
+    },
     get(_target, prop) {
       if (prop === 'then') {
         return undefined;

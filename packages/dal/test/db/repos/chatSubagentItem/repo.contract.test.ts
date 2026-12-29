@@ -20,7 +20,8 @@ import {
 } from '@fastgpt/dal/db/repos/chatSubagentItem/repo.type';
 import {
   ChatSubagentItemCollectionName,
-  chatSubagentItemMongoCollection
+  chatSubagentItemMongoCollection,
+  type ChatSubagentItemMongoDoc
 } from '../../../../db/repos/chatSubagentItem/mongo/schema';
 import { sqlOceanBaseJson } from '@fastgpt/dal/db/oceanbase/base';
 import { getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -899,6 +900,236 @@ describe('ChatSubagentItemRepository contract', () => {
           }
         }
       });
+
+      if (backend.dialect === 'mongo') {
+        it('supports pre-assigned _id/offloadKey, beforeRunSeq index scan, and active-tx deleteBySourceWithOffloadKeys', async () => {
+          expect(repo.deleteBySourceWithOffloadKeys).toEqual(expect.any(Function));
+          const scope = makeScope();
+          const otherSourceId = createEntityId();
+          const otherSubSessionId = createEntityId();
+          const keepSubSessionId = createEntityId();
+          const row1Id = createEntityId();
+          const row2Id = createEntityId();
+          const key1 = `chat-response-offload/app/${scope.rootSourceId}/subagent/${row1Id}.json.gz`;
+          const key2 = `chat-response-offload/app/${scope.rootSourceId}/subagent/${row2Id}.json.gz`;
+          const kC501 = `chat-response-offload/app/${scope.rootSourceId}/subagent/c501.json.gz`;
+          const kKeep = `chat-response-offload/app/${scope.rootSourceId}/subagent/keep.json.gz`;
+          const kOther = `chat-response-offload/app/${otherSourceId}/subagent/other.json.gz`;
+
+          // Pre-commit >limit target rows (4) + interference row (other sourceId) BEFORE tx so EXPLAIN sees real docs
+          const insertCommitted = (
+            o: Partial<typeof scope> & { _id?: string; runSeq: number; offloadKey: string }
+          ) =>
+            repo.insertRun({
+              run: makeRun({ ...scope, input: [], steps: [], ...o })
+            });
+          await insertCommitted({ _id: row1Id, runSeq: 1, offloadKey: key1 });
+          await insertCommitted({ _id: row2Id, runSeq: 2, offloadKey: key2 });
+          await insertCommitted({
+            subSessionId: createEntityId(),
+            rootChatId: 'chat-chunk-501',
+            runSeq: 1,
+            offloadKey: kC501
+          });
+          await insertCommitted({
+            subSessionId: keepSubSessionId,
+            rootChatId: 'chat-keep',
+            runSeq: 1,
+            offloadKey: kKeep
+          });
+          await insertCommitted({
+            subSessionId: otherSubSessionId,
+            rootSourceId: otherSourceId,
+            runSeq: 1,
+            offloadKey: kOther
+          });
+
+          const model = getDbRuntime('mongo').bindMongoModel<
+            ChatSubagentItemMongoDoc,
+            import('mongoose').Model<ChatSubagentItemMongoDoc>
+          >(chatSubagentItemMongoCollection);
+          const { explain: beforeExplain } = await captureAndExplainMongoQuery({
+            model,
+            method: 'find',
+            run: async () => {
+              const prior = await repo.findRunsBySubSession({ ...scope, beforeRunSeq: 2 });
+              expect(prior).toHaveLength(1);
+              expect(prior[0]?._id).toBe(row1Id);
+              expect(prior[0]?.offloadKey).toBe(key1);
+            }
+          });
+          expect(beforeExplain.hasCollscan).toBe(false);
+          expect(beforeExplain.usesIndex('fg_sub_item_session_run')).toBe(true);
+          expect(await repo.findRunsBySubSession({ ...scope, beforeRunSeq: 1 })).toEqual([]);
+
+          // Real-Mongo dirty offloadKey shapes: null/undefined omit, blank/non-string preserve sentinel for 503, Write rejects whitespace, delete omits blank keys
+          const dirtySub = createEntityId();
+          const dirtyDoc = {
+            teamId: new Types.ObjectId(scope.teamId),
+            subSessionId: new Types.ObjectId(dirtySub),
+            targetAppId: new Types.ObjectId(scope.rootSourceId),
+            rootSourceType: scope.rootSourceType,
+            rootSourceId: new Types.ObjectId(scope.rootSourceId),
+            rootChatId: 'chat-dirty',
+            rootChatItemDataId: 'ai-dirty',
+            status: 'completed',
+            input: [],
+            steps: []
+          };
+          await model.collection.insertMany(
+            [undefined, null, '', '   ', 123].map((v, i) => ({
+              _id: new Types.ObjectId(),
+              ...dirtyDoc,
+              runSeq: i + 1,
+              ...(v !== undefined ? { offloadKey: v } : {})
+            }))
+          );
+          const dirtyRuns = await repo.findRunsBySubSession({
+            ...scope,
+            rootChatId: 'chat-dirty',
+            subSessionId: dirtySub
+          });
+          expect([
+            dirtyRuns.length,
+            dirtyRuns.slice(0, 2).every((r) => !('offloadKey' in r)),
+            dirtyRuns.slice(2).map((r) => r.offloadKey),
+            CreateChatSubagentRunWriteSchema.safeParse({
+              ...scope,
+              targetAppId: scope.rootSourceId,
+              rootChatItemDataId: 'ai-ws',
+              runSeq: 1,
+              status: 'completed',
+              input: [],
+              steps: [],
+              offloadKey: '   '
+            }).success
+          ]).toEqual([5, true, ['', '   ', ''], false]);
+
+          // Fail-closed guards: non-active tx & foreign tx rejected BEFORE invalid sourceId/limit/empty chatIds
+          const inactiveTx = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: { inTransaction: () => false }
+          }).session;
+          const foreignTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'main',
+            nativeTx: {}
+          }).session;
+          for (const badTx of [inactiveTx, foreignTx]) {
+            for (const extra of [
+              { sourceId: scope.rootSourceId, limit: 10 },
+              { sourceId: 'not-an-object-id', limit: 10 },
+              { sourceId: scope.rootSourceId, limit: 0 },
+              { sourceId: scope.rootSourceId, chatIds: [] as string[], limit: 10 }
+            ]) {
+              await expect(
+                repo.deleteBySourceWithOffloadKeys!({
+                  sourceType: scope.rootSourceType,
+                  ...extra,
+                  tx: badTx
+                })
+              ).rejects.toThrow(DbConfigurationError);
+            }
+          }
+
+          await runInTransaction(
+            async (tx) => {
+              const del = (p: { sourceId?: string; chatIds?: string[]; limit?: number }) =>
+                repo.deleteBySourceWithOffloadKeys!({
+                  sourceType: scope.rootSourceType,
+                  sourceId: p.sourceId ?? scope.rootSourceId,
+                  limit: p.limit ?? 10,
+                  ...(p.chatIds ? { chatIds: p.chatIds } : {}),
+                  tx
+                });
+              await expect(del({ limit: 2001 })).rejects.toThrow(RangeError);
+              expect([
+                await del({ sourceId: 'not-an-object-id' }),
+                await del({ chatIds: [] }),
+                await del({ chatIds: ['chat-dirty'] })
+              ]).toEqual([
+                { deletedCount: 0, keys: [] },
+                { deletedCount: 0, keys: [] },
+                { deletedCount: 5, keys: [] }
+              ]);
+
+              const target501 = [
+                scope.rootChatId,
+                ...Array.from({ length: 499 }, (_, i) => `chat-pad-${i}`),
+                'chat-chunk-501'
+              ];
+              const { projection, explain: p1Explain } = await captureAndExplainMongoQuery({
+                model,
+                method: 'find',
+                run: async () => {
+                  const p1 = await repo.deleteBySourceWithOffloadKeys!({
+                    sourceType: scope.rootSourceType,
+                    sourceId: scope.rootSourceId,
+                    chatIds: target501,
+                    limit: 2,
+                    tx
+                  });
+                  expect(p1.deletedCount).toBe(2);
+                  expect(p1.keys.sort()).toEqual([key1, key2].sort());
+                }
+              });
+              expect(projection).toEqual({ _id: 1, offloadKey: 1 });
+              expect(p1Explain.hasCollscan).toBe(false);
+              expect(p1Explain.hasSort).toBe(false);
+              expect(p1Explain.usesIndex('fg_sub_item_root_chat')).toBe(true);
+              expect(p1Explain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
+              expect(p1Explain.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(2);
+
+              const p2 = await repo.deleteBySourceWithOffloadKeys!({
+                sourceType: scope.rootSourceType,
+                sourceId: scope.rootSourceId,
+                chatIds: target501,
+                limit: 2,
+                tx
+              });
+              expect(p2).toEqual({ deletedCount: 1, keys: [kC501] });
+              expect(
+                await repo.findRunsBySubSession({
+                  ...scope,
+                  rootChatId: 'chat-keep',
+                  subSessionId: keepSubSessionId,
+                  tx
+                })
+              ).toHaveLength(1);
+
+              // Whole-source paged delete (chatIds: undefined) with EXPLAIN + key recovery; otherSourceId untouched
+              const { explain: wholeExplain } = await captureAndExplainMongoQuery({
+                model,
+                method: 'find',
+                run: async () => {
+                  const whole = await repo.deleteBySourceWithOffloadKeys!({
+                    sourceType: scope.rootSourceType,
+                    sourceId: scope.rootSourceId,
+                    limit: 2,
+                    tx
+                  });
+                  expect(whole).toEqual({ deletedCount: 1, keys: [kKeep] });
+                }
+              });
+              expect(wholeExplain.hasCollscan).toBe(false);
+              expect(wholeExplain.hasSort).toBe(false);
+              expect(wholeExplain.usesIndex('fg_sub_item_root_chat')).toBe(true);
+              expect(wholeExplain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
+              expect(wholeExplain.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(2);
+              expect(
+                await repo.findRunsBySubSession({
+                  ...scope,
+                  rootSourceId: otherSourceId,
+                  subSessionId: otherSubSessionId,
+                  tx
+                })
+              ).toHaveLength(1);
+            },
+            { repos: [ChatSubagentItemRepoToken] }
+          );
+        });
+      }
 
       if (backend.dialect === 'oceanbase') {
         it('uses fg_sub_item_root_chat without sort or full scan on interleaved whole-source paged deletes', async () => {

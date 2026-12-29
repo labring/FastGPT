@@ -1,6 +1,9 @@
 import { workflowScheduleMessages } from './schedule/messages';
+import {
+  isUnrecoverableWorkflowPersistenceError,
+  getNodeResponseChildResponseCount
+} from '../../chat/nodeResponseStorage';
 import { cloneDeep } from 'lodash-es';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SpanStatusCode, type Span } from '@opentelemetry/api';
 import type {
@@ -108,7 +111,6 @@ import {
   runWithWorkflowLeafConcurrency
 } from './context/concurrency';
 import { createWorkflowNodeResponseActivity } from './context/nodeResponse';
-import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
   addWorkflowStepEvent,
   getWorkflowStepStatus,
@@ -159,7 +161,7 @@ type NodeResponseCompleteType = Omit<NodeResponseType, 'responseData'> & {
 };
 
 export const isFatalRethrowError = (error: unknown): boolean =>
-  isDbTransactionOutcomeUnknownError(error) || error instanceof WorkflowEpochSupersededError;
+  isUnrecoverableWorkflowPersistenceError(error) || error instanceof WorkflowEpochSupersededError;
 
 /** 在 `streamReset` 清泡续跑命中已完成节点备忘时，按顺序回放已过审的可见输出到当前 SSE 流。 */
 const replayMemoizedVisibleOutput = ({
@@ -818,7 +820,7 @@ export class WorkflowQueue {
     const budget = this.runtimeControl.budget;
     const running = new Set<Promise<void>>();
     const abort = new AbortController();
-    let fatalUnknownError: unknown;
+    let fatalError: unknown;
     this.stopSignal = this.stopSignal
       ? AbortSignal.any([this.stopSignal, abort.signal])
       : abort.signal;
@@ -1076,8 +1078,8 @@ export class WorkflowQueue {
         const job = this.dispatch(node, task)
           .catch((error) => {
             if (isFatalRethrowError(error)) {
-              // DAL I3 提交结果未知异常（如 OB 6225）或失权旧 Epoch 异常严禁吞进运行摘要，须立即中止并原样上抛。
-              fatalUnknownError ??= error;
+              // 不可恢复持久化异常（含 DAL I3 / 6225 与权威响应 503）或失权旧 Epoch 异常严禁吞进运行摘要，必须立即中止并待在途任务收敛后原样上抛。
+              fatalError ??= error;
               this.halted = true;
               abort.abort();
               return;
@@ -1105,7 +1107,7 @@ export class WorkflowQueue {
       }
     } catch (error) {
       if (isFatalRethrowError(error)) {
-        fatalUnknownError ??= error;
+        fatalError ??= error;
         this.halted = true;
         abort.abort();
       } else {
@@ -1118,11 +1120,11 @@ export class WorkflowQueue {
       // DB activeRun 清理仍统一收口到 workerRunner 确认终态权后执行，防失权旧 Epoch 误删新 Epoch。
       await this.hotInterruptController?.stopListening().catch(() => undefined);
       await Promise.allSettled(running);
-      if (!fatalUnknownError && budget.exhausted) fail(new UserError(budget.exhausted));
+      if (!fatalError && budget.exhausted) fail(new UserError(budget.exhausted));
       this.closed = true;
     }
-    if (fatalUnknownError !== undefined) {
-      throw fatalUnknownError;
+    if (fatalError !== undefined) {
+      throw fatalError;
     }
   }
   /** 在挂起游标保存完局部值之后，仅将已提交输出留给调用方。 */
@@ -1606,7 +1608,7 @@ export class WorkflowQueue {
               return {};
             }
             const result = raceResult.value;
-            // 兜底防御：任何节点即使将 DAL I3（6225）或失权旧 Epoch 异常返回为 rawError，父队列也必须立即原样上抛，严禁按普通错误或 catchError 吞掉。
+            // 兜底防御：任何节点即使将不可恢复持久化异常或失权旧 Epoch 异常返回为 rawError，父队列也必须立即原样上抛，严禁按普通错误或 catchError 吞掉。
             if (Object.hasOwn(result, 'rawError') && isFatalRethrowError(result.rawError)) {
               throw result.rawError;
             }

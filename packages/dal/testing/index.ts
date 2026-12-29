@@ -886,25 +886,47 @@ export const captureAndExplainMongoQuery = async <TDoc>({
   run: () => Promise<unknown>;
 }): Promise<{
   filter: Record<string, unknown>;
+  projection?: Record<string, unknown>;
   sort?: Record<string, unknown>;
+  limit?: number;
   collation?: MongoExplainCollationOptions;
   explain: InspectedMongoExplain;
 }> => {
   let capturedFilter: Record<string, unknown> | undefined;
+  let capturedProjection: Record<string, unknown> | undefined;
   let capturedSort: Record<string, unknown> | undefined;
+  let capturedLimit: number | undefined;
   let capturedCollation: MongoExplainCollationOptions | undefined;
+  let capturedHint: Record<string, unknown> | string | undefined;
 
   const original = model[method] as (...args: unknown[]) => unknown;
   const patched = function (this: unknown, ...args: unknown[]) {
     const isFirstCall = capturedFilter === undefined;
     if (isFirstCall) {
       capturedFilter = isPlainRecord(args[0]) ? { ...args[0] } : {};
+      if ((method === 'find' || method === 'findOne') && isPlainRecord(args[1])) {
+        capturedProjection = { ...args[1] };
+      }
       const optionsArg = method === 'find' || method === 'findOne' ? args[2] : args[1];
       if (isPlainRecord(optionsArg) && isPlainRecord(optionsArg.sort)) {
         capturedSort = { ...optionsArg.sort };
       }
+      if (
+        isPlainRecord(optionsArg) &&
+        typeof optionsArg.limit === 'number' &&
+        Number.isInteger(optionsArg.limit) &&
+        optionsArg.limit >= 0
+      ) {
+        capturedLimit = optionsArg.limit;
+      }
       if (isPlainRecord(optionsArg) && isMongoCollationOptions(optionsArg.collation)) {
         capturedCollation = { ...optionsArg.collation };
+      }
+      if (
+        isPlainRecord(optionsArg) &&
+        (isPlainRecord(optionsArg.hint) || typeof optionsArg.hint === 'string')
+      ) {
+        capturedHint = isPlainRecord(optionsArg.hint) ? { ...optionsArg.hint } : optionsArg.hint;
       }
     }
     const result = original.apply(this, args);
@@ -918,6 +940,21 @@ export const captureAndExplainMongoQuery = async <TDoc>({
           return originalSort.apply(this, sortArgs);
         };
       }
+      if (typeof result.limit === 'function') {
+        const originalLimit = result.limit as (...limitArgs: unknown[]) => unknown;
+        result.limit = function (this: unknown, ...limitArgs: unknown[]) {
+          if (
+            isFirstCall &&
+            capturedLimit === undefined &&
+            typeof limitArgs[0] === 'number' &&
+            Number.isInteger(limitArgs[0]) &&
+            limitArgs[0] >= 0
+          ) {
+            capturedLimit = limitArgs[0];
+          }
+          return originalLimit.apply(this, limitArgs);
+        };
+      }
       if (typeof result.collation === 'function') {
         const originalCollation = result.collation as (...collationArgs: unknown[]) => unknown;
         result.collation = function (this: unknown, ...collationArgs: unknown[]) {
@@ -929,6 +966,19 @@ export const captureAndExplainMongoQuery = async <TDoc>({
             capturedCollation = { ...collationArgs[0] };
           }
           return originalCollation.apply(this, collationArgs);
+        };
+      }
+      if (typeof result.hint === 'function') {
+        const originalHint = result.hint as (...hintArgs: unknown[]) => unknown;
+        result.hint = function (this: unknown, ...hintArgs: unknown[]) {
+          if (
+            isFirstCall &&
+            capturedHint === undefined &&
+            (isPlainRecord(hintArgs[0]) || typeof hintArgs[0] === 'string')
+          ) {
+            capturedHint = isPlainRecord(hintArgs[0]) ? { ...hintArgs[0] } : hintArgs[0];
+          }
+          return originalHint.apply(this, hintArgs);
         };
       }
     }
@@ -955,19 +1005,24 @@ export const captureAndExplainMongoQuery = async <TDoc>({
     throw new Error(`captureAndExplainMongoQuery: expected model.${method}() to be invoked`);
   }
 
-  const explainQuery = model.find(
-    capturedFilter,
-    { _id: 1 },
-    capturedSort !== undefined ? { sort: capturedSort } : {}
-  );
+  const explainOptions: Record<string, unknown> = {
+    ...(capturedSort !== undefined ? { sort: capturedSort } : {}),
+    ...(capturedLimit !== undefined ? { limit: capturedLimit } : {})
+  };
+  const explainQuery = model.find(capturedFilter, capturedProjection ?? { _id: 1 }, explainOptions);
   if (capturedCollation !== undefined) {
     explainQuery.collation(capturedCollation);
+  }
+  if (capturedHint !== undefined) {
+    explainQuery.hint(capturedHint);
   }
   const rawExplain = await explainQuery.explain('executionStats');
 
   return {
     filter: capturedFilter,
+    ...(capturedProjection !== undefined ? { projection: capturedProjection } : {}),
     ...(capturedSort !== undefined ? { sort: capturedSort } : {}),
+    ...(capturedLimit !== undefined ? { limit: capturedLimit } : {}),
     ...(capturedCollation !== undefined ? { collation: capturedCollation } : {}),
     explain: inspectMongoExplainResult(rawExplain)
   };

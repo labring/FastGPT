@@ -40,6 +40,7 @@ import {
   removeEmptyUserInput,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import { selectEffectiveNodeResponseRows } from '@fastgpt/global/core/chat/utils/mergeNode';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -50,7 +51,7 @@ import {
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getUsageSourceByAuthType } from '@fastgpt/global/support/wallet/usage/tools';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -63,6 +64,7 @@ import {
 import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
 import { renewChatGenerationLeaseByToken } from '@fastgpt/service/core/chat/generationLease';
 import { composeNodeResponseDetail } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { hydrateNodeResponseRows } from '@fastgpt/service/core/chat/offload';
 import type { Props as SaveChatProps } from '@fastgpt/service/core/chat/saveChat';
 import {
   createGeneratedChatTitleSender,
@@ -450,8 +452,16 @@ export const executeAppChatRealtimeRun = async ({
         stream: input.stream,
         retainDatasetCite: input.workflowRetainDatasetCite,
         workflowStreamResponse: prepared.workflowResponseWrite,
+        isOutLink: input.authType === AuthUserTypeEnum.outLink || Boolean(input.shareId),
+        isPlugin: app.type === AppTypeEnum.workflowTool,
         ...(input.apiVersion === 'v2'
-          ? { responseAllData: input.responseAllData, responseDetail: input.showCite }
+          ? {
+              responseAllData:
+                input.responseAllData &&
+                input.authType !== AuthUserTypeEnum.outLink &&
+                !input.shareId,
+              responseDetail: input.showCite
+            }
           : {}),
         nodeResponseWriteConfig: {
           persistToDb: input.shouldPersistChatRound,
@@ -600,6 +610,7 @@ export const executeAppChatRealtimeRun = async ({
       const finalErrorText =
         typeof finalError === 'string' && finalError.length > 0 ? finalError : undefined;
 
+      let backfillFailed = false;
       // 跨代续跑命中备忘的节点不进入当前代次 flatNodeResponses：
       // 回读 DB 中非当前代次的历史行并与当前代次权威内存行归并，既补全前序备忘节点详情，
       // 又确保当前代次详情降级落库失败（P1-5）时内存成功结果覆盖旧代次失败行，同时避免正常落库行被重复累加。
@@ -633,12 +644,19 @@ export const executeAppChatRealtimeRun = async ({
                 }
               };
             });
-            finalResponseData = composeNodeResponseDetail([
+            const effectiveRows = selectEffectiveNodeResponseRows([
               ...historicalPersistedRows,
               ...inMemoryRows
             ]);
+            const hydratedRows = await hydrateNodeResponseRows({
+              rows: effectiveRows,
+              sourceType: chatSource.sourceType,
+              sourceId: chatSource.sourceId
+            });
+            finalResponseData = composeNodeResponseDetail(hydratedRows);
           }
         } catch (error) {
+          backfillFailed = true;
           logger.warn(
             'Failed to backfill persisted node responses for recovery; falling back to in-memory responses',
             {
@@ -672,9 +690,10 @@ export const executeAppChatRealtimeRun = async ({
           durationSeconds: dispatchRes.durationSeconds,
           stopped: Boolean(dispatchRes.stopped)
         };
-        let resultPayload: WorkflowRunResultPayload = needFlowResponsesInMemory
-          ? { ...baseResultPayload, flowResponses: finalResponseData }
-          : baseResultPayload;
+        let resultPayload: WorkflowRunResultPayload =
+          needFlowResponsesInMemory && !(backfillFailed && input.shouldPersistChatRound)
+            ? { ...baseResultPayload, flowResponses: finalResponseData }
+            : baseResultPayload;
         if (
           needFlowResponsesInMemory &&
           input.shouldPersistChatRound &&

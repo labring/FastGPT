@@ -1,5 +1,5 @@
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { isUnrecoverableWorkflowPersistenceError } from '../../../../chat/nodeResponseStorage';
 import type { WorkflowNodeResponseContext } from '../../context/nodeResponse';
 import type { WorkflowRuntimeSummaryType } from '../../type';
 import { createWorkflowRuntimeSummary, summarizeRuntimeNodeResponses } from '../../utils/summary';
@@ -19,7 +19,7 @@ export const createAgentNodeResponseCollector = ({
 }) => {
   let workflowRuntimeSummary: WorkflowRuntimeSummaryType = createWorkflowRuntimeSummary();
   let writeQueue = Promise.resolve();
-  let firstUnknownOutcomeError: unknown;
+  let fatalError: unknown;
 
   const appendNodeResponse = (nodeResponse: ChatHistoryItemResType) => {
     workflowRuntimeSummary = summarizeRuntimeNodeResponses(workflowRuntimeSummary, [nodeResponse]);
@@ -39,10 +39,10 @@ export const createAgentNodeResponseCollector = ({
       .then(
         () => undefined,
         (error) => {
-          // 保留首个未知提交异常（6225），不被后续异步写覆盖并在 flush() 原样上抛，阻止外层继续落成功 Memo；
+          // 保留首个不可恢复持久化异常（含 DAL 6225 与权威响应 503），不被后续异步写覆盖并在 flush() 原样上抛，阻止外层继续落成功 Memo；
           // 普通详情失败仍保持降级语义，不阻断主流程与业务备忘。
-          if (firstUnknownOutcomeError === undefined && isDbTransactionOutcomeUnknownError(error)) {
-            firstUnknownOutcomeError = error;
+          if (fatalError === undefined && isUnrecoverableWorkflowPersistenceError(error)) {
+            fatalError = error;
           }
         }
       );
@@ -52,9 +52,7 @@ export const createAgentNodeResponseCollector = ({
     appendNodeResponse,
     flush: async () => {
       await writeQueue;
-      if (firstUnknownOutcomeError !== undefined) {
-        throw firstUnknownOutcomeError;
-      }
+      if (fatalError !== undefined) throw fatalError;
     },
     getWorkflowRuntimeSummary: () => workflowRuntimeSummary
   };

@@ -1,4 +1,4 @@
-import { Box } from '@chakra-ui/react';
+import { Box, Button, Flex, Spinner } from '@chakra-ui/react';
 import React, { useMemo } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { PluginRunContext } from '../context';
@@ -10,6 +10,7 @@ import ComplianceTip from '@/components/common/ComplianceTip/index';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { useLazyPluginResponseData } from '../hooks/useLazyPluginResponseData';
 
 const RenderOutput = () => {
   const { t } = useTranslation();
@@ -27,6 +28,12 @@ const RenderOutput = () => {
     () => [...histories].reverse().find((item) => item.obj === ChatRoleEnum.AI),
     [histories]
   );
+
+  const {
+    isLoading: isLoadingResData,
+    hasError: isLoadResDataError,
+    retry: retryLoadResData
+  } = useLazyPluginResponseData();
 
   const pluginOutputs = useMemo(() => {
     const pluginOutputs = aiRecord?.responseData?.find(
@@ -65,7 +72,22 @@ const RenderOutput = () => {
       <Box border={'base'} mt={4} rounded={'md'} bg={'myGray.25'}>
         <Box p={4} color={'myGray.900'} fontWeight={'bold'}>
           <Box>{t('chat:plugins_output')}</Box>
-          {aiRecord?.responseData ? <Markdown source={`~~~json\n${pluginOutputs}`} /> : null}
+          {isLoadingResData ? (
+            <Flex align={'center'} py={3}>
+              <Spinner size={'sm'} />
+            </Flex>
+          ) : isLoadResDataError ? (
+            <Flex align={'center'} gap={3} py={2} fontWeight={'normal'}>
+              <Box color={'red.600'} fontSize={'sm'}>
+                {t('common:load_failed')}
+              </Box>
+              <Button size={'xs'} variant={'whiteBase'} onClick={retryLoadResData}>
+                {t('common:refresh')}
+              </Button>
+            </Flex>
+          ) : aiRecord?.responseData ? (
+            <Markdown source={`~~~json\n${pluginOutputs}`} />
+          ) : null}
         </Box>
       </Box>
       {!!onStartChat && complianceTipPlacement !== 'external' && <ComplianceTip type={'chat'} />}

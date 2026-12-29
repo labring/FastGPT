@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import type { ChatRepository } from '@fastgpt/dal/db/repos/chat/repo.type';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import {
   CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
@@ -18,14 +19,23 @@ import {
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { ChatResponseStorageUnavailableError } from '@fastgpt/service/common/http/apiError';
+import {
+  buildChatResponseOffloadKey,
+  getS3ChatResponseOffloadSource
+} from '@fastgpt/service/common/s3/sources/chatResponseOffload';
 import {
   clearChatItemResponseCollection,
   findChatItemResponseDocs,
   insertChatItemResponseDocs
 } from '@test/utils/chatItemResponseFixture';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { hydrateNodeResponseRows } from '@fastgpt/service/core/chat/offload';
 import {
   WorkflowNodeResponseWriter,
+  WorkflowPersistenceFatalError,
   composeChatItemResponseData,
   composeNodeResponseDetail,
   createChatItemResponseRows,
@@ -34,8 +44,11 @@ import {
   getChatItemResponseRows,
   getNodeResponseChildResponseCount
 } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { createAgentNodeResponseCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agent/nodeResponseCollector';
+import { createWorkflowEntryNodeResponseSink } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 
 const chatItemResponseRepoOverrides = vi.hoisted((): Partial<ChatItemResponseRepository> => ({}));
+const chatRepoOverrides = vi.hoisted((): Partial<ChatRepository> => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -43,9 +56,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
   return createDalRepoContainerMock({
-    actual,
-    tokenName: 'ChatItemResponseRepository',
-    overrides: chatItemResponseRepoOverrides
+    actual: createDalRepoContainerMock({
+      actual,
+      tokenName: 'ChatItemResponseRepository',
+      overrides: chatItemResponseRepoOverrides
+    }),
+    tokenName: 'ChatRepository',
+    overrides: chatRepoOverrides
   });
 });
 
@@ -1609,6 +1626,7 @@ describe('WorkflowNodeResponseWriter', () => {
     const createMany = vi.fn().mockResolvedValue(1);
     const writer = createWorkflowNodeResponseWriter({
       ...base,
+      guardParentChat: false,
       repo: {
         createMany
       }
@@ -1628,5 +1646,331 @@ describe('WorkflowNodeResponseWriter', () => {
         id: 'factory-root'
       })
     });
+  });
+
+  it('selects winning epoch rows before hydrating so dead E1 keys never 503 while live container memo children still 503', async () => {
+    const [r1, r2, r3] = [0, 1, 2].map(createEntityId);
+    const keyOf = (rowId: string) =>
+      buildChatResponseOffloadKey({ ...base, kind: 'response', rowId });
+    const [k1, k2, k3] = [r1, r2, r3].map(keyOf);
+    const d = {
+      id: 'n',
+      nodeId: 'n',
+      moduleName: 'm',
+      moduleType: FlowNodeTypeEnum.pluginModule,
+      runId: 'r'
+    };
+    const off = (p: { rowId: string; key: string; extra: Record<string, unknown> }) => ({
+      _id: p.rowId,
+      ...base,
+      offloadKey: p.key,
+      data: { ...d, runEpoch: 1, ...p.extra }
+    });
+    const e2 = (extra: Record<string, unknown>) => ({
+      ...base,
+      data: { ...d, runEpoch: 2, ...extra }
+    });
+    await injectRepo(ChatItemResponseRepoToken).createMany({
+      items: [
+        off({ rowId: r1, key: k1, extra: { id: 'n1' } }),
+        e2({ id: 'n1', pluginOutput: { ok: 2 } }),
+        e2({ id: 'ag1', moduleType: FlowNodeTypeEnum.agent }),
+        off({ rowId: r2, key: k2, extra: { id: 'ag-c1', parentId: 'ag1' } }),
+        e2({ id: 'lp1', moduleType: FlowNodeTypeEnum.loop }),
+        off({ rowId: r3, key: k3, extra: { id: 'lp-c1', parentId: 'lp1' } })
+      ]
+    });
+    const readSpy = vi.spyOn(getS3ChatResponseOffloadSource(), 'readPayload');
+    try {
+      readSpy.mockImplementation(async ({ key }) =>
+        key === k3
+          ? { ...d, id: 'lp-c1', parentId: 'lp1', runEpoch: 1, pluginOutput: { memo: true } }
+          : Promise.reject(new Error('dead e1'))
+      );
+      const res = await getChatItemResponseData(base);
+      expect([
+        readSpy.mock.calls.map(([p]) => p.key),
+        res.find((n) => n.id === 'n1')?.pluginOutput,
+        res.find((n) => n.id === 'lp1')?.childrenResponses?.[0]?.pluginOutput
+      ]).toEqual([[k3], { ok: 2 }, { memo: true }]);
+      readSpy.mockRejectedValue(new Error('live child down'));
+      await expect(getChatItemResponseData(base)).rejects.toBeInstanceOf(
+        ChatResponseStorageUnavailableError
+      );
+      const rawBase = {
+        teamId: new Types.ObjectId(base.teamId),
+        sourceType: base.sourceType,
+        appId: new Types.ObjectId(base.sourceId),
+        chatItemDataId: 'd'
+      };
+      await connectionMongo.connection.db!.collection('chat_item_responses').insertMany([
+        { _id: new Types.ObjectId(), ...rawBase, chatId: 'c-null-ok', data: null },
+        {
+          _id: new Types.ObjectId(),
+          ...rawBase,
+          chatId: 'c-null-blank',
+          data: null,
+          offloadKey: ''
+        },
+        {
+          _id: new Types.ObjectId(),
+          ...rawBase,
+          chatId: 'c-undef-key',
+          offloadKey: keyOf(createEntityId())
+        }
+      ]);
+      const getD = (chatId: string) =>
+        getChatItemResponseData({ ...base, chatId, chatItemDataId: 'd' });
+      expect(await getD('c-null-ok')).toEqual([]);
+      for (const cid of ['c-null-blank', 'c-undef-key'])
+        await expect(getD(cid)).rejects.toBeInstanceOf(ChatResponseStorageUnavailableError);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('gates writer offload, latches stop/OutcomeUnknown, preserves rollback fallback, and isolates 17MiB rows', async () => {
+    const s3Src = getS3ChatResponseOffloadSource();
+    const touchSpy = vi.fn().mockResolvedValue(true);
+    chatRepoOverrides.touchActiveRoundForPersist = touchSpy;
+    const upSpy = vi
+      .spyOn(s3Src, 'uploadPayload')
+      .mockResolvedValue({ key: 'k', rawBytes: 100, compressedBytes: 50 });
+    const rdSpy = vi.spyOn(s3Src, 'readPayload');
+    const cfSpy = vi.spyOn(s3Src, 'confirmPersisted').mockResolvedValue(1);
+    const cm0 = vi.fn().mockResolvedValue(1);
+    const bigNode = makeResponse({
+      id: 'n1',
+      moduleType: FlowNodeTypeEnum.httpRequest468,
+      httpResult: { big: 'z'.repeat(70_000) }
+    });
+    const mkW = (p: { chatId: string; cm?: typeof cm0; batchSize?: number }) =>
+      new WorkflowNodeResponseWriter({
+        ...base,
+        chatId: p.chatId,
+        chatItemDataId: p.chatId,
+        batchSize: p.batchSize ?? 5,
+        repo: {
+          createMany: p.cm ?? cm0,
+          deleteBySourceWithOffloadKeys: vi.fn(),
+          exceedsWriteRowSizeLimit: (it) => Buffer.byteLength(JSON.stringify(it)) > 16 * 1024 * 1024
+        }
+      });
+
+    try {
+      // 1. OceanBase capability gate, tx commit, & parent guard stop latch
+      const flushBig = async (w: WorkflowNodeResponseWriter) => {
+        await w.record([bigNode]);
+        await w.flush();
+      };
+      await flushBig(
+        new WorkflowNodeResponseWriter({
+          ...base,
+          chatId: 'c-ob',
+          chatItemDataId: 'c-ob',
+          repo: { createMany: cm0 }
+        })
+      );
+      expect([upSpy.mock.calls.length, cfSpy.mock.calls.length]).toEqual([0, 0]);
+
+      await flushBig(mkW({ chatId: 'c1' }));
+      expect([touchSpy.mock.calls.length, cfSpy.mock.calls.length]).toEqual([1, 1]);
+
+      touchSpy.mockResolvedValueOnce(false);
+      const [stopCm, up0] = [vi.fn().mockResolvedValue(1), upSpy.mock.calls.length];
+      const wStop = mkW({ chatId: 'c-stop', cm: stopCm });
+      await flushBig(wStop);
+      await wStop.record([bigNode]);
+      await wStop.close();
+      expect([
+        stopCm.mock.calls.length,
+        cfSpy.mock.calls.length,
+        upSpy.mock.calls.length - up0
+      ]).toEqual([0, 1, 1]);
+
+      // 2. Confirmed rollback inline fallback (top-level & nested pluginOutput)
+      const capInline = (dst: Array<{ data: Record<string, unknown>; offloadKey?: string }>) =>
+        vi.fn(
+          async (a: { items: typeof dst; tx?: unknown }) => (
+            !a.tx && dst.push(...a.items),
+            a.items.length
+          )
+        );
+      const pOut = (id: string, val: string, extra?: Partial<ChatHistoryItemResType>) =>
+        makeResponse({
+          id,
+          moduleType: FlowNodeTypeEnum.pluginOutput,
+          pluginOutput: { val },
+          ...extra
+        });
+      const pMod = (id: string, child: ChatHistoryItemResType) =>
+        makeResponse({ id, moduleType: FlowNodeTypeEnum.pluginModule, childrenResponses: [child] });
+      const inlineRows: Array<{ data: Record<string, unknown>; offloadKey?: string }> = [];
+      cfSpy.mockRejectedValue(new Error('ttl down'));
+      const [t74, n74] = ['t'.repeat(74_000), 'n'.repeat(74_000)];
+      const wIn = mkW({ chatId: 'c-in', cm: capInline(inlineRows) });
+      await wIn.record([
+        pOut('p-top', t74, { textOutput: 'keep' }),
+        pMod('p-par', pOut('p-ch', n74))
+      ]);
+      await wIn.close();
+      expect([inlineRows.map((r) => r.offloadKey), inlineRows[0].data, inlineRows[1].data]).toEqual(
+        [
+          [undefined, undefined],
+          expect.objectContaining({ textOutput: 'keep', pluginOutput: { val: t74 } }),
+          expect.objectContaining({
+            childrenResponses: [expect.objectContaining({ id: 'p-ch', pluginOutput: { val: n74 } })]
+          })
+        ]
+      );
+      cfSpy.mockResolvedValue(1);
+
+      // 3. Mixed 17MiB batch & 17MiB authoritative upload failure sibling isolation
+      const [huge17, mixedStore] = ['x'.repeat(17 * 1024 * 1024), new Map<string, unknown>()];
+      upSpy.mockImplementation(async ({ key, payload }) => {
+        if (typeof payload === 'object' && payload && 'id' in payload && payload.id === 'log-17m')
+          throw new Error('s3 fail');
+        mixedStore.set(key, payload);
+        return { key, rawBytes: 1, compressedBytes: 1 };
+      });
+      rdSpy.mockImplementation(async ({ key }) => mixedStore.get(key));
+      cfSpy.mockClear();
+      const mixed: Array<{ _id: string; data: Record<string, unknown>; offloadKey?: string }> = [];
+      const mixedCm = vi.fn(
+        async (a: { items: typeof mixed }) => (mixed.push(...a.items), a.items.length)
+      );
+      const wMix = mkW({ chatId: 'c-mix', cm: mixedCm });
+      await wMix.record([
+        makeResponse({ id: 'log-17m', moduleType: FlowNodeTypeEnum.code, codeLog: huge17 }),
+        pOut('plug-17m', huge17),
+        makeResponse({ id: 'healthy', textOutput: 'hi' })
+      ]);
+      await wMix.flush();
+      expect([mixedCm.mock.calls.length, mixed[0].data.codeLog, mixed[2].data.textOutput]).toEqual([
+        1,
+        undefined,
+        'hi'
+      ]);
+      expect(cfSpy).toHaveBeenCalledWith(expect.objectContaining({ keys: [mixed[1].offloadKey] }));
+      expect(
+        (await hydrateNodeResponseRows({ ...base, rows: [mixed[1]], source: s3Src }))[0].data
+      ).toMatchObject({ pluginOutput: { val: huge17 } });
+
+      upSpy.mockRejectedValue(new Error('s3 down'));
+      const savedIds: string[] = [];
+      const wIso = mkW({
+        chatId: 'c-iso',
+        cm: vi.fn(
+          async (a: { items: Array<{ data: Record<string, unknown> }> }) => (
+            savedIds.push(...a.items.map((x) => String(x.data.id))),
+            a.items.length
+          )
+        )
+      });
+      await wIso.record([
+        pMod('huge-auth', pOut('hc', huge17)),
+        makeResponse({ id: 'sib', textOutput: 'keep' })
+      ]);
+      await expect(wIso.flush()).rejects.toBeInstanceOf(WorkflowPersistenceFatalError);
+      await expect(wIso.close()).rejects.toBeInstanceOf(WorkflowPersistenceFatalError);
+      expect(savedIds).toEqual(['sib']);
+
+      // 3b. Oversized (>16MiB) fixed skeleton preserves quoteAuth quotes & totalPoints in real Mongo (0 S3) + lossless full hydration; inlineRaw drops orphan key
+      upSpy.mockImplementation(
+        async ({ key, payload }) => (
+          mixedStore.set(key, payload),
+          { key, rawBytes: 1, compressedBytes: 1 }
+        )
+      );
+      cfSpy.mockClear();
+      const [qId, colId, dsId] = [0, 1, 2].map(createEntityId);
+      const q = {
+        id: qId,
+        collectionId: colId,
+        datasetId: dsId,
+        sourceId: 's1',
+        sourceName: 'd',
+        chunkIndex: 0,
+        score: []
+      };
+      const skelNode = makeResponse({
+        id: 'skel-17m',
+        errorText: huge17,
+        textOutput: 'full-s3',
+        totalPoints: 4.5,
+        childrenResponses: [
+          makeResponse({
+            id: 'ds-child',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            quoteList: [q]
+          })
+        ]
+      });
+      const skelScope = { ...base, chatId: 'c-skel', chatItemDataId: 'c-skel' };
+      const wSkel = new WorkflowNodeResponseWriter(skelScope);
+      await wSkel.record([skelNode]);
+      await wSkel.flush();
+      rdSpy.mockClear();
+      const pickQ = (t: ChatHistoryItemResType[]) =>
+        t
+          .flatMap((n) => [n, ...(n.childrenResponses ?? [])])
+          .flatMap((n) => n.quoteList ?? [])
+          .map(({ id, collectionId }) => ({ id, collectionId }));
+      const authRows = await getChatItemResponseRows({ ...skelScope, mode: 'quoteAuth' });
+      const authReads = rdSpy.mock.calls.length;
+      const [fullTree, pts] = await Promise.all([
+        getChatItemResponseData(skelScope),
+        injectRepo(ChatItemResponseRepoToken).sumPointsByChatIds({
+          sourceType: base.sourceType,
+          sourceId: base.sourceId,
+          chatIds: ['c-skel']
+        })
+      ]);
+      const qRef = [{ id: qId, collectionId: colId }];
+      expect([
+        authReads,
+        pickQ(composeChatItemResponseData({ rows: authRows })),
+        pickQ(fullTree),
+        pts.get('c-skel')
+      ]).toEqual([0, qRef, qRef, 4.5]);
+      expect(fullTree[0]).toMatchObject({ errorText: huge17, textOutput: 'full-s3' });
+
+      const skelInline: typeof inlineRows = [];
+      cfSpy.mockRejectedValue(new Error('ttl down'));
+      const wSkelFail = mkW({ chatId: 'c-skel-fail', cm: capInline(skelInline) });
+      await wSkelFail.record([skelNode]);
+      await wSkelFail.close();
+      expect([skelInline.length, skelInline[0]?.offloadKey]).toEqual([1, undefined]);
+      cfSpy.mockResolvedValue(1);
+      upSpy.mockResolvedValue({ key: 'k', rawBytes: 1, compressedBytes: 1 });
+
+      // 4. Outage cap <=4 & auto-flush OutcomeUnknown collector/writer latch
+      const downCm = vi.fn().mockRejectedValue(new Error('down'));
+      const wDown = mkW({ chatId: 'c-down', cm: downCm, batchSize: 500 });
+      await wDown.record(
+        Array.from({ length: 500 }, (_, i) => makeResponse({ id: `n-${i}`, textOutput: 's' }))
+      );
+      await wDown.close();
+      expect(downCm.mock.calls.length).toBeLessThanOrEqual(4);
+
+      const unk = new DbTransactionOutcomeUnknownError(new Error('ack-lost'));
+      upSpy.mockClear();
+      const autoCm = vi.fn().mockResolvedValue(5);
+      touchSpy.mockRejectedValueOnce(unk);
+      const sink = createWorkflowEntryNodeResponseSink({
+        writer: mkW({ chatId: 'c-auto', cm: autoCm })
+      });
+      const col = createAgentNodeResponseCollector({ nodeResponseSink: sink });
+      for (let i = 0; i < 5; i++)
+        col.appendNodeResponse(
+          makeResponse({ id: `o-${i}`, textOutput: i === 0 ? 'o'.repeat(70_000) : 's' })
+        );
+      await expect(col.flush()).rejects.toBe(unk);
+      await expect(sink.close()).rejects.toBe(unk);
+      expect([upSpy.mock.calls.length, autoCm.mock.calls.length]).toEqual([1, 0]);
+    } finally {
+      resetDalRepoOverrides(chatRepoOverrides);
+      for (const s of [upSpy, rdSpy, cfSpy]) s.mockRestore();
+    }
   });
 });

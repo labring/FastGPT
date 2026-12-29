@@ -19,6 +19,12 @@ import type {
   ChatSubagentRunRead
 } from '@fastgpt/dal/db/repos/chatSubagentItem/repo.type';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { ChatResponseStorageUnavailableError } from '@fastgpt/service/common/http/apiError';
+import {
+  buildChatResponseOffloadKey,
+  getS3ChatResponseOffloadSource
+} from '@fastgpt/service/common/s3/sources/chatResponseOffload';
+import { isUnrecoverableWorkflowPersistenceError } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { createWorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/context';
 import type { WorkflowCallFrame } from '@fastgpt/service/core/workflow/dispatch/context';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
@@ -390,6 +396,39 @@ describe('resolveSubAgentSessionForRun (Option A causal chain)', () => {
       'q4',
       'a4'
     ]);
+
+    const key = buildChatResponseOffloadKey({
+      ...defaultScope,
+      kind: 'subagent',
+      rowId: run1._id
+    });
+    const offRun = makeRun(1, { offloadKey: key });
+    const readSpy = vi
+      .spyOn(getS3ChatResponseOffloadSource(), 'readPayload')
+      .mockRejectedValue(new Error('s3 down'));
+    try {
+      const priorOpts = {
+        scope: defaultScope,
+        targetAppId: CHILD_APP_ID,
+        subSessionId: SUB_SESSION_ID,
+        beforeRunSeq: 2,
+        repo: mocks.repo
+      };
+      for (const load of [
+        () => resolveSession(SUB_SESSION_ID),
+        () => loadSubAgentPriorHistories(priorOpts)
+      ]) {
+        mocks.repo.findRunsBySubSession.mockResolvedValueOnce([offRun]);
+        mockLiveRounds('round_1');
+        const err = await load().catch((e: unknown) => e);
+        expect([
+          err instanceof ChatResponseStorageUnavailableError,
+          isUnrecoverableWorkflowPersistenceError(err)
+        ]).toEqual([true, true]);
+      }
+    } finally {
+      readSpy.mockRestore();
+    }
 
     // 3. Linear descendant of deleted round_2 (omitted parentRunSeq -> runSeq - 1 = 2) stays invalidated;
     // corrupted gap [run1, run3(omitted)] also does not bridge across missing run 2

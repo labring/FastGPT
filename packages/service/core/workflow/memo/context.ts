@@ -12,10 +12,15 @@ import {
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { isSkipSaveChatId, type ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AIChatItemValueSchema, type ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
+import {
+  getChildrenResponses,
+  selectEffectiveNodeResponseRows
+} from '@fastgpt/global/core/chat/utils/mergeNode';
 import { encodeScopeSegment } from '@fastgpt/global/core/workflow/checkpoint/utils';
+import { isApiHttpError } from '../../../common/http/apiError';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { composeNodeResponseDetail } from '../../chat/nodeResponseStorage';
+import { hydrateNodeResponseRows } from '../../chat/offload';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -377,9 +382,15 @@ export class WorkflowStepMemoContext {
       this.root.preloadedMemos.set(memo.memoKey, memo);
     }
 
+    const now = Date.now();
+    const referencedIds = new Set(
+      [...this.root.preloadedMemos.values()].flatMap((m) =>
+        m.nodeResponseId && m.expiresAt.getTime() > now ? [m.nodeResponseId] : []
+      )
+    );
     if (
       this.root.replayVisibleOutputOnMemoHit &&
-      this.root.preloadedMemos.size > 0 &&
+      referencedIds.size > 0 &&
       this.root.chatId &&
       this.root.responseChatItemId &&
       !isSkipSaveChatId(this.root.chatId)
@@ -392,9 +403,30 @@ export class WorkflowStepMemoContext {
           chatItemDataIds: [this.root.responseChatItemId],
           mode: 'full'
         });
-        const composed = composeNodeResponseDetail(existingRows);
-        indexComposedNodeResponsesById(composed, this.root.preloadedNodeResponsesById);
+        const effectiveRows = selectEffectiveNodeResponseRows(existingRows);
+        const neededIds = new Set(referencedIds);
+        for (let prevSize = 0; neededIds.size !== prevSize; ) {
+          prevSize = neededIds.size;
+          for (const row of effectiveRows) {
+            if (row.data?.id && row.data.parentId && neededIds.has(row.data.parentId)) {
+              neededIds.add(row.data.id);
+            }
+          }
+        }
+        const relevantRows = effectiveRows.filter((r) => r.data?.id && neededIds.has(r.data.id));
+        if (relevantRows.length > 0) {
+          const hydratedRows = await hydrateNodeResponseRows({
+            rows: relevantRows,
+            sourceType: this.root.sourceType,
+            sourceId: this.root.sourceId
+          });
+          indexComposedNodeResponsesById(
+            composeNodeResponseDetail(hydratedRows),
+            this.root.preloadedNodeResponsesById
+          );
+        }
       } catch (error) {
+        if (isApiHttpError(error)) throw error;
         logger.warn('Failed to preload chat_item_responses for streamReset card replay', {
           runId: this.root.runId,
           epoch: this.root.epoch,
