@@ -26,71 +26,18 @@ import {
   inspectOceanBaseRootDirectoryPurity
 } from './oceanbaseGuard';
 import {
-  CORE_CQRS_READ_VIEW_REPOS,
-  CORE_LEGACY_MONGO_ONLY_REPOS,
+  discoverDalRepoDomains,
+  extractStaticStringLiteral,
+  getPropertyNameText,
+  parseTsSourceFile,
+  unwrapTypeAssertions
+} from './dalAstUtils';
+import {
   diffOceanBaseSchemaSnapshots,
-  formatOceanBaseGapReport,
   inspectOceanBaseDdlMigrationParity,
-  inspectOceanBaseScopeGaps,
-  inspectWorkspaceOceanBaseGaps,
-  PRO_CQRS_READ_VIEW_REPOS,
-  type OceanBaseDomainGap,
-  type OceanBaseGapReport,
-  type OceanBaseGapScopeReport,
-  type OceanBaseLiveColumnMeta,
-  type OceanBaseLiveIndexMeta,
-  type OceanBaseLiveSchemaSnapshot,
-  type OceanBasePendingAnnotation,
-  type OceanBaseSkippedTestEntry
+  type OceanBaseLiveSchemaSnapshot
 } from './oceanbaseGaps';
 import { parseOceanBaseCreateTableNames } from './oceanbaseSql';
-
-export {
-  CORE_CQRS_READ_VIEW_REPOS,
-  CORE_LEGACY_MONGO_ONLY_REPOS,
-  diffOceanBaseSchemaSnapshots,
-  formatOceanBaseGapReport,
-  inspectOceanBaseDdlMigrationParity,
-  inspectOceanBaseScopeGaps,
-  inspectWorkspaceOceanBaseGaps,
-  PRO_CQRS_READ_VIEW_REPOS
-};
-export type {
-  OceanBaseDomainGap,
-  OceanBaseGapReport,
-  OceanBaseGapScopeReport,
-  OceanBaseLiveColumnMeta,
-  OceanBaseLiveIndexMeta,
-  OceanBaseLiveSchemaSnapshot,
-  OceanBasePendingAnnotation,
-  OceanBaseSkippedTestEntry
-};
-
-/** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
-export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {
-  const domains: string[] = [];
-  if (!fs.existsSync(reposRoot)) {
-    return domains;
-  }
-  for (const entry of fs.readdirSync(reposRoot, { withFileTypes: true })) {
-    if (
-      !entry.isDirectory() ||
-      entry.name === '_catalog' ||
-      entry.name === '_shared' ||
-      entry.name === 'mongo' ||
-      entry.name === 'oceanbase'
-    ) {
-      continue;
-    }
-    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
-    const fullDir = path.join(reposRoot, entry.name);
-    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
-      domains.push(domain);
-    }
-    domains.push(...discoverDalRepoDomains(fullDir, domain));
-  }
-  return domains.sort();
-};
 
 /** 对给定 Mongo 集合注册表执行真实副本集只增索引同步并复检零缺口、零选项漂移、零多余托管索引。 */
 export const verifyMongoCollectionsIndexSync = async (
@@ -337,54 +284,11 @@ export const verifyOceanBaseDdlMigrationsIdempotent = async ({
 export const extractOceanBaseCreateTableNames = (sqlText: string): string[] =>
   parseOceanBaseCreateTableNames(sqlText);
 
-const parseTsSourceFile = (filePath: string): ts.SourceFile =>
-  ts.createSourceFile(
-    filePath,
-    fs.readFileSync(filePath, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
-
-const unwrapTypeAssertions = (expr: ts.Expression | undefined): ts.Expression | undefined => {
-  let current = expr;
-  while (current !== undefined) {
-    if (
-      ts.isAsExpression(current) ||
-      ts.isTypeAssertionExpression(current) ||
-      ts.isSatisfiesExpression(current) ||
-      ts.isParenthesizedExpression(current)
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
-  return current;
-};
-
-const extractStaticStringLiteral = (expr: ts.Expression): string | undefined => {
-  const unwrapped = unwrapTypeAssertions(expr);
-  if (unwrapped === undefined) {
-    return undefined;
-  }
-  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
-    return unwrapped.text;
-  }
-  return undefined;
-};
-
 const getObjectLiteralProperty = (
   obj: ts.ObjectLiteralExpression,
   propName: string
 ): ts.ObjectLiteralElementLike | undefined =>
-  obj.properties.find((prop) => {
-    const name =
-      prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
-        ? prop.name.text
-        : undefined;
-    return name === propName;
-  });
+  obj.properties.find((prop) => getPropertyNameText(prop.name) === propName);
 
 type StaticDatasourceResolution =
   | { kind: 'resolved'; datasource: DbDatasource }
@@ -418,11 +322,7 @@ const readDatasourceFromObjectLiteral = (
       state = { kind: 'unresolvable', detail: prop.getText(sourceFile) };
       continue;
     }
-    const propName =
-      prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
-        ? prop.name.text
-        : undefined;
-    if (propName === 'datasource') {
+    if (getPropertyNameText(prop.name) === 'datasource') {
       state = { kind: 'explicit', prop };
     }
   }
@@ -733,11 +633,7 @@ const hasOceanBaseProviderInRepoFile = (repoFilePath: string): boolean => {
       const providersArg = unwrapTypeAssertions(node.arguments[1]);
       if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
         for (const prop of providersArg.properties) {
-          const propName =
-            prop.name !== undefined && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))
-              ? prop.name.text
-              : undefined;
-          if (propName !== 'oceanbase') {
+          if (getPropertyNameText(prop.name) !== 'oceanbase') {
             continue;
           }
           if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {

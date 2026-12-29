@@ -4,14 +4,16 @@ import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
-  CORE_CQRS_READ_VIEW_REPOS,
-  CORE_LEGACY_MONGO_ONLY_REPOS,
   inspectDalRegistryCompleteness,
   inspectOceanBaseCoverage,
   verifyMongoCollectionsIndexSync,
   verifyOceanBaseDdlMigrationsIdempotent,
   verifyOceanBaseDdlsIdempotent
 } from '@fastgpt/dal/testing/schemaGuard';
+import {
+  CORE_CQRS_READ_VIEW_REPOS,
+  CORE_LEGACY_MONGO_ONLY_REPOS
+} from '../../testing/oceanbaseGaps';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
@@ -22,7 +24,7 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
  */
 const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set<string>();
 
-/** 独立跨集合只读 CQRS 视图仓储白名单（复用 `@fastgpt/dal/testing/schemaGuard` 单一事实源）。 */
+/** 独立跨集合只读 CQRS 视图仓储白名单（复用 `oceanbaseGaps` 单一事实源）。 */
 const CQRS_READ_VIEW_REPOS = CORE_CQRS_READ_VIEW_REPOS;
 
 /** 跳过 OceanBase 建表的历史 Mongo-only 遗留表白名单（业务路径须经 `hasLegacyMongoSource()` 旁路）。 */

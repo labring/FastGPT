@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,37 +14,18 @@ import {
   inspectOceanBaseDdlMigrationParity,
   inspectOceanBaseScopeGaps,
   type OceanBaseLiveSchemaSnapshot
-} from '@fastgpt/dal/testing/schemaGuard';
+} from '../../testing/oceanbaseGaps';
+import { runFormalInspectCliSubprocess } from './oceanbaseInspectCliHelper';
 
-const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
-const PNPM_BIN = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-
-const runDbObInspectSubprocess = (args: readonly string[]) =>
-  new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete childEnv.OCEANBASE_DB_URI;
-    delete childEnv.OCEANBASE_LOG_DB_URI;
-    delete childEnv.OCEANBASE_URL;
-    delete childEnv.SEEKDB_URL;
-
-    const child = spawn(PNPM_BIN, ['--silent', 'db:ob:inspect', '--', ...args], {
-      cwd: REPO_ROOT,
-      env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.on('error', reject);
-    child.on('exit', (code) => resolve({ code, stdout, stderr }));
-  });
-
-const writeFixtureFile = (root: string, relPath: string, content: string): void => {
+const writeFixtureFile = ({
+  root,
+  relPath,
+  content
+}: {
+  root: string;
+  relPath: string;
+  content: string;
+}): void => {
   const full = path.join(root, relPath);
   fs.mkdirSync(path.dirname(full), { recursive: true });
   fs.writeFileSync(full, content, 'utf8');
@@ -200,7 +180,7 @@ describe('OceanBase DDL migration parity & AST adaptation gap guard', () => {
     ]);
   });
 
-  it('compares live OceanBase information_schema snapshots for post-GA ALTER final-schema parity', () => {
+  it('compares live OceanBase information_schema snapshots while preserving meaningful whitespace in defaults and quoted generation expressions', () => {
     const baseSnapshot: OceanBaseLiveSchemaSnapshot = {
       columns: [
         {
@@ -219,9 +199,9 @@ describe('OceanBase DDL migration parity & AST adaptation gap guard', () => {
           columnName: 'extra_col',
           columnType: 'varchar(64)',
           isNullable: 'YES',
-          columnDefault: null,
+          columnDefault: '',
           extra: '',
-          generationExpression: null,
+          generationExpression: "coalesce(`_id`, '  ')",
           characterSetName: 'utf8mb4',
           collationName: 'utf8mb4_bin'
         }
@@ -240,13 +220,17 @@ describe('OceanBase DDL migration parity & AST adaptation gap guard', () => {
       ]
     };
 
-    // Identical columns/indexes plus _fg_migrations ledger table in actual passes cleanly
+    // Identical columns/indexes (plus unquoted spacing difference in generationExpression & _fg_migrations ledger table) passes cleanly
     expect(
       diffOceanBaseSchemaSnapshots({
         expected: baseSnapshot,
         actual: {
           columns: [
-            ...baseSnapshot.columns,
+            baseSnapshot.columns[0]!,
+            {
+              ...baseSnapshot.columns[1]!,
+              generationExpression: "  coalesce(`_id`,   '  ')  "
+            },
             {
               tableName: '_fg_migrations',
               columnName: 'id',
@@ -263,6 +247,58 @@ describe('OceanBase DDL migration parity & AST adaptation gap guard', () => {
         }
       })
     ).toEqual([]);
+
+    // Empty string '' vs single space ' ' columnDefault must NOT be collapsed to equal
+    expect(
+      diffOceanBaseSchemaSnapshots({
+        expected: baseSnapshot,
+        actual: {
+          columns: [baseSnapshot.columns[0]!, { ...baseSnapshot.columns[1]!, columnDefault: ' ' }],
+          indexes: baseSnapshot.indexes
+        }
+      })
+    ).toEqual([expect.stringContaining('Table "demo_items" column "extra_col" differs')]);
+
+    // Leading/trailing whitespace in columnDefault ('a' vs ' a' / 'a ') must be detected
+    expect(
+      diffOceanBaseSchemaSnapshots({
+        expected: {
+          columns: [{ ...baseSnapshot.columns[1]!, columnDefault: 'a' }],
+          indexes: []
+        },
+        actual: {
+          columns: [{ ...baseSnapshot.columns[1]!, columnDefault: ' a' }],
+          indexes: []
+        }
+      })
+    ).toEqual([expect.stringContaining('Table "demo_items" column "extra_col" differs')]);
+
+    expect(
+      diffOceanBaseSchemaSnapshots({
+        expected: {
+          columns: [{ ...baseSnapshot.columns[1]!, columnDefault: 'a' }],
+          indexes: []
+        },
+        actual: {
+          columns: [{ ...baseSnapshot.columns[1]!, columnDefault: 'a ' }],
+          indexes: []
+        }
+      })
+    ).toEqual([expect.stringContaining('Table "demo_items" column "extra_col" differs')]);
+
+    // Quoted whitespace inside generationExpression ('  ' vs ' ') must NOT be collapsed
+    expect(
+      diffOceanBaseSchemaSnapshots({
+        expected: baseSnapshot,
+        actual: {
+          columns: [
+            baseSnapshot.columns[0]!,
+            { ...baseSnapshot.columns[1]!, generationExpression: "coalesce(`_id`, ' ')" }
+          ],
+          indexes: baseSnapshot.indexes
+        }
+      })
+    ).toEqual([expect.stringContaining('Table "demo_items" column "extra_col" differs')]);
 
     // Missing column or changed index in migrations fails immediately
     const missingColDiffs = diffOceanBaseSchemaSnapshots({
@@ -285,29 +321,32 @@ describe('OceanBase DDL migration parity & AST adaptation gap guard', () => {
       const testsRoot = path.join(tmpRoot, 'tests');
       const ttlRegistryPath = path.join(tmpRoot, 'ttl-registry.ts');
 
-      writeFixtureFile(
-        tmpRoot,
-        'ttl-registry.ts',
-        `export const ttl = [{ id: 'core.clean_items', table: 'clean_items' }];\n`
-      );
+      writeFixtureFile({
+        root: tmpRoot,
+        relPath: 'ttl-registry.ts',
+        content: `export const ttl = [{ id: 'core.clean_items', table: 'clean_items' }];\n`
+      });
 
-      // 1. Clean dual-engine domain (must report zero gaps even with secondary OB capability token/interface, private/protected/static helpers & string '@ob-pending')
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/repo.type.ts',
-        `export type CleanRepository = {
+      // 1. Clean dual-engine domain (must report zero gaps even with secondary OB capability token/interface, private/protected/static helpers, local const indexes, template string literals & OB-only tests)
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/repo.type.ts',
+        content: `export type CleanSubMode = 'a' | 'b';
+export type CleanTemplateMode = \`\${CleanSubMode}\`;
+export type CleanRepository = {
   findById: (id: string) => Promise<string | null>;
 };
 export type CleanObCapability = {
   lockRow: () => Promise<void>;
 };
 export const LITERAL_TEXT = '@ob-pending inside string literal must not match';
+export const TEMPLATE_TEXT = \`prefix @ob-pending \${'mid'} // @ob-pending inside template tail\`;
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/repo.ts',
-        `export type CleanCapBinding = { readonly lock: CleanObCapability | undefined };
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/repo.ts',
+        content: `export type CleanCapBinding = { readonly lock: CleanObCapability | undefined };
 export const CleanRepoToken = defineRepoToken<CleanRepository>('CleanRepository', {
   mongo: (r) => new MongoCleanRepository(r),
   oceanbase: (r) => new OceanBaseCleanRepository(r)
@@ -317,33 +356,36 @@ export const CleanCapToken = defineRepoToken<CleanCapBinding>('CleanCap', {
   oceanbase: (r) => ({ lock: new OceanBaseCleanRepository(r) })
 });
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/mongo/schema.ts',
-        `export const cleanCol = defineMongoCollection({
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/mongo/schema.ts',
+        content: `const CLEAN_INDEXES = [
+  { key: { expireAt: 1 }, options: { expireAfterSeconds: 0 } }
+] as const;
+export const cleanCol = defineMongoCollection({
   name: 'clean_items',
-  indexes: [{ key: { expireAt: 1 }, options: { expireAfterSeconds: 0 } }]
+  indexes: CLEAN_INDEXES
 });
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/mongo/repo.ts',
-        `export class MongoCleanRepository implements CleanRepository {
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/mongo/repo.ts',
+        content: `export class MongoCleanRepository implements CleanRepository {
   async findById(id: string) { return id; }
 }
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/oceanbase/table.ts',
-        `export const CLEAN_DDL = \`CREATE TABLE IF NOT EXISTS \\\`clean_items\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'cleanDomain/oceanbase/repo.ts',
-        `export class OceanBaseCleanRepository implements CleanRepository, CleanObCapability {
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/oceanbase/table.ts',
+        content: `export const CLEAN_DDL = \`CREATE TABLE IF NOT EXISTS \\\`clean_items\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'cleanDomain/oceanbase/repo.ts',
+        content: `export class OceanBaseCleanRepository implements CleanRepository, CleanObCapability {
   static helperStatic() { return 1; }
   private helperPrivate() { return 2; }
   protected helperProtected() { return 3; }
@@ -351,133 +393,152 @@ export const CleanCapToken = defineRepoToken<CleanCapBinding>('CleanCap', {
   async lockRow() {}
 }
 `
-      );
+      });
+      // OB-only contract tests (skipping mongo, running on oceanbase) and conditional non-OB-skip guards MUST produce zero skippedObContractTests
+      writeFixtureFile({
+        root: testsRoot,
+        relPath: 'cleanDomain/repo.contract.test.ts',
+        content: `describe.skipIf(backend.dialect === 'mongo')('OB only suite via skipIf mongo', () => {});
+it.skipIf(backend.dialect !== 'oceanbase')('OB only case via skipIf !== ob', () => {});
+it.runIf(backend.dialect === 'oceanbase')('OB only case via runIf ob', () => {});
+it.runIf(backend.dialect !== 'mongo')('OB only case via runIf !== mongo', () => {});
+(backend.dialect === 'oceanbase' ? it : it.skip)('OB only ternary true', () => {});
+(backend.dialect === 'mongo' ? it.skip : it)('OB only ternary false', () => {});
+it.skipIf(isCi && backend.dialect === 'oceanbase')('unknown compound guard', () => {});
+it.skipIf(isCi && backend.dialect === 'mongo')('mongo-only compound skip', () => {});
+`
+      });
 
       // 2. Type 1 pending table repo + missing TTL entry
-      writeFixtureFile(
-        reposRoot,
-        'newTable/repo.type.ts',
-        `export type NewTableRepository = { save: () => Promise<void>; };\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'newTable/repo.ts',
-        `export const NewTableRepoToken = defineRepoToken<NewTableRepository>('NewTableRepository', {
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'newTable/repo.type.ts',
+        content: `export type NewTableRepository = { save: () => Promise<void>; };\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'newTable/repo.ts',
+        content: `export const NewTableRepoToken = defineRepoToken<NewTableRepository>('NewTableRepository', {
   mongo: (r) => new MongoNewTableRepository(r)
 });
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'newTable/mongo/schema.ts',
-        `export const NewTableName = 'new_tables' as const;
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'newTable/mongo/schema.ts',
+        content: `export const NewTableName = 'new_tables' as const;
 export const newTableCol = defineMongoCollection({
   name: NewTableName as string,
   indexes: [{ key: { expireAt: 1 }, options: { expireAfterSeconds: 86400 } }]
 });
 `
-      );
+      });
 
       // 2b. Unresolvable dynamic collection name with TTL must surface explicitly rather than silently skipping
-      writeFixtureFile(
-        reposRoot,
-        'dynamicTtl/repo.type.ts',
-        `export type DynamicTtlRepository = { save: () => Promise<void>; };\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'dynamicTtl/repo.ts',
-        `export const DynamicTtlToken = defineRepoToken<DynamicTtlRepository>('DynamicTtlRepository', {
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'dynamicTtl/repo.type.ts',
+        content: `export type DynamicTtlRepository = { save: () => Promise<void>; };\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'dynamicTtl/repo.ts',
+        content: `export const DynamicTtlToken = defineRepoToken<DynamicTtlRepository>('DynamicTtlRepository', {
   mongo: (r) => new MongoDynamicTtlRepository(r)
 });
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'dynamicTtl/mongo/schema.ts',
-        `export const dynCol = defineMongoCollection({
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'dynamicTtl/mongo/schema.ts',
+        content: `export const dynCol = defineMongoCollection({
   name: getDynamicName(),
   indexes: [{ key: { expireAt: 1 }, options: { expireAfterSeconds: 60 } }]
 });
 `
-      );
+      });
 
       // 3. Type 1 pending CQRS read view
-      writeFixtureFile(
-        reposRoot,
-        'newView/repo.type.ts',
-        `export type NewViewRepository = { list: () => Promise<void>; };\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'newView/repo.ts',
-        `export const NewViewRepoToken = defineRepoToken<NewViewRepository>('NewViewRepository', {
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'newView/repo.type.ts',
+        content: `export type NewViewRepository = { list: () => Promise<void>; };\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'newView/repo.ts',
+        content: `export const NewViewRepoToken = defineRepoToken<NewViewRepository>('NewViewRepository', {
   mongo: (r) => new MongoNewViewRepository(r)
 });
 `
-      );
+      });
 
       // 4. Drifted dual-engine domain (NO explicit implements — tests extends MongoRepositoryBase / OceanBaseRepositoryBase fallback!)
-      writeFixtureFile(
-        reposRoot,
-        'driftedDomain/repo.type.ts',
-        `export type DriftedRepository = {\r\n  /**\r\n   * @ob-pending OB 尚未支持 offset/limit 参数\r\n   */\r\n  findPage: () => Promise<void>;\r\n  newMongoOnlyMethod?: () => Promise<void>;\r\n  oldObFallbackMethod?: () => Promise<void>;\r\n};\r\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'driftedDomain/repo.ts',
-        `export const DriftedRepoToken = defineRepoToken<DriftedRepository>('DriftedRepository', {
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'driftedDomain/repo.type.ts',
+        content: `export type DriftedRepository = {\r\n  /**\r\n   * @ob-pending OB 尚未支持 offset/limit 参数\r\n   */\r\n  findPage: () => Promise<void>;\r\n  newMongoOnlyMethod?: () => Promise<void>;\r\n  oldObFallbackMethod?: () => Promise<void>;\r\n};\r\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'driftedDomain/repo.ts',
+        content: `export const DriftedRepoToken = defineRepoToken<DriftedRepository>('DriftedRepository', {
   mongo: (r) => new MongoDriftedRepository(r),
   oceanbase: (r) => new OceanBaseDriftedRepository(r)
 });
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'driftedDomain/mongo/repo.ts',
-        `export class MongoDriftedRepository extends MongoRepositoryBase {
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'driftedDomain/mongo/repo.ts',
+        content: `export class MongoDriftedRepository extends MongoRepositoryBase {
   async findPage() {}
   async newMongoOnlyMethod() {}
 }
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        'driftedDomain/oceanbase/table.ts',
-        `// @ob-pending 补齐 extra_col 列\nexport const DRIFTED_DDL = \`CREATE TABLE IF NOT EXISTS \\\`drifted\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
-      );
-      writeFixtureFile(
-        reposRoot,
-        'driftedDomain/oceanbase/repo.ts',
-        `export class OceanBaseDriftedRepository extends OceanBaseRepositoryBase {
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'driftedDomain/oceanbase/table.ts',
+        content: `// @ob-pending 补齐 extra_col 列\nexport const DRIFTED_DDL = \`CREATE TABLE IF NOT EXISTS \\\`drifted\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'driftedDomain/oceanbase/repo.ts',
+        content: `export class OceanBaseDriftedRepository extends OceanBaseRepositoryBase {
   async findPage() {}
   async oldObFallbackMethod() {}
   async deadRemovedMethod() {}
 }
 `
-      );
-      writeFixtureFile(
-        reposRoot,
-        '_shared/commonSchema.ts',
-        `/**\r\n * 共享 Schema\r\n * @ob-pending 共享字段待 OB 补齐\r\n */\r\nexport const sharedField = 1;\r\n`
-      );
-      writeFixtureFile(
-        testsRoot,
-        'topLevel.test.ts',
-        `// @ob-pending 顶层测试待 OB 解锁\ndescribe('top', () => {});\n`
-      );
-      writeFixtureFile(
-        testsRoot,
-        'driftedDomain/extra.mongo.test.ts',
-        `describe('mongo only', () => {});\n`
-      );
-      writeFixtureFile(
-        testsRoot,
-        'driftedDomain/repo.contract.test.ts',
-        `describe.skipIf(backend.dialect !== 'mongo')('pending OB suite', () => {});
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: '_shared/commonSchema.ts',
+        content: `/**\r\n * 共享 Schema\r\n * @ob-pending 共享字段待 OB 补齐\r\n */\r\nexport const sharedField = 1;\r\n`
+      });
+      writeFixtureFile({
+        root: testsRoot,
+        relPath: 'topLevel.test.ts',
+        content: `// @ob-pending 顶层测试待 OB 解锁\ndescribe('top', () => {});\n`
+      });
+      writeFixtureFile({
+        root: testsRoot,
+        relPath: 'driftedDomain/extra.mongo.test.ts',
+        content: `describe('mongo only', () => {});\n`
+      });
+      writeFixtureFile({
+        root: testsRoot,
+        relPath: 'driftedDomain/repo.contract.test.ts',
+        content: `describe.skipIf(backend.dialect !== 'mongo')('pending OB suite', () => {});
+it.skipIf(backend.dialect === 'oceanbase')('pending OB via skipIf ob', () => {});
+test.runIf(backend.dialect === 'mongo')('pending OB via runIf mongo', () => {});
+it.runIf(backend.dialect !== 'oceanbase')('pending OB via runIf !== ob', () => {});
 (backend.dialect === 'mongo' ? it : it.skip)('pending OB single case', () => {});
+(backend.dialect === 'oceanbase' ? it.skip : it)('pending OB ternary true skip', () => {});
+(backend.dialect === 'mongo' ? it.concurrent : it.concurrent.skip)('pending OB chained skip', () => {});
 `
-      );
+      });
 
       const report = inspectOceanBaseScopeGaps({
         scope: 'core',
@@ -542,8 +603,38 @@ export const newTableCol = defineMongoCollection({
           {
             file: 'tests/driftedDomain/repo.contract.test.ts',
             line: 2,
+            kind: 'skipIf',
+            title: 'pending OB via skipIf ob'
+          },
+          {
+            file: 'tests/driftedDomain/repo.contract.test.ts',
+            line: 3,
+            kind: 'runIf',
+            title: 'pending OB via runIf mongo'
+          },
+          {
+            file: 'tests/driftedDomain/repo.contract.test.ts',
+            line: 4,
+            kind: 'runIf',
+            title: 'pending OB via runIf !== ob'
+          },
+          {
+            file: 'tests/driftedDomain/repo.contract.test.ts',
+            line: 5,
             kind: 'conditional_skip',
             title: 'pending OB single case'
+          },
+          {
+            file: 'tests/driftedDomain/repo.contract.test.ts',
+            line: 6,
+            kind: 'conditional_skip',
+            title: 'pending OB ternary true skip'
+          },
+          {
+            file: 'tests/driftedDomain/repo.contract.test.ts',
+            line: 7,
+            kind: 'conditional_skip',
+            title: 'pending OB chained skip'
           }
         ]
       });
@@ -580,6 +671,214 @@ export const newTableCol = defineMongoCollection({
     }
   });
 
+  it('extracts @ob-pending comments after template literal types and expressions without duplication or false string matches', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-ob-tpl-comment-'));
+    try {
+      const reposRoot = path.join(tmpRoot, 'repos');
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'usageLike/repo.type.ts',
+        content: `export enum UsageSubModeEnum {
+  standard = 'standard'
+}
+export type UsageSource = \`\${UsageSubModeEnum}\`;
+export const RUNTIME_TEMPLATE = \`prefix_\${UsageSubModeEnum.standard}_// @ob-pending fake inside template\`;
+
+// @ob-pending 模板字面量类型后的单行注释必须被扫描到
+export type UsageLikeRepository = {
+  /**
+   * @ob-pending 模板字面量之后的 JSDoc 注释也必须被扫描到
+   */
+  list: () => Promise<void>;
+};
+
+export const exprComment = \`a_\${/* @ob-pending 模板插值内的真实注释 */ 1}_b\`;
+// @ob-pending EOF 尾注释
+`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'usageLike/repo.ts',
+        content: `export const UsageLikeRepoToken = defineRepoToken<UsageLikeRepository>('UsageLikeRepository', {
+  mongo: (r) => new MongoUsageLikeRepository(r),
+  oceanbase: (r) => new OceanBaseUsageLikeRepository(r)
+});
+`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'usageLike/mongo/repo.ts',
+        content: `export class MongoUsageLikeRepository implements UsageLikeRepository {
+  async list() {}
+}
+`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'usageLike/oceanbase/table.ts',
+        content: `export const DDL = \`CREATE TABLE IF NOT EXISTS \\\`usage_like\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
+      });
+      writeFixtureFile({
+        root: reposRoot,
+        relPath: 'usageLike/oceanbase/repo.ts',
+        content: `export class OceanBaseUsageLikeRepository implements UsageLikeRepository {
+  async list() {}
+}
+`
+      });
+
+      const report = inspectOceanBaseScopeGaps({
+        scope: 'core',
+        repoRoot: tmpRoot,
+        reposRoot
+      });
+
+      expect(report.domains).toHaveLength(1);
+      expect(report.domains[0]?.obPendingAnnotations).toEqual([
+        {
+          file: 'repos/usageLike/repo.type.ts',
+          line: 7,
+          summary: '模板字面量类型后的单行注释必须被扫描到'
+        },
+        {
+          file: 'repos/usageLike/repo.type.ts',
+          line: 10,
+          summary: '模板字面量之后的 JSDoc 注释也必须被扫描到'
+        },
+        {
+          file: 'repos/usageLike/repo.type.ts',
+          line: 15,
+          summary: '模板插值内的真实注释'
+        },
+        {
+          file: 'repos/usageLike/repo.type.ts',
+          line: 16,
+          summary: 'EOF 尾注释'
+        }
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves static local const / shorthand / spread / freeze TTL index declarations and flags unresolvable index expressions', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-ob-ttl-ast-'));
+    try {
+      const reposRoot = path.join(tmpRoot, 'repos');
+      const ttlRegistryPath = path.join(tmpRoot, 'ttl-registry.ts');
+      writeFixtureFile({
+        root: tmpRoot,
+        relPath: 'ttl-registry.ts',
+        content: `export const ttl = [];\n`
+      });
+
+      const writeDomain = ({ domain, schemaSource }: { domain: string; schemaSource: string }) => {
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/repo.type.ts`,
+          content: `export type R = { ping: () => Promise<void>; };\n`
+        });
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/repo.ts`,
+          content: `export const T = defineRepoToken<R>('R', { mongo: (r) => new M(r), oceanbase: (r) => new O(r) });\n`
+        });
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/mongo/schema.ts`,
+          content: schemaSource
+        });
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/mongo/repo.ts`,
+          content: `export class M implements R { async ping() {} }\n`
+        });
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/oceanbase/table.ts`,
+          content: `export const DDL = \`CREATE TABLE IF NOT EXISTS \\\`${domain}\\\` (\\\`_id\\\` VARCHAR(24) NOT NULL, PRIMARY KEY (\\\`_id\\\`)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;\`;\n`
+        });
+        writeFixtureFile({
+          root: reposRoot,
+          relPath: `${domain}/oceanbase/repo.ts`,
+          content: `export class O implements R { async ping() {} }\n`
+        });
+      };
+
+      // Local const indexes array with TTL (must match inline behavior!)
+      writeDomain({
+        domain: 'constTtl',
+        schemaSource: `const ITEMS_INDEXES = [
+  { key: { teamId: 1 } },
+  { key: { expireAt: 1 }, options: { expireAfterSeconds: 0 } }
+];
+export const col = defineMongoCollection({ name: 'const_items', indexes: ITEMS_INDEXES });
+`
+      });
+
+      // Shorthand + spread + Object.freeze + options const ref
+      writeDomain({
+        domain: 'spreadTtl',
+        schemaSource: `const BASE = [{ key: { teamId: 1 } }];
+const TTL_OPTS = { expireAfterSeconds: 3600 };
+const TTL_INDEX = { key: { expireAt: 1 }, options: TTL_OPTS };
+const indexes = Object.freeze([...BASE, TTL_INDEX]);
+const name = 'spread_items';
+export const col = defineMongoCollection({ name, indexes });
+`
+      });
+
+      // Local const indexes array with NO TTL (like datasetCollection/datasetData — must report zero gaps!)
+      writeDomain({
+        domain: 'constNoTtl',
+        schemaSource: `const STATIC_INDEXES = [{ key: { teamId: 1 } }];
+export const col = defineMongoCollection({ name: 'no_ttl_items', indexes: STATIC_INDEXES });
+`
+      });
+
+      // External unresolvable indexes reference must surface explicit <unresolved-ttl:...>
+      writeDomain({
+        domain: 'externalIndexes',
+        schemaSource: `import { EXTERNAL_INDEXES } from './shared';
+export const col = defineMongoCollection({ name: 'ext_items', indexes: EXTERNAL_INDEXES });
+`
+      });
+
+      // Mutable let indexes must fail closed as <unresolved-ttl:...>
+      writeDomain({
+        domain: 'mutableIndexes',
+        schemaSource: `let indexes = [{ key: { teamId: 1 } }];
+export const col = defineMongoCollection({ name: 'mut_items', indexes });
+`
+      });
+
+      // Unresolvable external resolveDynamicIndexes helper must fail closed as <unresolved-ttl:...>
+      writeDomain({
+        domain: 'externalDynamic',
+        schemaSource: `import { buildDynamicIndexes } from './shared';
+export const col = defineMongoCollection({ name: 'dyn_ext_items', indexes: [], resolveDynamicIndexes: buildDynamicIndexes });
+`
+      });
+
+      const report = inspectOceanBaseScopeGaps({
+        scope: 'core',
+        repoRoot: tmpRoot,
+        reposRoot,
+        ttlRegistryPath
+      });
+
+      const byDomain = new Map(report.domains.map((d) => [d.domain, d.missingTtlCollections]));
+      expect(byDomain.get('constTtl')).toEqual(['const_items']);
+      expect(byDomain.get('spreadTtl')).toEqual(['spread_items']);
+      expect(byDomain.has('constNoTtl')).toBe(false);
+      expect(byDomain.get('externalIndexes')).toEqual(['<unresolved-ttl:ext_items>']);
+      expect(byDomain.get('mutableIndexes')).toEqual(['<unresolved-ttl:mut_items>']);
+      expect(byDomain.get('externalDynamic')).toEqual(['<unresolved-ttl:dyn_ext_items>']);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('supports offline --gaps inspection in runOceanBaseMigrationInspectCli and formal pnpm db:ob:inspect subprocess without OCEANBASE_DB_URI', async () => {
     let out = '';
     let err = '';
@@ -597,7 +896,7 @@ export const newTableCol = defineMongoCollection({
     expect(err).toBe('');
     expect(JSON.parse(out)).toEqual({ hasGaps: false, scopes: ['core', 'pro'] });
 
-    const sub = await runDbObInspectSubprocess(['--gaps', '--json']);
+    const sub = await runFormalInspectCliSubprocess({ args: ['--gaps', '--json'] });
     expect(sub.code, sub.stderr).toBe(0);
     expect(sub.stderr).toBe('');
     const parsed = z

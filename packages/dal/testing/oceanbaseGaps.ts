@@ -8,6 +8,13 @@ import {
   type OceanBaseMigrationScope
 } from '../db/oceanbase/migrations/types';
 import {
+  discoverDalRepoDomains,
+  extractStaticStringLiteral,
+  getPropertyNameText,
+  parseTsSourceFile,
+  unwrapTypeAssertions
+} from './dalAstUtils';
+import {
   parseOceanBaseCreateTableNames,
   stripOceanBaseSqlCommentsAndStrings
 } from './oceanbaseSql';
@@ -71,7 +78,7 @@ export type OceanBasePendingAnnotation = {
 export type OceanBaseSkippedTestEntry = {
   file: string;
   line: number;
-  kind: 'skipIf' | 'conditional_skip';
+  kind: 'skipIf' | 'runIf' | 'conditional_skip';
   title: string;
 };
 
@@ -88,11 +95,11 @@ export type OceanBaseDomainGap = {
   obOrphanPublicMethods: string[];
   /** Type 3 / 显式标注: 代码或测试中的 `@ob-pending` 注释条目。 */
   obPendingAnnotations: OceanBasePendingAnnotation[];
-  /** TTL 缺口: Mongo `schema.ts` 声明了 `expireAfterSeconds` 但 OceanBase TTL 注册表未覆盖的物理集合名。 */
+  /** TTL 缺口: Mongo `schema.ts` 声明了 `expireAfterSeconds` 但 OceanBase TTL 注册表未覆盖的物理集合名（或无法静态判定的待核对项）。 */
   missingTtlCollections: string[];
   /** 测试缺口: 域测试目录下独立 `*.mongo.test.ts` 文件名。 */
   mongoOnlyTestFiles: string[];
-  /** 测试缺口: 契约测试中显式使用 `skipIf` / 条件 `it.skip` 跳过 OceanBase 的用例。 */
+  /** 测试缺口: 契约测试中显式使用 `skipIf` / `runIf` / 条件 `.skip` 跳过 OceanBase 的用例。 */
   skippedObContractTests: OceanBaseSkippedTestEntry[];
 };
 
@@ -122,78 +129,6 @@ export type OceanBaseGapScopeReport = {
 export type OceanBaseGapReport = {
   hasGaps: boolean;
   scopes: OceanBaseGapScopeReport[];
-};
-
-const parseTsFile = (filePath: string): ts.SourceFile =>
-  ts.createSourceFile(
-    filePath,
-    fs.readFileSync(filePath, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
-
-const unwrapExpression = (expr: ts.Expression | undefined): ts.Expression | undefined => {
-  let current = expr;
-  while (current !== undefined) {
-    if (
-      ts.isAsExpression(current) ||
-      ts.isTypeAssertionExpression(current) ||
-      ts.isSatisfiesExpression(current) ||
-      ts.isParenthesizedExpression(current)
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
-  return current;
-};
-
-const extractStaticString = (expr: ts.Expression | undefined): string | undefined => {
-  const unwrapped = unwrapExpression(expr);
-  if (unwrapped === undefined) {
-    return undefined;
-  }
-  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
-    return unwrapped.text;
-  }
-  return undefined;
-};
-
-const getPropertyNameText = (name: ts.PropertyName | undefined): string | undefined => {
-  if (name === undefined) {
-    return undefined;
-  }
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
-    return name.text;
-  }
-  return undefined;
-};
-
-const discoverRepoDomains = (reposRoot: string, prefix = ''): string[] => {
-  const domains: string[] = [];
-  if (!fs.existsSync(reposRoot)) {
-    return domains;
-  }
-  for (const entry of fs.readdirSync(reposRoot, { withFileTypes: true })) {
-    if (
-      !entry.isDirectory() ||
-      entry.name === '_catalog' ||
-      entry.name === '_shared' ||
-      entry.name === 'mongo' ||
-      entry.name === 'oceanbase'
-    ) {
-      continue;
-    }
-    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
-    const fullDir = path.join(reposRoot, entry.name);
-    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
-      domains.push(domain);
-    }
-    domains.push(...discoverRepoDomains(fullDir, domain));
-  }
-  return domains.sort();
 };
 
 const parseAlterTableNames = (sqlText: string): string[] => {
@@ -310,12 +245,71 @@ export const inspectOceanBaseDdlMigrationParity = ({
   return violations;
 };
 
-const normalizeOptionalMetaString = (value: string | null): string | null =>
-  value === null ? null : value.trim().replace(/\s+/g, ' ');
+/**
+ * 仅规范化 SQL 表达式中引号之外的空白（保留单引号、双引号与反引号字面量内的全部原始空白与转义字符），
+ * 防止压缩 `COALESCE(\`col\`, '  ')` 等字符串字面量内的有效空格。
+ */
+const normalizeSqlExpressionOutsideLiterals = (value: string | null): string | null => {
+  if (value === null) {
+    return null;
+  }
+  const parts: string[] = [];
+  let i = 0;
+  let pendingSpace = false;
+
+  while (i < value.length) {
+    const ch = value[i]!;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      if (pendingSpace && parts.length > 0) {
+        parts.push(' ');
+      }
+      pendingSpace = false;
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < value.length) {
+        const inner = value[i]!;
+        if (quote !== '`' && inner === '\\' && i + 1 < value.length) {
+          i += 2;
+          continue;
+        }
+        if (inner === quote) {
+          if (value[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      parts.push(value.slice(start, i));
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      i += 1;
+      continue;
+    }
+
+    if (pendingSpace && parts.length > 0) {
+      parts.push(' ');
+    }
+    pendingSpace = false;
+    parts.push(ch);
+    i += 1;
+  }
+
+  return parts.join('');
+};
 
 /**
  * 对比两份 OceanBase `information_schema` 表结构快照（`expected` 为 `table.ts` 直建结果，
  * `actual` 为执行全部版本化迁移后的终态结果），用于 GA 后存在增量 `ALTER TABLE` 迁移时机械锁死终态列与索引一致。
+ *
+ * - `columnDefault` 严格原样逐字节比对（保留 `''`、`' '`、前后空格等有效默认值空白）；
+ * - `generationExpression` 仅规范化引号之外的空白，引号内字符串字面量原样保留。
  */
 export const diffOceanBaseSchemaSnapshots = ({
   expected,
@@ -344,9 +338,9 @@ export const diffOceanBaseSchemaSnapshots = ({
         JSON.stringify({
           columnType: row.columnType.toLowerCase(),
           isNullable: row.isNullable.toUpperCase(),
-          columnDefault: normalizeOptionalMetaString(row.columnDefault),
+          columnDefault: row.columnDefault,
           extra: row.extra.trim().toLowerCase(),
-          generationExpression: normalizeOptionalMetaString(row.generationExpression),
+          generationExpression: normalizeSqlExpressionOutsideLiterals(row.generationExpression),
           characterSetName: row.characterSetName?.toLowerCase() ?? null,
           collationName: row.collationName?.toLowerCase() ?? null
         })
@@ -468,7 +462,7 @@ const extractTokenMetadata = (
   if (!fs.existsSync(repoFilePath)) {
     return { interfaceNames: [], hasOceanBaseProvider: false };
   }
-  const sf = parseTsFile(repoFilePath);
+  const sf = parseTsSourceFile(repoFilePath);
   const interfaceNames: string[] = [];
   let hasOceanBaseProvider = false;
 
@@ -489,7 +483,7 @@ const extractTokenMetadata = (
         }
       }
       const providersArg =
-        node.arguments.length >= 2 ? unwrapExpression(node.arguments[1]) : undefined;
+        node.arguments.length >= 2 ? unwrapTypeAssertions(node.arguments[1]) : undefined;
       if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
         for (const prop of providersArg.properties) {
           if (getPropertyNameText(prop.name) !== 'oceanbase') {
@@ -498,7 +492,7 @@ const extractTokenMetadata = (
           if (ts.isMethodDeclaration(prop) || ts.isShorthandPropertyAssignment(prop)) {
             hasOceanBaseProvider = true;
           } else if (ts.isPropertyAssignment(prop)) {
-            const init = unwrapExpression(prop.initializer);
+            const init = unwrapTypeAssertions(prop.initializer);
             if (init !== undefined && !(ts.isIdentifier(init) && init.text === 'undefined')) {
               hasOceanBaseProvider = true;
             }
@@ -513,15 +507,18 @@ const extractTokenMetadata = (
   return { interfaceNames, hasOceanBaseProvider };
 };
 
-const extractContractMembers = (
-  repoTypePath: string,
-  interfaceNames: readonly string[]
-): Map<string, { optional: boolean }> => {
+const extractContractMembers = ({
+  repoTypePath,
+  interfaceNames
+}: {
+  repoTypePath: string;
+  interfaceNames: readonly string[];
+}): Map<string, { optional: boolean }> => {
   const members = new Map<string, { optional: boolean }>();
   if (interfaceNames.length === 0 || !fs.existsSync(repoTypePath)) {
     return members;
   }
-  const sf = parseTsFile(repoTypePath);
+  const sf = parseTsSourceFile(repoTypePath);
   const localTypes = new Map<string, ts.TypeAliasDeclaration | ts.InterfaceDeclaration>();
   for (const stmt of sf.statements) {
     if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
@@ -590,16 +587,20 @@ const extractContractMembers = (
   return members;
 };
 
-const classHeritageMatches = (
-  cls: ts.ClassDeclaration,
-  clauseKind: ts.SyntaxKind.ImplementsKeyword | ts.SyntaxKind.ExtendsKeyword,
-  targetNames: readonly string[]
-): boolean =>
+const classHeritageMatches = ({
+  cls,
+  clauseKind,
+  targetNames
+}: {
+  cls: ts.ClassDeclaration;
+  clauseKind: ts.SyntaxKind.ImplementsKeyword | ts.SyntaxKind.ExtendsKeyword;
+  targetNames: readonly string[];
+}): boolean =>
   cls.heritageClauses?.some(
     (clause) =>
       clause.token === clauseKind &&
       clause.types.some((typeExpr) => {
-        const expr = unwrapExpression(typeExpr.expression);
+        const expr = unwrapTypeAssertions(typeExpr.expression);
         if (expr === undefined) {
           return false;
         }
@@ -610,20 +611,28 @@ const classHeritageMatches = (
       })
   ) ?? false;
 
-const extractClassPublicInfo = (
-  repoImplPath: string,
-  interfaceNames: readonly string[],
-  fallbackBaseClassName?: 'MongoRepositoryBase' | 'OceanBaseRepositoryBase'
-): { publicMembers: Set<string>; implementedNames: string[] } | undefined => {
+const extractClassPublicInfo = ({
+  repoImplPath,
+  interfaceNames,
+  fallbackBaseClassName
+}: {
+  repoImplPath: string;
+  interfaceNames: readonly string[];
+  fallbackBaseClassName?: 'MongoRepositoryBase' | 'OceanBaseRepositoryBase';
+}): { publicMembers: Set<string>; implementedNames: string[] } | undefined => {
   if (!fs.existsSync(repoImplPath)) {
     return undefined;
   }
-  const sf = parseTsFile(repoImplPath);
+  const sf = parseTsSourceFile(repoImplPath);
   const classDecls = sf.statements.filter(ts.isClassDeclaration);
   const matchedByImplements =
     interfaceNames.length > 0
       ? classDecls.filter((cls) =>
-          classHeritageMatches(cls, ts.SyntaxKind.ImplementsKeyword, interfaceNames)
+          classHeritageMatches({
+            cls,
+            clauseKind: ts.SyntaxKind.ImplementsKeyword,
+            targetNames: interfaceNames
+          })
         )
       : [];
   const matchedClasses =
@@ -631,7 +640,11 @@ const extractClassPublicInfo = (
       ? matchedByImplements
       : fallbackBaseClassName !== undefined
         ? classDecls.filter((cls) =>
-            classHeritageMatches(cls, ts.SyntaxKind.ExtendsKeyword, [fallbackBaseClassName])
+            classHeritageMatches({
+              cls,
+              clauseKind: ts.SyntaxKind.ExtendsKeyword,
+              targetNames: [fallbackBaseClassName]
+            })
           )
         : [];
 
@@ -647,7 +660,7 @@ const extractClassPublicInfo = (
         continue;
       }
       for (const typeExpr of clause.types) {
-        const expr = unwrapExpression(typeExpr.expression);
+        const expr = unwrapTypeAssertions(typeExpr.expression);
         if (expr !== undefined && ts.isIdentifier(expr) && !implementedNames.includes(expr.text)) {
           implementedNames.push(expr.text);
         }
@@ -688,11 +701,18 @@ const extractClassPublicInfo = (
   return { publicMembers, implementedNames };
 };
 
-/** 仅扫描词法注释 token 中的 `@ob-pending` 标注，避免匹配字符串字面量或测试文本。 */
-const extractObPendingAnnotations = (
-  filePath: string,
-  displayPath: string
-): OceanBasePendingAnnotation[] => {
+/**
+ * 基于解析后的语法树（`SourceFile` + 全部语法子节点）提取真实注释区间并去重，
+ * 避免裸词法扫描器在模板字面量插值（`` `${X}` ``）后丢失上下文导致后续 `@ob-pending` 漏报，
+ * 同时绝不误匹配字符串或模板字面量内部的文本。
+ */
+const extractObPendingAnnotations = ({
+  filePath,
+  displayPath
+}: {
+  filePath: string;
+  displayPath: string;
+}): OceanBasePendingAnnotation[] => {
   if (!fs.existsSync(filePath)) {
     return [];
   }
@@ -705,28 +725,44 @@ const extractObPendingAnnotations = (
     filePath,
     content,
     ts.ScriptTarget.Latest,
-    false,
-    ts.ScriptKind.TS
+    true,
+    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    false,
-    ts.LanguageVariant.Standard,
-    content
-  );
+  const seenRanges = new Map<string, ts.CommentRange>();
+
+  const recordRanges = (ranges: readonly ts.CommentRange[] | undefined): void => {
+    if (ranges === undefined) {
+      return;
+    }
+    for (const range of ranges) {
+      const key = `${range.pos}:${range.end}`;
+      if (!seenRanges.has(key)) {
+        seenRanges.set(key, range);
+      }
+    }
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isJsxText(node)) {
+      return;
+    }
+    recordRanges(ts.getLeadingCommentRanges(content, node.pos));
+    recordRanges(ts.getTrailingCommentRanges(content, node.end));
+    for (const child of node.getChildren(sf)) {
+      visit(child);
+    }
+  };
+  visit(sf);
+
+  const sortedRanges = Array.from(seenRanges.values()).sort((a, b) => a.pos - b.pos);
   const annotations: OceanBasePendingAnnotation[] = [];
 
-  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
-    const token = scanner.getToken();
-    if (
-      token !== ts.SyntaxKind.SingleLineCommentTrivia &&
-      token !== ts.SyntaxKind.MultiLineCommentTrivia
-    ) {
+  for (const range of sortedRanges) {
+    const commentText = content.slice(range.pos, range.end);
+    if (!commentText.toLowerCase().includes('@ob-pending')) {
       continue;
     }
-    const commentStart = scanner.getTokenPos();
-    const baseLine = sf.getLineAndCharacterOfPosition(commentStart).line;
-    const commentText = scanner.getTokenText();
+    const baseLine = sf.getLineAndCharacterOfPosition(range.pos).line;
     const lines = commentText.split(/\r?\n/);
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
@@ -756,11 +792,11 @@ const extractCatalogCollectionNames = (catalogPath: string): Map<string, string>
   if (!fs.existsSync(catalogPath)) {
     return map;
   }
-  const sf = parseTsFile(catalogPath);
+  const sf = parseTsSourceFile(catalogPath);
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node)) {
       const key = getPropertyNameText(node.name);
-      const val = extractStaticString(node.initializer);
+      const val = extractStaticStringLiteral(node.initializer);
       if (key !== undefined && val !== undefined) {
         map.set(key, val);
       }
@@ -776,10 +812,10 @@ const extractRegisteredTtlTables = (ttlRegistryPath: string | undefined): Set<st
   if (ttlRegistryPath === undefined || !fs.existsSync(ttlRegistryPath)) {
     return tables;
   }
-  const sf = parseTsFile(ttlRegistryPath);
+  const sf = parseTsSourceFile(ttlRegistryPath);
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'table') {
-      const value = extractStaticString(node.initializer);
+      const value = extractStaticStringLiteral(node.initializer);
       if (value !== undefined) {
         tables.add(value);
       }
@@ -790,37 +826,297 @@ const extractRegisteredTtlTables = (ttlRegistryPath: string | undefined): Set<st
   return tables;
 };
 
-const extractMongoTtlCollections = (
-  schemaPath: string,
-  catalogNames: ReadonlyMap<string, string>,
-  domain: string
-): string[] => {
-  if (!fs.existsSync(schemaPath)) {
-    return [];
-  }
-  const sf = parseTsFile(schemaPath);
-  const localStringConsts = new Map<string, string>();
+type StaticTtlResolution = 'has_ttl' | 'no_ttl' | 'unresolved';
 
-  const collectConsts = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined
-    ) {
-      const unwrappedInit = unwrapExpression(node.initializer);
-      const literal = extractStaticString(unwrappedInit);
-      if (literal !== undefined) {
-        localStringConsts.set(node.name.text, literal);
-      } else if (unwrappedInit !== undefined && ts.isPropertyAccessExpression(unwrappedInit)) {
-        const mapped = catalogNames.get(unwrappedInit.name.text);
-        if (mapped !== undefined) {
-          localStringConsts.set(node.name.text, mapped);
+const combineTtlStates = (states: readonly StaticTtlResolution[]): StaticTtlResolution => {
+  if (states.includes('has_ttl')) {
+    return 'has_ttl';
+  }
+  if (states.includes('unresolved')) {
+    return 'unresolved';
+  }
+  return 'no_ttl';
+};
+
+const unwrapStaticContainerExpression = (
+  expr: ts.Expression | undefined
+): ts.Expression | undefined => {
+  let current = unwrapTypeAssertions(expr);
+  while (
+    current !== undefined &&
+    ts.isCallExpression(current) &&
+    current.arguments.length === 1 &&
+    ts.isPropertyAccessExpression(current.expression) &&
+    ts.isIdentifier(current.expression.expression) &&
+    current.expression.expression.text === 'Object' &&
+    current.expression.name.text === 'freeze'
+  ) {
+    current = unwrapTypeAssertions(current.arguments[0]);
+  }
+  return current;
+};
+
+type LocalDeclEntry =
+  | { kind: 'expr'; expr: ts.Expression }
+  | { kind: 'func'; node: ts.FunctionDeclaration }
+  | { kind: 'ambiguous' };
+
+const collectLocalVariableDecls = (sf: ts.SourceFile): Map<string, LocalDeclEntry> => {
+  const decls = new Map<string, LocalDeclEntry>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const name = node.name.text;
+      const isConst =
+        ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0;
+      if (!isConst || decls.has(name) || node.initializer === undefined) {
+        decls.set(name, { kind: 'ambiguous' });
+      } else {
+        decls.set(name, { kind: 'expr', expr: node.initializer });
+      }
+    } else if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+      const name = node.name.text;
+      if (decls.has(name)) {
+        decls.set(name, { kind: 'ambiguous' });
+      } else {
+        decls.set(name, { kind: 'func', node });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return decls;
+};
+
+const resolveLocalIdentifier = ({
+  name,
+  localDecls,
+  visited
+}: {
+  name: string;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): { resolved: ts.Expression | undefined; nextVisited: Set<string> } => {
+  if (visited.has(name)) {
+    return { resolved: undefined, nextVisited: new Set(visited) };
+  }
+  const entry = localDecls.get(name);
+  if (entry === undefined || entry.kind !== 'expr') {
+    return { resolved: undefined, nextVisited: new Set(visited) };
+  }
+  const nextVisited = new Set(visited);
+  nextVisited.add(name);
+  return { resolved: entry.expr, nextVisited };
+};
+
+const inspectOptionsObject = ({
+  expr,
+  localDecls,
+  visited
+}: {
+  expr: ts.Expression | undefined;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): StaticTtlResolution => {
+  const unwrapped = unwrapStaticContainerExpression(expr);
+  if (unwrapped === undefined) {
+    return 'no_ttl';
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    if (unwrapped.text === 'undefined') {
+      return 'no_ttl';
+    }
+    const { resolved, nextVisited } = resolveLocalIdentifier({
+      name: unwrapped.text,
+      localDecls,
+      visited
+    });
+    if (resolved === undefined) {
+      return 'unresolved';
+    }
+    return inspectOptionsObject({ expr: resolved, localDecls, visited: nextVisited });
+  }
+  if (!ts.isObjectLiteralExpression(unwrapped)) {
+    return 'unresolved';
+  }
+
+  const states: StaticTtlResolution[] = [];
+  for (const prop of unwrapped.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      states.push(inspectOptionsObject({ expr: prop.expression, localDecls, visited }));
+      continue;
+    }
+    const propName = getPropertyNameText(prop.name);
+    if (propName === 'expireAfterSeconds') {
+      if (ts.isShorthandPropertyAssignment(prop)) {
+        states.push('has_ttl');
+      } else if (ts.isPropertyAssignment(prop)) {
+        const val = unwrapTypeAssertions(prop.initializer);
+        if (val !== undefined && ts.isIdentifier(val) && val.text === 'undefined') {
+          states.push('no_ttl');
+        } else {
+          states.push('has_ttl');
         }
       }
     }
-    ts.forEachChild(node, collectConsts);
+  }
+  return combineTtlStates(states);
+};
+
+const inspectSingleIndexObject = ({
+  expr,
+  localDecls,
+  visited
+}: {
+  expr: ts.Expression | undefined;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): StaticTtlResolution => {
+  const unwrapped = unwrapStaticContainerExpression(expr);
+  if (unwrapped === undefined) {
+    return 'unresolved';
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    const { resolved, nextVisited } = resolveLocalIdentifier({
+      name: unwrapped.text,
+      localDecls,
+      visited
+    });
+    if (resolved === undefined) {
+      return 'unresolved';
+    }
+    return inspectSingleIndexObject({ expr: resolved, localDecls, visited: nextVisited });
+  }
+  if (!ts.isObjectLiteralExpression(unwrapped)) {
+    return 'unresolved';
+  }
+
+  const states: StaticTtlResolution[] = [];
+  for (const prop of unwrapped.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      states.push(inspectSingleIndexObject({ expr: prop.expression, localDecls, visited }));
+      continue;
+    }
+    const propName = getPropertyNameText(prop.name);
+    if (propName !== 'options') {
+      continue;
+    }
+    if (ts.isShorthandPropertyAssignment(prop)) {
+      states.push(inspectOptionsObject({ expr: prop.name, localDecls, visited }));
+    } else if (ts.isPropertyAssignment(prop)) {
+      states.push(inspectOptionsObject({ expr: prop.initializer, localDecls, visited }));
+    }
+  }
+  return combineTtlStates(states);
+};
+
+/**
+ * 静态判定 `defineMongoCollection({ indexes })` 中的 TTL 声明：
+ * - 支持内联数组、本地常量引用、简写属性 `{ indexes }`、展开元素 `[...BASE, ...TTL]`、`Object.freeze(...)` 与 `options` 常量引用；
+ * - 遇到外部导入或动态表达式无法静态判定时返回 `'unresolved'`，由调用方显式标为 `<unresolved-ttl:...>` 防止漏报。
+ */
+const inspectIndexesTtlExpression = ({
+  expr,
+  localDecls,
+  visited
+}: {
+  expr: ts.Expression | undefined;
+  localDecls: ReadonlyMap<string, LocalDeclEntry>;
+  visited: ReadonlySet<string>;
+}): StaticTtlResolution => {
+  const unwrapped = unwrapStaticContainerExpression(expr);
+  if (unwrapped === undefined) {
+    return 'no_ttl';
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    if (unwrapped.text === 'undefined') {
+      return 'no_ttl';
+    }
+    const { resolved, nextVisited } = resolveLocalIdentifier({
+      name: unwrapped.text,
+      localDecls,
+      visited
+    });
+    if (resolved === undefined) {
+      return 'unresolved';
+    }
+    return inspectIndexesTtlExpression({ expr: resolved, localDecls, visited: nextVisited });
+  }
+  if (!ts.isArrayLiteralExpression(unwrapped)) {
+    return 'unresolved';
+  }
+
+  const states: StaticTtlResolution[] = [];
+  for (const elem of unwrapped.elements) {
+    if (ts.isSpreadElement(elem)) {
+      states.push(inspectIndexesTtlExpression({ expr: elem.expression, localDecls, visited }));
+    } else {
+      states.push(inspectSingleIndexObject({ expr: elem, localDecls, visited }));
+    }
+  }
+  return combineTtlStates(states);
+};
+
+const subtreeDeclaresExpireAfterSeconds = (node: ts.Node): boolean => {
+  let found = false;
+  const visit = (sub: ts.Node): void => {
+    if (found) {
+      return;
+    }
+    if (
+      (ts.isPropertyAssignment(sub) || ts.isShorthandPropertyAssignment(sub)) &&
+      getPropertyNameText(sub.name) === 'expireAfterSeconds'
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(sub, visit);
   };
-  collectConsts(sf);
+  visit(node);
+  return found;
+};
+
+const extractMongoTtlCollections = ({
+  schemaPath,
+  catalogNames,
+  domain
+}: {
+  schemaPath: string;
+  catalogNames: ReadonlyMap<string, string>;
+  domain: string;
+}): string[] => {
+  if (!fs.existsSync(schemaPath)) {
+    return [];
+  }
+  const sf = parseTsSourceFile(schemaPath);
+  const localDecls = collectLocalVariableDecls(sf);
+
+  const resolveCollectionName = (
+    expr: ts.Expression | undefined,
+    visited: ReadonlySet<string> = new Set()
+  ): string | undefined => {
+    const unwrapped = unwrapTypeAssertions(expr);
+    if (unwrapped === undefined) {
+      return undefined;
+    }
+    const literal = extractStaticStringLiteral(unwrapped);
+    if (literal !== undefined) {
+      return literal;
+    }
+    if (ts.isPropertyAccessExpression(unwrapped)) {
+      return catalogNames.get(unwrapped.name.text);
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const { resolved, nextVisited } = resolveLocalIdentifier({
+        name: unwrapped.text,
+        localDecls,
+        visited
+      });
+      if (resolved !== undefined) {
+        return resolveCollectionName(resolved, nextVisited);
+      }
+    }
+    return undefined;
+  };
 
   const ttlCollections: string[] = [];
   const visit = (node: ts.Node): void => {
@@ -829,42 +1125,99 @@ const extractMongoTtlCollections = (
       ts.isIdentifier(node.expression) &&
       node.expression.text === 'defineMongoCollection'
     ) {
-      const arg = node.arguments.length >= 1 ? unwrapExpression(node.arguments[0]) : undefined;
-      if (arg !== undefined && ts.isObjectLiteralExpression(arg)) {
+      let arg =
+        node.arguments.length >= 1 ? unwrapStaticContainerExpression(node.arguments[0]) : undefined;
+      const visitedArgs = new Set<string>();
+      while (arg !== undefined && ts.isIdentifier(arg)) {
+        const { resolved, nextVisited } = resolveLocalIdentifier({
+          name: arg.text,
+          localDecls,
+          visited: visitedArgs
+        });
+        if (resolved === undefined) {
+          arg = undefined;
+          break;
+        }
+        visitedArgs.clear();
+        for (const v of nextVisited) {
+          visitedArgs.add(v);
+        }
+        arg = unwrapStaticContainerExpression(resolved);
+      }
+      if (arg === undefined || !ts.isObjectLiteralExpression(arg)) {
+        ttlCollections.push(`<unresolved-ttl:${domain}>`);
+      } else {
         let collectionName: string | undefined;
-        let hasTtlIndex = false;
+        let ttlState: StaticTtlResolution = 'no_ttl';
 
         for (const prop of arg.properties) {
-          if (!ts.isPropertyAssignment(prop)) {
+          if (ts.isSpreadAssignment(prop)) {
+            ttlState = combineTtlStates([ttlState, 'unresolved']);
             continue;
           }
           const propName = getPropertyNameText(prop.name);
           if (propName === 'name') {
-            const unwrappedName = unwrapExpression(prop.initializer);
-            collectionName = extractStaticString(unwrappedName);
-            if (collectionName === undefined && unwrappedName !== undefined) {
-              if (ts.isIdentifier(unwrappedName)) {
-                collectionName = localStringConsts.get(unwrappedName.text);
-              } else if (ts.isPropertyAccessExpression(unwrappedName)) {
-                collectionName = catalogNames.get(unwrappedName.name.text);
-              }
-            }
+            const nameExpr = ts.isShorthandPropertyAssignment(prop)
+              ? prop.name
+              : ts.isPropertyAssignment(prop)
+                ? prop.initializer
+                : undefined;
+            collectionName = resolveCollectionName(nameExpr);
           } else if (propName === 'indexes') {
-            const scanIndexes = (sub: ts.Node): void => {
-              if (
-                ts.isPropertyAssignment(sub) &&
-                getPropertyNameText(sub.name) === 'expireAfterSeconds'
-              ) {
-                hasTtlIndex = true;
+            const indexesExpr = ts.isShorthandPropertyAssignment(prop)
+              ? prop.name
+              : ts.isPropertyAssignment(prop)
+                ? prop.initializer
+                : undefined;
+            ttlState = combineTtlStates([
+              ttlState,
+              inspectIndexesTtlExpression({
+                expr: indexesExpr,
+                localDecls,
+                visited: new Set()
+              })
+            ]);
+          } else if (propName === 'resolveDynamicIndexes') {
+            const dynamicNode = ts.isMethodDeclaration(prop)
+              ? prop
+              : ts.isShorthandPropertyAssignment(prop)
+                ? prop.name
+                : ts.isPropertyAssignment(prop)
+                  ? unwrapTypeAssertions(prop.initializer)
+                  : undefined;
+            if (dynamicNode === undefined) {
+              continue;
+            }
+            if (ts.isIdentifier(dynamicNode)) {
+              if (dynamicNode.text === 'undefined') {
+                continue;
               }
-              ts.forEachChild(sub, scanIndexes);
-            };
-            scanIndexes(prop.initializer);
+              const entry = localDecls.get(dynamicNode.text);
+              if (entry === undefined || entry.kind === 'ambiguous') {
+                ttlState = combineTtlStates([ttlState, 'unresolved']);
+              } else if (
+                subtreeDeclaresExpireAfterSeconds(entry.kind === 'expr' ? entry.expr : entry.node)
+              ) {
+                ttlState = 'has_ttl';
+              }
+            } else if (
+              ts.isArrowFunction(dynamicNode) ||
+              ts.isFunctionExpression(dynamicNode) ||
+              ts.isMethodDeclaration(dynamicNode)
+            ) {
+              if (subtreeDeclaresExpireAfterSeconds(dynamicNode)) {
+                ttlState = 'has_ttl';
+              }
+            } else {
+              ttlState = combineTtlStates([ttlState, 'unresolved']);
+            }
           }
         }
 
-        if (hasTtlIndex) {
+        if (ttlState === 'has_ttl') {
           ttlCollections.push(collectionName ?? `<unresolved:${domain}>`);
+        } else if (ttlState === 'unresolved') {
+          ttlCollections.push(`<unresolved-ttl:${collectionName ?? domain}>`);
         }
       }
     }
@@ -873,6 +1226,99 @@ const extractMongoTtlCollections = (
   visit(sf);
 
   return ttlCollections;
+};
+
+const isDialectRefExpression = (expr: ts.Expression): boolean => {
+  const unwrapped = unwrapTypeAssertions(expr);
+  if (unwrapped === undefined) {
+    return false;
+  }
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === 'dialect';
+  }
+  return ts.isPropertyAccessExpression(unwrapped) && unwrapped.name.text === 'dialect';
+};
+
+/**
+ * 静态三值求值：当运行方言为 `'oceanbase'` 时，判定条件表达式的布尔真假。
+ * 仅对显式比较 `*.dialect` 与 `'mongo' | 'oceanbase'` 的布尔/逻辑组合返回确定 `true | false`；
+ * 无法静态确定方向的未知表达式返回 `undefined`（绝不误判为跳过 OB）。
+ */
+const evaluateDialectConditionForOceanBase = (expr: ts.Expression): boolean | undefined => {
+  const unwrapped = unwrapTypeAssertions(expr);
+  if (unwrapped === undefined) {
+    return undefined;
+  }
+  if (
+    ts.isPrefixUnaryExpression(unwrapped) &&
+    unwrapped.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    const inner = evaluateDialectConditionForOceanBase(unwrapped.operand);
+    return inner === undefined ? undefined : !inner;
+  }
+  if (ts.isBinaryExpression(unwrapped)) {
+    const op = unwrapped.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const left = evaluateDialectConditionForOceanBase(unwrapped.left);
+      const right = evaluateDialectConditionForOceanBase(unwrapped.right);
+      if (left === false || right === false) {
+        return false;
+      }
+      if (left === true && right === true) {
+        return true;
+      }
+      return undefined;
+    }
+    if (op === ts.SyntaxKind.BarBarToken) {
+      const left = evaluateDialectConditionForOceanBase(unwrapped.left);
+      const right = evaluateDialectConditionForOceanBase(unwrapped.right);
+      if (left === true || right === true) {
+        return true;
+      }
+      if (left === false && right === false) {
+        return false;
+      }
+      return undefined;
+    }
+    const isEquality =
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
+    const isInequality =
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken;
+    if (isEquality || isInequality) {
+      let literal: string | undefined;
+      if (isDialectRefExpression(unwrapped.left)) {
+        literal = extractStaticStringLiteral(unwrapped.right);
+      } else if (isDialectRefExpression(unwrapped.right)) {
+        literal = extractStaticStringLiteral(unwrapped.left);
+      }
+      if (literal === 'mongo' || literal === 'oceanbase') {
+        const equalsOceanBase = literal === 'oceanbase';
+        return isEquality ? equalsOceanBase : !equalsOceanBase;
+      }
+    }
+  }
+  return undefined;
+};
+
+const isSkipTestRunnerExpr = (expr: ts.Expression): boolean => {
+  const unwrapped = unwrapTypeAssertions(expr);
+  if (
+    unwrapped === undefined ||
+    !ts.isPropertyAccessExpression(unwrapped) ||
+    unwrapped.name.text !== 'skip'
+  ) {
+    return false;
+  }
+  let root: ts.Expression | undefined = unwrapTypeAssertions(unwrapped.expression);
+  while (root !== undefined && ts.isPropertyAccessExpression(root)) {
+    root = unwrapTypeAssertions(root.expression);
+  }
+  return (
+    root !== undefined &&
+    ts.isIdentifier(root) &&
+    (root.text === 'it' || root.text === 'test' || root.text === 'describe')
+  );
 };
 
 const scanDomainTests = ({
@@ -911,55 +1357,52 @@ const scanDomainTests = ({
       mongoOnlyTestFiles.push(displayPath);
     }
 
-    testAnnotations.push(...extractObPendingAnnotations(fullPath, displayPath));
+    testAnnotations.push(...extractObPendingAnnotations({ filePath: fullPath, displayPath }));
 
-    const sf = parseTsFile(fullPath);
+    const sf = parseTsSourceFile(fullPath);
     const visit = (node: ts.Node): void => {
-      // 1. describe.skipIf(...) / it.skipIf(...) 显式跳过 OceanBase 的测试块
+      // 1. describe/it/test.skipIf(cond)(...) 与 .runIf(cond)(...) 按 OB 方言求值判定方向
       if (
         ts.isCallExpression(node) &&
         ts.isCallExpression(node.expression) &&
-        ts.isPropertyAccessExpression(node.expression.expression) &&
-        node.expression.expression.name.text === 'skipIf'
+        ts.isPropertyAccessExpression(node.expression.expression)
       ) {
-        const condText = node.expression.arguments[0]?.getText(sf) ?? '';
-        if (
-          condText.includes('dialect') &&
-          (condText.includes('mongo') || condText.includes('oceanbase'))
-        ) {
-          const title = extractStaticString(node.arguments[0]) ?? '<unnamed>';
-          const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          skippedObContractTests.push({
-            file: displayPath,
-            line: pos.line + 1,
-            kind: 'skipIf',
-            title
-          });
+        const methodName = node.expression.expression.name.text;
+        const condExpr = node.expression.arguments[0];
+        if (condExpr !== undefined && (methodName === 'skipIf' || methodName === 'runIf')) {
+          const evalOnOb = evaluateDialectConditionForOceanBase(condExpr);
+          const skipsOb = methodName === 'skipIf' ? evalOnOb === true : evalOnOb === false;
+          if (skipsOb) {
+            const title = extractStaticStringLiteral(node.arguments[0]) ?? '<unnamed>';
+            const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            skippedObContractTests.push({
+              file: displayPath,
+              line: pos.line + 1,
+              kind: methodName,
+              title
+            });
+          }
         }
       }
 
-      // 2. (backend.dialect === 'mongo' ? it : it.skip)(...) 条件跳过
-      if (
-        ts.isCallExpression(node) &&
-        ts.isParenthesizedExpression(node.expression) &&
-        ts.isConditionalExpression(node.expression.expression)
-      ) {
-        const cond = node.expression.expression;
-        const condText = cond.condition.getText(sf);
-        const branchText = `${cond.whenTrue.getText(sf)} ${cond.whenFalse.getText(sf)}`;
-        if (
-          condText.includes('dialect') &&
-          (condText.includes('mongo') || condText.includes('oceanbase')) &&
-          branchText.includes('.skip')
-        ) {
-          const title = extractStaticString(node.arguments[0]) ?? '<unnamed>';
-          const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          skippedObContractTests.push({
-            file: displayPath,
-            line: pos.line + 1,
-            kind: 'conditional_skip',
-            title
-          });
+      // 2. (cond ? whenTrue : whenFalse)(...) 仅当 OB 实际选中的分支为 *.skip 时才计入 OB 跳过项
+      if (ts.isCallExpression(node)) {
+        const callee = unwrapTypeAssertions(node.expression);
+        if (callee !== undefined && ts.isConditionalExpression(callee)) {
+          const condOnOb = evaluateDialectConditionForOceanBase(callee.condition);
+          if (condOnOb !== undefined) {
+            const branchOnOb = condOnOb ? callee.whenTrue : callee.whenFalse;
+            if (isSkipTestRunnerExpr(branchOnOb)) {
+              const title = extractStaticStringLiteral(node.arguments[0]) ?? '<unnamed>';
+              const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+              skippedObContractTests.push({
+                file: displayPath,
+                line: pos.line + 1,
+                kind: 'conditional_skip',
+                title
+              });
+            }
+          }
         }
       }
 
@@ -975,10 +1418,10 @@ const scanDomainTests = ({
  * 基于 TypeScript AST 静态扫描指定作用域（`core` / `pro`）的 OceanBase 适配缺口，零运行时副作用：
  * - Type 1：未挂载 OceanBase 实现的新增物理表仓储或 CQRS 只读视图；
  * - Type 2：`repo.type.ts` 临时可选、Mongo 已实现而 OceanBase 未实现的方法；
- * - Type 3：代码与测试中的极简 `@ob-pending` 注释标注；
+ * - Type 3：代码与测试中的极简 `@ob-pending` 注释标注（含 `_shared/*.ts` 与 `oceanbase/*`）；
  * - Type 4：OceanBase 暂留待退役的过渡回退方法（OB 有 / Mongo 无）与已脱离契约的公开死方法；
  * - TTL 缺口：Mongo 声明了 `expireAfterSeconds` 但 OceanBase TTL 注册表尚未登记的集合；
- * - 测试缺口：独立 `*.mongo.test.ts` 与显式 `skipIf` 跳过 OceanBase 的契约测试。
+ * - 测试缺口：独立 `*.mongo.test.ts` 与显式在 OB 后端跳过的 `skipIf` / `runIf` / 条件 `.skip` 契约测试。
  */
 export const inspectOceanBaseScopeGaps = ({
   scope,
@@ -997,7 +1440,7 @@ export const inspectOceanBaseScopeGaps = ({
   legacyMongoOnlyRepos?: ReadonlySet<string>;
   cqrsReadViewRepos?: ReadonlySet<string>;
 }): OceanBaseGapScopeReport => {
-  const allDomains = discoverRepoDomains(reposRoot);
+  const allDomains = discoverDalRepoDomains(reposRoot);
   const catalogNames = extractCatalogCollectionNames(
     path.join(reposRoot, '_catalog/mongoCollectionNames.ts')
   );
@@ -1045,22 +1488,26 @@ export const inspectOceanBaseScopeGaps = ({
     const obOrphanPublicMethods: string[] = [];
 
     if (hasObImpl) {
-      const primaryContractMembers = extractContractMembers(repoTypePath, interfaceNames);
-      const mongoInfo = extractClassPublicInfo(
-        mongoRepoPath,
+      const primaryContractMembers = extractContractMembers({ repoTypePath, interfaceNames });
+      const mongoInfo = extractClassPublicInfo({
+        repoImplPath: mongoRepoPath,
         interfaceNames,
-        'MongoRepositoryBase'
-      );
-      const obInfo = extractClassPublicInfo(obRepoPath, interfaceNames, 'OceanBaseRepositoryBase');
+        fallbackBaseClassName: 'MongoRepositoryBase'
+      });
+      const obInfo = extractClassPublicInfo({
+        repoImplPath: obRepoPath,
+        interfaceNames,
+        fallbackBaseClassName: 'OceanBaseRepositoryBase'
+      });
 
       if (obInfo !== undefined) {
         const allObContractNames = Array.from(
           new Set([...interfaceNames, ...obInfo.implementedNames])
         );
-        const allDeclaredObContractMembers = extractContractMembers(
+        const allDeclaredObContractMembers = extractContractMembers({
           repoTypePath,
-          allObContractNames
-        );
+          interfaceNames: allObContractNames
+        });
         for (const [memberName, meta] of primaryContractMembers) {
           if (!meta.optional) {
             continue;
@@ -1083,9 +1530,11 @@ export const inspectOceanBaseScopeGaps = ({
 
     const missingTtlCollections = isView
       ? []
-      : extractMongoTtlCollections(mongoSchemaPath, catalogNames, domain).filter(
-          (collectionName) => !registeredTtlTables.has(collectionName)
-        );
+      : extractMongoTtlCollections({
+          schemaPath: mongoSchemaPath,
+          catalogNames,
+          domain
+        }).filter((collectionName) => !registeredTtlTables.has(collectionName));
 
     const obPendingAnnotations: OceanBasePendingAnnotation[] = [];
     for (const sourceFile of [
@@ -1097,7 +1546,9 @@ export const inspectOceanBaseScopeGaps = ({
       obRepoPath
     ]) {
       const displayPath = path.relative(repoRoot, sourceFile).replaceAll('\\', '/');
-      obPendingAnnotations.push(...extractObPendingAnnotations(sourceFile, displayPath));
+      obPendingAnnotations.push(
+        ...extractObPendingAnnotations({ filePath: sourceFile, displayPath })
+      );
     }
 
     const { mongoOnlyTestFiles, skippedObContractTests, testAnnotations } = scanDomainTests({
@@ -1148,7 +1599,9 @@ export const inspectOceanBaseScopeGaps = ({
       }
       const fullPath = path.join(sharedDir, entry.name);
       const displayPath = path.relative(repoRoot, fullPath).replaceAll('\\', '/');
-      sharedObPendingAnnotations.push(...extractObPendingAnnotations(fullPath, displayPath));
+      sharedObPendingAnnotations.push(
+        ...extractObPendingAnnotations({ filePath: fullPath, displayPath })
+      );
     }
   }
   if (testsRoot !== undefined && fs.existsSync(testsRoot)) {
@@ -1158,7 +1611,9 @@ export const inspectOceanBaseScopeGaps = ({
       }
       const fullPath = path.join(testsRoot, entry.name);
       const displayPath = path.relative(repoRoot, fullPath).replaceAll('\\', '/');
-      sharedObPendingAnnotations.push(...extractObPendingAnnotations(fullPath, displayPath));
+      sharedObPendingAnnotations.push(
+        ...extractObPendingAnnotations({ filePath: fullPath, displayPath })
+      );
     }
   }
 
