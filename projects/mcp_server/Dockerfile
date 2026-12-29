@@ -67,4 +67,6 @@ COPY --from=builder /app/projects/mcp_server /app/projects/mcp_server
 ENV NODE_ENV=production
 ENV PORT=3000
 
+USER node
+
 ENTRYPOINT ["sh","-c","node /app/projects/mcp_server/dist/index.js"]
