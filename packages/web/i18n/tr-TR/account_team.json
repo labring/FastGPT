@@ -669,6 +669,7 @@
   "audit_model_field_provider": "Sağlayıcı",
   "audit_model_field_isActive": "Etkin Durumu",
   "audit_model_field_isUpcomingDeprecation": "Yakında Kullanımdan Kaldırılacak",
+  "audit_model_field_plannedDeprecationAt": "Kaldırma tarihi",
   "audit_model_field_testMode": "Beta Modu",
   "audit_model_field_pricing": "Fiyatlandırma",
   "audit_model_field_config": "Model Parametreleri",

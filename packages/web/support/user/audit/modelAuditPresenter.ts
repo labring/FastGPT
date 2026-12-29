@@ -72,6 +72,8 @@ const translateModelField = (field: string, t: AuditTranslator): string => {
       return t('account_team:audit_model_field_isActive');
     case 'isUpcomingDeprecation':
       return t('account_team:audit_model_field_isUpcomingDeprecation');
+    case 'plannedDeprecationAt':
+      return t('account_team:audit_model_field_plannedDeprecationAt');
     case 'testMode':
       return t('account_team:audit_model_field_testMode');
     case 'pricing':

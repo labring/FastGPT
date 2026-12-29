@@ -102,7 +102,9 @@ const ModelLabel = ({
       </Flex>
       {showTags && (
         <Flex alignItems={'center'} gap={1} ml={2} flexShrink={0}>
-          {isSystem && model.isUpcomingDeprecation === true && <DeprecationTag size={'sm'} />}
+          {isSystem && model.isUpcomingDeprecation === true && (
+            <DeprecationTag size="sm" plannedDeprecationAt={model.plannedDeprecationAt} />
+          )}
           {isSystem && enableTeamModel && (
             <MyTag type={'borderFill'} colorSchema={'gray'} fontSize={'xs'} px={1.5} py={0.5}>
               {t('common:model.system_model_tag')}

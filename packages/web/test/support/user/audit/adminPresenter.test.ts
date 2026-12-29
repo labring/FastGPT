@@ -387,7 +387,7 @@ describe('adminAudit presenter & event lists', () => {
           newModel: 'gpt-4o',
           oldName: 'GPT 4',
           newName: 'GPT 4o',
-          changedFields: ['pricing', 'requestAuth'],
+          changedFields: ['pricing', 'requestAuth', 'plannedDeprecationAt'],
           addedChannels: ['Ch-A'],
           removedChannels: ['Ch-B']
         },
@@ -397,7 +397,7 @@ describe('adminAudit presenter & event lists', () => {
       [
         '模型标识：gpt-4 → gpt-4o',
         'GPT 4 → GPT 4o',
-        '变更项：价格配置, 自定义请求 Key',
+        '变更项：价格配置, 自定义请求 Key, 下架日期',
         '新增关联渠道：Ch-A',
         '解除关联渠道：Ch-B'
       ].join('\n')

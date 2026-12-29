@@ -102,12 +102,18 @@ const render = async ({
   type,
   unitPrice = 0,
   channelType,
-  isUpcomingDeprecation
+  isUpcomingDeprecation,
+  plannedDeprecationAt,
+  isEditing = false,
+  isActive = true
 }: {
   type: ModelTypeEnum;
   unitPrice?: number;
   channelType?: 'system' | 'team';
   isUpcomingDeprecation?: boolean;
+  plannedDeprecationAt?: Date | null;
+  isEditing?: boolean;
+  isActive?: boolean;
 }) => {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -144,11 +150,14 @@ const render = async ({
             scope: channelType === 'team' ? ModelScopeEnum.team : ModelScopeEnum.system,
             config,
             pricing,
+            plannedDeprecationAt,
+            isActive,
             ...(isUpcomingDeprecation !== undefined && { isUpcomingDeprecation })
           } as AIModelDocumentDataType,
           providers: [],
           formId: 'price-form',
           channelType,
+          isEditing,
           onSubmit: save
         })
       )
@@ -285,34 +294,86 @@ describe('ModelConfigForm comprehensive price', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('pricing.unitPrice');
   });
 
-  it('submits the upcoming deprecation switch for system models', async () => {
+  it('saves a date more than 90 days ahead at midnight UTC+8 without sending the warning flag', async () => {
     await render({ type: ModelTypeEnum.embedding, channelType: 'system' });
-    const testModeField = container.querySelector<HTMLInputElement>('input[name="testMode"]')!;
-    const switchField = container.querySelector<HTMLInputElement>(
-      'input[name="isUpcomingDeprecation"]'
-    );
-    expect(switchField).not.toBeNull();
-    expect(testModeField.parentElement?.parentElement?.nextElementSibling).toBe(
-      switchField!.parentElement?.parentElement
-    );
-    await act(async () => switchField!.click());
+    const date = container.querySelector<HTMLInputElement>('input[name="plannedDeprecationAt"]')!;
+    expect(date.type).toBe('date');
+    expect(date.max).toBe('');
+    expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
+    expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
+    await fillAndBlur(date, '2099-03-31');
     await act(async () => container.querySelector('form')!.requestSubmit());
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
-    expect(save.mock.calls[0][0].isUpcomingDeprecation).toBe(true);
+    expect(save.mock.calls[0][0].plannedDeprecationAt?.toISOString()).toBe(
+      '2099-03-30T16:00:00.000Z'
+    );
+    expect(save.mock.calls[0][0].isActive).toBe(true);
+    expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
   });
 
-  it('hides and strips the upcoming deprecation flag for team models', async () => {
+  it.each([
+    { plannedDeprecationAt: null, expected: '' },
+    { plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'), expected: '2099-03-31' }
+  ])(
+    'omits an untouched schedule and sends null only on clear ($expected)',
+    async ({ plannedDeprecationAt, expected }) => {
+      await render({
+        type: ModelTypeEnum.embedding,
+        isEditing: true,
+        isUpcomingDeprecation: true,
+        plannedDeprecationAt
+      });
+      expect(container.querySelector<HTMLInputElement>('input[type=date]')?.value).toBe(expected);
+      if (!expected) expect(container.textContent).toContain('common:model.upcoming_deprecation');
+      await fillAndBlur(container.querySelector<HTMLInputElement>('input[name=name]')!, 'New name');
+      await act(async () => container.querySelector('form')!.requestSubmit());
+      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+      const [renamed] = save.mock.calls[0];
+      expect(renamed.name).toBe('New name');
+      expect(renamed).not.toHaveProperty('plannedDeprecationAt');
+      expect(renamed).not.toHaveProperty('isUpcomingDeprecation');
+      expect(renamed).not.toHaveProperty('isActive');
+      const clear = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'common:Clear'
+      );
+      await act(async () => clear!.click());
+      expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
+      await act(async () => container.querySelector('form')!.requestSubmit());
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+      expect(save.mock.calls[1][0].plannedDeprecationAt).toBeNull();
+    }
+  );
+
+  it('allows re-enabling a retired model without resubmitting its historical date', async () => {
+    await render({
+      type: ModelTypeEnum.embedding,
+      isEditing: true,
+      isActive: false,
+      plannedDeprecationAt: new Date('2020-03-30T16:00:00Z')
+    });
+    expect(container.querySelector<HTMLInputElement>('input[type=date]')?.value).toBe('2020-03-31');
+    await act(async () =>
+      container.querySelector<HTMLInputElement>('input[name=isActive]')!.click()
+    );
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].isActive).toBe(true);
+    expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
+  });
+
+  it('hides and strips the deprecation date and warning flag for team models', async () => {
     await render({
       type: ModelTypeEnum.embedding,
       channelType: 'team',
+      plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
       isUpcomingDeprecation: true
     });
-    expect(
-      container.querySelector<HTMLInputElement>('input[name="isUpcomingDeprecation"]')
-    ).toBeNull();
+    expect(container.querySelector('input[name="plannedDeprecationAt"]')).toBeNull();
+    expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
     await act(async () => container.querySelector('form')!.requestSubmit());
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
+    expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
   it.each([

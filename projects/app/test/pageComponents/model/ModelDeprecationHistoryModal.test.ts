@@ -74,7 +74,11 @@ const run = (
   ...(sourceRunIndex !== undefined && { sourceRunIndex })
 });
 
-const renderHistoryRow = (runs: React.ComponentProps<typeof HistoryRow>['item']['runs']) =>
+type HistoryItem = React.ComponentProps<typeof HistoryRow>['item'];
+const renderHistoryRow = (
+  runs: HistoryItem['runs'],
+  modelSchedules?: HistoryItem['modelSchedules']
+) =>
   React.createElement(
     ChakraProvider,
     { theme },
@@ -87,7 +91,8 @@ const renderHistoryRow = (runs: React.ComponentProps<typeof HistoryRow>['item'][
         React.createElement(HistoryRow, {
           item: {
             id: 'plan',
-            models: [],
+            models: modelSchedules?.map(({ modelId }) => modelId) ?? [],
+            modelSchedules,
             plannedDeprecationAt: '2026-12-31',
             createdAt: '2026-01-01T00:00:00.000Z',
             runs
@@ -125,6 +130,36 @@ describe('getLatestModelDeprecationRuns', () => {
 });
 
 describe('history recovery', () => {
+  it('renders each model snapshot in date order and keeps the single deadline for legacy plans', () => {
+    const dom = new JSDOM(
+      renderToStaticMarkup(
+        renderHistoryRow(
+          [],
+          [
+            {
+              modelId: 'b',
+              name: 'Model B',
+              plannedDeprecationAt: '2027-04-07T00:00:00+08:00',
+              daysRemaining: 30
+            },
+            {
+              modelId: 'a',
+              name: 'Model A',
+              plannedDeprecationAt: '2027-03-30T16:00:00.000Z',
+              daysRemaining: 23
+            }
+          ]
+        )
+      )
+    );
+    const cells = dom.window.document.querySelectorAll('td');
+    expect(cells[0].textContent).toMatch(/Model A.*Model B/s);
+    expect(cells[1].textContent).toMatch(/2027-03-31.*2027-04-07/s);
+    expect(cells[1].textContent).not.toContain('2026-12-31');
+    dom.window.close();
+    expect(renderToStaticMarkup(renderHistoryRow([]))).toContain('2026-12-31');
+  });
+
   it.each([
     ModelDeprecationInformRunStatusEnum.failed,
     ModelDeprecationInformRunStatusEnum.interrupted

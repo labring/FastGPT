@@ -1,5 +1,6 @@
 import { Box, Button, Flex, HStack, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { formatDeprecationDate } from '@fastgpt/global/core/ai/model/deprecation';
 import type {
   ModelDeprecationInformHistoryItemType,
   ModelDeprecationInformHistoryRunType
@@ -24,8 +25,6 @@ import {
   postRetryModelDeprecationInformRun,
   postTerminateModelDeprecationInform
 } from '@/web/admin/system/inform/api';
-
-const formatDate = (date: string) => new Date(date).toLocaleDateString();
 
 const historyColumns = [
   { key: 'models', width: '24%' },
@@ -85,7 +84,7 @@ const ModelDeprecationHistoryModal = ({
   const channelLabels: Record<ModelDeprecationInformChannelEnum, string> = {
     [ModelDeprecationInformChannelEnum.inApp]: t('config_model:model_deprecation.channel_in_app'),
     [ModelDeprecationInformChannelEnum.email]: t('config_model:model_deprecation.channel_email'),
-    [ModelDeprecationInformChannelEnum.sms]: t('config_model:model_deprecation.channel_email')
+    [ModelDeprecationInformChannelEnum.sms]: t('config_model:model_deprecation.channel_sms')
   };
 
   return (
@@ -244,7 +243,14 @@ export const HistoryRow = ({
       onSuccess: onRefresh
     }
   );
-  const models = item.models.map((modelId) => modelNames.get(modelId) ?? modelId);
+  // 自动批次显示通知时的名称和对应日期，旧计划只有模型 ID 和统一截止时间。
+  const schedules = item.modelSchedules
+    ?.map(({ modelId, name, plannedDeprecationAt }) => ({
+      modelId,
+      name,
+      date: formatDeprecationDate(plannedDeprecationAt)
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
   const channels = Array.from(
     new Set(
       item.runs
@@ -279,10 +285,28 @@ export const HistoryRow = ({
     <>
       <Tr>
         <Td verticalAlign={'middle'} px={6}>
-          <HistoryLines values={models} />
+          {schedules?.length ? (
+            schedules.map(({ modelId, name }) => (
+              <MyTooltip key={modelId} label={name} showOnlyWhenOverflow>
+                <Box isTruncated lineHeight="1.5" tabIndex={0}>
+                  {name}
+                </Box>
+              </MyTooltip>
+            ))
+          ) : (
+            <HistoryLines
+              values={item.models.map((modelId) => modelNames.get(modelId) ?? modelId)}
+            />
+          )}
         </Td>
         <Td verticalAlign={'middle'} px={3}>
-          {item.plannedDeprecationAt.replace('T', ' ')}
+          {schedules?.length
+            ? schedules.map(({ modelId, date }) => (
+                <Box key={modelId} lineHeight="1.5" whiteSpace="nowrap" dir="ltr">
+                  {date}
+                </Box>
+              ))
+            : item.plannedDeprecationAt.replace('T', ' ')}
         </Td>
         <Td verticalAlign={'middle'} px={3}>
           <HistoryLines values={channels} />
@@ -386,8 +410,15 @@ const RunStatus = ({
 
   return (
     <HStack gap={'8px'} alignItems={'center'} minH={'20px'}>
-      <Box w={'9ch'} flexShrink={0} color={'myGray.600'} fontSize={'sm'} lineHeight={'20px'}>
-        {time ? formatDate(time) : '-'}
+      <Box
+        w={'11ch'}
+        flexShrink={0}
+        color={'myGray.600'}
+        fontSize={'sm'}
+        lineHeight={'20px'}
+        dir="ltr"
+      >
+        {time ? formatDeprecationDate(time) : '-'}
       </Box>
       <MyTooltip label={statusLabel} isDisabled={run.failureCount === 0} placement={'top'}>
         <Box

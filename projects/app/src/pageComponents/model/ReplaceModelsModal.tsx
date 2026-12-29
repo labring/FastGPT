@@ -447,11 +447,21 @@ export default function ReplaceModelsModal({
                   w="1.5rem"
                 />
                 <Box minW={0} flex={1}>
-                  <MyTooltip label={name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                    <Text isTruncated fontSize="md" fontWeight="medium" color={color}>
-                      {name}
-                    </Text>
-                  </MyTooltip>
+                  <Flex alignItems="center" gap={2}>
+                    <MyTooltip label={name} showOnlyWhenOverflow shouldWrapChildren={false}>
+                      <Text isTruncated minW={0} fontSize="md" fontWeight="medium" color={color}>
+                        {name}
+                      </Text>
+                    </MyTooltip>
+                    {source.isActive &&
+                      source.isUpcomingDeprecation &&
+                      source.plannedDeprecationAt && (
+                        <DeprecationTag
+                          size="sm"
+                          plannedDeprecationAt={source.plannedDeprecationAt}
+                        />
+                      )}
+                  </Flex>
                   {count && (
                     <ImpactCounts
                       appCount={count.appCount}
@@ -989,7 +999,7 @@ const SourceModelSelector = ({
                     </MyTag>
                   ) : model.isUpcomingDeprecation ? (
                     <Box flexShrink={0} ml={2}>
-                      <DeprecationTag size="sm" />
+                      <DeprecationTag size="sm" plannedDeprecationAt={model.plannedDeprecationAt} />
                     </Box>
                   ) : null}
                 </Flex>
@@ -1022,6 +1032,16 @@ const SourceModelSelector = ({
                 {selectedModel.display.name}
               </Text>
             </MyTooltip>
+            {selectedModel.isActive &&
+              selectedModel.isUpcomingDeprecation &&
+              selectedModel.plannedDeprecationAt && (
+                <Box flexShrink={0} ml={2}>
+                  <DeprecationTag
+                    size="sm"
+                    plannedDeprecationAt={selectedModel.plannedDeprecationAt}
+                  />
+                </Box>
+              )}
           </Flex>
         ) : (
           placeholder

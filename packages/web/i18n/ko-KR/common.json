@@ -1016,6 +1016,8 @@
   "model_catalog_load_failed": "모델 카탈로그를 불러오지 못했습니다. 페이지를 새로 고친 후 다시 시도해 주세요.",
   "model_not_exist": "모델이 존재하지 않습니다",
   "model.upcoming_deprecation": "곧 단종",
+  "model.deprecation_date": "{{date}} 지원 종료",
+  "model.deprecation_tip": "이 모델은 {{date}}에 지원이 종료됩니다.",
   "invalid_value": "유효하지 않은 값",
   "model_disabled": "{{model}} 모델이 비활성화되었습니다",
   "model_capability_disabled_prefix": "기능 비활성화됨 {{model}}",

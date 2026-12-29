@@ -669,6 +669,7 @@
   "audit_model_field_provider": "提供商",
   "audit_model_field_isActive": "啟用狀態",
   "audit_model_field_isUpcomingDeprecation": "即將下架",
+  "audit_model_field_plannedDeprecationAt": "下架日期",
   "audit_model_field_testMode": "測試模型",
   "audit_model_field_pricing": "價格設定",
   "audit_model_field_config": "模型參數",

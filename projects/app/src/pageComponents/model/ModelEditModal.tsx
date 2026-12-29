@@ -87,6 +87,7 @@ const ModelEditModal = ({
       >
         {detail && (
           <ModelConfigForm
+            isEditing
             getValuesRef={modelFormGetValuesRef}
             formId={formId}
             channelType={channelType}

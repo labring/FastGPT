@@ -14,13 +14,17 @@ const loadDetail = createModelSummaryLoader(getUserModelSummaries);
 
 type CatalogModelSummaryInput =
   | MyModelItemType
-  | Pick<MyModelItemType, 'modelId' | 'name' | 'avatar' | 'isUpcomingDeprecation'>;
+  | Pick<
+      MyModelItemType,
+      'modelId' | 'name' | 'avatar' | 'isUpcomingDeprecation' | 'plannedDeprecationAt'
+    >;
 
 const toCatalogModelSummary = (model: CatalogModelSummaryInput): ModelSummary => {
   const hasModelType = 'type' in model;
   return {
     modelId: model.modelId,
     isUpcomingDeprecation: model.isUpcomingDeprecation,
+    plannedDeprecationAt: model.plannedDeprecationAt,
     ...(hasModelType ? { type: model.type } : {}),
     ...(hasModelType && model.type === ModelTypeEnum.llm
       ? {

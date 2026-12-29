@@ -81,10 +81,8 @@ describe('SmsTemplateExampleButton', () => {
     for (const template of Object.values(SMS_TEMPLATE_EXAMPLES)) {
       expect(template.trim().length).toBeGreaterThan(0);
     }
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toContain('${count}');
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toContain('${time}');
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).not.toContain('${models}');
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).not.toContain('${modelCount}');
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).not.toContain('${plannedDeprecationAt}');
+    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toBe(
+      '有 ${count} 个模型将于 1 个月内下架，请及时登录 FastGPT 控制台替换。'
+    );
   });
 });

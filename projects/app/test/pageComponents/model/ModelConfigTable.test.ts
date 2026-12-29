@@ -48,11 +48,16 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
 }));
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: { date?: string }) => (params?.date ? `${key}:${params.date}` : key)
+  })
+}));
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { username: 'root' } })
 }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ feConfigs: {} })
+  useSystemStore: () => ({ feConfigs: { isPlus: true } })
 }));
 vi.mock('@/web/core/ai/model/api', () => ({
   putUpdateModelOrder: mocks.save,
@@ -192,6 +197,9 @@ vi.mock('@/pageComponents/model/ModelChannelModal', () => ({ default: () => null
 vi.mock('@/pageComponents/model/ModelEditModal', () => ({ default: () => null }));
 vi.mock('@/pageComponents/model/JsonModelConfigModal', () => ({ default: () => null }));
 vi.mock('@/pageComponents/model/DefaultModelModal', () => ({ default: () => null }));
+vi.mock('@/pageComponents/model/ModelDeprecationHistoryModal', () => ({
+  default: () => React.createElement('div', { role: 'dialog' }, 'notice-history')
+}));
 
 const models: ModelConfigListItem[] = ['A', 'B', 'C'].map((model, index) => ({
   modelId: `68ad85a7463006c963799a0${index}`,
@@ -300,6 +308,26 @@ afterAll(() => {
 });
 
 describe('ModelConfigTable sorting', () => {
+  it('shows dates for active models, keeps disabled status and opens notification history directly', async () => {
+    await act(async () => button('cancel_sort').click());
+    const plannedDeprecationAt = new Date('2099-03-30T16:00:00Z');
+    await act(async () =>
+      mocks.setMockModels?.([
+        { ...models[0], plannedDeprecationAt },
+        { ...models[1], isActive: false, plannedDeprecationAt }
+      ])
+    );
+    const rows = host.querySelectorAll('tbody tr');
+    expect(rows[0].textContent).toContain('common:model.deprecation_date:2099-03-31');
+    expect(rows[1].textContent).toContain('config_model:replace_inactive');
+    expect(rows[1].textContent).not.toContain('2099-03-31');
+    const history = Array.from(host.querySelectorAll('button')).find(
+      (item) => item.textContent === 'config_model:model_deprecation.history_title'
+    );
+    await act(async () => history!.click());
+    expect(host.querySelector('[role=dialog]')?.textContent).toBe('notice-history');
+  });
+
   it('submits the complete dragged model order', async () => {
     expect(sortNames()).toEqual(['B', 'A', 'C']);
     await act(async () => button('save_sort').click());

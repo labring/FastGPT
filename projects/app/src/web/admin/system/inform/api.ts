@@ -8,11 +8,10 @@ import {
   ModelDeprecationInformChannelReadSchema,
   ModelDeprecationInformFailureStatusReadSchema,
   ModelDeprecationInformRunKindReadSchema,
-  ModelDeprecationInformRunStatusReadSchema
+  ModelDeprecationInformRunStatusReadSchema,
+  ModelDeprecationScheduleSchema
 } from '@fastgpt/global/support/user/inform/modelDeprecation';
 import type {
-  CreateModelDeprecationInformBodyType,
-  CreateModelDeprecationInformResponseType,
   ListModelDeprecationInformQueryType,
   ListModelDeprecationInformResponseType,
   ListModelDeprecationInformFailuresBodyType,
@@ -36,12 +35,6 @@ import type {
 
 export const postSendSystemMsg = (data: SendSystemInformBodyType) =>
   POST({ url: '/proApi/admin/system/inform/sendSystemInform', data });
-
-export const postCreateModelDeprecationInform = (data: CreateModelDeprecationInformBodyType) =>
-  POST<CreateModelDeprecationInformResponseType>({
-    url: '/proApi/admin/system/inform/modelDeprecation/create',
-    data
-  });
 
 const normalizeModelDeprecationInformRun = (
   run: ModelDeprecationInformHistoryRunType
@@ -67,6 +60,11 @@ const normalizeModelDeprecationInformHistoryItem = (
   const normalizedItem = assertResponseObject(item, 'model deprecation inform item');
   return {
     ...normalizedItem,
+    ...(normalizedItem.modelSchedules !== undefined && {
+      modelSchedules: normalizeArrayResponse(normalizedItem.modelSchedules, (schedule) =>
+        ModelDeprecationScheduleSchema.parse(schedule)
+      )
+    }),
     runs: normalizeArrayResponse(normalizedItem.runs, normalizeModelDeprecationInformRun)
   };
 };

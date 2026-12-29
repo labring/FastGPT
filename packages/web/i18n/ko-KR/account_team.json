@@ -669,6 +669,7 @@
   "audit_model_field_provider": "공급업체",
   "audit_model_field_isActive": "활성 상태",
   "audit_model_field_isUpcomingDeprecation": "지원 종료 예정",
+  "audit_model_field_plannedDeprecationAt": "지원 종료일",
   "audit_model_field_testMode": "테스트 모드",
   "audit_model_field_pricing": "가격 설정",
   "audit_model_field_config": "모델 매개변수",
