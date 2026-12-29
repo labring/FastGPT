@@ -27,6 +27,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/config', async (
 
 import {
   buildVolumeConfig,
+  checkSessionVolumeExists,
   createSessionVolumeClaimName,
   deleteSessionVolume,
   ensureSessionVolume,
@@ -178,11 +179,13 @@ describe('sandbox volume service', () => {
   it('unwraps JSON error envelope on ensure failure and omits raw non-JSON body', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({
-        ok: false,
-        status: 500,
-        text: async () => JSON.stringify({ error: 'boom' })
-      }))
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'boom' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' }
+          })
+      )
     );
 
     await expect(ensureSessionVolume('claim-1')).rejects.toThrow('volume-manager error: 500 boom');
@@ -230,11 +233,13 @@ describe('sandbox volume service', () => {
   it('unwraps JSON error envelope on delete failure', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({
-        ok: false,
-        status: 503,
-        text: async () => JSON.stringify({ error: 'unavailable' })
-      }))
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' }
+          })
+      )
     );
 
     await expect(deleteSessionVolume('fastgpt-session-claim-1')).rejects.toThrow(
@@ -293,12 +298,12 @@ describe('sandbox volume service', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 404,
-      json: async () => ({ error: 'Volume not found' }),
-      text: async () => JSON.stringify({ error: 'Volume not found' })
-    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Volume not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' }
+      })
+    );
     await expect(inspectSessionVolume('fastgpt-session-missing')).rejects.toThrow(
       'volume-manager inspect error: 404 Volume not found'
     );
@@ -385,16 +390,17 @@ describe('sandbox volume service', () => {
   });
 
   it('resizes PVC, unwraps JSON error envelopes, and omits raw upstream 502 bodies', async () => {
-    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        claimName: 'fastgpt-session-a-0',
-        resized: true,
-        capacityBytes: 1_073_741_824
-      }),
-      text: async () => ''
-    }));
+    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Response>>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            claimName: 'fastgpt-session-a-0',
+            resized: true,
+            capacityBytes: 1_073_741_824
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
@@ -421,7 +427,7 @@ describe('sandbox volume service', () => {
       [502, '{"requestId":"secret-req-123"}', 'volume-manager resize error: 502'],
       [502, '<html>502 Bad Gateway: internal-proxy-host</html>', 'volume-manager resize error: 502']
     ] as const) {
-      fetchMock.mockResolvedValueOnce({ ok: false, status, text: async () => body });
+      fetchMock.mockResolvedValueOnce(new Response(body, { status }));
       const err = await resizeSessionVolume('fastgpt-session-a-0', { storageSize: '3Gi' }).catch(
         (e: Error) => e
       );
@@ -466,11 +472,12 @@ describe('sandbox volume service', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 503,
-      text: async () => JSON.stringify({ error: 'pvc quota full' })
-    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'pvc quota full' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' }
+      })
+    );
     const httpErr = await ensureSessionVolume('fastgpt-session-vm-err-0').catch((err) => err);
     expect(httpErr).toBeInstanceOf(VolumeManagerError);
     expect((httpErr as VolumeManagerError).statusCode).toBe(503);
@@ -485,5 +492,174 @@ describe('sandbox volume service', () => {
     expect((transportErr as VolumeManagerError).statusCode).toBeUndefined();
     expect((transportErr as VolumeManagerError).cause).toBe(rootCause);
     expect((transportErr as VolumeManagerError).message).toBe('volume-manager error: fetch failed');
+  });
+
+  it('checkSessionVolumeExists accepts only JSON Volume not found 404 and fails fast on bare 404, non-404 HTTP, or transport errors', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const makeStreamResponse = (chunks: Uint8Array[], headers: Record<string, string>) => {
+      let pulled = 0;
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (pulled < chunks.length) {
+              controller.enqueue(chunks[pulled]);
+              pulled += 1;
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            cancelled = true;
+          }
+        },
+        { highWaterMark: 0 }
+      );
+      return {
+        response: new Response(stream, { status: 404, headers }),
+        get pulled() {
+          return pulled;
+        },
+        get cancelled() {
+          return cancelled;
+        }
+      };
+    };
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ claimName: 'fastgpt-session-exists-0' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=UTF-8' }
+      })
+    );
+    await expect(checkSessionVolumeExists('fastgpt-session-exists-0')).resolves.toBe(true);
+
+    // 仅明确返回 application/json {"error":"Volume not found"} 才确认 PVC 丢失。
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Volume not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json; charset=UTF-8' }
+      })
+    );
+    await expect(checkSessionVolumeExists('fastgpt-session-missing-0')).resolves.toBe(false);
+
+    // 旧版缺路由、网关 HTML、伪 JSON 参数、超限 Content-Length 直接取消流不读体；非匹配/非法 JSON 读体后抛 404。
+    const encoder = new TextEncoder();
+    const cancelWithoutRead404: Array<[Record<string, string>, string]> = [
+      [{ 'content-type': 'text/plain; charset=UTF-8' }, '404 Not Found'],
+      [{ 'content-type': 'text/plain' }, '{"error":"Volume not found"}'],
+      [{ 'content-type': 'text/plain; x=application/json' }, '{"error":"Volume not found"}'],
+      [{ 'content-type': 'text/html' }, '<html>404</html>'],
+      [
+        { 'content-type': 'application/json', 'content-length': '9000' },
+        '{"error":"Volume not found"}'
+      ]
+    ];
+    for (const [headers, body] of cancelWithoutRead404) {
+      const tracked = makeStreamResponse([encoder.encode(body)], headers);
+      fetchMock.mockResolvedValueOnce(tracked.response);
+      await expect(checkSessionVolumeExists('fastgpt-session-bare-404-0')).rejects.toMatchObject({
+        statusCode: 404,
+        message: 'volume-manager inspect error: 404'
+      });
+      expect(tracked.cancelled).toBe(true);
+      expect(tracked.pulled).toBe(0);
+    }
+
+    const readJson404: Array<[string, string]> = [
+      ['{"error":" Volume not found "}', ' Volume not found'],
+      ['{"error":"Route not found"}', ' Route not found'],
+      ['{not-valid-json', ''],
+      ['', '']
+    ];
+    for (const [body, suffix] of readJson404) {
+      const tracked = makeStreamResponse(body ? [encoder.encode(body)] : [], {
+        'content-type': 'application/json'
+      });
+      fetchMock.mockResolvedValueOnce(tracked.response);
+      await expect(checkSessionVolumeExists('fastgpt-session-bare-404-0')).rejects.toMatchObject({
+        statusCode: 404,
+        message: `volume-manager inspect error: 404${suffix}`
+      });
+      expect(tracked.cancelled).toBe(false);
+      expect(tracked.pulled).toBe(body ? 1 : 0);
+    }
+
+    // 跨 chunk 多字节 UTF-8 解码与无 Content-Length 超 8 KiB 流式取消。
+    const utf8Bytes = encoder.encode(JSON.stringify({ error: '卷缺失' }));
+    const splitAt = utf8Bytes.indexOf(0xe5) + 1;
+    fetchMock.mockResolvedValueOnce(
+      makeStreamResponse([utf8Bytes.subarray(0, splitAt), utf8Bytes.subarray(splitAt)], {
+        'content-type': 'application/json; charset=UTF-8'
+      }).response
+    );
+    await expect(checkSessionVolumeExists('fastgpt-session-utf8-404-0')).rejects.toMatchObject({
+      statusCode: 404,
+      message: 'volume-manager inspect error: 404 卷缺失'
+    });
+
+    const oversizedTracked = makeStreamResponse(
+      [
+        encoder.encode(`{"error":"Volume not found","pad":"${'a'.repeat(5 * 1024)}`),
+        encoder.encode('b'.repeat(5 * 1024)),
+        encoder.encode('c'.repeat(5 * 1024))
+      ],
+      { 'content-type': 'application/json; charset=UTF-8' }
+    );
+    fetchMock.mockResolvedValueOnce(oversizedTracked.response);
+    await expect(checkSessionVolumeExists('fastgpt-session-oversized-404-0')).rejects.toMatchObject(
+      {
+        statusCode: 404,
+        message: 'volume-manager inspect error: 404'
+      }
+    );
+    expect(oversizedTracked.cancelled).toBe(true);
+    expect(oversizedTracked.pulled).toBe(2);
+
+    for (const status of [401, 403, 500, 503]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: `upstream-${status}` }), {
+          status,
+          headers: { 'content-type': 'application/json' }
+        })
+      );
+      await expect(checkSessionVolumeExists('fastgpt-session-err-0')).rejects.toMatchObject({
+        statusCode: status
+      });
+    }
+
+    const networkCause = new TypeError('fetch failed');
+    fetchMock.mockRejectedValueOnce(networkCause);
+    await expect(checkSessionVolumeExists('fastgpt-session-net-0')).rejects.toMatchObject({
+      statusCode: undefined,
+      cause: networkCause
+    });
+
+    // 建连中止与读体期间中止均原样透传调用方 abort reason。
+    const controller = new AbortController();
+    controller.abort(new Error('lease cancelled'));
+    fetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+      throw init?.signal?.reason ?? new Error('aborted');
+    });
+    await expect(
+      checkSessionVolumeExists('fastgpt-session-abort-0', { signal: controller.signal })
+    ).rejects.toThrow('lease cancelled');
+
+    const bodyAbort = new AbortController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            bodyAbort.abort(new Error('lease cancelled mid-body'));
+            throw new Error('stream aborted');
+          }
+        }),
+        { status: 404, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    await expect(
+      checkSessionVolumeExists('fastgpt-session-body-abort-0', { signal: bodyAbort.signal })
+    ).rejects.toThrow('lease cancelled mid-body');
   });
 });

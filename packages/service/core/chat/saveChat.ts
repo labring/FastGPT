@@ -52,7 +52,11 @@ import {
   stripUserContentFileUrls,
   updateChatItemInteractiveCardStatus
 } from './utils/prepare';
-import { collectPersistChatFileKeys, persistChatFiles } from './utils/persistChatFiles';
+import {
+  collectPersistChatFileKeys,
+  persistChatFiles,
+  toChatFilePersistError
+} from './utils/persistChatFiles';
 import type { ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -880,7 +884,7 @@ export const finalizeChatRound = async (props: Props) => {
       props.onGenerationConflict?.();
       return;
     }
-    throw error;
+    throw toChatFilePersistError(error);
   }
 
   if (props.generationGuard && !casCommitted) {
@@ -1224,84 +1228,89 @@ export const updateInteractiveChat = async ({
       : [])
   ];
 
-  const casCommitted = await runInTransaction(
-    async (tx): Promise<boolean> => {
-      // 先执行 chats 代次 CAS 更新：若失配则整笔事务直接返回，绝不覆写 chat_items、文件或断点，也绝不推进 app_chat_logs。
-      const roundMatched = await injectRepo(ChatRepoToken).updateInteractiveRound({
-        data: {
-          ...chatSource,
-          chatId,
-          ...(variables !== undefined ? { variables } : {}),
-          ...(props.source === ChatSourceEnum.test &&
-          typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
-            ? {
-                appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
-              }
-            : {}),
-          updateTime: new Date(),
-          llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
-          llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
-          errorCountDelta: errorCount,
-          ...(props.generationGuard ? { generationGuard: props.generationGuard } : {})
-        },
-        tx
-      });
-      if (!roundMatched) {
-        if (props.generationGuard) {
-          return false;
+  let casCommitted: boolean;
+  try {
+    casCommitted = await runInTransaction(
+      async (tx): Promise<boolean> => {
+        // 先执行 chats 代次 CAS 更新：若失配则整笔事务直接返回，绝不覆写 chat_items、文件或断点，也绝不推进 app_chat_logs。
+        const roundMatched = await injectRepo(ChatRepoToken).updateInteractiveRound({
+          data: {
+            ...chatSource,
+            chatId,
+            ...(variables !== undefined ? { variables } : {}),
+            ...(props.source === ChatSourceEnum.test &&
+            typeof props.systemMetadata?.[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY] === 'boolean'
+              ? {
+                  appSandboxEnabled: props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
+                }
+              : {}),
+            updateTime: new Date(),
+            llmInputTokensDelta: runtimeChatSummary.llmInputTokens,
+            llmOutputTokensDelta: runtimeChatSummary.llmOutputTokens,
+            errorCountDelta: errorCount,
+            ...(props.generationGuard ? { generationGuard: props.generationGuard } : {})
+          },
+          tx
+        });
+        if (!roundMatched) {
+          if (props.generationGuard) {
+            return false;
+          }
+          throw new Error(`Chat session not found or cleaning up: ${chatId}`);
         }
-        throw new Error(`Chat session not found or cleaning up: ${chatId}`);
-      }
 
-      const updated = await chatItemRepo.updateInteractiveAiItem({
-        id: chatItem._id,
-        expectedVersion: chatItem.version,
-        data: {
-          value: nextValue,
-          durationSeconds: nextDurationSeconds,
-          ...(nextCustomFeedbacks !== undefined ? { customFeedbacks: nextCustomFeedbacks } : {}),
-          ...(nextCiteCollectionIds !== undefined
-            ? { citeCollectionIds: nextCiteCollectionIds }
-            : {}),
-          ...(nextMemories !== undefined ? { memories: nextMemories } : {})
-        },
-        tx
-      });
-      if (!updated) {
-        // chatItem 在事务外读取，抛普通 Error 立即回滚中止，避免误判为瞬态写冲突触发无效重试。
-        throw new Error(
-          `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
-        );
-      }
+        const updated = await chatItemRepo.updateInteractiveAiItem({
+          id: chatItem._id,
+          expectedVersion: chatItem.version,
+          data: {
+            value: nextValue,
+            durationSeconds: nextDurationSeconds,
+            ...(nextCustomFeedbacks !== undefined ? { customFeedbacks: nextCustomFeedbacks } : {}),
+            ...(nextCiteCollectionIds !== undefined
+              ? { citeCollectionIds: nextCiteCollectionIds }
+              : {}),
+            ...(nextMemories !== undefined ? { memories: nextMemories } : {})
+          },
+          tx
+        });
+        if (!updated) {
+          // chatItem 在事务外读取，抛普通 Error 立即回滚中止，避免误判为瞬态写冲突触发无效重试。
+          throw new Error(
+            `Interactive chat item version conflict or deleted: ${chatItem._id} (expectedVersion=${String(chatItem.version)})`
+          );
+        }
 
-      await persistChatFiles({
-        // submit 交互续跑仅更新 AI 卡片（不落库 Human 消息），仅从已落盘且归属当前会话的 fileSelect 表单字段提取待转正文件。
-        contents: [aiContent],
-        variables,
-        variableList,
-        interactiveFileKeys,
-        tx
-      });
+        await persistChatFiles({
+          // submit 交互续跑仅更新 AI 卡片（不落库 Human 消息），仅从已落盘且归属当前会话的 fileSelect 表单字段提取待转正文件。
+          contents: [aiContent],
+          variables,
+          variableList,
+          interactiveFileKeys,
+          tx
+        });
 
-      await syncChatCheckpointInTx({
-        teamId: String(teamId),
-        sourceType: chatSource.sourceType,
-        sourceId: chatSource.sourceId,
-        chatId,
-        aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
-        usageId: props.usageId,
-        appVersionId: props.versionId !== undefined ? String(props.versionId) : undefined,
-        activeCheckpoint,
-        answeringInterrupt,
-        answeringInterrupts: effectiveAnswers,
-        workflowSuspendResult: props.workflowSuspendResult,
-        stopped: props.stopped,
-        tx
-      });
-      return true;
-    },
-    { repos: interactiveRepos }
-  );
+        await syncChatCheckpointInTx({
+          teamId: String(teamId),
+          sourceType: chatSource.sourceType,
+          sourceId: chatSource.sourceId,
+          chatId,
+          aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+          usageId: props.usageId,
+          appVersionId: props.versionId !== undefined ? String(props.versionId) : undefined,
+          activeCheckpoint,
+          answeringInterrupt,
+          answeringInterrupts: effectiveAnswers,
+          workflowSuspendResult: props.workflowSuspendResult,
+          stopped: props.stopped,
+          tx
+        });
+        return true;
+      },
+      { repos: interactiveRepos }
+    );
+  } catch (error) {
+    throw toChatFilePersistError(error);
+  }
 
   if (props.generationGuard && !casCommitted) {
     logger.warn('Skipped interactive chat update due to stale generation epoch CAS mismatch', {

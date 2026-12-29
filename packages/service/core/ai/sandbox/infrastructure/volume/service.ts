@@ -32,6 +32,9 @@ import { withTimeoutSignal } from '../../utils';
 import { getVolumeManagerEnvConfig, type VolumeManagerConfig } from './config';
 
 const ORPHAN_VOLUME_MARKER_PREFIX = 'agent-sandbox:orphan-volume';
+const VOLUME_NOT_FOUND_ERROR_MESSAGE = 'Volume not found';
+/** volume-manager JSON 错误信封读取上限（8 KiB），防止上游大体积错误体无界缓冲。 */
+const VOLUME_MANAGER_ERROR_BODY_MAX_BYTES = 8 * 1024;
 /** 短请求（inspect / resize / list）默认超时 30s，避免快速查询/PATCH 误落入 Terminating 长等待窗口。 */
 const VOLUME_MANAGER_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** 长请求（ensure / remove）需覆盖 Kubernetes 等待旧代次 Terminating PVC 释放的 5 分钟上限。 */
@@ -67,6 +70,74 @@ export class VolumeManagerError extends Error {
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
+
+const isJsonContentType = (res: Response): boolean => {
+  const contentType = res.headers?.get('content-type') ?? '';
+  return contentType.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+};
+
+/** 有界读取响应体文本；超过字节上限时主动取消流并返回 `null`，调用方中止信号原样透传。 */
+const readBoundedResponseText = async (
+  res: Response,
+  options?: { maxBytes?: number; signal?: AbortSignal }
+): Promise<string | null> => {
+  const maxBytes = options?.maxBytes ?? VOLUME_MANAGER_ERROR_BODY_MAX_BYTES;
+  const rawContentLength = res.headers?.get('content-length');
+  if (rawContentLength !== null && rawContentLength !== undefined) {
+    const contentLength = Number(rawContentLength);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+  }
+  if (!res.body) return '';
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? error;
+    }
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+};
+
+/** 解析 volume-manager JSON 错误信封中的原始 `error` 字符串（不做 trim，由调用方按语义决定是否裁剪展示）。 */
+const parseVolumeManagerErrorMessage = (raw: string | null): string | null => {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'error' in parsed &&
+      typeof parsed.error === 'string'
+    ) {
+      return parsed.error;
+    }
+  } catch {
+    // 非 volume-manager JSON 错误信封（如上游网关 502 HTML/文本）不回显原文，防止泄露内部信息。
+  }
+  return null;
+};
 
 const requestVolumeManager = async ({
   path,
@@ -113,23 +184,8 @@ const requestVolumeManager = async ({
     );
   }
   if (!res.ok && !(allowNotFound && res.status === 404)) {
-    const raw = await res.text().catch(() => '');
-    let detail = '';
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (
-          typeof parsed === 'object' &&
-          parsed !== null &&
-          'error' in parsed &&
-          typeof parsed.error === 'string'
-        ) {
-          detail = parsed.error.trim();
-        }
-      } catch {
-        // 非 volume-manager JSON 错误信封（如上游网关 502 HTML/文本）不回显原文，防止泄露内部信息。
-      }
-    }
+    const raw = await readBoundedResponseText(res, { signal });
+    const detail = parseVolumeManagerErrorMessage(raw)?.trim() ?? '';
     throw new VolumeManagerError(
       detail ? `${errorPrefix}: ${res.status} ${detail}` : `${errorPrefix}: ${res.status}`,
       { statusCode: res.status }
@@ -246,8 +302,22 @@ const requestInspectSessionVolume = async (
     errorPrefix: 'volume-manager inspect error'
   });
   if (options?.allowNotFound && res.status === 404) {
-    await res.body?.cancel().catch(() => undefined);
-    return null;
+    // 仅当 volume-manager 明确返回 `404 application/json {"error":"Volume not found"}`（原始未裁剪且未超读上限）时视为确认丢盘；
+    // 旧版 volume-manager 缺路由（text/plain）、反代/网关裸 404 或超限响应体直接取消流并 fail-fast 抛错。
+    if (!isJsonContentType(res)) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new VolumeManagerError('volume-manager inspect error: 404', { statusCode: 404 });
+    }
+    const raw = await readBoundedResponseText(res, { signal: options?.signal });
+    const rawError = parseVolumeManagerErrorMessage(raw);
+    if (rawError === VOLUME_NOT_FOUND_ERROR_MESSAGE) {
+      return null;
+    }
+    const detail = rawError?.trim() ?? '';
+    throw new VolumeManagerError(
+      detail ? `volume-manager inspect error: 404 ${detail}` : 'volume-manager inspect error: 404',
+      { statusCode: 404 }
+    );
   }
   return parseVolumeResponse({
     res,
@@ -273,7 +343,7 @@ export const inspectSessionVolume = async (
 };
 
 /**
- * 只读检查指定持久卷是否存在于当前 volume-manager（404 返回 false，不抛异常，绝不触发建卷）。
+ * 只读检查指定持久卷是否存在于当前 volume-manager（仅确认 JSON `Volume not found` 404 返回 false，其余 404/异常抛错，绝不触发建卷）。
  */
 export const checkSessionVolumeExists = async (
   claimName: string,

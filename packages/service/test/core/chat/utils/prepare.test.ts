@@ -13,6 +13,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
+import { S3TtlClaimedForDeletionError } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import type { ChatItemRepository } from '@fastgpt/dal/db/repos/chatItem/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
@@ -2443,6 +2444,52 @@ describe('prepare chat round', () => {
       expect(await getStatuses('ai-cold')).toEqual(['expired', 'expired']);
     } finally {
       deleteSpy.mockRestore();
+    }
+  });
+
+  it('converts S3TtlClaimedForDeletionError during preChatRound into chatFileExpired and releases lease', async () => {
+    const persistChatFilesMod = await import('@fastgpt/service/core/chat/utils/persistChatFiles');
+    const chatId = 'claimed-expired-file-chat';
+    const claimedKey = `chat/app/${testAppId}/${testTmbId}/${chatId}/file/expired.docx`;
+    const persistSpy = vi
+      .spyOn(persistChatFilesMod, 'persistChatFiles')
+      .mockRejectedValueOnce(new S3TtlClaimedForDeletionError('fastgpt-private', [claimedKey]));
+
+    try {
+      const params = createPreChatRoundParams(
+        {
+          chatId,
+          responseChatItemId: 'claimed-expired-round-1',
+          userContent: {
+            obj: ChatRoleEnum.Human,
+            value: [
+              {
+                file: {
+                  type: ChatFileTypeEnum.document,
+                  name: 'expired.docx',
+                  key: claimedKey,
+                  url: ''
+                }
+              }
+            ]
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+
+      await expect(preChatRound(params)).rejects.toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+
+      const statuses = await getChatGenerationStatuses({
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        chatIds: [chatId]
+      });
+      expect(statuses.get(chatId)).toBe(ChatGenerateStatusEnum.done);
+    } finally {
+      persistSpy.mockRestore();
     }
   });
 });

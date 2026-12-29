@@ -28,10 +28,8 @@ async function handler(
     method: 'POST',
     handler: async () => {
       await assertOAuthRateLimit({
-        id: 'oauth-device-code',
-        ip: getTrustedClientIpFromRequest(req),
-        limit: 30,
-        seconds: 60
+        policy: 'oauth-device-code',
+        ip: getTrustedClientIpFromRequest(req)
       });
 
       const { body } = parseApiInput({ req, bodySchema: CreateOAuthDeviceCodeBodySchema });

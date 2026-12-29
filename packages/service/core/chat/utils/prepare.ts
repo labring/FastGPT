@@ -51,7 +51,11 @@ import {
 } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
-import { collectPersistChatFileKeys, persistChatFiles } from './persistChatFiles';
+import {
+  collectPersistChatFileKeys,
+  persistChatFiles,
+  toChatFilePersistError
+} from './persistChatFiles';
 import { buildTailInteractiveSealPatches, formatInterruptAnswersText } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
@@ -1139,6 +1143,6 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     } else {
       await lease.release();
     }
-    throw error;
+    throw toChatFilePersistError(error);
   }
 };

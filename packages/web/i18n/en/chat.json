@@ -338,6 +338,7 @@
   "sandbox_connection_closed": "Sandbox connection closed",
   "sandbox_invalid_file_name": "Invalid file name",
   "processing_parallel_tools": "Running {{count}} tools in parallel",
+  "file_expired_reupload": "File has expired, please upload it again",
   "external_dataset_no_full_text_tip": "External knowledge bases do not support viewing full documents",
   "external_source_load_failed": "Failed to load original source",
   "external_source_open_link": "Open source in new tab",

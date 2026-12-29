@@ -1,5 +1,6 @@
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import { isChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import type {
   HistoricalChatItemType,
   UserChatItemFileItemType
@@ -47,7 +48,13 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
     const cached = previewUrlCache.get(cacheKey);
     if (cached) return cached;
 
-    const pending = getPreviewUrl(key, filename);
+    // 历史记录刷新仅忽略已过期/缺失的文件对象，避免阻断整段会话加载；系统异常继续向上抛出。
+    const pending = Promise.resolve(getPreviewUrl(key, filename)).catch((error) => {
+      if (isChatFileExpiredError(error)) {
+        return undefined;
+      }
+      throw error;
+    });
     previewUrlCache.set(cacheKey, pending);
     return pending;
   };
@@ -281,10 +288,17 @@ export const presignVariablesFileUrls = async ({
               return file;
             }
 
-            return {
-              ...file,
-              url: await getPreviewUrl(file.key, file.name)
-            };
+            try {
+              return {
+                ...file,
+                url: await getPreviewUrl(file.key, file.name)
+              };
+            } catch (error) {
+              if (isChatFileExpiredError(error)) {
+                return file;
+              }
+              throw error;
+            }
           })
         ).then((urls) => urls.filter(Boolean));
       }
