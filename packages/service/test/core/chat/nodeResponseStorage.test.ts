@@ -130,17 +130,17 @@ describe('createChatItemResponseRows', () => {
       datasetId: 'ext-dataset-id',
       collectionId: 'external:ext-dataset-id:Handbook',
       sourceName: 'Handbook',
-      sourceUrl: 'https://docs.example.com/handbook',
       chunkIndex: 0,
       score: [],
       q: 'External readonly quote content',
-      isExternalDataset: true,
-      remoteDocumentId: 'doc-ext-1',
-      canReadExternalSource: true,
-      canReadExternalChunk: true,
-      canDownloadExternalSource: true,
       externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
-      metadata: { author: 'ops', remoteChunkId: 'seg-1' }
+      metadata: { author: 'ops' },
+      externalSource: {
+        sourceUrl: 'https://docs.example.com/handbook',
+        documentId: 'doc-ext-1',
+        chunkId: 'seg-1',
+        capabilities: { getDocument: true, getChunks: true }
+      }
     };
     const createMany = vi.fn().mockResolvedValue(1);
     const writer = new WorkflowNodeResponseWriter({
@@ -159,31 +159,26 @@ describe('createChatItemResponseRows', () => {
     const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
     expect(savedQuote).toMatchObject({
       id: 'ext-chunk-1',
-      isExternalDataset: true,
-      remoteDocumentId: 'doc-ext-1',
-      canReadExternalSource: true,
-      canReadExternalChunk: true,
-      canDownloadExternalSource: true,
       externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
-      sourceUrl: 'https://docs.example.com/handbook',
-      metadata: { remoteChunkId: 'seg-1' }
+      externalSource: {
+        documentId: 'doc-ext-1',
+        sourceUrl: 'https://docs.example.com/handbook',
+        chunkId: 'seg-1',
+        capabilities: { getDocument: true, getChunks: true }
+      }
     });
     expect(savedQuote).not.toHaveProperty('q');
-    expect(savedQuote?.metadata).not.toHaveProperty('author');
+    expect(savedQuote).not.toHaveProperty('metadata');
 
     const savedCandidate = createMany.mock.calls[0][0].items[0].data.retrievalResults?.[0];
     expect(savedCandidate).toMatchObject({
       id: 'ext-chunk-1',
-      isExternalDataset: true,
-      sourceName: 'Handbook'
+      sourceName: 'Handbook',
+      externalSource: {}
     });
     expect(savedCandidate).not.toHaveProperty('q');
     expect(savedCandidate).not.toHaveProperty('metadata');
-    expect(savedCandidate).not.toHaveProperty('sourceUrl');
-    expect(savedCandidate).not.toHaveProperty('remoteDocumentId');
-    expect(savedCandidate).not.toHaveProperty('canReadExternalSource');
-    expect(savedCandidate).not.toHaveProperty('canReadExternalChunk');
-    expect(savedCandidate).not.toHaveProperty('canDownloadExternalSource');
+    expect(savedCandidate.externalSource).toEqual({});
     expect(savedCandidate).not.toHaveProperty('externalTargetFingerprint');
   });
 

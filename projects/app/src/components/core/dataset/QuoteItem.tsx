@@ -1,3 +1,4 @@
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { getChatAuthTargetInput } from '@/web/core/chat/utils';
 import React, { useMemo, useState } from 'react';
 import { Box, Flex, Link, Progress } from '@chakra-ui/react';
@@ -117,10 +118,11 @@ const QuoteItem = ({
   const { t, i18n } = useSafeTranslation();
   const [editInputData, setEditInputData] = useState<{ dataId: string; collectionId: string }>();
 
-  const resolvedExternalLabel = quoteItem.isExternalDataset
+  const externalUrl = canDownloadSource && quoteItem.externalSource?.sourceUrl;
+  const resolvedExternalLabel = quoteItem.externalSource
     ? externalDatasetLabel ||
-      (quoteItem.externalDatasetPluginName
-        ? parseI18nString(quoteItem.externalDatasetPluginName, i18n?.language || 'zh-CN')
+      (quoteItem.externalSource.pluginName
+        ? parseI18nString(quoteItem.externalSource.pluginName, i18n?.language || 'zh-CN')
         : undefined) ||
       t('dataset:external_dataset')
     : undefined;
@@ -201,7 +203,7 @@ const QuoteItem = ({
                     {resolvedExternalLabel && score.primaryScore.type !== SearchScoreTypeEnum.reRank
                       ? resolvedExternalLabel
                       : t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
-                    {quoteItem.isExternalDataset ||
+                    {quoteItem.externalSource ||
                     SearchScoreTypeMap[score.primaryScore.type]?.showScore
                       ? ` ${score.primaryScore.value?.toFixed(4)}`
                       : ''}
@@ -319,18 +321,30 @@ const QuoteItem = ({
               {quoteItem.q.length + (quoteItem.a?.length || 0)}
             </Flex>
           </MyTooltip>
-          <RawSourceBox
-            fontWeight={'bold'}
-            color={'black'}
-            collectionType={quoteItem.collectionType}
-            collectionId={quoteItem.collectionId}
-            rawSourceName={quoteItem.sourceName}
-            rawSourceId={quoteItem.sourceId}
-            canView={canDownloadSource}
-            chatId={chatId}
-            chatItemDataId={chatItemDataId}
-            {...getChatAuthTargetInput({ appId, skillId, sourceType, outLinkAuthData })}
-          />
+          {externalUrl && isValidHttpUrl(externalUrl) ? (
+            <Link
+              href={externalUrl.trim()}
+              isExternal
+              rel="noopener noreferrer"
+              fontWeight="bold"
+              color="primary.600"
+            >
+              {quoteItem.sourceName}
+            </Link>
+          ) : (
+            <RawSourceBox
+              fontWeight={'bold'}
+              color={'black'}
+              collectionType={quoteItem.collectionType}
+              collectionId={quoteItem.collectionId}
+              rawSourceName={quoteItem.sourceName}
+              rawSourceId={quoteItem.sourceId}
+              canView={!quoteItem.externalSource && canDownloadSource}
+              chatId={chatId}
+              chatItemDataId={chatItemDataId}
+              {...getChatAuthTargetInput({ appId, skillId, sourceType, outLinkAuthData })}
+            />
+          )}
           <Box flex={1} />
           {quoteItem.id && canEditData && (
             <MyTooltip label={t('common:core.dataset.data.Edit')}>

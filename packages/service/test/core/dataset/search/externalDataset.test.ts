@@ -349,20 +349,26 @@ describe('externalDataset search production orchestration', () => {
 
     expect(items).toHaveLength(3);
     expect(items[0]).toMatchObject({
-      id: buildExternalDatasetChunkId({ datasetId: externalDatasetId, rawChunkId: 'c-1' }),
-      remoteDocumentId: 'doc-1',
-      canReadExternalSource: true,
+      id: buildExternalDatasetChunkId({
+        datasetId: externalDatasetId,
+        documentId: 'doc-1',
+        rawChunkId: 'c-1'
+      }),
       externalTargetFingerprint: fingerprint,
       q: 'Valid chunk with score',
       a: '',
       sourceName: 'Guide.md',
-      sourceUrl: 'https://docs.example.com/guide',
-      isExternalDataset: true,
-      metadata: { tag: 'v1', remoteChunkId: 'c-1' },
-      score: [{ type: SearchScoreTypeEnum.embedding, value: 0.87, index: 0 }]
+      metadata: { tag: 'v1' },
+      score: [{ type: SearchScoreTypeEnum.embedding, value: 0.87, index: 0 }],
+      externalSource: {
+        documentId: 'doc-1',
+        sourceUrl: 'https://docs.example.com/guide',
+        chunkId: 'c-1',
+        capabilities: { getDocument: true }
+      }
     });
-    expect(items[1].sourceUrl).toBeUndefined();
-    expect(items[2].sourceUrl).toBeUndefined();
+    expect(items[1].externalSource?.sourceUrl).toBeUndefined();
+    expect(items[2].externalSource?.sourceUrl).toBeUndefined();
     expect(items[2].score).toEqual([]);
   });
 
@@ -988,39 +994,42 @@ describe('externalDataset search production orchestration', () => {
     });
   });
 
-  it('derives canReadExternalChunk and canDownloadExternalSource from plugin capabilities and chunk locators', () => {
-    const withFullSupport = normalizeExternalDatasetChunks({
+  it('limits each hit to advertised events and available locators, even if a chunk opts in', () => {
+    const params = {
+      datasetId: externalDatasetId,
+      datasetName: 'External',
       chunks: [
-        { id: 'seg-1', documentId: 'doc-1', content: 'Chunk 1' },
-        { id: 'seg-only', content: 'Missing docId' }
-      ],
-      datasetId: externalDatasetId,
-      datasetName: 'Dify KB',
+        {
+          id: 'seg-1',
+          documentId: 'doc-1',
+          content: 'Both',
+          capabilities: { getDocument: true, getChunks: true }
+        },
+        {
+          id: 'seg-1',
+          documentId: 'doc-2',
+          content: 'Preview only',
+          capabilities: { getChunks: false }
+        },
+        { id: 'seg-only', content: 'Chunk only' },
+        { documentId: 'doc-4', content: 'No chunk ID', capabilities: { getDocument: false } }
+      ]
+    };
+    const hits = normalizeExternalDatasetChunks({
+      ...params,
       supportsGetDocument: true,
-      supportsGetChunk: true,
-      supportsDownloadDocument: true
+      supportsGetChunks: true
     });
-
-    expect(withFullSupport[0]).toMatchObject({
-      remoteDocumentId: 'doc-1',
-      canReadExternalSource: true,
-      canReadExternalChunk: true,
-      canDownloadExternalSource: true,
-      metadata: { remoteChunkId: 'seg-1' }
+    expect(hits[0].id).not.toBe(hits[1].id);
+    expect(hits.map((hit) => hit.externalSource?.capabilities)).toEqual([
+      { getDocument: true, getChunks: true },
+      { getDocument: true, getChunks: false },
+      { getDocument: false, getChunks: true },
+      { getDocument: false, getChunks: false }
+    ]);
+    expect(normalizeExternalDatasetChunks(params)[0].externalSource?.capabilities).toEqual({
+      getDocument: false,
+      getChunks: false
     });
-    expect(withFullSupport[1]).not.toHaveProperty('canReadExternalSource');
-    expect(withFullSupport[1]).not.toHaveProperty('canReadExternalChunk');
-    expect(withFullSupport[1]).not.toHaveProperty('canDownloadExternalSource');
-
-    const withoutDownloadOrChunk = normalizeExternalDatasetChunks({
-      chunks: [{ id: 'seg-1', documentId: 'doc-1', content: 'Chunk 1' }],
-      datasetId: externalDatasetId,
-      datasetName: 'Custom KB',
-      supportsGetDocument: false,
-      supportsGetChunk: false,
-      supportsDownloadDocument: false
-    });
-    expect(withoutDownloadOrChunk[0]).not.toHaveProperty('canReadExternalChunk');
-    expect(withoutDownloadOrChunk[0]).not.toHaveProperty('canDownloadExternalSource');
   });
 });

@@ -425,7 +425,7 @@ export async function searchDatasetData(
         const nativeIndices: number[] = [];
         const nativeInputs: Array<{ q: string; a?: string; imageId?: string }> = [];
         decoratedFinal.forEach((item, index) => {
-          if (!item.isExternalDataset) {
+          if (!item.externalSource) {
             nativeIndices.push(index);
             nativeInputs.push({ q: item.q, a: item.a, imageId: item.imageId });
           }

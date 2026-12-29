@@ -104,6 +104,7 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
           nodeResponses: flowResponses,
           responseDetail: authRes.showCite,
           showFullText: authRes.showFullText,
+          canDownloadSource: authRes.canDownloadSource,
           ...(authRes.showFullText === false ? { aiResponseValue: aiValueItem?.value ?? [] } : {})
         });
         return OutLinkPluginResDataReadResponseSchema.parse(filtered);
@@ -111,6 +112,7 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
       return filterPublicNodeResponseData({
         responseDetail: authRes.showCite,
         showFullText: authRes.showFullText,
+        canDownloadSource: authRes.canDownloadSource,
         ...(authRes.showFullText === false ? { aiResponseValue: aiValueItem?.value ?? [] } : {}),
         isOutLink: true,
         nodeRespones: flowResponses

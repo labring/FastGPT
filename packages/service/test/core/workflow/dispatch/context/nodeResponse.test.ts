@@ -675,10 +675,9 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       a: '',
       chunkIndex: 0,
       score: [],
-      isExternalDataset: true,
-      sourceUrl: 'https://internal.example.org/doc',
       externalTargetFingerprint: 'v1:deadbeef',
-      metadata: { remoteChunkId: 'rc-1', internalSecret: 'hidden' }
+      metadata: { internalSecret: 'hidden' },
+      externalSource: { sourceUrl: 'https://internal.example.org/doc', chunkId: 'rc-1' }
     };
     const datasetResponse = {
       id: 'ds-live-1',
@@ -726,7 +725,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       expect(emitted).not.toHaveProperty('retrievalResults');
     }
 
-    // 2. 普通分享显式 showFullText=true：允许随帧返回白名单引用，但必须剥离内部指纹与非 remoteChunkId 的外部 metadata
+    // 2. 普通分享显式 showFullText=true：允许随帧返回白名单引用，但必须剥离内部指纹与外部 metadata
     const fullTextStream = vi.fn();
     await runWithTestWorkflowContext(
       {
@@ -749,7 +748,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     );
     const fullTextEmitted = fullTextStream.mock.calls[0]?.[0]?.data;
     expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
-    expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-1' });
+    expect(fullTextEmitted.quoteList?.[0]?.externalSource?.chunkId).toBe('rc-1');
 
     // 3. 工具分享（isOutLink=true, isPlugin=true, isPublicShare=true, responseAllData=false）：命中工具外链出口，保留工具输出字段，但 showFullText=false 时不提前泄露引用与候选、并剥离审核记录
     const toolStream = vi.fn();
@@ -831,12 +830,14 @@ describe('createWorkflowEntryNodeResponseSink', () => {
       a: '',
       chunkIndex: 0,
       score: [],
-      isExternalDataset: true,
-      remoteDocumentId: 'doc-remote-1',
-      canReadExternalSource: true,
-      sourceUrl: 'https://internal.example.org/replay-doc',
       externalTargetFingerprint: 'v1:replay-fp',
-      metadata: { remoteChunkId: 'rc-replay-1', internalSecret: 'hidden' }
+      metadata: { internalSecret: 'hidden' },
+      externalSource: {
+        documentId: 'doc-remote-1',
+        sourceUrl: 'https://internal.example.org/replay-doc',
+        chunkId: 'rc-replay-1',
+        capabilities: { getDocument: true }
+      }
     };
     const preloadedDatasetResponse = {
       id: 'ds-replay-1',
@@ -911,7 +912,7 @@ describe('createWorkflowEntryNodeResponseSink', () => {
     const fullTextEmitted = fullTextStream.mock.calls[0]?.[0]?.data;
     expect(fullTextEmitted.quoteList?.[0]?.id).toBe('ext-replay-1');
     expect(fullTextEmitted.quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
-    expect(fullTextEmitted.quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-replay-1' });
+    expect(fullTextEmitted.quoteList?.[0]?.externalSource?.chunkId).toBe('rc-replay-1');
 
     // 3. 公开 workflowTool 分享（isOutLink=true, isPlugin=true, isPublicShare=true, responseAllData=false, showFullText=false）：命中工具外链分支，剥离引用、候选、指纹与审核记录
     const publicToolStream = vi.fn();

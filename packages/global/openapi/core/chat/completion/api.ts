@@ -244,6 +244,7 @@ export const AuthResponseSchema = z.object({
   showFullText: z.boolean().optional().meta({
     description: '是否显示引用原文（外链分享关闭时仅返回已引用的公开摘要字段）'
   }),
+  canDownloadSource: z.boolean().optional().meta({ description: '是否允许打开引用的原文链接' }),
   showRunningStatus: z.boolean().default(false).optional().meta({
     description: '是否显示运行状态'
   }),

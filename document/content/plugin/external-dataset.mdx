@@ -1,35 +1,25 @@
 ---
 title: 外部知识库插件开发
-description: 介绍 FastGPT 外部知识库（externalDataset）插件架构、6 项标准协议契约、版本兼容文档规范与本地调试打包流程。
+description: 介绍 FastGPT 外部知识库（externalDataset）插件架构、五个协议事件、版本兼容文档规范与本地调试打包流程。
 ---
 
 import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-本文档面向插件开发者，适用于 FastGPT v4.18 及以上版本（`@fastgpt-plugin/sdk-factory@1.3.0-alpha.4+`、`@fastgpt-plugin/cli@0.2.3-alpha.3+`）。如需直接在界面中配置和使用官方外部知识库（Dify、RAGFlow、MaxKB、自定义 HTTP），请参阅[外部知识库使用指南](/guide/dataset/external-dataset/overview)。
+本文档面向插件开发者，适用于 FastGPT v4.18 及以上版本（`@fastgpt-plugin/sdk-factory@1.3.0-alpha.5`、`@fastgpt-plugin/sdk-client@1.3.0-alpha.5`、`@fastgpt-plugin/cli@0.2.3-alpha.4`）。如需直接在界面中配置和使用官方外部知识库（Dify、RAGFlow、MaxKB、自定义 HTTP），请参阅[外部知识库使用指南](/guide/dataset/external-dataset/overview)。
 
 </Alert>
 
 FastGPT 将**只读实时检索型外部知识库**抽象为独立插件类型 `externalDataset`，由 `fastgpt-plugin` 插件服务统一托管运行。相比把外部文件复制入库的同步方案，`externalDataset` 插件让团队在不迁移文档的前提下，将任意远端知识平台（或企业自研检索引擎）作为一等知识库实体接入 FastGPT 的搜索测试、对话 Agent、工作流与开放检索 API。
 
-## 一、整体架构与职责分工
+## 一、请求如何流转
 
-外部知识库采用「主服务统一编排鉴权 + 插件服务隔离运行 + 适配器协议归一化」的三层架构：
+FastGPT 保存知识库配置，校验访问权限，并合并本地和远端检索结果。插件服务加载插件包，把选中的 `ctx.remoteDatasetId` 和凭据传给适配器。文档、分块和索引仍由上游平台维护。
 
-| 组件                      | 核心职责                                                                                                                                                                                               |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **FastGPT 主服务**        | 知识库实体落库（`type = 'externalDataset'`）、管理员安装启停与拖拽排序、凭据 AES-256-GCM 加密存储、全站只读写保护拦截、多源混合检索调度与自动重排、严格 Token 预算截断、目标身份指纹绑定与引文权限裁剪 |
-| **FastGPT Plugin 服务**   | 托管 `externalDataset` 插件包版本与多语言 README，在隔离进程池（`local-pool`）中提供 `/external-dataset/{search,validate,list-datasets,get-document,get-chunk,download-document}` 标准接口             |
-| **External Dataset 插件** | 基于 `@fastgpt-plugin/sdk-factory` 的 `defineExternalDataset()` 封装上游 API，归一化知识库列表、召回分块、单分块正文、文档原文与原始文件下载                                                           |
+检索时，插件返回回答问题所需的正文。外部引用记录保存定位信息，读者查看引用时再按需获取最新正文。FastGPT 会比对历史目标与当前绑定，避免改绑后误读其他知识库的同名文档。
 
-核心运行边界（插件实现与审核红线）：
-
-- **零本地分块存储**：FastGPT 对话记录仅保存外部引用的定位元数据，不将外部知识库分块正文落库；查看引用分块与原文由服务端按需透传调用 `getChunk`、`getDocument` 与 `downloadDocument`。
-- **只读实体隔离**：外部知识库不支持文档上传、分块增删改与本地索引构建，数据维护全部留在远端平台。
-- **按能力动态驱动界面**：FastGPT 主服务完全根据插件构建出的 `supportedEvents`、`secretSchema` 与 `inputSchema` 动态渲染表单、两步式选库和引用阅读操作，无需改动主仓代码。
-
-## 二、插件定义与 6 项标准协议契约
+## 二、插件结构与事件
 
 一个标准的 `externalDataset` 插件目录包含：
 
@@ -45,30 +35,23 @@ my-external-dataset/
 └── tsconfig.json
 ```
 
-### 1. 6 项协议事件总览
+### 1. 协议事件
 
-插件在 `provider` 中按需实现以下事件；构建时 CLI 会自动推导出 `supportedEvents`：
+SDK 根据 `provider` 实现的方法生成 `supportedEvents`。只有 `search` 必填。下表列出插件服务提供的接口。
 
-| 事件名             |  必填  | 运行时接口                                 | 触发时机与宿主行为                                                                   |
-| ------------------ | :----: | ------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `search`           | **是** | `POST /external-dataset/search`            | 搜索测试、应用/工作流检索及开放检索 API 的实时召回入口                               |
-| `validate`         |   否   | `POST /external-dataset/validate`          | 建库/编辑页点击「测试连接」时校验地址与凭据；未实现时前端隐藏按钮                    |
-| `listDatasets`     |   否   | `POST /external-dataset/list-datasets`     | 拉取远端知识库分页列表；声明支持时前端进入**两步式建库**并强制选定 `remoteDatasetId` |
-| `getDocument`      |   否   | `POST /external-dataset/get-document`      | 点击引用「查看原文」时拉取文档内容，支持 `chunks`、`text` 或 `url` 三种形态          |
-| `getChunk`         |   否   | `POST /external-dataset/get-chunk`         | 在对话引用弹窗中按需实时读取单条命中分块正文                                         |
-| `downloadDocument` |   否   | `POST /external-dataset/download-document` | 原文抽屉点击「打开原文 / 下载」时由服务端代理下载原始文件（上限 20 MiB）             |
+| 事件           | 运行时接口                             | 调用时机                                     |
+| -------------- | -------------------------------------- | -------------------------------------------- |
+| `search`       | `POST /external-dataset/search`        | 搜索测试、应用、工作流或开放 API 发起检索    |
+| `validate`     | `POST /external-dataset/validate`      | 测试连接和凭据                               |
+| `listDatasets` | `POST /external-dataset/list-datasets` | 建库或编辑时分页列出可选的远端知识库         |
+| `getChunks`    | `POST /external-dataset/get-chunks`    | 悬浮查看单条引用或批量读取引用列表           |
+| `getDocument`  | `POST /external-dataset/get-document`  | 预览引用文档，支持 `chunks`、`text` 和 `url` |
 
-<Alert context="info">
+插件检索返回 `chunks[]`。FastGPT 把每条命中的 `id` 映射到 `externalSource.chunkId`，文档 ID、原文链接、插件名称和能力也放入 `externalSource`。`metadata` 只放上游检索元数据。原生库结果不带 `externalSource`。
 
-引用侧权限由「插件声明的能力」与「检索返回的定位标识」共同决定：
-
-- `canReadExternalSource` = 插件实现 `getDocument` 且分块返回非空 `documentId`
-- `canReadExternalChunk` = 插件实现 `getChunk` 且分块同时返回非空 `id` 与 `documentId`
-- `canDownloadExternalSource` = 插件实现 `downloadDocument` 且分块返回非空 `documentId`
-
-因此，当同一插件的某种低权限凭证不支持段落或原文接口时（例如 MaxKB v3 的 `chat-` API Key），只需在 `search` 返回分块中省略 `documentId`，即可让宿主优雅降级为仅检索模式。
-
-</Alert>
+- `getChunks` 要求命中包含 `id`，`getDocument` 要求包含 `documentId`。可以将某条命中的 `capabilities.getChunks` 或 `capabilities.getDocument` 设为 `false`，关闭相应能力。设为 `true` 无法补齐缺失的事件或 ID。
+- 每次 `getChunks` 传入同一知识库的 1～100 条 `items`。结果逐条原样返回 `chunkId` 和可选的 `documentId`，成功返回 `ok` 和非空 `content`，查无数据返回 `not_found`，单条异常返回 `error`。顺序可变，缺项或重复项不能替代其他引用。
+- `getDocument` 可用 `chunkId` 定位命中，用 `page` 和 `pageSize` 分页。阅读器优先使用文档新返回的 `sourceUrl`，再尝试检索结果中的链接。仅提供链接时可返回 `{ kind: 'url', documentId, url }`。没有有效链接时隐藏打开原文入口。
 
 ### 2. 核心 Schema 与字段约定
 
@@ -85,12 +68,13 @@ my-external-dataset/
 
 ### 3. 各事件入参、出参与最小示例
 
+示例只在测试连接时访问上游，其余事件用一篇固定文档演示返回结构。发布前请替换为真实的上游调用。
+
 ```ts
 import {
   defineExternalDataset,
   defineExternalDatasetManifest,
-  defineSecretSchema,
-  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
+  defineSecretSchema
 } from '@fastgpt-plugin/sdk-factory';
 import z from 'zod';
 
@@ -135,19 +119,16 @@ export default defineExternalDataset({
   inputSchema,
   provider: {
     async validate(ctx) {
-      // 返回 { ok: boolean, message?: string }
       const res = await fetch(`${ctx.secrets.baseUrl}/datasets?page=1&pageSize=1`, {
         headers: { Authorization: `Bearer ${ctx.secrets.apiKey}` },
         signal: AbortSignal.timeout(30_000)
       });
       return res.ok ? { ok: true } : { ok: false, message: `HTTP ${res.status}` };
     },
-    async listDatasets(input, ctx) {
-      // 返回 { datasets: [{ id, name, description? }], hasMore?: boolean }
+    async listDatasets() {
       return { datasets: [{ id: 'kb-1', name: 'Product Docs' }], hasMore: false };
     },
-    async search(input, ctx) {
-      // ctx.remoteDatasetId 为选中的远端知识库 ID
+    async search() {
       return {
         chunks: [
           {
@@ -161,8 +142,7 @@ export default defineExternalDataset({
         ]
       };
     },
-    async getDocument(input, ctx) {
-      // 支持 kind: 'chunks' | 'text' | 'url'
+    async getDocument(input) {
       return {
         kind: 'chunks',
         documentId: input.documentId,
@@ -172,20 +152,13 @@ export default defineExternalDataset({
         hasMore: false
       };
     },
-    async getChunk(input, ctx) {
+    async getChunks({ items }) {
       return {
-        chunkId: input.chunkId,
-        documentId: input.documentId,
-        content: 'Matched chunk text'
-      };
-    },
-    async downloadDocument(input, ctx) {
-      // 读取二进制时务必校验字节数 <= MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES (20 MiB)
-      return {
-        documentId: input.documentId,
-        filename: 'guide.pdf',
-        mimeType: 'application/pdf',
-        contentBase64: Buffer.from('...').toString('base64')
+        items: items.map((ref) =>
+          ref.chunkId === 'chunk-1' && ref.documentId === 'doc-1'
+            ? { ...ref, status: 'ok' as const, content: 'Matched chunk text' }
+            : { ...ref, status: 'not_found' as const }
+        )
       };
     }
   }
@@ -203,18 +176,15 @@ export default defineExternalDataset({
    - 调用的上游接口清单与已知限制（如不支持下载非文件上传类文档）。
 3. **关键提示写入 `secretSchema` 字段描述**：普通成员建库时只看到表单字段描述，因此将「填错会导致连接失败或能力降级」的关键说明写在对应字段的 `description` 中。
 
-## 四、安全与实现红线
+## 四、链接与异常处理
 
-- **严禁伪造相关性分数**：上游未返回有效分数（或返回 `0` / `NaN` / `null`）时直接省略 `score`，由 FastGPT 重排模型统一打分。
-- **URL 协议白名单**：透传 `sourceUrl` 或 `getDocument` 的 `kind: 'url'` 时，仅保留 `http://` 与 `https://`，严禁透传 `javascript:`、`data:`、`file:` 等危险协议。
-- **防止跨源凭证泄漏**：若 `downloadDocument` 需先获取预签名下载地址再二次拉取文件，**仅在文件地址与 `baseUrl` 同源时**才附带上游 `Authorization` 请求头，避免将 API Key 发送给外部对象存储域名。
-- **流式有界下载与超时保护**：所有上游请求均应设置 `AbortSignal.timeout(30_000)`；`downloadDocument` 须在读取响应流过程中实时累计字节数，超过 `MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES`（20 MiB）立即取消流并抛错。
-- **身份一致性校验**：`getDocument` 与 `getChunk` 应核对上游返回的 `documentId` / `chunkId` 与入参一致，避免旧版模糊查询接口误返回其他文档或分块。
-- **Fail-Fast 不静默吞错**：上游鉴权失败、业务状态码非零（即使 HTTP 200）或超时必须抛出明确错误，不要静默返回空数组。
+- 只返回上游实际提供的有效分数。读取文档或分块时核对返回的 ID，尤其要注意列表接口可能返回相似结果。
+- 遵守 `showCite`、`showFullText` 和 `canDownloadSource` 权限。浏览器直接打开 HTTP(S) 链接，需要鉴权时可在预览时生成短期签名链接。勿把 API Key 放进链接或元数据。FastGPT 不转发文件，也不替浏览器附加上游鉴权头。
+- 上游请求应设置超时。鉴权、超时和业务错误应明确报告，只有确定满足接口兼容条件时才改用备用请求。
 
-## 五、不写插件直接接入：Custom HTTP 标准协议
+## 五、直接接入自定义 HTTP 服务
 
-如果你只需要对接企业内部自研检索服务，可以直接安装官方 **自定义 HTTP 知识库**（`custom-http-dataset`）插件，并在自研服务上实现统一的 6 接口 REST 契约，无需自行编写和维护 `.pkg` 插件。完整 REST 协议与请求/响应示例见[自定义 HTTP 知识库接入指南](/guide/dataset/external-dataset/custom-http)。
+[自定义 HTTP 知识库指南](/guide/dataset/external-dataset/custom-http) 说明了同一 `baseUrl` 下的四条路由。`GET /datasets` 同时用于连接测试和列库，检索、分块回源和预览分别使用 `POST /datasets/{datasetId}/search`、`POST /datasets/{datasetId}/chunks` 和 `GET /datasets/{datasetId}/documents/{documentId}`。
 
 ## 六、本地测试、校验与打包发布
 
@@ -223,9 +193,9 @@ export default defineExternalDataset({
 ```bash
 pnpm test
 pnpm type-check
-npx @fastgpt-plugin/cli build --minify
-npx @fastgpt-plugin/cli check --entry . --output ./dist
-npx @fastgpt-plugin/cli pack
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 build --minify
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 check --entry . --output ./dist
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 pack
 ```
 
 生成 `.pkg` 文件后，系统管理员（`root` 账号）可在 **管理员 → 系统资源 → 外部知识库** 点击本地上传验证，或在打包发布前参阅[调试、打包与发布](/plugin/debugging-and-publishing)与[插件包与 SDK 参考](/plugin/package-reference)。

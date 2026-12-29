@@ -381,8 +381,6 @@
   "external_dataset_connection_testing": "테스트 중",
   "external_dataset_connection_and_loaded": "연결 성공, 원격 지식 베이스 {{count}}개를 불러왔습니다",
   "external_dataset_no_plugin_short": "사용 가능한 외부 지식 베이스 플러그인 없음",
-  "external_dataset_download_unsupported": "이 외부 지식 베이스는 원본 파일 다운로드를 지원하지 않습니다",
-  "external_dataset_download_failed": "외부 지식 베이스 원본 파일 다운로드에 실패했거나 크기 제한을 초과했습니다",
   "external_dataset_required_incomplete_tip": "먼저 위의 모든 필수 항목을 입력해 주세요",
   "external_dataset_remote_select_required_tip": "먼저 연결 테스트를 실행하고 대상 원격 지식 베이스를 선택해 주세요"
 }

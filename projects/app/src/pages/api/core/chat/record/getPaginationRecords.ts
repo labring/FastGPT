@@ -130,6 +130,7 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
         item = sanitizeOutLinkChatHistoryItem(item, {
           showCite: authRes.showCite,
           showFullText: authRes.showFullText,
+          canDownloadSource: authRes.canDownloadSource,
           isPlugin,
           showRunningStatus: authRes.showRunningStatus,
           showSkillReferences: authRes.showSkillReferences

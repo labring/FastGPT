@@ -381,8 +381,6 @@
   "external_dataset_connection_testing": "測試中",
   "external_dataset_connection_and_loaded": "連線成功，已拉取 {{count}} 個遠端知識庫",
   "external_dataset_no_plugin_short": "暫無可用外部知識庫外掛",
-  "external_dataset_download_unsupported": "該第三方知識庫不支援下載原文",
-  "external_dataset_download_failed": "外部知識庫原文下載失敗或超過大小限制",
   "external_dataset_required_incomplete_tip": "請先填寫上方所有必填資訊",
   "external_dataset_remote_select_required_tip": "請先點擊連線測試並選擇目標遠端知識庫"
 }

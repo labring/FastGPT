@@ -1447,8 +1447,8 @@ describe('dispatchDatasetSearch', () => {
       chunkIndex: 0,
       score: [],
       updateTime: new Date(),
-      isExternalDataset: true,
-      externalTargetFingerprint: 'v1:must-never-leak-to-tool-output'
+      externalTargetFingerprint: 'v1:must-never-leak-to-tool-output',
+      externalSource: {}
     };
     defaultSearchDatasetDataMock.mockResolvedValueOnce({
       searchRes: [internalQuote],

@@ -3,10 +3,8 @@ import { pluginClient, withPluginClientLocale } from './index';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import type {
   ExternalDatasetDetailType,
-  ExternalDatasetDownloadDocumentParamsType,
-  ExternalDatasetDownloadDocumentResultType,
-  ExternalDatasetGetChunkParamsType,
-  ExternalDatasetGetChunkResultType,
+  ExternalDatasetGetChunksParamsType,
+  ExternalDatasetGetChunksResultType,
   ExternalDatasetGetDocumentParamsType,
   ExternalDatasetGetDocumentResultType,
   ExternalDatasetListDatasetsParamsType,
@@ -103,22 +101,12 @@ export const getExternalDatasetDocument = (
     options?.signal ? { signal: options.signal } : undefined
   );
 
-/** 直接透传第三方知识库读取单个命中分块正文（无服务端缓存）。 */
-export const getExternalDatasetChunk = (
-  params: ExternalDatasetGetChunkParamsType,
+/** 直接透传第三方知识库批量读取命中分块正文（无服务端缓存）。 */
+export const getExternalDatasetChunks = (
+  params: ExternalDatasetGetChunksParamsType,
   options?: { signal?: AbortSignal }
-): Promise<ExternalDatasetGetChunkResultType> =>
-  pluginClient.getExternalDatasetChunk(
-    params,
-    options?.signal ? { signal: options.signal } : undefined
-  );
-
-/** 代理下载第三方知识库文档的原始文件。 */
-export const downloadExternalDatasetDocument = (
-  params: ExternalDatasetDownloadDocumentParamsType,
-  options?: { signal?: AbortSignal }
-): Promise<ExternalDatasetDownloadDocumentResultType> =>
-  pluginClient.downloadExternalDatasetDocument(
+): Promise<ExternalDatasetGetChunksResultType> =>
+  pluginClient.getExternalDatasetChunks(
     params,
     options?.signal ? { signal: options.signal } : undefined
   );

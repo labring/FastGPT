@@ -4450,7 +4450,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
@@ -4510,23 +4510,35 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
-        /** 外部知识库原文链接（安全 http/https） */
-        sourceUrl?: string;
-        /** 是否来自第三方只读知识库（本地无分块记录） */
-        isExternalDataset?: boolean;
-        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-        remoteDocumentId?: string;
-        /** 外部知识库引用是否支持服务端按需拉取原文 */
-        canReadExternalSource?: boolean;
-        /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-        canReadExternalChunk?: boolean;
-        /** 外部知识库引用是否支持服务端代理下载原始文件 */
-        canDownloadExternalSource?: boolean;
-        /** 外部知识库所属插件多语言名称（仅展示） */
-        externalDatasetPluginName?: unknown;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
       }
     | {
-        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
@@ -4549,33 +4561,44 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 外部知识库原文链接（安全 http/https） */
-        sourceUrl?: string;
-        /** 是否来自第三方只读知识库（本地无分块记录） */
-        isExternalDataset?: boolean;
-        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-        remoteDocumentId?: string;
-        /** 外部知识库引用是否支持服务端按需拉取原文 */
-        canReadExternalSource?: boolean;
-        /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-        canReadExternalChunk?: boolean;
-        /** 外部知识库引用是否支持服务端代理下载原始文件 */
-        canDownloadExternalSource?: boolean;
-        /** 外部知识库所属插件多语言名称（仅展示） */
-        externalDatasetPluginName?: unknown;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
         /** 检索排名 */
         retrievalRank?: number;
         /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
         q?: string;
-        /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+        /** 音视频片段时间轴元数据 */
         metadata?: {
           /** 媒体片段起始秒数 */
-          startSeconds?: number;
+          startSeconds: number;
           /** 媒体片段结束秒数 */
-          endSeconds?: number;
+          endSeconds: number;
           /** 章节标题 */
           title?: string;
-          [key: string]: unknown | undefined;
         };
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
@@ -4642,7 +4665,7 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
@@ -4702,23 +4725,35 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
-        /** 外部知识库原文链接（安全 http/https） */
-        sourceUrl?: string;
-        /** 是否来自第三方只读知识库（本地无分块记录） */
-        isExternalDataset?: boolean;
-        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-        remoteDocumentId?: string;
-        /** 外部知识库引用是否支持服务端按需拉取原文 */
-        canReadExternalSource?: boolean;
-        /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-        canReadExternalChunk?: boolean;
-        /** 外部知识库引用是否支持服务端代理下载原始文件 */
-        canDownloadExternalSource?: boolean;
-        /** 外部知识库所属插件多语言名称（仅展示） */
-        externalDatasetPluginName?: unknown;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
       }
     | {
-        /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
@@ -4741,33 +4776,44 @@ export type ChatRecordsGetResponseDataRes = Array<{
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
-        /** 外部知识库原文链接（安全 http/https） */
-        sourceUrl?: string;
-        /** 是否来自第三方只读知识库（本地无分块记录） */
-        isExternalDataset?: boolean;
-        /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-        remoteDocumentId?: string;
-        /** 外部知识库引用是否支持服务端按需拉取原文 */
-        canReadExternalSource?: boolean;
-        /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-        canReadExternalChunk?: boolean;
-        /** 外部知识库引用是否支持服务端代理下载原始文件 */
-        canDownloadExternalSource?: boolean;
-        /** 外部知识库所属插件多语言名称（仅展示） */
-        externalDatasetPluginName?: unknown;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
         /** 检索排名 */
         retrievalRank?: number;
         /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
         q?: string;
-        /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+        /** 音视频片段时间轴元数据 */
         metadata?: {
           /** 媒体片段起始秒数 */
-          startSeconds?: number;
+          startSeconds: number;
           /** 媒体片段结束秒数 */
-          endSeconds?: number;
+          endSeconds: number;
           /** 章节标题 */
           title?: string;
-          [key: string]: unknown | undefined;
         };
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
@@ -5092,7 +5138,7 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
@@ -5152,23 +5198,35 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
@@ -5191,33 +5249,44 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
               /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
               q?: string;
-              /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+              /** 音视频片段时间轴元数据 */
               metadata?: {
                 /** 媒体片段起始秒数 */
-                startSeconds?: number;
+                startSeconds: number;
                 /** 媒体片段结束秒数 */
-                endSeconds?: number;
+                endSeconds: number;
                 /** 章节标题 */
                 title?: string;
-                [key: string]: unknown | undefined;
               };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
@@ -5272,7 +5341,7 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
@@ -5332,23 +5401,35 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
@@ -5371,33 +5452,44 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
               /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
               q?: string;
-              /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+              /** 音视频片段时间轴元数据 */
               metadata?: {
                 /** 媒体片段起始秒数 */
-                startSeconds?: number;
+                startSeconds: number;
                 /** 媒体片段结束秒数 */
-                endSeconds?: number;
+                endSeconds: number;
                 /** 章节标题 */
                 title?: string;
-                [key: string]: unknown | undefined;
               };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
@@ -6204,7 +6296,7 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
@@ -6264,23 +6356,35 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
-                /** 外部知识库原文链接（安全 http/https） */
-                sourceUrl?: string;
-                /** 是否来自第三方只读知识库（本地无分块记录） */
-                isExternalDataset?: boolean;
-                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-                remoteDocumentId?: string;
-                /** 外部知识库引用是否支持服务端按需拉取原文 */
-                canReadExternalSource?: boolean;
-                /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-                canReadExternalChunk?: boolean;
-                /** 外部知识库引用是否支持服务端代理下载原始文件 */
-                canDownloadExternalSource?: boolean;
-                /** 外部知识库所属插件多语言名称（仅展示） */
-                externalDatasetPluginName?: unknown;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
               }
             | {
-                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
@@ -6303,33 +6407,44 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 外部知识库原文链接（安全 http/https） */
-                sourceUrl?: string;
-                /** 是否来自第三方只读知识库（本地无分块记录） */
-                isExternalDataset?: boolean;
-                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-                remoteDocumentId?: string;
-                /** 外部知识库引用是否支持服务端按需拉取原文 */
-                canReadExternalSource?: boolean;
-                /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-                canReadExternalChunk?: boolean;
-                /** 外部知识库引用是否支持服务端代理下载原始文件 */
-                canDownloadExternalSource?: boolean;
-                /** 外部知识库所属插件多语言名称（仅展示） */
-                externalDatasetPluginName?: unknown;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
                 /** 检索排名 */
                 retrievalRank?: number;
                 /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
                 q?: string;
-                /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+                /** 音视频片段时间轴元数据 */
                 metadata?: {
                   /** 媒体片段起始秒数 */
-                  startSeconds?: number;
+                  startSeconds: number;
                   /** 媒体片段结束秒数 */
-                  endSeconds?: number;
+                  endSeconds: number;
                   /** 章节标题 */
                   title?: string;
-                  [key: string]: unknown | undefined;
                 };
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
@@ -6396,7 +6511,7 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
@@ -6456,23 +6571,35 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
-                /** 外部知识库原文链接（安全 http/https） */
-                sourceUrl?: string;
-                /** 是否来自第三方只读知识库（本地无分块记录） */
-                isExternalDataset?: boolean;
-                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-                remoteDocumentId?: string;
-                /** 外部知识库引用是否支持服务端按需拉取原文 */
-                canReadExternalSource?: boolean;
-                /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-                canReadExternalChunk?: boolean;
-                /** 外部知识库引用是否支持服务端代理下载原始文件 */
-                canDownloadExternalSource?: boolean;
-                /** 外部知识库所属插件多语言名称（仅展示） */
-                externalDatasetPluginName?: unknown;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
               }
             | {
-                /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
@@ -6495,33 +6622,44 @@ export type ChatRecordsListByAnchorRes = {
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
-                /** 外部知识库原文链接（安全 http/https） */
-                sourceUrl?: string;
-                /** 是否来自第三方只读知识库（本地无分块记录） */
-                isExternalDataset?: boolean;
-                /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-                remoteDocumentId?: string;
-                /** 外部知识库引用是否支持服务端按需拉取原文 */
-                canReadExternalSource?: boolean;
-                /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-                canReadExternalChunk?: boolean;
-                /** 外部知识库引用是否支持服务端代理下载原始文件 */
-                canDownloadExternalSource?: boolean;
-                /** 外部知识库所属插件多语言名称（仅展示） */
-                externalDatasetPluginName?: unknown;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
                 /** 检索排名 */
                 retrievalRank?: number;
                 /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
                 q?: string;
-                /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+                /** 音视频片段时间轴元数据 */
                 metadata?: {
                   /** 媒体片段起始秒数 */
-                  startSeconds?: number;
+                  startSeconds: number;
                   /** 媒体片段结束秒数 */
-                  endSeconds?: number;
+                  endSeconds: number;
                   /** 章节标题 */
                   title?: string;
-                  [key: string]: unknown | undefined;
                 };
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
@@ -6711,7 +6849,7 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
@@ -6771,23 +6909,35 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
@@ -6810,33 +6960,44 @@ export type ChatRecordsListByAnchorRes = {
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
-              /** 外部知识库原文链接（安全 http/https） */
-              sourceUrl?: string;
-              /** 是否来自第三方只读知识库（本地无分块记录） */
-              isExternalDataset?: boolean;
-              /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-              remoteDocumentId?: string;
-              /** 外部知识库引用是否支持服务端按需拉取原文 */
-              canReadExternalSource?: boolean;
-              /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-              canReadExternalChunk?: boolean;
-              /** 外部知识库引用是否支持服务端代理下载原始文件 */
-              canDownloadExternalSource?: boolean;
-              /** 外部知识库所属插件多语言名称（仅展示） */
-              externalDatasetPluginName?: unknown;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
               /** 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文） */
               q?: string;
-              /** 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据） */
+              /** 音视频片段时间轴元数据 */
               metadata?: {
                 /** 媒体片段起始秒数 */
-                startSeconds?: number;
+                startSeconds: number;
                 /** 媒体片段结束秒数 */
-                endSeconds?: number;
+                endSeconds: number;
                 /** 章节标题 */
                 title?: string;
-                [key: string]: unknown | undefined;
               };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
@@ -8671,13 +8832,7 @@ export type DatasetsDetailRes = {
     inputSchema?: Record<string, unknown>;
     /** 插件声明支持的运行时事件集合 */
     supportedEvents?: Array<
-      | 'search'
-      | 'validate'
-      | 'listDatasets'
-      | 'getDocument'
-      | 'getChunk'
-      | 'downloadDocument'
-      | 'unknown'
+      'search' | 'validate' | 'listDatasets' | 'getDocument' | 'getChunks' | 'unknown'
     >;
   };
   /** 权限对象序列化后的 JSON 结构 */
@@ -9044,7 +9199,7 @@ export type DatasetsSearchRes = {
     a?: string;
     /** 图片 ID */
     imageId?: string;
-    /** 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID） */
+    /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
     id: string;
     /** 数据集 ID */
     datasetId: string;
@@ -9102,20 +9257,32 @@ export type DatasetsSearchRes = {
     retrievalRank?: number;
     /** 分块或用户问题中出现的原词到标准词映射 */
     synonymMappings?: Record<string, string>;
-    /** 外部知识库原文链接（安全 http/https） */
-    sourceUrl?: string;
-    /** 是否来自第三方只读知识库（本地无分块记录） */
-    isExternalDataset?: boolean;
-    /** 外部知识库远端文档 ID（用于服务端按需代理拉取原文） */
-    remoteDocumentId?: string;
-    /** 外部知识库引用是否支持服务端按需拉取原文 */
-    canReadExternalSource?: boolean;
-    /** 外部知识库引用是否支持按需透传读取单个分块正文 */
-    canReadExternalChunk?: boolean;
-    /** 外部知识库引用是否支持服务端代理下载原始文件 */
-    canDownloadExternalSource?: boolean;
-    /** 外部知识库所属插件多语言名称（仅展示） */
-    externalDatasetPluginName?: unknown;
+    /** 第三方知识库的文档、分块和可用回源能力 */
+    externalSource?: {
+      /** 远端文档 ID */
+      documentId?: string;
+      /** 远端分块 ID */
+      chunkId?: string;
+      /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+      sourceUrl?: string;
+      /** 插件显示名称 */
+      pluginName?:
+        | {
+            en: string;
+            'zh-CN': string;
+            'zh-Hant'?: string;
+            'ko-KR'?: string;
+            'tr-TR'?: string;
+            ar?: string;
+          }
+        | string;
+      capabilities?: {
+        /** 允许回源读取引用分块 */
+        getChunks?: boolean;
+        /** 允许预览文档 */
+        getDocument?: boolean;
+      };
+    };
   }>;
   meta: {
     /** 搜索耗时，毫秒 */

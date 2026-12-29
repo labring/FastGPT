@@ -212,8 +212,8 @@ describe('structured knowledge search HTTP boundary', () => {
           chunkIndex: 0,
           score: [],
           updateTime: new Date(),
-          isExternalDataset: true,
-          externalTargetFingerprint: 'v1:must-never-leak'
+          externalTargetFingerprint: 'v1:must-never-leak',
+          externalSource: {}
         }
       ],
       meta: {

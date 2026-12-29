@@ -36,29 +36,15 @@ const SHRINK_ROOT_F = [...AUTH_CHILD_F, 'totalPoints'];
 const ROW_MATCH_F = 'id nodeId moduleType'.split(' ');
 const AUTH_QF = ['id', 'collectionId'];
 const EXTERNAL_AUTH_QF = [
-  'id',
-  'collectionId',
+  ...AUTH_QF,
   'datasetId',
-  'isExternalDataset',
-  'remoteDocumentId',
-  'canReadExternalChunk',
-  'canDownloadExternalSource',
   'externalTargetFingerprint',
   'chunkIndex',
-  'sourceName',
-  'metadata'
+  'sourceName'
 ];
 const Q_EXTRA = 'collectionType datasetId sourceId sourceName chunkIndex score metadata'.split(' ');
 const PREVIEW_QF = [...AUTH_QF, ...Q_EXTRA];
-const EXTERNAL_PREVIEW_QF = [
-  ...new Set([
-    ...PREVIEW_QF,
-    ...EXTERNAL_AUTH_QF,
-    'sourceUrl',
-    'canReadExternalSource',
-    'externalDatasetPluginName'
-  ])
-];
+const EXTERNAL_PREVIEW_QF = [...PREVIEW_QF, 'externalSource', 'externalTargetFingerprint'];
 const SubagentSchema = z.object({
   input: z.array(UserChatItemValueItemSchema),
   steps: z.array(AIChatItemValueSchema)
@@ -92,16 +78,13 @@ const pickSkeleton = (
   if (shrink) out.moduleName = '';
   const qs = Array.isArray(node.quoteList)
     ? node.quoteList.filter(isPlainRecord).map((q) => {
-        const isExternal = q.isExternalDataset === true;
-        const fields =
-          mode === 'root'
-            ? isExternal
-              ? EXTERNAL_PREVIEW_QF
-              : PREVIEW_QF
-            : isExternal
-              ? EXTERNAL_AUTH_QF
-              : AUTH_QF;
-        return pick(q, fields);
+        const source = q.externalSource;
+        if (!isPlainRecord(source)) return pick(q, mode === 'root' ? PREVIEW_QF : AUTH_QF);
+        if (mode === 'root') return pick(q, EXTERNAL_PREVIEW_QF);
+        return {
+          ...pick(q, EXTERNAL_AUTH_QF),
+          externalSource: pick(source, ['documentId', 'chunkId', 'capabilities'])
+        };
       })
     : [];
   if (qs.length) out.quoteList = qs;

@@ -165,7 +165,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     isProxy: authRes.isProxy,
     canWrite: authRes.canWrite
   });
-  const { teamId, showCite = true, showFullText, canWrite = false } = authRes;
+  const { teamId, showCite = true, showFullText, canDownloadSource, canWrite = false } = authRes;
   const isOutLink = authRes.authType === AuthUserTypeEnum.outLink;
   const canReadModerationRecords = Boolean(canWrite);
   const resolvedSourceId = authRes.sourceId;
@@ -226,6 +226,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           sanitizeOutLinkChatHistoryItem(item, {
             showCite,
             showFullText,
+            canDownloadSource,
             isPlugin,
             showRunningStatus: authRes.showRunningStatus,
             showSkillReferences: authRes.showSkillReferences
@@ -772,6 +773,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
                   ...(isOutLink
                     ? {
                         showFullText,
+                        canDownloadSource,
                         ...(showFullText === false
                           ? { aiResponseValue: aiValueItem?.value ?? [] }
                           : {})

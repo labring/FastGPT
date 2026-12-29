@@ -545,13 +545,13 @@ describe('ExternalDatasetRuntimeMetaSchema', () => {
   it('degrades unknown future plugin events to unknown instead of failing read parsing', () => {
     const parsed = ExternalDatasetRuntimeMetaSchema.parse({
       available: true,
-      supportedEvents: ['search', 'getChunk', 'downloadDocument', 'listDocuments']
+      supportedEvents: ['search', 'getChunks', 'getDocument', 'listDocuments']
     });
 
     expect(parsed.supportedEvents).toEqual([
       'search',
-      'getChunk',
-      'downloadDocument',
+      'getChunks',
+      'getDocument',
       UNKNOWN_ENUM_VALUE
     ]);
   });

@@ -34,14 +34,14 @@ import { Alert } from '@/components/docs/Alert';
 
 ![Create RAGFlow external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-ragflow-modal.png.webp)
 
-## 3. Retrieval, Citations, and Version Compatibility
+## 3. Retrieval and version compatibility
 
-- **Full 6-event support**: Supports connectivity validation, Dataset listing, live retrieval (`POST /api/v1/retrieval`), single-Chunk lookup, paginated document Chunk preview, and proxied file downloads (up to `20 MiB`).
-- **Legacy RAGFlow Chunk fallback**: Single-Chunk lookups call `/chunks/{chunkId}` first and automatically fall back to `/chunks?id={chunkId}` when RAGFlow (such as `0.20.5`) returns HTTP `404`/`405` or an HTTP `200` `code=100` `MethodNotAllowed`/`NotFound` envelope, strictly verifying that the returned Chunk ID matches the requested ID.
-- **HTTP 200 envelope error detection**: Both JSON and file-download calls inspect RAGFlow's `code === 0` envelope and surface upstream error messages even when RAGFlow returns HTTP `200`.
+The plugin sends `question`, the target `dataset_ids` and `page: 1` to `POST /api/v1/retrieval`. Citations load in batches per dataset and document previews support pagination.
+
+Some versions, including 0.20.5, lack a single-chunk route. On HTTP 404, HTTP 405 or an explicit route error, the plugin requests `/chunks?id={chunkId}` and verifies the returned ID. Authentication failures, `ModelNotFound` and timeouts do not trigger this fallback.
 
 ## 4. Troubleshooting
 
 - **`RAGFlow API error (code=109)` or auth failure**: Confirm the API key is valid and its owner has read access to the target RAGFlow Dataset.
 - **Empty retrieval results**: Make sure documents have finished parsing inside RAGFlow and return hits in RAGFlow's own retrieval test.
-- **File exceeds download limit**: Proxied downloads are capped at `20 MiB`; download larger originals directly from RAGFlow.
+- **No original link**. The file API requires server credentials. Use the chunk and document previews or open the file in RAGFlow.

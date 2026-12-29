@@ -117,6 +117,7 @@ export const sanitizeOutLinkChatHistoryItem = <
     | {
         showCite: boolean;
         showFullText?: boolean;
+        canDownloadSource?: boolean;
         isPlugin?: boolean;
         showRunningStatus?: boolean;
         showSkillReferences?: boolean;
@@ -132,6 +133,7 @@ export const sanitizeOutLinkChatHistoryItem = <
 
   const showCite = typeof options === 'boolean' ? options : options.showCite;
   const showFullText = typeof options === 'boolean' ? undefined : options.showFullText;
+  const canDownloadSource = typeof options !== 'boolean' && options.canDownloadSource === true;
   const isPlugin = typeof options === 'boolean' ? false : options.isPlugin === true;
   const showRunningStatus = typeof options === 'boolean' ? undefined : options.showRunningStatus;
   const showSkillReferences =
@@ -203,6 +205,7 @@ export const sanitizeOutLinkChatHistoryItem = <
             nodeResponses: item.responseData,
             responseDetail: showCite,
             showFullText,
+            canDownloadSource,
             aiResponseValue: sanitizedValue
           })
         : undefined
@@ -210,6 +213,7 @@ export const sanitizeOutLinkChatHistoryItem = <
           nodeRespones: item.responseData,
           responseDetail: showCite,
           showFullText,
+          canDownloadSource,
           aiResponseValue: sanitizedValue
         })
   };

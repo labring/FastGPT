@@ -1012,12 +1012,35 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem(FastGPTRes
     index: float = Field(description="索引")
 
 
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourcePluginNameVariant1(FastGPTResponseModel):
+    en: str
+    zh_cn: str = Field(validation_alias=AliasChoices("zh_cn", "zh-CN"), serialization_alias="zh-CN")
+    zh_hant: str | None = Field(default=None, validation_alias=AliasChoices("zh_hant", "zh-Hant"), serialization_alias="zh-Hant")
+    ko_kr: str | None = Field(default=None, validation_alias=AliasChoices("ko_kr", "ko-KR"), serialization_alias="ko-KR")
+    tr_tr: str | None = Field(default=None, validation_alias=AliasChoices("tr_tr", "tr-TR"), serialization_alias="tr-TR")
+    ar: str | None = None
+
+
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourceCapabilities(FastGPTResponseModel):
+    get_chunks: bool | None = Field(default=None, validation_alias=AliasChoices("get_chunks", "getChunks"), serialization_alias="getChunks", description="允许回源读取引用分块")
+    get_document: bool | None = Field(default=None, validation_alias=AliasChoices("get_document", "getDocument"), serialization_alias="getDocument", description="允许预览文档")
+
+
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource(FastGPTResponseModel):
+    """第三方知识库的文档、分块和可用回源能力"""
+    document_id: str | None = Field(default=None, validation_alias=AliasChoices("document_id", "documentId"), serialization_alias="documentId", description="远端文档 ID")
+    chunk_id: str | None = Field(default=None, validation_alias=AliasChoices("chunk_id", "chunkId"), serialization_alias="chunkId", description="远端分块 ID")
+    source_url: str | None = Field(default=None, validation_alias=AliasChoices("source_url", "sourceUrl"), serialization_alias="sourceUrl", description="浏览器可直接打开的第三方 HTTP(S) 链接")
+    plugin_name: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourcePluginNameVariant1 | str | None = Field(default=None, validation_alias=AliasChoices("plugin_name", "pluginName"), serialization_alias="pluginName", description="插件显示名称")
+    capabilities: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourceCapabilities | None = None
+
+
 class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseModel):
     """搜索数据响应项"""
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
-    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
@@ -1033,41 +1056,22 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseMode
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
-    source_url: str | None = Field(default=None, validation_alias=AliasChoices("source_url", "sourceUrl"), serialization_alias="sourceUrl", description="外部知识库原文链接（安全 http/https）")
-    is_external_dataset: bool | None = Field(default=None, validation_alias=AliasChoices("is_external_dataset", "isExternalDataset"), serialization_alias="isExternalDataset", description="是否来自第三方只读知识库（本地无分块记录）")
-    remote_document_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_document_id", "remoteDocumentId"), serialization_alias="remoteDocumentId", description="外部知识库远端文档 ID（用于服务端按需代理拉取原文）")
-    can_read_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_source", "canReadExternalSource"), serialization_alias="canReadExternalSource", description="外部知识库引用是否支持服务端按需拉取原文")
-    can_read_external_chunk: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_chunk", "canReadExternalChunk"), serialization_alias="canReadExternalChunk", description="外部知识库引用是否支持按需透传读取单个分块正文")
-    can_download_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_download_external_source", "canDownloadExternalSource"), serialization_alias="canDownloadExternalSource", description="外部知识库引用是否支持服务端代理下载原始文件")
-    external_dataset_plugin_name: Any | None = Field(default=None, validation_alias=AliasChoices("external_dataset_plugin_name", "externalDatasetPluginName"), serialization_alias="externalDatasetPluginName", description="外部知识库所属插件多语言名称（仅展示）")
-
-
-class ChatRecordsGetResponseDataResItemQuoteListItemVariant2Metadata(FastGPTResponseModel):
-    """引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）"""
-    start_seconds: float | None = Field(default=None, validation_alias=AliasChoices("start_seconds", "startSeconds"), serialization_alias="startSeconds", description="媒体片段起始秒数")
-    end_seconds: float | None = Field(default=None, validation_alias=AliasChoices("end_seconds", "endSeconds"), serialization_alias="endSeconds", description="媒体片段结束秒数")
-    title: str | None = Field(default=None, description="章节标题")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
 
 
 class ChatRecordsGetResponseDataResItemQuoteListItemVariant2(FastGPTResponseModel):
     """搜索数据引用响应项（精简）"""
-    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
     collection_type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video"] | None = Field(default=None, validation_alias=AliasChoices("collection_type", "collectionType"), serialization_alias="collectionType", description="集合类型")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
-    source_url: str | None = Field(default=None, validation_alias=AliasChoices("source_url", "sourceUrl"), serialization_alias="sourceUrl", description="外部知识库原文链接（安全 http/https）")
-    is_external_dataset: bool | None = Field(default=None, validation_alias=AliasChoices("is_external_dataset", "isExternalDataset"), serialization_alias="isExternalDataset", description="是否来自第三方只读知识库（本地无分块记录）")
-    remote_document_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_document_id", "remoteDocumentId"), serialization_alias="remoteDocumentId", description="外部知识库远端文档 ID（用于服务端按需代理拉取原文）")
-    can_read_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_source", "canReadExternalSource"), serialization_alias="canReadExternalSource", description="外部知识库引用是否支持服务端按需拉取原文")
-    can_read_external_chunk: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_chunk", "canReadExternalChunk"), serialization_alias="canReadExternalChunk", description="外部知识库引用是否支持按需透传读取单个分块正文")
-    can_download_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_download_external_source", "canDownloadExternalSource"), serialization_alias="canDownloadExternalSource", description="外部知识库引用是否支持服务端代理下载原始文件")
-    external_dataset_plugin_name: Any | None = Field(default=None, validation_alias=AliasChoices("external_dataset_plugin_name", "externalDatasetPluginName"), serialization_alias="externalDatasetPluginName", description="外部知识库所属插件多语言名称（仅展示）")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     q: str | None = Field(default=None, description="历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）")
-    metadata: ChatRecordsGetResponseDataResItemQuoteListItemVariant2Metadata | None = Field(default=None, description="引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）")
+    metadata: ChatRecordsGetCollectionQuotesResListItemMetadata | None = Field(default=None, description="音视频片段时间轴元数据")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
 
 
@@ -2702,7 +2706,7 @@ class DatasetsDetailResExternalDatasetMeta(FastGPTResponseModel):
     plugin_avatar: str | None = Field(default=None, validation_alias=AliasChoices("plugin_avatar", "pluginAvatar"), serialization_alias="pluginAvatar", description="插件图标 URL")
     secret_schema: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("secret_schema", "secretSchema"), serialization_alias="secretSchema", description="插件单层配置 Schema")
     input_schema: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("input_schema", "inputSchema"), serialization_alias="inputSchema", description="插件检索参数能力 Schema")
-    supported_events: list[Literal["search", "validate", "listDatasets", "getDocument", "getChunk", "downloadDocument", "unknown"]] | None = Field(default=None, validation_alias=AliasChoices("supported_events", "supportedEvents"), serialization_alias="supportedEvents", description="插件声明支持的运行时事件集合")
+    supported_events: list[Literal["search", "validate", "listDatasets", "getDocument", "getChunks", "unknown"]] | None = Field(default=None, validation_alias=AliasChoices("supported_events", "supportedEvents"), serialization_alias="supportedEvents", description="插件声明支持的运行时事件集合")
 
 
 class DatasetsDetailRes(FastGPTResponseModel):
@@ -2943,7 +2947,7 @@ class DatasetsSearchResListItem(FastGPTResponseModel):
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
-    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
@@ -2959,13 +2963,7 @@ class DatasetsSearchResListItem(FastGPTResponseModel):
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
-    source_url: str | None = Field(default=None, validation_alias=AliasChoices("source_url", "sourceUrl"), serialization_alias="sourceUrl", description="外部知识库原文链接（安全 http/https）")
-    is_external_dataset: bool | None = Field(default=None, validation_alias=AliasChoices("is_external_dataset", "isExternalDataset"), serialization_alias="isExternalDataset", description="是否来自第三方只读知识库（本地无分块记录）")
-    remote_document_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_document_id", "remoteDocumentId"), serialization_alias="remoteDocumentId", description="外部知识库远端文档 ID（用于服务端按需代理拉取原文）")
-    can_read_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_source", "canReadExternalSource"), serialization_alias="canReadExternalSource", description="外部知识库引用是否支持服务端按需拉取原文")
-    can_read_external_chunk: bool | None = Field(default=None, validation_alias=AliasChoices("can_read_external_chunk", "canReadExternalChunk"), serialization_alias="canReadExternalChunk", description="外部知识库引用是否支持按需透传读取单个分块正文")
-    can_download_external_source: bool | None = Field(default=None, validation_alias=AliasChoices("can_download_external_source", "canDownloadExternalSource"), serialization_alias="canDownloadExternalSource", description="外部知识库引用是否支持服务端代理下载原始文件")
-    external_dataset_plugin_name: Any | None = Field(default=None, validation_alias=AliasChoices("external_dataset_plugin_name", "externalDatasetPluginName"), serialization_alias="externalDatasetPluginName", description="外部知识库所属插件多语言名称（仅展示）")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
 
 
 class DatasetsSearchResMeta(FastGPTResponseModel):

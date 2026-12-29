@@ -1161,8 +1161,8 @@ describe('searchDatasetForInvoke', () => {
               chunkIndex: 0,
               score: [],
               updateTime: new Date(),
-              isExternalDataset: true,
-              externalTargetFingerprint: 'v1:must-not-leak'
+              externalTargetFingerprint: 'v1:must-not-leak',
+              externalSource: {}
             };
             return {
               searchRes: [internalHit],

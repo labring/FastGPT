@@ -1,12 +1,32 @@
+import type { ExternalSourceType } from '@fastgpt/global/core/dataset/type';
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
+import { MAX_EXTERNAL_QUOTE_CHUNKS } from '@fastgpt/global/core/chat/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId, toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import type { ExternalQuoteChunkItemType } from '@fastgpt/global/openapi/core/chat/record/api';
 import type { ResolvedChatAuthTargetInput } from '../type';
 import { getExternalQuoteChunks } from './api';
 
-const EXTERNAL_CHUNK_BATCH_SIZE = 30;
+// 能预览时先打开文档。只有链接的来源可以由浏览器直接访问。
+export const getExternalQuoteAction = ({
+  source,
+  showFullText,
+  canDownloadSource
+}: {
+  source?: ExternalSourceType;
+  showFullText: boolean;
+  canDownloadSource: boolean;
+}) => {
+  if (!showFullText || !source) return;
+  if (source.capabilities?.getDocument && source.documentId) {
+    return { type: 'preview', source: { ...source, documentId: source.documentId } } as const;
+  }
+  if (canDownloadSource && source.sourceUrl && isValidHttpUrl(source.sourceUrl)) {
+    return { type: 'link', url: source.sourceUrl.trim() } as const;
+  }
+};
 
-/** 按单批上限（30 条）并发透传拉取外部知识库分块正文，并按规范化 quoteId 建索引返回。 */
+/** 分批拉取外部知识库分块正文，并按规范化 quoteId 建索引返回。 */
 export const fetchExternalQuoteChunkMap = async ({
   quoteIds,
   chatAuthTarget,
@@ -23,11 +43,11 @@ export const fetchExternalQuoteChunkMap = async ({
   if (uniqueIds.length === 0) return resultMap;
 
   const batches: string[][] = [];
-  for (let i = 0; i < uniqueIds.length; i += EXTERNAL_CHUNK_BATCH_SIZE) {
-    batches.push(uniqueIds.slice(i, i + EXTERNAL_CHUNK_BATCH_SIZE));
+  for (let i = 0; i < uniqueIds.length; i += MAX_EXTERNAL_QUOTE_CHUNKS) {
+    batches.push(uniqueIds.slice(i, i + MAX_EXTERNAL_QUOTE_CHUNKS));
   }
 
-  const responses = await Promise.all(
+  const responses = await Promise.allSettled(
     batches.map((batch) =>
       getExternalQuoteChunks({
         ...chatAuthTarget,
@@ -38,8 +58,14 @@ export const fetchExternalQuoteChunkMap = async ({
     )
   );
 
-  for (const res of responses) {
-    for (const item of res.items) {
+  for (const [index, response] of responses.entries()) {
+    if (response.status === 'rejected') {
+      for (const quoteId of batches[index]) {
+        resultMap.set(quoteId, { quoteId, status: 'error' });
+      }
+      continue;
+    }
+    for (const item of response.value.items) {
       resultMap.set(normalizeEntityId(item.quoteId), item);
     }
   }

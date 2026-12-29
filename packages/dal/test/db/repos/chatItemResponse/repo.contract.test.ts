@@ -2003,8 +2003,8 @@ describe('ChatItemResponseRepository contract suite', () => {
 
         // 外部知识库引用在 full / preview / quoteAuth 三种投影下保持字段隔离（Mongo 验证；OceanBase 独立 PR 适配）：
         // - full 保留完整字段（含 externalTargetFingerprint）
-        // - preview 剥离 externalTargetFingerprint 及任意非 remoteChunkId 的 metadata
-        // - quoteAuth 仅返回外部引用鉴权所需最小字段（含 externalTargetFingerprint 与 remoteChunkId）
+        // - preview 剥离 externalTargetFingerprint 及任意 metadata
+        // - quoteAuth 仅返回外部引用鉴权所需最小字段（含 externalTargetFingerprint 与 externalSource.chunkId）
         if (backend.dialect === 'mongo') {
           await repo.createMany({
             items: [
@@ -2027,17 +2027,14 @@ describe('ChatItemResponseRepository contract suite', () => {
                       a: '',
                       chunkIndex: 2,
                       score: [],
-                      isExternalDataset: true,
-                      externalDatasetPluginName: 'Dify',
-                      remoteDocumentId: 'doc-1',
-                      canReadExternalSource: true,
-                      canReadExternalChunk: true,
-                      canDownloadExternalSource: true,
                       externalTargetFingerprint: 'v1:0123456789abcdef',
-                      sourceUrl: 'https://kb.example.com/doc-1',
-                      metadata: {
-                        remoteChunkId: 'rc-1',
-                        internalTenantSecret: 'must-not-appear-in-preview-or-quoteAuth'
+                      metadata: { internalTenantSecret: 'must-not-appear-in-preview-or-quoteAuth' },
+                      externalSource: {
+                        pluginName: 'Dify',
+                        documentId: 'doc-1',
+                        sourceUrl: 'https://kb.example.com/doc-1',
+                        chunkId: 'rc-1',
+                        capabilities: { getDocument: true, getChunks: true }
                       }
                     }
                   ]
@@ -2073,24 +2070,21 @@ describe('ChatItemResponseRepository contract suite', () => {
           expect(extFull[0]?.data?.quoteList?.[0]).toMatchObject({
             id: 'ext-q1',
             externalTargetFingerprint: 'v1:0123456789abcdef',
-            remoteDocumentId: 'doc-1'
+            externalSource: { documentId: 'doc-1' }
           });
 
           expect(extPreview[0]?.data?.quoteList?.[0]).toMatchObject({
             id: 'ext-q1',
-            isExternalDataset: true,
-            canReadExternalSource: true,
-            canReadExternalChunk: true,
-            canDownloadExternalSource: true,
-            metadata: { remoteChunkId: 'rc-1' }
+            externalSource: {
+              chunkId: 'rc-1',
+              capabilities: { getDocument: true, getChunks: true }
+            }
           });
           expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty('q');
           expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty(
             'externalTargetFingerprint'
           );
-          expect(extPreview[0]?.data?.quoteList?.[0]?.metadata).not.toHaveProperty(
-            'internalTenantSecret'
-          );
+          expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty('metadata');
 
           expect(extQuoteAuth[0]?.data?.quoteList?.[0]).toEqual({
             id: 'ext-q1',
@@ -2098,12 +2092,12 @@ describe('ChatItemResponseRepository contract suite', () => {
             collectionId: 'external:ds-ext-1:doc-1',
             sourceName: 'Remote Doc.md',
             chunkIndex: 2,
-            isExternalDataset: true,
-            remoteDocumentId: 'doc-1',
-            canReadExternalChunk: true,
-            canDownloadExternalSource: true,
             externalTargetFingerprint: 'v1:0123456789abcdef',
-            metadata: { remoteChunkId: 'rc-1' }
+            externalSource: {
+              documentId: 'doc-1',
+              chunkId: 'rc-1',
+              capabilities: { getDocument: true, getChunks: true }
+            }
           });
         }
       });

@@ -91,6 +91,7 @@ export const filterWorkflowFinalResponseData = ({
   canReadModerationRecords = false,
   isPublicShare = false,
   showFullText,
+  canDownloadSource,
   aiResponseValue,
   isOutLink = false,
   isPlugin = false
@@ -101,6 +102,7 @@ export const filterWorkflowFinalResponseData = ({
   canReadModerationRecords?: boolean;
   isPublicShare?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   aiResponseValue?: readonly unknown[];
   isOutLink?: boolean;
   isPlugin?: boolean;
@@ -111,6 +113,7 @@ export const filterWorkflowFinalResponseData = ({
       nodeResponses: responseData,
       responseDetail,
       showFullText,
+      canDownloadSource,
       aiResponseValue
     });
   }
@@ -123,7 +126,8 @@ export const filterWorkflowFinalResponseData = ({
   return filterNodeResponseTreeData({
     nodeResponses: responseData,
     responseDetail,
-    showFullText,
+    showFullText: effectiveIsOutLink ? showFullText : (showFullText ?? true),
+    canDownloadSource: canDownloadSource ?? !effectiveIsOutLink,
     aiResponseValue,
     isOutLink: effectiveIsOutLink
   });

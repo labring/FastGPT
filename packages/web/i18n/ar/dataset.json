@@ -401,8 +401,6 @@
   "external_dataset_connection_testing": "جارٍ الاختبار",
   "external_dataset_connection_and_loaded": "تم الاتصال بنجاح، وتم تحميل {{count}} من قواعد المعرفة البعيدة",
   "external_dataset_no_plugin_short": "لا توجد إضافات متاحة لقواعد المعرفة الخارجية",
-  "external_dataset_download_unsupported": "لا تدعم قاعدة المعرفة الخارجية هذه تنزيل الملف الأصلي",
-  "external_dataset_download_failed": "تعذر تنزيل الملف الأصلي من قاعدة المعرفة الخارجية أو تجاوز الحد الأقصى للحجم",
   "external_dataset_required_incomplete_tip": "يُرجى إكمال جميع الحقول المطلوبة أعلاه أولاً",
   "external_dataset_remote_select_required_tip": "يُرجى اختبار الاتصال وتحديد قاعدة المعرفة البعيدة المستهدفة أولاً"
 }

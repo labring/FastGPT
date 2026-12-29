@@ -381,8 +381,6 @@
   "external_dataset_connection_testing": "测试中",
   "external_dataset_connection_and_loaded": "连接成功，已拉取 {{count}} 个远端知识库",
   "external_dataset_no_plugin_short": "暂无可用外部知识库插件",
-  "external_dataset_download_unsupported": "该第三方知识库不支持下载原文",
-  "external_dataset_download_failed": "外部知识库原文下载失败或超过大小限制",
   "external_dataset_required_incomplete_tip": "请先填写上方所有必填信息",
   "external_dataset_remote_select_required_tip": "请先点击连接测试并选择目标远端知识库"
 }

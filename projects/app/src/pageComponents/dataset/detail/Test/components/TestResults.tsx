@@ -56,8 +56,8 @@ const TestResults = ({
           <Box key={item.id} p={3} borderRadius={'lg'} bg={'myGray.100'} _notLast={{ mb: 2 }}>
             <QuoteItem
               quoteItem={item}
-              canDownloadSource={!item.isExternalDataset}
-              canEditData={!item.isExternalDataset}
+              canDownloadSource
+              canEditData={!item.externalSource}
               externalDatasetLabel={externalDatasetLabel}
             />
           </Box>

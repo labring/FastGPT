@@ -187,22 +187,15 @@ const resolveCitedQuoteIdSet = ({
 };
 
 /**
- * 公开/分享边界的引用条目白名单裁剪：
- * - 始终剥离服务端内部目标绑定指纹 `externalTargetFingerprint`；
- * - 外部引用绝不输出内联分块正文 `q`/`a`（改由按需透传接口读取），并剥离任意插件 `metadata`
- *   （仅 `showFullText !== false` 时保留定位高亮所需的 `remoteChunkId`）；
- * - `showFullText === false` 时仅保留引文预览必需字段：移除 `retrievalRank`、`metadata`、`remoteDocumentId`、
- *   `canReadExternalSource`、`canDownloadExternalSource`、`sourceUrl` 以及 `q`/`a`，
- *   保留外部引用 `canReadExternalChunk` 标志供前端决定是否触发按需分块读取。
+ * 分享引用不携带外部正文、插件元数据或服务端指纹。关闭全文时只保留展示名与按引用 ID 读取分块的能力。
  */
 const sanitizePublicQuoteItem = (
   quote: SearchDataResponseQuoteListItemType,
-  { showFullText }: { showFullText?: boolean }
+  { showFullText, canDownloadSource }: { showFullText?: boolean; canDownloadSource?: boolean }
 ): SearchDataResponseQuoteListItemType => {
+  const { externalSource } = quote;
   if (showFullText === false) {
-    const nativeMediaMeta = !quote.isExternalDataset
-      ? parseDatasetDataMediaMeta(quote.metadata)
-      : undefined;
+    const media = externalSource ? undefined : parseDatasetDataMediaMeta(quote.metadata);
     return {
       id: quote.id,
       chunkIndex: quote.chunkIndex,
@@ -212,38 +205,31 @@ const sanitizePublicQuoteItem = (
       ...(quote.sourceId !== undefined ? { sourceId: quote.sourceId } : {}),
       sourceName: quote.sourceName,
       score: quote.score,
-      ...(nativeMediaMeta ? { metadata: nativeMediaMeta } : {}),
-      ...(quote.isExternalDataset
+      ...(media ? { metadata: media } : {}),
+      ...(externalSource
         ? {
-            isExternalDataset: true,
-            ...(quote.canReadExternalChunk ? { canReadExternalChunk: true } : {}),
-            ...(quote.externalDatasetPluginName !== undefined
-              ? { externalDatasetPluginName: quote.externalDatasetPluginName }
-              : {})
+            externalSource: {
+              ...(externalSource.pluginName !== undefined
+                ? { pluginName: externalSource.pluginName }
+                : {}),
+              ...(externalSource.capabilities?.getChunks
+                ? { capabilities: { getChunks: true } }
+                : {})
+            }
           }
         : {})
     };
   }
 
   const rest = stripExternalTargetFingerprint(quote);
-  if (!rest.isExternalDataset) {
-    return rest;
-  }
-
-  const rawMeta = isPlainRecord(rest.metadata) ? rest.metadata : undefined;
-  const remoteChunkId =
-    typeof rawMeta?.remoteChunkId === 'string' && rawMeta.remoteChunkId.trim()
-      ? rawMeta.remoteChunkId.trim()
-      : undefined;
+  if (!externalSource) return rest;
   const { metadata: _metadata, q: _q, ...externalRest } = rest;
-  if ('a' in externalRest) {
-    delete (externalRest as { a?: unknown }).a;
+  if ('a' in externalRest) delete externalRest.a;
+  if ((!canDownloadSource || showFullText !== true) && externalSource.sourceUrl) {
+    const { sourceUrl: _sourceUrl, ...source } = externalSource;
+    return { ...externalRest, externalSource: source };
   }
-
-  return {
-    ...externalRest,
-    ...(remoteChunkId ? { metadata: { remoteChunkId } } : {})
-  };
+  return externalRest;
 };
 
 const getNodeResponseFieldMap = ({
@@ -278,6 +264,7 @@ const filterNodeResponseData = ({
   responseDetail = false,
   keepTreeFields = false,
   showFullText,
+  canDownloadSource,
   citedQuoteIdSet,
   isOutLink = false
 }: {
@@ -285,6 +272,7 @@ const filterNodeResponseData = ({
   responseDetail?: boolean;
   keepTreeFields?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   citedQuoteIdSet?: Set<string>;
   isOutLink?: boolean;
 }) => {
@@ -303,6 +291,7 @@ const filterNodeResponseData = ({
             responseDetail,
             keepTreeFields,
             showFullText,
+            canDownloadSource,
             citedQuoteIdSet,
             isOutLink
           });
@@ -317,11 +306,11 @@ const filterNodeResponseData = ({
                   )
                 : item.quoteList;
             obj.quoteList = filteredQuotes.map((quote) =>
-              sanitizePublicQuoteItem(quote, { showFullText })
+              sanitizePublicQuoteItem(quote, { showFullText, canDownloadSource })
             );
           } else if (key === 'retrievalResults' && Array.isArray(item.retrievalResults)) {
             obj.retrievalResults = item.retrievalResults.map((quote) =>
-              sanitizePublicQuoteItem(quote, { showFullText })
+              sanitizePublicQuoteItem(quote, { showFullText, canDownloadSource })
             );
           } else {
             (obj as Record<string, unknown>)[key] = item[key as keyof ChatHistoryItemResType];
@@ -419,12 +408,14 @@ export const filterOutLinkPluginNodeResponseData = ({
   nodeResponses = [],
   responseDetail = false,
   showFullText,
+  canDownloadSource,
   citedQuoteIds,
   aiResponseValue
 }: {
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
 }): ChatHistoryItemResType[] => {
@@ -451,12 +442,12 @@ export const filterOutLinkPluginNodeResponseData = ({
                 )
               : item.quoteList;
           filtered.quoteList = filteredQuotes.map((quote) =>
-            sanitizePublicQuoteItem(quote, { showFullText })
+            sanitizePublicQuoteItem(quote, { showFullText, canDownloadSource })
           );
         }
         if (showFullText !== false && Array.isArray(item.retrievalResults)) {
           filtered.retrievalResults = item.retrievalResults.map((quote) =>
-            sanitizePublicQuoteItem(quote, { showFullText })
+            sanitizePublicQuoteItem(quote, { showFullText, canDownloadSource })
           );
         }
         if (showFullText === false && item.moduleType === FlowNodeTypeEnum.datasetSearchNode) {
@@ -502,6 +493,7 @@ export const filterPublicNodeResponseData = ({
   nodeRespones = [],
   responseDetail = false,
   showFullText,
+  canDownloadSource,
   citedQuoteIds,
   aiResponseValue,
   isOutLink = false
@@ -509,6 +501,7 @@ export const filterPublicNodeResponseData = ({
   nodeRespones?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
   isOutLink?: boolean;
@@ -517,6 +510,7 @@ export const filterPublicNodeResponseData = ({
     nodeResponses: nodeRespones,
     responseDetail,
     showFullText,
+    canDownloadSource,
     citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue }),
     isOutLink
   });
@@ -531,6 +525,7 @@ export const filterNodeResponseTreeData = ({
   nodeResponses = [],
   responseDetail = false,
   showFullText,
+  canDownloadSource,
   citedQuoteIds,
   aiResponseValue,
   isOutLink = false
@@ -538,6 +533,7 @@ export const filterNodeResponseTreeData = ({
   nodeResponses?: ChatHistoryItemResType[];
   responseDetail?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
   isOutLink?: boolean;
@@ -547,6 +543,7 @@ export const filterNodeResponseTreeData = ({
     responseDetail,
     keepTreeFields: true,
     showFullText,
+    canDownloadSource,
     citedQuoteIdSet: resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue }),
     isOutLink
   });
@@ -588,6 +585,7 @@ export const sanitizeNodeResponseQuotes = ({
   isPublicShare = false,
   showCite = false,
   showFullText,
+  canDownloadSource,
   citedQuoteIds,
   aiResponseValue
 }: {
@@ -595,6 +593,7 @@ export const sanitizeNodeResponseQuotes = ({
   isPublicShare?: boolean;
   showCite?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
 }): ChatHistoryItemResType[] => {
@@ -623,12 +622,15 @@ export const sanitizeNodeResponseQuotes = ({
               )
             : quoteList;
           nextItem.quoteList = filteredQuotes.map((quote) =>
-            sanitizePublicQuoteItem(quote, { showFullText: effectiveShowFullText })
+            sanitizePublicQuoteItem(quote, {
+              showFullText: effectiveShowFullText,
+              canDownloadSource
+            })
           );
         }
         if (effectiveShowFullText && Array.isArray(retrievalResults)) {
           nextItem.retrievalResults = retrievalResults.map((quote) =>
-            sanitizePublicQuoteItem(quote, { showFullText: true })
+            sanitizePublicQuoteItem(quote, { showFullText: true, canDownloadSource })
           );
         }
       }

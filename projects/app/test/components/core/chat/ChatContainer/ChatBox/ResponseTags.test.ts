@@ -16,8 +16,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@chakra-ui/react', () => ({
-  Box: ({ children, className }: { children?: React.ReactNode; className?: string }) =>
-    React.createElement('div', { className }, children),
+  Box: React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(function Box(
+    { children, className },
+    ref
+  ) {
+    return React.createElement('div', { className, ref }, children);
+  }),
   Flex: ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children),
   Button: ({
@@ -150,8 +154,7 @@ describe('ResponseTags CitationListCard overflow tooltip and keyboard accessibil
               q: 'snippet 1',
               chunkIndex: 0,
               score: [],
-              isExternalDataset: true,
-              canReadExternalSource: false
+              externalSource: { capabilities: { getDocument: false } }
             },
             {
               id: 'q-readable',
@@ -161,9 +164,7 @@ describe('ResponseTags CitationListCard overflow tooltip and keyboard accessibil
               q: 'snippet 2',
               chunkIndex: 0,
               score: [],
-              isExternalDataset: true,
-              canReadExternalSource: true,
-              remoteDocumentId: 'remote-doc-2'
+              externalSource: { documentId: 'remote-doc-2', capabilities: { getDocument: true } }
             }
           ]
         }
@@ -218,9 +219,8 @@ describe('ResponseTags CitationListCard overflow tooltip and keyboard accessibil
     expect(mocks.onOpenCiteModal).toHaveBeenCalledTimes(1);
     expect(mocks.onOpenCiteModal).toHaveBeenCalledWith(
       expect.objectContaining({
-        isExternalDataset: true,
-        remoteDocumentId: 'remote-doc-2',
-        sourceName: longReadableName
+        sourceName: longReadableName,
+        quoteId: 'q-readable'
       })
     );
   });

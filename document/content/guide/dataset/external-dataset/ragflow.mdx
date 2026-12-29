@@ -34,14 +34,14 @@ import { Alert } from '@/components/docs/Alert';
 
 ![创建 RAGFlow 外部知识库弹窗，红框标注配置表单与连接测试按钮](/imgs/optimized/external-dataset/create-ragflow-modal.png.webp)
 
-## 三、检索、引文与版本兼容说明
+## 三、检索与版本兼容
 
-- **完整 6 项协议支持**：支持连通性校验、知识库列表拉取、实时检索（`POST /api/v1/retrieval`）、单分块查看、文档分块分页原文预览与原始文件代理下载（上限 `20 MiB`）。
-- **旧版 RAGFlow 分块直查兼容**：查看单条引用分块时，插件优先调用新版 `/chunks/{chunkId}`；当 RAGFlow（如 `0.20.5`）返回 HTTP `404` / `405` 或 HTTP `200` + 业务码 `100`（`MethodNotAllowed 405` / `NotFound`）时，会自动回退到 `/chunks?id={chunkId}` 过滤查询并严格校验返回的 `chunkId` 匹配，避免错位展示。
-- **HTTP 200 业务错误拦截**：RAGFlow 的部分鉴权或资源缺失异常会返回 HTTP `200` + 非零 `code` JSON，插件在常规接口和文件下载接口中均会自动识别并抛出上游错误信息。
+插件请求 `POST /api/v1/retrieval`，传入 `question`、目标 `dataset_ids` 和 `page: 1`。引用列表按库批量加载，文档分块可分页预览。
+
+RAGFlow 0.20.5 等版本可能缺少单块路由。插件收到 HTTP 404、405 或明确的路由错误时，改用 `/chunks?id={chunkId}` 并核对返回的 ID。鉴权失败、模型不存在（`ModelNotFound`）或上游超时不会触发回退。
 
 ## 四、常见问题排查
 
 - **提示 `RAGFlow API error (code=109)` 或鉴权失败**：检查 API Key 是否完整有效，以及该 Key 所属账号是否拥有目标知识库的读取权限。
 - **检索返回空结果**：确认目标知识库内的文档在 RAGFlow 中已完成解析与切片，并先在 RAGFlow 原生检索测试中确认能命中内容。
-- **原文件下载报错超过大小限制**：FastGPT 服务端代理下载单文件上限为 `20 MiB`，超大原始文件请直接在 RAGFlow 控制台查看下载。
+- **没有打开原文入口** RAGFlow 的文件接口需要服务端凭据。请使用分块和文档预览，或前往 RAGFlow 访问源文件。

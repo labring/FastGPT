@@ -344,8 +344,6 @@
   "external_source_open_link": "새 탭에서 원문 열기",
   "external_source_view": "원문 보기",
   "external_source_retry": "다시 시도",
-  "external_source_open_raw_unsupported": "이 외부 지식 베이스는 원본 파일 열기를 지원하지 않습니다",
-  "external_source_download_failed": "원본 파일 다운로드에 실패했습니다",
   "external_chunk_read_unsupported": "이 외부 지식 베이스는 청크 내용 보기를 지원하지 않습니다",
   "external_chunk_not_found": "이 청크는 외부 지식 베이스에 더 이상 존재하지 않습니다",
   "external_chunk_unavailable": "외부 지식 베이스 플러그인 또는 설정을 사용할 수 없어 청크를 읽을 수 없습니다",

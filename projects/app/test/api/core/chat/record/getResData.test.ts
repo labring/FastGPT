@@ -294,14 +294,15 @@ describe('getResData handler', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true,
-            externalDatasetPluginName: 'Dify',
-            sourceUrl: 'https://example.com/doc-1',
-            remoteDocumentId: 'doc-1',
-            canReadExternalSource: true,
-            canReadExternalChunk: true,
             externalTargetFingerprint: 'v1:abc',
-            metadata: { remoteChunkId: 'rc-1', secretKey: 'secret-value' }
+            metadata: { secretKey: 'secret-value' },
+            externalSource: {
+              pluginName: 'Dify',
+              sourceUrl: 'https://example.com/doc-1',
+              documentId: 'doc-1',
+              chunkId: 'rc-1',
+              capabilities: { getDocument: true, getChunks: true }
+            }
           },
           {
             id: 'ext-uncited',
@@ -312,7 +313,7 @@ describe('getResData handler', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true
+            externalSource: {}
           }
         ],
         retrievalResults: [
@@ -325,7 +326,7 @@ describe('getResData handler', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true
+            externalSource: {}
           }
         ]
       }
@@ -354,9 +355,7 @@ describe('getResData handler', () => {
             sourceName: 'PublicDoc.md',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true,
-            canReadExternalChunk: true,
-            externalDatasetPluginName: 'Dify'
+            externalSource: { pluginName: 'Dify', capabilities: { getChunks: true } }
           }
         ]
       }
@@ -390,7 +389,7 @@ describe('getResData handler', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true
+            externalSource: {}
           }
         ]
       }
@@ -440,8 +439,8 @@ describe('getResData handler', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true,
-            externalTargetFingerprint: 'v1:internal-secret-fp'
+            externalTargetFingerprint: 'v1:internal-secret-fp',
+            externalSource: {}
           }
         ],
         retrievalResults: [
@@ -452,8 +451,8 @@ describe('getResData handler', () => {
             sourceName: 'Cand.md',
             chunkIndex: 1,
             score: [],
-            isExternalDataset: true,
-            externalTargetFingerprint: 'v1:internal-secret-fp'
+            externalTargetFingerprint: 'v1:internal-secret-fp',
+            externalSource: {}
           }
         ]
       }
@@ -463,7 +462,7 @@ describe('getResData handler', () => {
     expect(res[0].quoteList?.[0]).toMatchObject({
       id: 'ext-1',
       q: 'External text',
-      isExternalDataset: true
+      externalSource: {}
     });
     expect(res[0].quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(res[0].retrievalResults?.[0]).not.toHaveProperty('externalTargetFingerprint');

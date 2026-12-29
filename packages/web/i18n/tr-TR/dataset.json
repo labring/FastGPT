@@ -380,8 +380,6 @@
   "external_dataset_connection_testing": "Test ediliyor",
   "external_dataset_connection_and_loaded": "Bağlantı başarılı, {{count}} uzak bilgi tabanı yüklendi",
   "external_dataset_no_plugin_short": "Kullanılabilir harici bilgi tabanı eklentisi yok",
-  "external_dataset_download_unsupported": "Bu üçüncü taraf bilgi tabanı orijinal dosyayı indirmeyi desteklemiyor",
-  "external_dataset_download_failed": "Harici kaynak dosyası indirilemedi veya boyut sınırını aşıyor",
   "external_dataset_required_incomplete_tip": "Lütfen önce yukarıdaki tüm zorunlu alanları doldurun",
   "external_dataset_remote_select_required_tip": "Lütfen önce bağlantıyı test edin ve hedef uzak bilgi tabanını seçin"
 }

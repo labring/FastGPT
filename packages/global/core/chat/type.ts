@@ -14,7 +14,6 @@ import {
   SearchDataResponseItemSchema,
   SearchDataResponseQuoteItemSchema,
   SearchDataResponseQuoteListItemSchema,
-  type SearchDataResponseQuoteListItemType,
   SearchDataResponseQuoteScoreSchema
 } from '../dataset/type';
 import {
@@ -581,33 +580,24 @@ const quoteReadBaseShape = {
   score: SearchDataResponseQuoteScoreSchema.nullish().transform((v) => v ?? [])
 };
 
-const ChatNodeResponseQuoteReadMetaSchema: z.ZodType<Record<string, unknown> | undefined, unknown> =
-  optNull(
-    z
-      .union([DatasetDataMediaMetaSchema, z.object({ remoteChunkId: z.string().trim().min(1) })])
-      .optional()
-      .catch(undefined)
-  );
-
-const ChatNodeResponseQuoteReadItemSchema: z.ZodType<SearchDataResponseQuoteListItemType, unknown> =
-  z.union([
-    SearchDataResponseFullQuoteItemSchema.extend({
-      ...quoteReadBaseShape,
-      a: optNull(z.string()),
-      imageId: optNull(z.string()),
-      imagePreivewUrl: optNull(z.string()),
-      updateTime: optNull(z.coerce.date()),
-      indexStatus: optNull(DatasetDataItemSchema.shape.indexStatus),
-      indexErrorMsg: optNull(z.string()),
-      imageDescMap: optNull(DatasetDataItemSchema.shape.imageDescMap),
-      synonymMappings: optNull(SearchDataResponseItemSchema.shape.synonymMappings),
-      metadata: optNull(z.record(z.string(), z.any()))
-    }).transform(omitUndefinedEntries),
-    SearchDataResponseQuoteItemSchema.extend({
-      ...quoteReadBaseShape,
-      metadata: ChatNodeResponseQuoteReadMetaSchema
-    }).transform(omitUndefinedEntries)
-  ]);
+const ChatNodeResponseQuoteReadItemSchema = z.union([
+  SearchDataResponseFullQuoteItemSchema.extend({
+    ...quoteReadBaseShape,
+    a: optNull(z.string()),
+    imageId: optNull(z.string()),
+    imagePreivewUrl: optNull(z.string()),
+    updateTime: optNull(z.coerce.date()),
+    indexStatus: optNull(DatasetDataItemSchema.shape.indexStatus),
+    indexErrorMsg: optNull(z.string()),
+    imageDescMap: optNull(DatasetDataItemSchema.shape.imageDescMap),
+    synonymMappings: optNull(SearchDataResponseItemSchema.shape.synonymMappings),
+    metadata: optNull(z.record(z.string(), z.any()))
+  }).transform(omitUndefinedEntries),
+  SearchDataResponseQuoteItemSchema.extend({
+    ...quoteReadBaseShape,
+    metadata: optNull(DatasetDataMediaMetaSchema.optional().catch(undefined))
+  }).transform(omitUndefinedEntries)
+]);
 
 const resShape = ChatHistoryItemResSchema.shape;
 const nodeResponseReadBaseShape = {

@@ -1,5 +1,8 @@
 import { Box, Button, Flex, IconButton } from '@chakra-ui/react';
-import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import type {
+  ExternalSourceType,
+  SearchDataResponseQuoteListItemType
+} from '@fastgpt/global/core/dataset/type';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useTranslation } from 'next-i18next';
@@ -21,6 +24,7 @@ import {
 import { useContextSelector } from 'use-context-selector';
 import { getQuoteDataList } from '@/web/core/chat/record/api';
 import {
+  getExternalQuoteAction,
   fetchExternalQuoteChunkMap,
   resolveExternalQuoteChunkDisplay
 } from '@/web/core/chat/record/externalQuote';
@@ -86,11 +90,11 @@ const QuoteReader = ({
   }, [rawSearch, normalizedCollectionIds]);
 
   const nativeRawSearch = useMemo(() => {
-    return filterRawSearch.filter((item) => !item.isExternalDataset);
+    return filterRawSearch.filter((item) => !item.externalSource);
   }, [filterRawSearch]);
 
   const supportedExternalRawSearch = useMemo(() => {
-    return filterRawSearch.filter((item) => item.isExternalDataset && item.canReadExternalChunk);
+    return filterRawSearch.filter((item) => item.externalSource?.capabilities?.getChunks);
   }, [filterRawSearch]);
 
   const { data: quoteList, loading: loadingNative } = useRequest(
@@ -145,11 +149,11 @@ const QuoteReader = ({
   const formatedDataList = useMemo(() => {
     return filterRawSearch
       .map((searchItem) => {
-        if (searchItem.isExternalDataset) {
+        if (searchItem.externalSource) {
           const normalizedId = normalizeEntityId(searchItem.id);
           const fetchedChunk = externalChunkMap?.get(normalizedId);
           const display = resolveExternalQuoteChunkDisplay({
-            canReadExternalChunk: searchItem.canReadExternalChunk,
+            canReadExternalChunk: searchItem.externalSource.capabilities?.getChunks,
             fetchedChunk,
             hasError: Boolean(externalChunkError),
             fallbackWhenIdle: true
@@ -166,15 +170,7 @@ const QuoteReader = ({
             datasetId: searchItem.datasetId,
             sourceId: searchItem.sourceId,
             sourceName: fetchedChunk?.sourceName || searchItem?.sourceName || '',
-            sourceUrl: searchItem.sourceUrl,
-            isExternalDataset: true,
-            remoteDocumentId: searchItem.remoteDocumentId,
-            canReadExternalSource: Boolean(
-              searchItem.canReadExternalSource && searchItem.remoteDocumentId
-            ),
-            canDownloadExternalSource: Boolean(
-              searchItem.canDownloadExternalSource && searchItem.remoteDocumentId
-            ),
+            externalSource: searchItem.externalSource,
             icon: getCollectionIcon({
               type: searchItem.collectionType,
               sourceId: searchItem.sourceId,
@@ -206,11 +202,7 @@ const QuoteReader = ({
           datasetId: searchItem.datasetId,
           sourceId: searchItem.sourceId,
           sourceName: searchItem?.sourceName || '',
-          sourceUrl: undefined,
-          isExternalDataset: false,
-          remoteDocumentId: undefined,
-          canReadExternalSource: false,
-          canDownloadExternalSource: false,
+          externalSource: undefined,
           mediaMeta,
           mediaType,
           icon: getCollectionIcon({
@@ -243,11 +235,7 @@ const QuoteReader = ({
       datasetId: item.datasetId,
       sourceId: item.sourceId,
       sourceName: item.sourceName || '',
-      sourceUrl: item.sourceUrl,
-      isExternalDataset: !!item.isExternalDataset,
-      remoteDocumentId: item.remoteDocumentId,
-      canReadExternalSource: Boolean(item.canReadExternalSource && item.remoteDocumentId),
-      canDownloadExternalSource: Boolean(item.canDownloadExternalSource && item.remoteDocumentId),
+      externalSource: item.externalSource,
       icon: getCollectionIcon({
         type: item.collectionType,
         sourceId: item.sourceId,
@@ -261,28 +249,27 @@ const QuoteReader = ({
     collectionId,
     sourceId,
     sourceName,
-    sourceUrl,
     datasetId,
-    isExternalDataset,
-    remoteDocumentId,
-    canReadExternalSource,
-    canDownloadExternalSource
+    externalSource
   }: {
     quoteId: string;
     collectionId: string;
     sourceId?: string;
     sourceName: string;
-    sourceUrl?: string;
     datasetId: string;
-    isExternalDataset?: boolean;
-    remoteDocumentId?: string;
-    canReadExternalSource?: boolean;
-    canDownloadExternalSource?: boolean;
+    externalSource?: ExternalSourceType;
   }) => {
-    if (isExternalDataset) {
-      if (!isShowFullText || !canReadExternalSource || !remoteDocumentId || !onOpenExternalSource) {
+    if (externalSource) {
+      const action = getExternalQuoteAction({
+        source: externalSource,
+        showFullText: isShowFullText,
+        canDownloadSource
+      });
+      if (action?.type === 'link') {
+        window.open(action.url, '_blank', 'noopener,noreferrer');
         return;
       }
+      if (action?.type !== 'preview' || !onOpenExternalSource) return;
       onOpenExternalSource({
         ...getChatAuthTargetInput(metadata),
         chatId: metadata.chatId,
@@ -290,10 +277,8 @@ const QuoteReader = ({
         quoteId,
         collectionId,
         datasetId,
-        remoteDocumentId,
         sourceName,
-        sourceUrl,
-        canDownloadExternalSource
+        externalSource: action.source
       });
       return;
     }
@@ -323,14 +308,14 @@ const QuoteReader = ({
       {!loading && (
         <Flex flexDir={'column'} gap={'12px'}>
           {formatedDataList?.map((item) => {
-            const canOpenExternal =
-              item.isExternalDataset &&
-              isShowFullText &&
-              item.canReadExternalSource &&
-              Boolean(item.remoteDocumentId) &&
-              Boolean(onOpenExternalSource);
+            const action = getExternalQuoteAction({
+              source: item.externalSource,
+              showFullText: isShowFullText,
+              canDownloadSource
+            });
+            const canOpenExternal = action?.type === 'preview' && Boolean(onOpenExternalSource);
             const canOpenNative =
-              !item.isExternalDataset &&
+              !item.externalSource &&
               canOpenCollectionQuote &&
               Boolean(item.sourceId) &&
               Boolean(item.q);
@@ -340,7 +325,7 @@ const QuoteReader = ({
                 key={item.id}
                 icon={item.icon}
                 sourceName={item.sourceName}
-                sourceUrl={item.sourceUrl}
+                sourceUrl={action?.type === 'link' ? action.url : undefined}
                 collectionId={item.collectionId}
                 mediaType={item.mediaType}
                 mediaMeta={item.mediaMeta}
@@ -370,11 +355,14 @@ const QuoteReader = ({
     <Box flex={'1 0 0'} p={'12px'} overflow={'auto'}>
       <Flex flexDir={'column'} gap={'8px'}>
         {sourceDataList.map((item) => {
-          const canOpenSource = item.isExternalDataset
-            ? isShowFullText &&
-              item.canReadExternalSource &&
-              Boolean(item.remoteDocumentId) &&
-              Boolean(onOpenExternalSource)
+          const action = getExternalQuoteAction({
+            source: item.externalSource,
+            showFullText: isShowFullText,
+            canDownloadSource
+          });
+          const canOpenSource = item.externalSource
+            ? action?.type === 'link' ||
+              (action?.type === 'preview' && Boolean(onOpenExternalSource))
             : canOpenCollectionQuote && Boolean(item.sourceId);
 
           return (

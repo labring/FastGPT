@@ -7,8 +7,8 @@ export const mocks = {
   findActiveSearchTargetById: vi.fn(),
   getExternalDatasetPluginDetail: vi.fn(),
   getExternalDatasetDocument: vi.fn(),
-  getExternalDatasetChunk: vi.fn(),
-  downloadExternalDatasetDocument: vi.fn(),
+  getExternalDatasetChunks: vi.fn(),
+
   decryptSecret: vi.fn((cipher: string) => cipher.replace(/^enc:/, ''))
 };
 
@@ -39,8 +39,8 @@ vi.mock('@fastgpt/service/core/chat/auth', () => ({
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
   getExternalDatasetPluginDetail: mocks.getExternalDatasetPluginDetail,
-  getExternalDatasetChunk: mocks.getExternalDatasetChunk,
-  downloadExternalDatasetDocument: mocks.downloadExternalDatasetDocument,
+  getExternalDatasetChunks: mocks.getExternalDatasetChunks,
+
   getExternalDatasetDocument: mocks.getExternalDatasetDocument
 }));
 

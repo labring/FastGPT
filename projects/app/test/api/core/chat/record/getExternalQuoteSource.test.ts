@@ -58,7 +58,8 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
       sourceId: appId,
       chat: { chatId: 'chat-1' },
       showCite: true,
-      showFullText: true
+      showFullText: true,
+      canDownloadSource: true
     });
     mocks.findChatItemByDataId.mockResolvedValue({
       obj: ChatRoleEnum.AI,
@@ -76,12 +77,14 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
               id: quoteId,
               collectionId: `external:${datasetId}:doc-1`,
               datasetId,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-1',
               externalTargetFingerprint: validFingerprint,
               chunkIndex: 2,
               sourceName: 'guide.md',
-              metadata: { remoteChunkId: 'seg-1' }
+              externalSource: {
+                capabilities: { getDocument: true },
+                documentId: 'doc-1',
+                chunkId: 'seg-1'
+              }
             }
           ]
         }
@@ -179,11 +182,10 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
               id: quoteId,
               collectionId: `external:${datasetId}:doc-1`,
               datasetId,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-1',
               externalTargetFingerprint: validFingerprint,
               chunkIndex: 2,
-              sourceName: 'guide.md'
+              sourceName: 'guide.md',
+              externalSource: { capabilities: { getDocument: true }, documentId: 'doc-1' }
             }
           ]
         }
@@ -223,10 +225,9 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
               id: quoteId,
               collectionId: `external:${datasetId}:doc-1`,
               datasetId,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-1',
               chunkIndex: 2,
-              sourceName: 'guide.md'
+              sourceName: 'guide.md',
+              externalSource: { capabilities: { getDocument: true }, documentId: 'doc-1' }
             }
           ]
         }
@@ -326,6 +327,31 @@ describe('POST /api/core/chat/record/getExternalQuoteSource (end-to-end auth & p
         result.chunks[0] !== null &&
         'metadata' in result.chunks[0]
     ).toBe(false);
+  });
+
+  it('keeps text previews but withholds the original URL without permission', async () => {
+    const restricted = {
+      teamId,
+      tmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId,
+      chat: { chatId: 'chat-1' },
+      showCite: true,
+      showFullText: true,
+      canDownloadSource: false
+    };
+    mocks.authChatTargetCrud.mockResolvedValueOnce(restricted).mockResolvedValueOnce(restricted);
+    const first = buildHttpContext();
+    const result = await handler(first.req, first.res);
+    expect(result).toMatchObject({ kind: 'chunks', chunks: [{ content: 'Full paragraph text' }] });
+    expect(result).not.toHaveProperty('sourceUrl');
+    mocks.getExternalDatasetDocument.mockResolvedValueOnce({
+      kind: 'url',
+      documentId: 'doc-1',
+      url: 'https://docs.example.com/signed'
+    });
+    const second = buildHttpContext();
+    await expect(handler(second.req, second.res)).rejects.toBeDefined();
   });
 
   it('sanitizes unexpected upstream errors for outLink visitors and forwards auth-normalized sourceType', async () => {

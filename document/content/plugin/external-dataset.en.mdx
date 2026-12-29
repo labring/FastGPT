@@ -1,35 +1,25 @@
 ---
 title: External Dataset plugin guide
-description: Build read-only FastGPT externalDataset plugins with the 6-event contract, secret schemas, security rules, and local packaging workflow.
+description: Build read-only FastGPT externalDataset plugins with the five supported events, secret schemas, security rules, and local packaging workflow.
 ---
 
 import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-This guide is for Plugin developers targeting FastGPT v4.18 and later (`@fastgpt-plugin/sdk-factory@1.3.0-alpha.4+`, `@fastgpt-plugin/cli@0.2.3-alpha.3+`). To install and configure official external Dataset Plugins (Dify, RAGFlow, MaxKB, Custom HTTP) in the UI, see the [External Datasets overview](/en/guide/dataset/external-dataset/overview).
+This guide is for Plugin developers targeting FastGPT v4.18 and later (`@fastgpt-plugin/sdk-factory@1.3.0-alpha.5`, `@fastgpt-plugin/sdk-client@1.3.0-alpha.5`, `@fastgpt-plugin/cli@0.2.3-alpha.4`). To install and configure official external Dataset Plugins (Dify, RAGFlow, MaxKB, Custom HTTP) in the UI, see the [External Datasets overview](/en/guide/dataset/external-dataset/overview).
 
 </Alert>
 
 FastGPT models **read-only, real-time retrieval external Datasets** as a dedicated `externalDataset` Plugin type managed by the `fastgpt-plugin` service. Instead of copying source documents into local storage, `externalDataset` Plugins let Teams connect remote retrieval platforms or in-house search engines as first-class Datasets across search tests, Chat Agents, Workflows, and OpenAPI retrieval endpoints.
 
-## 1. Architecture and Responsibilities
+## 1. How requests flow
 
-External Datasets separate platform orchestration and authorization from upstream protocol adapters:
+FastGPT stores the dataset configuration, checks permissions, and combines local and remote search results. The plugin service loads the package and calls the provider with the selected `ctx.remoteDatasetId` and its credentials. Documents and indexes stay on the upstream platform.
 
-| Component                   | Core Responsibilities                                                                                                                                                                                                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **FastGPT Main Service**    | Stores `type = 'externalDataset'` Dataset records, admin installation/sorting, AES-256-GCM credential encryption, read-only write guards, multi-source hybrid recall and automatic reranking, strict token budgeting, target fingerprint binding, and Dataset citation filtering |
-| **FastGPT Plugin Service**  | Hosts `externalDataset` Plugin packages, versions, and localized READMEs; runs handlers inside isolated worker pools (`local-pool`) behind `/external-dataset/{search,validate,list-datasets,get-document,get-chunk,download-document}`                                          |
-| **External Dataset Plugin** | Uses `defineExternalDataset()` from `@fastgpt-plugin/sdk-factory` to call upstream APIs and normalize remote Dataset lists, search Chunks, single-Chunk lookups, document previews, and binary file downloads                                                                    |
+Search returns the text needed to answer the question. FastGPT keeps a reference for external citations and looks up the current text when readers open them. It checks the saved target against the current dataset so that changing the connection cannot redirect a historical citation.
 
-Core runtime boundaries:
-
-- **Zero local Chunk storage**: FastGPT persists only minimal citation metadata in chat history and never stores external Chunk text locally. Viewing cited Chunks, full documents, or original files proxies live through `getChunk`, `getDocument`, and `downloadDocument`.
-- **Read-only enforcement**: Uploading files, creating Collections, editing Chunks, and rebuilding indexes are blocked at the API layer; all content management stays in the upstream platform.
-- **Metadata-driven UI**: FastGPT dynamically drives forms, two-step Dataset selection, and citation actions from the Plugin's built `supportedEvents`, `secretSchema`, and `inputSchema` without main-repo changes.
-
-## 2. Plugin Structure and the 6-Event Contract
+## 2. Plugin structure and events
 
 A standard `externalDataset` Plugin package contains:
 
@@ -45,30 +35,23 @@ my-external-dataset/
 └── tsconfig.json
 ```
 
-### 2.1 Protocol Events
+### 2.1 Provider events
 
-Implement the supported handlers under `provider`. The CLI derives `supportedEvents` automatically during build:
+The SDK derives `supportedEvents` from the methods on `provider`. Only `search` is required. These routes belong to the plugin service.
 
-| Event              | Required | Runtime Endpoint                           | Trigger and Host Behavior                                                                           |
-| ------------------ | :------: | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `search`           | **Yes**  | `POST /external-dataset/search`            | Real-time retrieval from search tests, Apps, Workflow Dataset search Nodes, and retrieval APIs      |
-| `validate`         |    No    | `POST /external-dataset/validate`          | Runs when clicking **Test Connection** in create/edit forms; hides the button if omitted            |
-| `listDatasets`     |    No    | `POST /external-dataset/list-datasets`     | Lists remote Datasets with pagination; enables **two-step creation** and requires `remoteDatasetId` |
-| `getDocument`      |    No    | `POST /external-dataset/get-document`      | Loads source preview (`chunks`, `text`, or `url`) when opening a cited document                     |
-| `getChunk`         |    No    | `POST /external-dataset/get-chunk`         | Fetches a single cited Chunk on demand inside the citation viewer                                   |
-| `downloadDocument` |    No    | `POST /external-dataset/download-document` | Proxies original file download (up to 20 MiB) from the source preview drawer                        |
+| Event          | Runtime route                          | When FastGPT calls it                                                |
+| -------------- | -------------------------------------- | -------------------------------------------------------------------- |
+| `search`       | `POST /external-dataset/search`        | Fetch hits for a search test, application, workflow, or API request. |
+| `validate`     | `POST /external-dataset/validate`      | Test the connection and credentials.                                 |
+| `listDatasets` | `POST /external-dataset/list-datasets` | List remote datasets for selection before saving the connection.     |
+| `getChunks`    | `POST /external-dataset/get-chunks`    | Fetch one citation on hover or multiple citations in the list.       |
+| `getDocument`  | `POST /external-dataset/get-document`  | Preview the referenced document as `chunks`, `text`, or a `url`.     |
 
-<Alert context="info">
+The provider returns `chunks[]`. FastGPT maps each hit’s `id` to `externalSource.chunkId` and groups the document ID, source link, plugin name, and capabilities under `externalSource`. Keep provider metadata in `metadata`. Native hits omit `externalSource`.
 
-Citation capabilities are gated by both Plugin declarations and per-Chunk identifiers returned by `search`:
-
-- `canReadExternalSource` = Plugin implements `getDocument` and the Chunk returns a non-empty `documentId`
-- `canReadExternalChunk` = Plugin implements `getChunk` and the Chunk returns both non-empty `id` and `documentId`
-- `canDownloadExternalSource` = Plugin implements `downloadDocument` and the Chunk returns a non-empty `documentId`
-
-When a lower-privilege credential cannot read documents or Chunks (such as a MaxKB v3 `chat-` API key), simply omit `documentId` from `search` results so FastGPT cleanly degrades to search-only mode.
-
-</Alert>
+- A hit needs `id` for `getChunks` and `documentId` for `getDocument`. Set `capabilities.getChunks` or `capabilities.getDocument` to `false` to disable that operation for one hit. Setting it to `true` cannot add an event or supply a missing ID.
+- Each `getChunks` call carries 1–100 `items` for the same dataset. Echo each `chunkId` and its optional `documentId` exactly. Return `ok` with non-empty `content`, `not_found`, or `error` per item. Order is irrelevant. A missing or duplicate result cannot replace another citation.
+- For `getDocument`, use the optional `chunkId` to locate the hit and `page` / `pageSize` to page through chunks. The reader prefers a fresh `sourceUrl` from the document over the search result. A URL-only provider can return `{ kind: 'url', documentId, url }`. With no usable link the reader hides the open-file action.
 
 ### 2.2 Manifest, Secret Schema, and Input Schema
 
@@ -85,22 +68,23 @@ When a lower-privilege credential cannot read documents or Chunks (such as a Max
 
 ### 2.3 Minimal Implementation Example
 
+This example tests a real connection and uses a fixed dataset and document to illustrate the response shapes. Replace the sample data with upstream calls before shipping.
+
 ```ts
 import {
   defineExternalDataset,
   defineExternalDatasetManifest,
-  defineSecretSchema,
-  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
+  defineSecretSchema
 } from '@fastgpt-plugin/sdk-factory';
 import z from 'zod';
 
 const secretSchema = defineSecretSchema({
   baseUrl: {
     type: z.string().trim().url(),
-    title: { en: 'API Base URL', 'zh-CN': 'API Base URL' },
+    title: { en: 'API Base URL', 'zh-CN': 'API 地址' },
     description: {
       en: 'Upstream knowledge service base URL',
-      'zh-CN': 'Upstream knowledge service base URL'
+      'zh-CN': '上游知识服务基础地址'
     },
     isSecret: false
   },
@@ -109,7 +93,7 @@ const secretSchema = defineSecretSchema({
     title: { en: 'API Key', 'zh-CN': 'API Key' },
     description: {
       en: 'Bearer API key (stored encrypted)',
-      'zh-CN': 'Bearer API key (stored encrypted)'
+      'zh-CN': '鉴权 API Key（加密保存）'
     },
     isSecret: true
   }
@@ -124,10 +108,10 @@ export default defineExternalDataset({
   manifest: defineExternalDatasetManifest({
     pluginId: 'acme-dataset',
     version: '1.0.0',
-    name: { en: 'Acme Dataset', 'zh-CN': 'Acme Dataset' },
+    name: { en: 'Acme Knowledge Base', 'zh-CN': 'Acme 知识库' },
     description: {
-      en: 'Read-only external Dataset adapter for Acme API v1.',
-      'zh-CN': 'Read-only external Dataset adapter for Acme API v1.'
+      en: 'Read-only external dataset adapter for Acme Knowledge API v1.',
+      'zh-CN': '对接 Acme 知识库 API v1 的只读外部知识库适配器。'
     },
     meta: { provider: 'acme', docUrl: 'https://docs.acme.example.com/api' }
   }),
@@ -141,10 +125,10 @@ export default defineExternalDataset({
       });
       return res.ok ? { ok: true } : { ok: false, message: `HTTP ${res.status}` };
     },
-    async listDatasets(input, ctx) {
+    async listDatasets() {
       return { datasets: [{ id: 'kb-1', name: 'Product Docs' }], hasMore: false };
     },
-    async search(input, ctx) {
+    async search() {
       return {
         chunks: [
           {
@@ -158,7 +142,7 @@ export default defineExternalDataset({
         ]
       };
     },
-    async getDocument(input, ctx) {
+    async getDocument(input) {
       return {
         kind: 'chunks',
         documentId: input.documentId,
@@ -168,20 +152,13 @@ export default defineExternalDataset({
         hasMore: false
       };
     },
-    async getChunk(input, ctx) {
+    async getChunks({ items }) {
       return {
-        chunkId: input.chunkId,
-        documentId: input.documentId,
-        content: 'Matched chunk text'
-      };
-    },
-    async downloadDocument(input, ctx) {
-      // Enforce <= MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES (20 MiB) while streaming
-      return {
-        documentId: input.documentId,
-        filename: 'guide.pdf',
-        mimeType: 'application/pdf',
-        contentBase64: Buffer.from('...').toString('base64')
+        items: items.map((ref) =>
+          ref.chunkId === 'chunk-1' && ref.documentId === 'doc-1'
+            ? { ...ref, status: 'ok' as const, content: 'Matched chunk text' }
+            : { ...ref, status: 'not_found' as const }
+        )
       };
     }
   }
@@ -199,18 +176,15 @@ Upstream platforms evolve their APIs across releases. Follow these practices so 
    - Upstream endpoints called and known limitations (such as non-downloadable web-synced documents).
 3. **Put critical field constraints in `secretSchema` descriptions**: Team members creating Datasets see field descriptions directly in the form rather than the full Marketplace README.
 
-## 4. Security and Implementation Rules
+## 4. Handling links and errors
 
-- **Never fabricate scores**: Omit `score` when the upstream API returns no valid positive finite score; FastGPT applies its Rerank model during multi-source retrieval.
-- **Allow only `http(s)://` URLs**: Strip non-HTTP(S) schemes from `sourceUrl` and reject unsafe URLs in `getDocument` (`kind: 'url'`).
-- **Prevent credential leaks on download redirects**: When `downloadDocument` fetches a signed download URL in a second request, attach upstream `Authorization` headers **only if the target URL shares the exact origin of `baseUrl`**.
-- **Enforce timeouts and bounded streaming**: Pass `AbortSignal.timeout(30_000)` to upstream fetches and enforce `MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES` (20 MiB) incrementally while streaming download bodies.
-- **Verify returned IDs**: Check that `documentId` and `chunkId` returned by upstream APIs match the requested IDs before returning content.
-- **Fail fast on upstream errors**: Throw descriptive errors on auth failures, non-zero business error codes (even on HTTP 200), or timeouts instead of silently returning empty results.
+- Return a score only when the upstream service provides a meaningful value. Check the returned document and chunk IDs, especially when using a list endpoint.
+- Respect `showCite`, `showFullText`, and `canDownloadSource`. Browsers open HTTP(S) links directly. If authentication is required, issue a short-lived URL on demand. Keep API keys out of URLs and metadata. FastGPT does not relay the file or attach upstream authorization headers.
+- Set a timeout for upstream requests. Report authentication, timeout, and business errors explicitly. Restrict route fallbacks to the precise compatibility condition they address.
 
-## 5. Connecting Without Writing a Plugin: Custom HTTP REST Contract
+## 5. Custom HTTP
 
-To connect an internal search service without maintaining a `.pkg` package, install the official **Custom HTTP** (`custom-http-dataset`) Plugin and implement the standard 6-endpoint REST contract on your server. See the [Custom HTTP Dataset guide](/en/guide/dataset/external-dataset/custom-http) for full request and response schemas.
+The [Custom HTTP guide](/en/guide/dataset/external-dataset/custom-http) documents four routes under one `baseUrl`. `GET /datasets` handles validation and listing. Implement `POST /datasets/{datasetId}/search`, `POST /datasets/{datasetId}/chunks`, and `GET /datasets/{datasetId}/documents/{documentId}` for retrieval and reading.
 
 ## 6. Local Testing, Validation, and Packaging
 
@@ -219,9 +193,9 @@ Run unit tests, type checks, CLI validation, and packaging inside the Plugin dir
 ```bash
 pnpm test
 pnpm type-check
-npx @fastgpt-plugin/cli build --minify
-npx @fastgpt-plugin/cli check --entry . --output ./dist
-npx @fastgpt-plugin/cli pack
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 build --minify
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 check --entry . --output ./dist
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 pack
 ```
 
 Upload the resulting `.pkg` archive under **Admin > System Resources > External Datasets** as a `root` administrator to verify end-to-end behavior. For publishing workflows and SDK details, see [Debugging, packing, and publishing](/en/plugin/debugging-and-publishing) and [Package and SDK reference](/en/plugin/package-reference).

@@ -120,6 +120,7 @@ export const createWorkflowEntryNodeResponseSink = (
     responseAllData?: boolean;
     responseDetail?: boolean;
     showFullText?: boolean;
+    canDownloadSource?: boolean;
     isPublicShare?: boolean;
     isOutLink?: boolean;
     isPlugin?: boolean;
@@ -348,6 +349,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
   private readonly showFullText?: boolean;
+  private readonly canDownloadSource?: boolean;
   private readonly isOutLink: boolean;
   private readonly isPlugin: boolean;
   private closed = false;
@@ -358,6 +360,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     responseAllData = true,
     responseDetail = true,
     showFullText,
+    canDownloadSource,
     isPublicShare = false,
     isOutLink = false,
     isPlugin = false
@@ -367,6 +370,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     responseAllData?: boolean;
     responseDetail?: boolean;
     showFullText?: boolean;
+    canDownloadSource?: boolean;
     isPublicShare?: boolean;
     isOutLink?: boolean;
     isPlugin?: boolean;
@@ -376,6 +380,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
     this.showFullText = showFullText;
+    this.canDownloadSource = canDownloadSource;
     this.isOutLink = Boolean(isOutLink || isPublicShare);
     this.isPlugin = isPlugin;
   }
@@ -454,7 +459,8 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       return filterOutLinkPluginNodeResponseData({
         nodeResponses: responses,
         responseDetail: allowLiveQuotes,
-        showFullText: allowLiveQuotes ? true : false
+        showFullText: allowLiveQuotes,
+        canDownloadSource: this.canDownloadSource
       });
     }
     if (this.responseAllData && !this.isOutLink) {
@@ -463,11 +469,8 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return filterNodeResponseTreeData({
       nodeResponses: responses,
       responseDetail: this.isOutLink ? allowLiveQuotes : this.responseDetail,
-      ...(this.isOutLink
-        ? { showFullText: allowLiveQuotes ? true : false }
-        : this.showFullText !== undefined
-          ? { showFullText: this.showFullText }
-          : {}),
+      showFullText: this.isOutLink ? allowLiveQuotes : (this.showFullText ?? true),
+      canDownloadSource: this.canDownloadSource ?? !this.isOutLink,
       isOutLink: this.isOutLink
     });
   }

@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 **Prerequisites and Version Compatibility**
 
 - **FastGPT**: v4.18 or later with the **Dify** (`dify-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
-- **Dify**: Plugin `v1.0.0` supports retrieval, Chunk lookup, and document preview on Dify `v0.10+` and `v1.x` (Dify Cloud `https://api.dify.ai/v1` and self-hosted instances); **original file download is verified on Dify `1.13.3+`** (unavailable on earlier releases such as `1.9.2`).
+- Plugin `1.0.0` uses the Dify knowledge base API. Set the base URL to `https://api.dify.ai/v1` or your own server’s `/v1` endpoint. Verified with Dify 1.13.3.
 
 </Alert>
 
@@ -40,14 +40,14 @@ Use a **Dataset API key** (`dataset-*`), not a Dify App API key. App keys fail c
 
 ![Create Dify external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-dify-modal.png.webp)
 
-## 3. Retrieval, Citations, and Downloads
+## 3. Retrieval and citations
 
-- **Full 6-event support**: Supports connectivity validation, Dataset listing, real-time retrieval, single-Chunk lookup, paginated source preview, and proxied file downloads.
-- **Preserves Dify retrieval settings**: Retrieval calls `POST /datasets/{id}/retrieve` with `query` only so the upstream Dify search mode and rerank configuration remain authoritative. Q&A pairs automatically include both question and answer text.
-- **Backward-compatible, secure downloads**: File downloads call `/download` first and fall back to `/upload-file` on HTTP `404`/`405`. Original file download is verified on Dify `1.13.3+` (earlier versions such as `1.9.2` return `404` on both endpoints and receive an explicit unavailability error). Downloads are capped at `20 MiB`, and the Bearer header is sent only when the download URL shares the same origin as `baseUrl`.
+The plugin sends the query and uses Dify's retrieval and reranking settings. Hovering loads one segment, the citation list loads batches per dataset, and the document view pages through segments.
+
+On the first preview page, the plugin reads a JSON link or redirect location from `/download`. Only HTTP 404 or 405 triggers `/upload-file`. Authorized viewers can open the link in their browser. The preview remains available if the link is missing.
 
 ## 4. Troubleshooting
 
 - **HTTP `401` or `403` errors**: Verify that the credential starts with `dataset-` and comes from Dify's Knowledge API settings rather than an App.
 - **Connection timeout on self-hosted Dify**: Confirm `baseUrl` includes `/v1` and is routable from the `fastgpt-plugin` container (avoid `127.0.0.1` inside containerized deployments).
-- **Download unavailable on specific documents or older Dify versions**: Only uploaded source files can be downloaded (web-synced, Notion-synced, or manually typed documents do not expose a raw file). If uploaded documents still fail with `404` on both `/download` and `/upload-file`, upgrade self-hosted Dify to `1.13.3` or later.
+- **Missing or expired original link**. Manually created documents, synced pages and older servers may lack a link. For uploaded files, check that users can reach Dify's file host. Reopen the preview to refresh an expired link.

@@ -1543,11 +1543,12 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               a: '',
               chunkIndex: 0,
               score: [],
-              isExternalDataset: true,
-              canReadExternalChunk: true,
-              sourceUrl: 'https://internal.example.com/a',
               externalTargetFingerprint: 'v1:secret-fp-1',
-              metadata: { secretNote: 'hide-me' }
+              metadata: { secretNote: 'hide-me' },
+              externalSource: {
+                sourceUrl: 'https://internal.example.com/a',
+                capabilities: { getChunks: true }
+              }
             },
             {
               id: 'ext-uncited',
@@ -1558,7 +1559,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               a: '',
               chunkIndex: 1,
               score: [],
-              isExternalDataset: true
+              externalSource: {}
             }
           ],
           retrievalResults: [
@@ -1571,7 +1572,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               a: '',
               chunkIndex: 0,
               score: [],
-              isExternalDataset: true
+              externalSource: {}
             }
           ]
         },
@@ -1591,11 +1592,12 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
               a: '',
               chunkIndex: 2,
               score: [],
-              isExternalDataset: true,
-              canReadExternalChunk: true,
-              sourceUrl: 'https://internal.example.com/b',
               externalTargetFingerprint: 'v1:secret-fp-2',
-              metadata: { token: 'never-leak' }
+              metadata: { token: 'never-leak' },
+              externalSource: {
+                sourceUrl: 'https://internal.example.com/b',
+                capabilities: { getChunks: true }
+              }
             }
           ]
         }
@@ -1644,8 +1646,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect.objectContaining({
         id: 'ext-1',
         sourceName: 'Guide A.md',
-        isExternalDataset: true,
-        canReadExternalChunk: true
+        externalSource: { capabilities: { getChunks: true } }
       })
     ]);
     expect(patchFrames[1]?.id).toBe('ds-node-2');
@@ -1653,8 +1654,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect.objectContaining({
         id: 'ext-2',
         sourceName: 'Guide B.md',
-        isExternalDataset: true,
-        canReadExternalChunk: true
+        externalSource: { capabilities: { getChunks: true } }
       })
     ]);
     for (const patch of patchFrames) {
@@ -1663,7 +1663,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       const quoteList = Array.isArray(patch.quoteList) ? patch.quoteList : [];
       const quote = quoteList[0];
       expect(quote).not.toHaveProperty('q');
-      expect(quote).not.toHaveProperty('sourceUrl');
+      expect(quote.externalSource).not.toHaveProperty('sourceUrl');
       expect(quote).not.toHaveProperty('metadata');
       expect(quote).not.toHaveProperty('externalTargetFingerprint');
     }
@@ -1716,13 +1716,14 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
                   a: '',
                   chunkIndex: 0,
                   score: [],
-                  isExternalDataset: true,
-                  canReadExternalChunk: true,
-                  canReadExternalSource: true,
-                  remoteDocumentId: 'doc-1',
-                  sourceUrl: 'https://internal.example.com/epoch1',
                   externalTargetFingerprint: 'v1:epoch1-secret-fp',
-                  metadata: { remoteChunkId: 'rc-1', internalOnly: 'hide-me' }
+                  metadata: { internalOnly: 'hide-me' },
+                  externalSource: {
+                    documentId: 'doc-1',
+                    sourceUrl: 'https://internal.example.com/epoch1',
+                    chunkId: 'rc-1',
+                    capabilities: { getChunks: true, getDocument: true }
+                  }
                 },
                 {
                   id: 'ext-epoch1-uncited',
@@ -1733,7 +1734,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
                   a: '',
                   chunkIndex: 1,
                   score: [],
-                  isExternalDataset: true
+                  externalSource: {}
                 }
               ],
               retrievalResults: [
@@ -1746,7 +1747,7 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
                   a: '',
                   chunkIndex: 0,
                   score: [],
-                  isExternalDataset: true
+                  externalSource: {}
                 }
               ]
             }
@@ -1822,13 +1823,10 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       expect(quoteList[0]).toMatchObject({
         id: 'ext-epoch1-cited',
         sourceName: 'Epoch1 Cited.md',
-        isExternalDataset: true,
-        canReadExternalChunk: true
+        externalSource: { capabilities: { getChunks: true } }
       });
       expect(quoteList[0]).not.toHaveProperty('q');
-      expect(quoteList[0]).not.toHaveProperty('sourceUrl');
-      expect(quoteList[0]).not.toHaveProperty('remoteDocumentId');
-      expect(quoteList[0]).not.toHaveProperty('canReadExternalSource');
+      expect(quoteList[0].externalSource).toEqual({ capabilities: { getChunks: true } });
       expect(quoteList[0]).not.toHaveProperty('metadata');
       expect(quoteList[0]).not.toHaveProperty('externalTargetFingerprint');
     }

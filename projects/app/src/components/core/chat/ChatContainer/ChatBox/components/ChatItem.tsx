@@ -113,18 +113,7 @@ const ChatItem = (props: Props) => {
   const externalQuoteMap = useMemoEnhance(() => {
     const map = new Map<string, ExternalCiteQuoteData>();
     for (const item of statisticalChatItem.totalQuoteList ?? []) {
-      if (!item.isExternalDataset || !item.id) continue;
-      map.set(normalizeEntityId(item.id), {
-        id: item.id,
-        sourceName: item.sourceName,
-        sourceId: item.sourceId,
-        datasetId: item.datasetId,
-        collectionId: item.collectionId,
-        canReadExternalChunk: Boolean(item.canReadExternalChunk),
-        canReadExternalSource: Boolean(item.canReadExternalSource && item.remoteDocumentId),
-        canDownloadExternalSource: Boolean(item.canDownloadExternalSource && item.remoteDocumentId),
-        remoteDocumentId: item.remoteDocumentId
-      });
+      if (item.externalSource && item.id) map.set(normalizeEntityId(item.id), item);
     }
     return map.size > 0 ? map : undefined;
   }, [statisticalChatItem.totalQuoteList]);
@@ -210,41 +199,20 @@ const ChatItem = (props: Props) => {
     const collectionIdList = collectionId
       ? [collectionId]
       : [...new Set(quoteList.map((quote) => quote.collectionId))];
-    const isExternalCollection =
-      !!collectionId &&
-      (item?.isExternalDataset === true ||
-        quoteList.some((quote) => quote.collectionId === collectionId && quote.isExternalDataset));
-    const matchedExternalQuote = isExternalCollection
-      ? (selectedQuote ??
-        quoteList.find(
-          (quote) =>
-            quote.collectionId === collectionId &&
-            quote.isExternalDataset &&
-            quote.canReadExternalSource &&
-            quote.remoteDocumentId
-        ))
-      : undefined;
-    const remoteDocumentId = item?.remoteDocumentId ?? matchedExternalQuote?.remoteDocumentId;
-    const canReadExternalSource = Boolean(
-      (item?.canReadExternalSource ?? matchedExternalQuote?.canReadExternalSource) &&
-      remoteDocumentId
-    );
-    const canDownloadExternalSource = Boolean(
-      (item?.canDownloadExternalSource ?? matchedExternalQuote?.canDownloadExternalSource) &&
-      remoteDocumentId
-    );
-    const resolvedDatasetId =
-      item?.datasetId ?? matchedExternalQuote?.datasetId ?? selectedQuote?.datasetId ?? '';
+    const matchedQuote =
+      selectedQuote ??
+      (collectionId ? quoteList.find((quote) => quote.collectionId === collectionId) : undefined);
+    const externalSource = matchedQuote?.externalSource;
+    const resolvedDatasetId = item?.datasetId ?? matchedQuote?.datasetId ?? '';
 
     setCiteModalData({
       rawSearch,
       singleQuote: isSingleQuote,
       metadata:
-        isExternalCollection &&
+        externalSource?.capabilities?.getDocument &&
         !isSingleQuote &&
         isShowFullText &&
-        canReadExternalSource &&
-        remoteDocumentId &&
+        externalSource.documentId &&
         collectionId &&
         resolvedDatasetId
           ? {
@@ -253,13 +221,11 @@ const ChatItem = (props: Props) => {
               chatItemDataId: chat.dataId,
               collectionId,
               datasetId: resolvedDatasetId,
-              remoteDocumentId,
-              sourceName: item?.sourceName ?? matchedExternalQuote?.sourceName ?? '',
-              sourceUrl: matchedExternalQuote?.sourceUrl,
-              canDownloadExternalSource,
-              quoteId: normalizedQuoteId ?? matchedExternalQuote?.id
+              externalSource: { ...externalSource, documentId: externalSource.documentId },
+              sourceName: item?.sourceName ?? matchedQuote?.sourceName ?? '',
+              quoteId: normalizedQuoteId ?? matchedQuote?.id
             }
-          : collectionId && isShowFullText && !isExternalCollection
+          : collectionId && isShowFullText && !externalSource
             ? {
                 ...chatAuthTarget,
                 chatId,

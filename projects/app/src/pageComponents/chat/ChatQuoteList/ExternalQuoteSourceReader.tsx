@@ -17,7 +17,6 @@ import {
 } from '@/web/core/chat/context/chatItemContext';
 import { getExternalQuoteSource } from '@/web/core/chat/record/api';
 import { getChatAuthTargetInput } from '@/web/core/chat/utils';
-import { downloadFetch } from '@/web/common/system/utils';
 import CollectionQuoteItem from './CollectionQuoteItem';
 import NavButton from './NavButton';
 
@@ -38,16 +37,6 @@ const HEADER_ICON_BTN_PROPS = {
   _focusVisible: { boxShadow: 'outline' }
 };
 
-const getRemoteChunkId = (item?: SearchDataResponseQuoteListItemType) => {
-  const meta =
-    item?.metadata && typeof item.metadata === 'object'
-      ? (item.metadata as Record<string, unknown>)
-      : undefined;
-  return typeof meta?.remoteChunkId === 'string' && meta.remoteChunkId.trim()
-    ? meta.remoteChunkId.trim()
-    : undefined;
-};
-
 const getChunkDedupeKey = (chunk: ExternalDocumentChunkItem, fallbackIndex: number) => {
   if (chunk.id) return `id:${chunk.id}`;
   if (typeof chunk.chunkIndex === 'number') return `idx:${chunk.chunkIndex}`;
@@ -59,12 +48,12 @@ const matchChunkQuoteIndex = (
   quotes: SearchDataResponseQuoteListItemType[]
 ) => {
   if (chunk.id) {
-    const byId = quotes.findIndex((item) => getRemoteChunkId(item) === chunk.id);
+    const byId = quotes.findIndex((item) => item.externalSource?.chunkId === chunk.id);
     if (byId >= 0) return byId;
   }
   if (typeof chunk.chunkIndex === 'number') {
     const byIndex = quotes.findIndex((item) => {
-      const remoteId = getRemoteChunkId(item);
+      const remoteId = item.externalSource?.chunkId;
       return (!chunk.id || !remoteId) && item.chunkIndex === chunk.chunkIndex;
     });
     if (byIndex >= 0) return byIndex;
@@ -87,7 +76,7 @@ const formatChunkMarkdown = (chunk: ExternalDocumentChunkItem) => {
  * 外部知识库引用原文按需阅读器：
  * - 复用原生 CollectionQuoteReader 的整体布局、引用上下导航、CollectionQuoteItem 只读分块样式与 ScrollList 无限滚动；
  * - 按插件返回形态自适应渲染 `chunks`（无限滚动 + 引用高亮跳转）、`text`（Markdown）与 `url`（安全外链）；
- * - 右上角提供「打开原文」操作：支持 `downloadDocument` 时直接代理下载原始文件，存在安全外链时新窗口打开，否则置灰并悬浮提示不支持；
+ * - 仅在有权访问且存在有效链接时提供「打开原文」，由浏览器直接访问第三方 URL；
  * - 若上游插件已停用或请求失败，展示错误态与重试按钮（不再回退本地内容快照）。
  */
 const ExternalQuoteSourceReader = ({
@@ -133,7 +122,7 @@ const ExternalQuoteSourceReader = ({
         chatId: metadata.chatId,
         chatItemDataId: metadata.chatItemDataId,
         datasetId: metadata.datasetId,
-        remoteDocumentId: metadata.remoteDocumentId,
+        documentId: metadata.externalSource.documentId,
         quoteId: metadata.quoteId
       }),
     [
@@ -142,7 +131,7 @@ const ExternalQuoteSourceReader = ({
       metadata.chatItemDataId,
       metadata.datasetId,
       metadata.quoteId,
-      metadata.remoteDocumentId
+      metadata.externalSource.documentId
     ]
   );
 
@@ -151,17 +140,15 @@ const ExternalQuoteSourceReader = ({
     return rawSearch
       .filter(
         (item) =>
-          item.isExternalDataset &&
           normalizeEntityId(item.datasetId) === normalizedDatasetId &&
-          (item.remoteDocumentId === metadata.remoteDocumentId ||
-            item.collectionId === metadata.collectionId)
+          item.externalSource?.documentId === metadata.externalSource.documentId
       )
       .sort((a, b) => {
         const chunkDiff = (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0);
         if (chunkDiff !== 0) return chunkDiff;
         return a.id.localeCompare(b.id);
       });
-  }, [metadata.collectionId, metadata.datasetId, metadata.remoteDocumentId, rawSearch]);
+  }, [metadata.datasetId, metadata.externalSource.documentId, rawSearch]);
 
   const quoteIndex = useMemo(() => {
     const selectedQuoteId =
@@ -208,7 +195,7 @@ const ExternalQuoteSourceReader = ({
         chatId: metadata.chatId,
         chatItemDataId: metadata.chatItemDataId,
         datasetId: metadata.datasetId,
-        documentId: metadata.remoteDocumentId,
+        documentId: metadata.externalSource.documentId,
         ...(metadata.quoteId ? { quoteId: metadata.quoteId } : {}),
         page: 1,
         pageSize: PAGE_SIZE
@@ -272,7 +259,7 @@ const ExternalQuoteSourceReader = ({
           chatId: metadata.chatId,
           chatItemDataId: metadata.chatItemDataId,
           datasetId: metadata.datasetId,
-          documentId: metadata.remoteDocumentId,
+          documentId: metadata.externalSource.documentId,
           ...(metadata.quoteId ? { quoteId: metadata.quoteId } : {}),
           page: targetPage,
           pageSize: PAGE_SIZE
@@ -397,37 +384,14 @@ const ExternalQuoteSourceReader = ({
     !selectedChunkItem;
 
   const headerTitle = initialSourceData?.title || metadata.sourceName || t('common:unknow_source');
-  const externalLinkUrl =
-    (initialSourceData?.kind === 'url'
-      ? initialSourceData.url
-      : initialSourceData && 'sourceUrl' in initialSourceData
-        ? initialSourceData.sourceUrl
-        : undefined) || metadata.sourceUrl;
-  const hasDownloadSupport = Boolean(
-    metadata.canDownloadExternalSource ||
-    filterResults.some((item) => item.canDownloadExternalSource)
-  );
-  const hasValidExternalLink = Boolean(externalLinkUrl && isValidHttpUrl(externalLinkUrl));
-
-  const { runAsync: handleDownloadOriginal, loading: downloading } = useRequest(
-    () =>
-      downloadFetch({
-        url: '/api/core/chat/record/downloadExternalQuoteSource',
-        fallbackFilename: headerTitle,
-        body: {
-          ...chatAuthTarget,
-          chatId: metadata.chatId,
-          chatItemDataId: metadata.chatItemDataId,
-          datasetId: metadata.datasetId,
-          documentId: metadata.remoteDocumentId,
-          ...(metadata.quoteId ? { quoteId: metadata.quoteId } : {})
-        }
-      }),
-    {
-      manual: true,
-      errorToast: t('chat:external_source_download_failed')
-    }
-  );
+  const externalLinkUrl = canDownloadSource
+    ? [
+        initialSourceData?.kind === 'url' ? initialSourceData.url : initialSourceData?.sourceUrl,
+        metadata.externalSource.sourceUrl
+      ]
+        .find((url) => isValidHttpUrl(url))
+        ?.trim()
+    : undefined;
 
   const renderEmptyState = () => (
     <Flex
@@ -494,7 +458,7 @@ const ExternalQuoteSourceReader = ({
             refreshList={() => void reloadInitial()}
             isCurrentSelected={false}
             q={initialSourceData.content}
-            dataId={metadata.remoteDocumentId}
+            dataId={metadata.externalSource.documentId}
             collectionId={metadata.collectionId}
             canEdit={false}
             alwaysShowCopy={singleQuote}
@@ -504,6 +468,7 @@ const ExternalQuoteSourceReader = ({
     }
 
     if (initialSourceData?.kind === 'url') {
+      if (!externalLinkUrl) return renderEmptyState();
       return (
         <Flex
           flex={'1 0 0'}
@@ -520,7 +485,7 @@ const ExternalQuoteSourceReader = ({
           </Box>
           <Button
             as={Link}
-            href={initialSourceData.url}
+            href={externalLinkUrl}
             isExternal
             rel={'noopener noreferrer'}
             size={'sm'}
@@ -616,71 +581,25 @@ const ExternalQuoteSourceReader = ({
           </MyTooltip>
 
           <Flex alignItems={'center'} gap={'8px'} flexShrink={0}>
-            {canDownloadSource &&
-              (hasDownloadSupport ? (
-                <Button
-                  type={'button'}
-                  size={'xs'}
-                  variant={'whiteBase'}
-                  h={'28px'}
-                  px={'8px'}
-                  fontSize={'12px'}
-                  fontWeight={500}
-                  flexShrink={0}
-                  isLoading={downloading}
-                  leftIcon={<MyIcon name={'common/link'} w={'13px'} />}
-                  onClick={() => {
-                    void handleDownloadOriginal();
-                  }}
-                >
-                  {t('chat:read_raw_source')}
-                </Button>
-              ) : hasValidExternalLink && externalLinkUrl ? (
-                <Button
-                  as={Link}
-                  href={externalLinkUrl.trim()}
-                  isExternal
-                  rel={'noopener noreferrer'}
-                  size={'xs'}
-                  variant={'whiteBase'}
-                  h={'28px'}
-                  px={'8px'}
-                  fontSize={'12px'}
-                  fontWeight={500}
-                  flexShrink={0}
-                  _hover={{ textDecoration: 'none', bg: 'myGray.100' }}
-                  leftIcon={<MyIcon name={'common/link'} w={'13px'} />}
-                >
-                  {t('chat:read_raw_source')}
-                </Button>
-              ) : (
-                <MyTooltip label={t('chat:external_source_open_raw_unsupported')}>
-                  <Button
-                    type={'button'}
-                    size={'xs'}
-                    variant={'whiteBase'}
-                    h={'28px'}
-                    px={'8px'}
-                    fontSize={'12px'}
-                    fontWeight={500}
-                    flexShrink={0}
-                    isDisabled
-                    bg={'myGray.100'}
-                    color={'myGray.400'}
-                    borderColor={'myGray.200'}
-                    _disabled={{
-                      opacity: 1,
-                      bg: 'myGray.100',
-                      color: 'myGray.400',
-                      borderColor: 'myGray.200',
-                      cursor: 'not-allowed'
-                    }}
-                    leftIcon={<MyIcon name={'common/link'} w={'13px'} color={'myGray.400'} />}
-                  >
-                    {t('chat:read_raw_source')}
-                  </Button>
-                </MyTooltip>
-              ))}
+            {initialSourceData?.kind !== 'url' && externalLinkUrl && (
+              <Button
+                as={Link}
+                href={externalLinkUrl.trim()}
+                isExternal
+                rel={'noopener noreferrer'}
+                size={'xs'}
+                variant={'whiteBase'}
+                h={'28px'}
+                px={'8px'}
+                fontSize={'12px'}
+                fontWeight={500}
+                flexShrink={0}
+                _hover={{ textDecoration: 'none', bg: 'myGray.100' }}
+                leftIcon={<MyIcon name={'common/link'} w={'13px'} />}
+              >
+                {t('chat:read_raw_source')}
+              </Button>
+            )}
             <IconButton
               aria-label={t('common:Close')}
               {...HEADER_ICON_BTN_PROPS}

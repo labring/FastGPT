@@ -13,14 +13,14 @@ This guide applies to FastGPT v4.18 and later running with the `fastgpt-plugin` 
 
 ## 1. Supported Providers and Capability Matrix
 
-Four official Plugins implement the unified 6-event external Dataset protocol:
+All four official plugins are version `1.0.0` and support connectivity checks, listing and read-only search. Further actions depend on the provider, credentials and individual hit.
 
-| Provider        | Compatible Upstream Versions (Plugin `v1.0.0`)                      | Dataset List | Connectivity Test | Live Search |   Chunk Lookup   |  Source Preview  |      File Download      | Setup Guide                                                                     |
-| --------------- | ------------------------------------------------------------------- | :----------: | :---------------: | :---------: | :--------------: | :--------------: | :---------------------: | ------------------------------------------------------------------------------- |
-| **Dify**        | Dify `v0.10+` / `v1.x` (file download verified on `1.13.3+`)        |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        | Yes (`1.13.3+`, 20 MiB) | [Connect a Dify Dataset](/en/guide/dataset/external-dataset/dify)               |
-| **RAGFlow**     | RAGFlow `v0.13+` – `v0.20+`                                         |     Yes      |        Yes        |     Yes     |       Yes        |       Yes        |      Yes (20 MiB)       | [Connect a RAGFlow Dataset](/en/guide/dataset/external-dataset/ragflow)         |
-| **MaxKB**       | MaxKB `v2` / `v3` (Admin Token)<br/>MaxKB `v3` (`chat-` key) / `v1` |     Yes      |        Yes        |     Yes     | Admin Token / v1 | Admin Token / v1 |    v2/v3 Admin Token    | [Connect a MaxKB Dataset](/en/guide/dataset/external-dataset/maxkb)             |
-| **Custom HTTP** | FastGPT External Dataset REST v1                                    |     Yes      |        Yes        |     Yes     |   Per upstream   |   Per upstream   |      Per upstream       | [Connect a Custom HTTP Dataset](/en/guide/dataset/external-dataset/custom-http) |
+| Setup guide                                                   | Chunk and document preview                                                  | Open original                                   |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------- |
+| [Dify](/en/guide/dataset/external-dataset/dify)               | Supported                                                                   | Available for documents with an accessible link |
+| [RAGFlow](/en/guide/dataset/external-dataset/ragflow)         | Supported, including lookup by ID on older versions                         | No direct link                                  |
+| [MaxKB](/en/guide/dataset/external-dataset/maxkb)             | Admins on v1, v2 and v3 can preview. A v3 `chat-` key supports search only. | No direct link                                  |
+| [Custom HTTP](/en/guide/dataset/external-dataset/custom-http) | Each API is optional                                                        | Supplied by the provider as an HTTP(S) URL      |
 
 <Alert context="info">
 
@@ -63,7 +63,8 @@ External Datasets share the same selector and permission model as native Dataset
 
 - **Multi-source recall and automatic Reranking**: You can mix native and external Datasets or combine multiple external Datasets in one Node. Cross-source text searches require a Rerank model (automatically falling back to the system default Rerank model when unset) and enforce strict `maxTokens` budgeting after merging.
 - **Collection tag filter isolation**: Collection tag filters configured on Apps or Workflow Nodes apply only to native Datasets and are ignored for external Datasets so mixed selection stays unblocked. Explicit external `filter` payloads sent to retrieval OpenAPI endpoints still validate that the Plugin declares `filter` support before billing.
-- **Zero local Chunk storage and citation security**: FastGPT never persists external Chunk bodies in chat history. Viewing cited Chunks, source previews, or original files proxies live through the Plugin while verifying target fingerprints and share-link permissions (`showFullText=false` hides uncited candidates and external links).
+- **Citations** store source references and display fields. Hovering reads one live chunk. The citation list groups requests by dataset with up to 100 references per batch. Select a document to browse its pages and locate matching chunks.
+- **Open original** appears when the viewer has permission and the provider supplies a valid link. The browser opens the provider URL directly. With full text disabled, a shared chat exposes only the chunks cited in the answer and hides document previews and original links.
 
 ## Next Steps
 

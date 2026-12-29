@@ -43,6 +43,20 @@ vi.mock('@/web/core/chat/record/api', () => ({
   getExternalQuoteChunks: mocks.getExternalQuoteChunks
 }));
 
+// 在同一次 act 内触发 Popover 的悬停定时器并等待异步正文更新。
+const hoverCitation = async (button: HTMLButtonElement | null) => {
+  if (!button) throw new Error('Missing citation button');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      button.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+      await vi.runOnlyPendingTimersAsync();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+};
+
 describe('Markdown A component', () => {
   afterEach(() => {
     mocks.isPc = true;
@@ -302,10 +316,7 @@ describe('Markdown A component', () => {
       );
       expect(button).not.toBeNull();
 
-      await act(async () => {
-        button?.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
-        button?.dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
-      });
+      await hoverCitation(button);
 
       await vi.waitFor(() => {
         expect(mocks.getQuoteData).toHaveBeenCalledWith({ id: quoteId });
@@ -352,7 +363,7 @@ describe('Markdown A component', () => {
           sourceName: 'Dify.pdf',
           datasetId: 'ds-1',
           collectionId: 'external:ds-1:doc-1',
-          canReadExternalChunk: true
+          externalSource: { capabilities: { getChunks: true } }
         }
       ],
       [
@@ -362,7 +373,7 @@ describe('Markdown A component', () => {
           sourceName: 'Custom.txt',
           datasetId: 'ds-2',
           collectionId: 'external:ds-2:doc-2',
-          canReadExternalChunk: false
+          externalSource: { capabilities: { getChunks: false } }
         }
       ]
     ]);
@@ -396,10 +407,7 @@ describe('Markdown A component', () => {
       expect(buttons).toHaveLength(2);
 
       // Hover unsupported external cite -> 0 network calls, shows unsupported tip
-      await act(async () => {
-        buttons[1].dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
-        buttons[1].dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
-      });
+      await hoverCitation(buttons[1]);
       await vi.waitFor(() => {
         expect(container.textContent).toContain('chat:external_chunk_read_unsupported');
       });
@@ -407,10 +415,7 @@ describe('Markdown A component', () => {
       expect(mocks.getExternalQuoteChunks).not.toHaveBeenCalled();
 
       // Hover supported external cite -> calls getExternalQuoteChunks once, renders live chunk
-      await act(async () => {
-        buttons[0].dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
-        buttons[0].dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
-      });
+      await hoverCitation(buttons[0]);
       await vi.waitFor(() => {
         expect(mocks.getExternalQuoteChunks).toHaveBeenCalledTimes(1);
         expect(container.textContent).toContain('Live Dify chunk content');
@@ -435,10 +440,7 @@ describe('Markdown A component', () => {
       const noAuthBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="common:chat.quote_detail_title"]'
       );
-      await act(async () => {
-        noAuthBtn?.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
-        noAuthBtn?.dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
-      });
+      await hoverCitation(noAuthBtn);
       await vi.waitFor(() => {
         expect(container.textContent).toContain('chat:external_chunk_unavailable');
       });

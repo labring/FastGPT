@@ -1,3 +1,4 @@
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
   Button,
   Link,
@@ -33,17 +34,10 @@ type MarkdownChatAuthData = ResolvedChatAuthTargetInput & {
   chatItemDataId: string;
 };
 
-export type ExternalCiteQuoteData = {
-  id: string;
-  sourceName?: string;
-  sourceId?: string;
-  datasetId?: string;
-  collectionId?: string;
-  canReadExternalChunk?: boolean;
-  canReadExternalSource?: boolean;
-  canDownloadExternalSource?: boolean;
-  remoteDocumentId?: string;
-};
+export type ExternalCiteQuoteData = Pick<
+  SearchDataResponseQuoteListItemType,
+  'id' | 'sourceName' | 'sourceId' | 'datasetId' | 'collectionId' | 'externalSource'
+>;
 
 export type AProps = {
   /** 快捷问题点击由渲染方处理；未提供时空链接只展示文本。 */
@@ -133,7 +127,7 @@ const CiteLink = React.memo(function CiteLink({
     }
   );
   const isExternalQuote = Boolean(externalQuote);
-  const canReadExternalChunk = Boolean(externalQuote?.canReadExternalChunk);
+  const canReadExternalChunk = Boolean(externalQuote?.externalSource?.capabilities?.getChunks);
   const isContentLoading = (isExternalQuote ? externalLoading : loading) || showAnimation;
   const externalDisplay = useMemo(() => {
     if (!isExternalQuote) return { content: '', statusTipKey: undefined };

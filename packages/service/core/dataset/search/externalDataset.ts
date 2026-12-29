@@ -5,6 +5,7 @@ import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { DatasetTypeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type {
   ExternalDatasetConfigType,
+  ExternalSourceType,
   InternalSearchDataResponseItemType,
   SearchDataResponseItemType
 } from '@fastgpt/global/core/dataset/type';
@@ -37,14 +38,13 @@ export type ExternalDatasetSearchTarget = {
 export type PreparedExternalDatasetTarget = {
   dataset: ExternalDatasetSearchTarget;
   pluginId: string;
-  pluginName?: unknown;
+  pluginName?: ExternalSourceType['pluginName'];
   pluginSource: string;
   remoteDatasetId?: string;
   decryptedSecrets?: Record<string, unknown>;
   supportedKeys: Set<string>;
   supportsGetDocument: boolean;
-  supportsGetChunk: boolean;
-  supportsDownloadDocument: boolean;
+  supportsGetChunks: boolean;
   targetFingerprint: string;
   resolvedFilter?: Record<string, unknown>;
 };
@@ -61,20 +61,25 @@ export const filterExternalSearchDatasets = <T extends { type: DatasetTypeEnum }
 
 /**
  * 为外部知识库分块生成带知识库身份隔离、长度固定（29 字符）且对 Markdown `[id](CITE)` 安全的稳定引用 ID：
- * - 同一知识库内相同 `rawChunkId` 映射为同一 ID，保留库内去重语义；
+ * - 同一知识库、同一文档内相同 `rawChunkId` 映射为同一 ID，保留库内去重语义；
  * - 不同外部知识库返回相同 `rawChunkId`（如 `"1"`）时互不冲突，避免多节点引用合并丢块或预览串台；
  * - 仅含 `[a-z0-9-]`，避免破坏 Markdown 语法并可由流式引用过滤器完整识别。
  */
 export const buildExternalDatasetChunkId = ({
   datasetId,
+  documentId,
   rawChunkId
 }: {
   datasetId: string;
+  documentId?: string;
   rawChunkId?: string;
 }): string => {
   const datasetDigest = createHash('sha256').update(datasetId).digest('hex').slice(0, 8);
   const chunkDigest = rawChunkId
-    ? createHash('sha256').update(`id:${rawChunkId}`).digest('hex').slice(0, 16)
+    ? createHash('sha256')
+        .update(JSON.stringify([documentId, rawChunkId]))
+        .digest('hex')
+        .slice(0, 16)
     : randomBytes(8).toString('hex');
   return `ext-${datasetDigest}-${chunkDigest}`;
 };
@@ -85,8 +90,7 @@ export const normalizeExternalDatasetChunks = ({
   datasetId,
   datasetName,
   supportsGetDocument = false,
-  supportsGetChunk = false,
-  supportsDownloadDocument = false,
+  supportsGetChunks = false,
   pluginName,
   externalTargetFingerprint
 }: {
@@ -94,9 +98,8 @@ export const normalizeExternalDatasetChunks = ({
   datasetId: string;
   datasetName: string;
   supportsGetDocument?: boolean;
-  supportsGetChunk?: boolean;
-  supportsDownloadDocument?: boolean;
-  pluginName?: unknown;
+  supportsGetChunks?: boolean;
+  pluginName?: ExternalSourceType['pluginName'];
   externalTargetFingerprint?: string;
 }): InternalSearchDataResponseItemType[] => {
   const now = new Date();
@@ -104,10 +107,13 @@ export const normalizeExternalDatasetChunks = ({
     .filter((chunk) => typeof chunk.content === 'string' && chunk.content.trim().length > 0)
     .map((chunk, idx) => {
       const rawChunkId = chunk.id?.trim() || undefined;
-      const remoteDocumentId = chunk.documentId?.trim() || undefined;
-      const canReadExternalSource = Boolean(supportsGetDocument && remoteDocumentId);
-      const canReadExternalChunk = Boolean(supportsGetChunk && rawChunkId && remoteDocumentId);
-      const canDownloadExternalSource = Boolean(supportsDownloadDocument && remoteDocumentId);
+      const documentId = chunk.documentId?.trim() || undefined;
+      const getDocument = Boolean(
+        supportsGetDocument && documentId && chunk.capabilities?.getDocument !== false
+      );
+      const getChunks = Boolean(
+        supportsGetChunks && rawChunkId && chunk.capabilities?.getChunks !== false
+      );
       const sourceName = chunk.sourceName?.trim() || chunk.title?.trim() || datasetName;
       const safeSourceUrl =
         chunk.sourceUrl && isValidHttpUrl(chunk.sourceUrl) ? chunk.sourceUrl.trim() : undefined;
@@ -116,33 +122,25 @@ export const normalizeExternalDatasetChunks = ({
         typeof chunk.score === 'number' && Number.isFinite(chunk.score) && chunk.score > 0
           ? [{ type: SearchScoreTypeEnum.embedding, value: chunk.score, index: idx }]
           : [];
-      const mergedMetadata =
-        chunk.metadata || rawChunkId
-          ? {
-              ...(chunk.metadata ?? {}),
-              ...(rawChunkId ? { remoteChunkId: rawChunkId } : {})
-            }
-          : undefined;
-
       return {
-        id: buildExternalDatasetChunkId({ datasetId, rawChunkId }),
+        id: buildExternalDatasetChunkId({ datasetId, documentId, rawChunkId }),
         q: chunk.content,
         a: '',
         datasetId,
-        collectionId: `external:${datasetId}:${remoteDocumentId ?? sourceName}`,
+        collectionId: `external:${datasetId}:${documentId ?? sourceName}`,
         sourceName,
-        ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
-        ...(remoteDocumentId ? { remoteDocumentId } : {}),
-        ...(canReadExternalSource ? { canReadExternalSource: true } : {}),
-        ...(canReadExternalChunk ? { canReadExternalChunk: true } : {}),
-        ...(canDownloadExternalSource ? { canDownloadExternalSource: true } : {}),
+        externalSource: {
+          ...(documentId ? { documentId } : {}),
+          ...(rawChunkId ? { chunkId: rawChunkId } : {}),
+          ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
+          ...(pluginName ? { pluginName } : {}),
+          capabilities: { getDocument, getChunks }
+        },
         chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : idx,
         updateTime: now,
         score,
-        isExternalDataset: true,
-        ...(pluginName ? { externalDatasetPluginName: pluginName } : {}),
         ...(externalTargetFingerprint ? { externalTargetFingerprint } : {}),
-        ...(mergedMetadata ? { metadata: mergedMetadata } : {})
+        ...(chunk.metadata ? { metadata: chunk.metadata } : {})
       };
     });
 };
@@ -351,8 +349,7 @@ export const prepareExternalDatasetSearchTargets = async ({
         decryptedSecrets,
         supportedKeys,
         supportsGetDocument: supportedEvents.includes('getDocument'),
-        supportsGetChunk: supportedEvents.includes('getChunk'),
-        supportsDownloadDocument: supportedEvents.includes('downloadDocument'),
+        supportsGetChunks: supportedEvents.includes('getChunks'),
         targetFingerprint,
         resolvedFilter
       };
@@ -508,8 +505,7 @@ export const recallPreparedExternalDatasets = async ({
           datasetId: String(target.dataset._id),
           datasetName: target.dataset.name,
           supportsGetDocument: target.supportsGetDocument,
-          supportsGetChunk: target.supportsGetChunk,
-          supportsDownloadDocument: target.supportsDownloadDocument,
+          supportsGetChunks: target.supportsGetChunks,
           pluginName: target.pluginName,
           externalTargetFingerprint: target.targetFingerprint
         });

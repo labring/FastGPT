@@ -1,3 +1,4 @@
+import { I18nUnionStringSchema } from '../../common/i18n/type';
 import { EmbeddingModelDataSchema, LLMModelDataSchema } from '../ai/model/schema';
 import type { DatasetModelIssue } from '../ai/model/issue';
 import {
@@ -228,8 +229,7 @@ export const ExternalDatasetSupportedEventReadSchema = fallbackEnum([
   'validate',
   'listDatasets',
   'getDocument',
-  'getChunk',
-  'downloadDocument'
+  'getChunks'
 ] as const);
 
 export const ExternalDatasetRuntimeMetaSchema = z
@@ -943,6 +943,20 @@ const SearchScoreItemSchema = z.object({
   index: z.number().meta({ description: '索引' })
 });
 
+export const ExternalSourceSchema = z.object({
+  documentId: z.string().optional().meta({ description: '远端文档 ID' }),
+  chunkId: z.string().optional().meta({ description: '远端分块 ID' }),
+  sourceUrl: z.string().optional().meta({ description: '浏览器可直接打开的第三方 HTTP(S) 链接' }),
+  pluginName: I18nUnionStringSchema.optional().meta({ description: '插件显示名称' }),
+  capabilities: z
+    .object({
+      getChunks: z.boolean().optional().meta({ description: '允许回源读取引用分块' }),
+      getDocument: z.boolean().optional().meta({ description: '允许预览文档' })
+    })
+    .optional()
+});
+export type ExternalSourceType = z.infer<typeof ExternalSourceSchema>;
+
 export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
   teamId: true,
   indexes: true,
@@ -953,7 +967,7 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
     id: z
       .string()
       .min(1)
-      .meta({ description: '数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）' }),
+      .meta({ description: '数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）' }),
     collectionId: z
       .string()
       .min(1)
@@ -969,31 +983,9 @@ export const SearchDataResponseItemSchema = DatasetDataItemSchema.omit({
       .record(z.string(), z.string())
       .optional()
       .meta({ description: '分块或用户问题中出现的原词到标准词映射' }),
-    sourceUrl: z.string().optional().meta({ description: '外部知识库原文链接（安全 http/https）' }),
-    isExternalDataset: z
-      .boolean()
-      .optional()
-      .meta({ description: '是否来自第三方只读知识库（本地无分块记录）' }),
-    remoteDocumentId: z
-      .string()
-      .optional()
-      .meta({ description: '外部知识库远端文档 ID（用于服务端按需代理拉取原文）' }),
-    canReadExternalSource: z
-      .boolean()
-      .optional()
-      .meta({ description: '外部知识库引用是否支持服务端按需拉取原文' }),
-    canReadExternalChunk: z
-      .boolean()
-      .optional()
-      .meta({ description: '外部知识库引用是否支持按需透传读取单个分块正文' }),
-    canDownloadExternalSource: z
-      .boolean()
-      .optional()
-      .meta({ description: '外部知识库引用是否支持服务端代理下载原始文件' }),
-    externalDatasetPluginName: z
-      .any()
-      .optional()
-      .meta({ description: '外部知识库所属插件多语言名称（仅展示）' })
+    externalSource: ExternalSourceSchema.optional().meta({
+      description: '第三方知识库的文档、分块和可用回源能力'
+    })
   })
   .meta({ description: '搜索数据响应项' });
 export type SearchDataResponseItemType = z.infer<typeof SearchDataResponseItemSchema>;
@@ -1017,13 +1009,7 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
   collectionType: true,
   sourceId: true,
   sourceName: true,
-  sourceUrl: true,
-  isExternalDataset: true,
-  remoteDocumentId: true,
-  canReadExternalSource: true,
-  canReadExternalChunk: true,
-  canDownloadExternalSource: true,
-  externalDatasetPluginName: true,
+  externalSource: true,
   retrievalRank: true
 })
   .extend({
@@ -1031,10 +1017,7 @@ export const SearchDataResponseQuoteItemSchema = SearchDataResponseItemSchema.pi
       .string()
       .optional()
       .meta({ description: '历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）' }),
-    metadata: DatasetDataMediaMetaSchema.partial()
-      .catchall(z.any())
-      .optional()
-      .meta({ description: '引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）' }),
+    metadata: DatasetDataMediaMetaSchema.optional().meta({ description: '音视频片段时间轴元数据' }),
     score: SearchDataResponseQuoteScoreSchema
   })
   .meta({ description: '搜索数据引用响应项（精简）' });

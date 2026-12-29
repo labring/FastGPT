@@ -16,31 +16,27 @@ import { Alert } from '@/components/docs/Alert';
 
 ## 1. Version and Credential Capability Matrix
 
-Available upstream endpoints depend on your MaxKB version and credential type:
+Enter the admin token without a `Bearer` prefix. The plugin selects the authentication scheme according to the API version.
 
-| MaxKB Version     |  `apiVersion`  | Credential Type                      | List & Validate | Live Search | Chunk Lookup | Source Preview |       File Download       |
-| ----------------- | :------------: | ------------------------------------ | :-------------: | :---------: | :----------: | :------------: | :-----------------------: |
-| **MaxKB v2 / v3** | `v2` (default) | **Admin Bearer Token** (recommended) |       Yes       |     Yes     |     Yes      |      Yes       | Yes (uploaded files only) |
-| **MaxKB v3**      | `v2` (default) | **Chat User API Key** (`chat-*`)     |       Yes       |     Yes     |      No      |       No       |            No             |
-| **MaxKB v1**      |      `v1`      | **Admin Token / API Key**            |       Yes       |     Yes     |     Yes      |      Yes       |  No (unavailable in v1)   |
+| MaxKB                                  | `apiVersion` | Retrieval                                                                     | Chunk and document preview |
+| -------------------------------------- | ------------ | ----------------------------------------------------------------------------- | -------------------------- |
+| v1 admin login token                   | `v1`         | Raw token with PUT                                                            | Supported                  |
+| v2/v3 admin token                      | `v2`         | Bearer with POST. Retries with PUT only if the method is explicitly rejected. | Supported                  |
+| v3 chat user key starting with `chat-` | `v2`         | List via MCP and search                                                       | Unavailable                |
 
-<Alert context="warning">
-
-MaxKB v3 `chat-` API keys only expose external retrieval and MCP listing APIs—they cannot access admin paragraph or source-file endpoints. FastGPT automatically operates `chat-` keys in search-only mode. Use a MaxKB v2/v3 Admin Token if you want full Chunk inspection, document preview, and original file downloads.
-
-</Alert>
+Chat keys cannot read admin paragraph endpoints. Use an admin token with appropriate access to read cited chunks and browse documents.
 
 ## 2. Create the External Dataset in FastGPT
 
 1. Open **Datasets** in FastGPT and choose **New > External Dataset > MaxKB**.
 2. Fill in the configuration fields:
 
-| Field                            | Required | Description                                                                                                                |
-| -------------------------------- | :------: | -------------------------------------------------------------------------------------------------------------------------- |
-| **MaxKB Base URL** (`baseUrl`)   |   Yes    | MaxKB server base URL, for example `http://maxkb.example.com:8080`.                                                        |
-| **API Key / Token** (`apiKey`)   |   Yes    | MaxKB Admin Bearer Token (recommended for full capabilities) or MaxKB v3 `chat-` API key (search-only), encrypted at rest. |
-| **API Version** (`apiVersion`)   |   Yes    | Select `v2` for MaxKB v2/v3 (auto-detects `chat-` keys vs Admin Tokens) or `v1` for legacy MaxKB v1.                       |
-| **Workspace ID** (`workspaceId`) |    No    | MaxKB v2/v3 workspace ID (default: `default`; applies when using an Admin Token).                                          |
+| Field                            | Required | Description                                                                                          |
+| -------------------------------- | :------: | ---------------------------------------------------------------------------------------------------- |
+| **MaxKB Base URL** (`baseUrl`)   |   Yes    | MaxKB server base URL, for example `http://maxkb.example.com:8080`.                                  |
+| **API Key / Token** (`apiKey`)   |   Yes    | MaxKB admin login token or MaxKB v3 `chat-` API key (search-only), encrypted at rest.                |
+| **API Version** (`apiVersion`)   |   Yes    | Select `v2` for MaxKB v2/v3 (auto-detects `chat-` keys vs Admin Tokens) or `v1` for legacy MaxKB v1. |
+| **Workspace ID** (`workspaceId`) |    No    | MaxKB v2/v3 workspace ID (default: `default`; applies when using an Admin Token).                    |
 
 3. Click **Test Connection**, select your target MaxKB Dataset, and save.
 
@@ -50,5 +46,5 @@ MaxKB v3 `chat-` API keys only expose external retrieval and MCP listing APIs—
 
 - **`Folder not found` or empty list with a v2/v3 Admin Token**: Verify `workspaceId` matches the MaxKB workspace owning your target Datasets (`default` on Community Edition).
 - **`chat-` key validation fails**: Confirm external retrieval is enabled in MaxKB v3 and the chat user has permission to access at least one Dataset.
-- **`File not exist` during download**: MaxKB's `download_source_file` API only supports manually uploaded files; web-crawled or manually authored documents have no stored source file.
+- **No original link**. Admins can preview paragraphs and documents. The plugin has no original file URL for browsers to open directly.
 - **Expired Admin Token**: Generate a fresh Admin Token in MaxKB and update `apiKey` via **Edit Config** on the Dataset detail page.

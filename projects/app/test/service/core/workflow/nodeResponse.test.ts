@@ -239,10 +239,9 @@ describe('workflowTool public share quote clipping and internal fingerprint stri
     a: '',
     chunkIndex: 0,
     score: [],
-    isExternalDataset: true,
-    sourceUrl: 'https://internal.example.org/doc-1',
     externalTargetFingerprint: 'v1:internal-fp',
-    metadata: { remoteChunkId: 'rc-1', internalNote: 'sample' }
+    metadata: { internalNote: 'sample' },
+    externalSource: { sourceUrl: 'https://internal.example.org/doc-1', chunkId: 'rc-1' }
   };
 
   const toolNode: ChatHistoryItemResType = {

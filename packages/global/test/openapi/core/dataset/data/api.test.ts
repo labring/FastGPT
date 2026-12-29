@@ -113,14 +113,13 @@ describe('dataset data metadata API schemas', () => {
       a: '',
       updateTime: new Date(),
       sourceName: 'DifyDoc.md',
-      sourceUrl: 'https://docs.example.com/dify',
       chunkIndex: 0,
       score: [],
-      isExternalDataset: true
+      externalSource: { sourceUrl: 'https://docs.example.com/dify' }
     });
 
     expect(result.id).toBe('bd8fd948-a807-4e1c-9123-44c8abe79909');
-    expect(result.isExternalDataset).toBe(true);
+    expect(result.externalSource).toEqual({ sourceUrl: 'https://docs.example.com/dify' });
   });
 
   it('preserves known collectionType values and degrades unknown or null collectionType to undefined', () => {

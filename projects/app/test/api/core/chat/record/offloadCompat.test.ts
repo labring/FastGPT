@@ -355,14 +355,14 @@ describe('chat record & subagent offload API compatibility', () => {
       q: 'should never appear',
       chunkIndex: 0,
       score: [],
-      isExternalDataset: true,
-      canReadExternalChunk: true,
-      canReadExternalSource: true,
-      canDownloadExternalSource: true,
-      remoteDocumentId: 'doc-1',
-      sourceUrl: 'https://internal.example.com/secret',
       externalTargetFingerprint: 'v1:fp-secret',
-      metadata: { remoteChunkId: 'rc-1', internalOnly: 'leak' }
+      metadata: { internalOnly: 'leak' },
+      externalSource: {
+        documentId: 'doc-1',
+        sourceUrl: 'https://internal.example.com/secret',
+        chunkId: 'rc-1',
+        capabilities: { getChunks: true, getDocument: true }
+      }
     };
     const uncitedExt = { ...citedExt, id: 'ext-uncited', sourceName: 'Uncited.pdf' };
     const pluginWithExternalQuotes = [
@@ -391,8 +391,7 @@ describe('chat record & subagent offload API compatibility', () => {
         sourceName: 'Cited.pdf',
         chunkIndex: 0,
         score: [],
-        isExternalDataset: true,
-        canReadExternalChunk: true
+        externalSource: { capabilities: { getChunks: true } }
       }
     ]);
     expect(filtered[1]?.pluginOutput).toEqual({ answer: 'ok' });

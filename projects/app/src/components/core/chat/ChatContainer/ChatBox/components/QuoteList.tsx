@@ -42,6 +42,7 @@ const QuoteList = React.memo(function QuoteList({
     }),
     [chatAuthTarget, chatId, chatItemDataId]
   );
+  const isShowFullText = useContextSelector(ChatItemContext, (v) => v.isShowFullText);
   const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
   const showRouteToDatasetDetail = useContextSelector(
     ChatItemContext,
@@ -49,11 +50,11 @@ const QuoteList = React.memo(function QuoteList({
   );
 
   const nativeRawSearch = useMemo(
-    () => rawSearch.filter((item) => !item.isExternalDataset),
+    () => rawSearch.filter((item) => !item.externalSource),
     [rawSearch]
   );
   const supportedExternalRawSearch = useMemo(
-    () => rawSearch.filter((item) => item.isExternalDataset && item.canReadExternalChunk),
+    () => rawSearch.filter((item) => item.externalSource?.capabilities?.getChunks),
     [rawSearch]
   );
 
@@ -106,7 +107,7 @@ const QuoteList = React.memo(function QuoteList({
     if (isLoadingQuoteList) return [];
 
     const processedData = rawSearch.map((item) => {
-      if (item.isExternalDataset) {
+      if (item.externalSource) {
         // 单节点调试无 chatItemDataId 时直接展示内存检索结果；对话记录中统一按能力走透传读取。
         if (!chatItemDataId) {
           return {
@@ -117,7 +118,7 @@ const QuoteList = React.memo(function QuoteList({
         }
         const fetched = externalChunkMap?.get(normalizeEntityId(item.id));
         const display = resolveExternalQuoteChunkDisplay({
-          canReadExternalChunk: item.canReadExternalChunk,
+          canReadExternalChunk: item.externalSource.capabilities?.getChunks,
           fetchedChunk: fetched,
           hasError: Boolean(externalChunkError),
           fallbackWhenIdle: true
@@ -192,9 +193,9 @@ const QuoteList = React.memo(function QuoteList({
         >
           <QuoteItem
             quoteItem={item}
-            canDownloadSource={item.isExternalDataset ? false : canDownloadSource}
-            canEditData={item.isExternalDataset ? false : showRouteToDatasetDetail}
-            canEditDataset={item.isExternalDataset ? false : showRouteToDatasetDetail}
+            canDownloadSource={canDownloadSource && (!item.externalSource || isShowFullText)}
+            canEditData={item.externalSource ? false : showRouteToDatasetDetail}
+            canEditDataset={item.externalSource ? false : showRouteToDatasetDetail}
             {...rawSourceBoxProps}
           />
         </Box>

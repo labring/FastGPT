@@ -496,6 +496,7 @@ export const executeAppChatRealtimeRun = async ({
                 !input.shareId,
               responseDetail: input.showCite,
               ...(input.showFullText !== undefined ? { showFullText: input.showFullText } : {}),
+              canDownloadSource: input.canDownloadSource,
               isPublicShare: Boolean(input.shareId)
             }
           : {}),
@@ -811,6 +812,7 @@ export const executeAppChatRealtimeRun = async ({
                 isPublicShare: true,
                 showCite: input.showCite,
                 showFullText: input.showFullText,
+                canDownloadSource: input.canDownloadSource,
                 aiResponseValue: dispatchRes.assistantResponses
               }),
               chatId: input.chatId

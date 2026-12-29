@@ -1,6 +1,6 @@
 ---
 title: 接入自定义 HTTP 知识库
-description: 介绍如何通过 FastGPT 标准外部知识库 6 接口 REST 契约，将企业自研检索引擎或第三方知识服务接入 FastGPT。
+description: 通过四条 REST 路由将自研搜索服务接入 FastGPT，按需支持批量引用、文档预览和原文直链。
 ---
 
 import { Alert } from '@/components/docs/Alert';
@@ -10,7 +10,7 @@ import { Alert } from '@/components/docs/Alert';
 **适用版本与协议版本**
 
 - **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **自定义 HTTP 知识库**（`custom-http-dataset`）插件。
-- **契约版本**：插件 `v1.0.0` 采用 **FastGPT External Dataset REST v1** 统一契约，与 Dify、RAGFlow、MaxKB 共用同一套两步式选库与 6 项协议逻辑。
+- 插件 `1.0.0` 使用统一的 `baseUrl`。同一条列表路由还承担连接测试。
 
 </Alert>
 
@@ -30,23 +30,18 @@ import { Alert } from '@/components/docs/Alert';
 
 ![创建自定义 HTTP 外部知识库弹窗，红框标注配置表单与连接测试按钮](/imgs/optimized/external-dataset/create-custom-http-modal.png.webp)
 
-## 二、标准 6 接口 REST 契约规范
+## 二、REST 路由
 
-自研服务只需在 `{baseUrl}` 下实现以下接口即可获得与官方插件一致的完整体验：
+| 路由                                               | 事件                       |
+| -------------------------------------------------- | -------------------------- |
+| `GET /datasets`                                    | `validate`、`listDatasets` |
+| `POST /datasets/{datasetId}/search`                | `search`                   |
+| `GET /datasets/{datasetId}/documents/{documentId}` | `getDocument`              |
+| `POST /datasets/{datasetId}/chunks`                | `getChunks`                |
 
-| 协议事件                    | HTTP 方法与路径                                                                | 是否必实现 | 说明                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------ | :--------: | ---------------------------------------------------------------------------------------- |
-| `validate` / `listDatasets` | `GET {baseUrl}/datasets?page=1&pageSize=20&keyword=`                           | **必实现** | 校验连接时请求 `page=1&pageSize=1`；拉取列表时分页传 `page`、`pageSize` 与可选 `keyword` |
-| `search`                    | `POST {baseUrl}/datasets/{datasetId}/search`                                   | **必实现** | 执行实时检索并返回 `chunks` 数组                                                         |
-| `getDocument`               | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}?page=1&pageSize=20` |  按需实现  | 原文抽屉阅读，支持 `chunks` / `text` / `url` 三种返回形态                                |
-| `getChunk`                  | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}/chunks/{chunkId}`   |  按需实现  | 对话引用点击按需获取单条分块正文                                                         |
-| `downloadDocument`          | `GET {baseUrl}/datasets/{datasetId}/documents/{documentId}/download`           |  按需实现  | 流式下载原始二进制文件（上限 `20 MiB`）                                                  |
+仅需检索时，实现前两条路由即可。如需保留 ID，请在命中项设置 `"capabilities": {"getChunks": false, "getDocument": false}`。省略 `documentId` 只会关闭文档预览，带 `id` 的分块仍能单独回源。
 
-<Alert context="info">
-
-**最小接入（仅列表 + 检索）**：若你的自研服务暂不提供分块详情、原文预览或文件下载，只需实现 `GET /datasets` 与 `POST /datasets/{datasetId}/search`，并在 `search` 返回分块时**省略 `documentId`**。FastGPT 会自动将其识别为仅检索模式，隐藏或禁用对应操作按钮而不报错；若返回了安全的 `http(s)://` `sourceUrl`，前端仍可展示来源外链。
-
-</Alert>
+检索命中、文本或分块预览可返回 `sourceUrl`，纯链接预览用 `kind: "url"` 和 `url`。请提供浏览器能打开的 HTTP(S) 地址，可使用临时签名链接。浏览器直接请求该地址，不携带插件的鉴权请求头。
 
 ### 1. 列表与连通性校验：`GET /datasets`
 
@@ -112,28 +107,36 @@ FastGPT 会透传当前启用的检索参数（`Content-Type: application/json`�
 - `kind: "text"`：返回 `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }`（正文上限 `2 MiB`）；
 - `kind: "url"`：返回 `{ kind: "url", documentId, title?, url }`（仅允许 `http://` / `https://`）。
 
-### 4. 单分块读取：`GET /datasets/{datasetId}/documents/{documentId}/chunks/{chunkId}`
+### 4. 通过 `POST /datasets/{datasetId}/chunks` 批量读取引用
 
-返回 HTTP `200`（分块不存在请返回 `404`）：
+单次提交 1～100 条，悬浮时也使用数组。响应逐条原样返回请求里的定位 ID，可乱序。只有 `ok` 携带非空 `content`。缺项或重复匹配只影响对应引用。
+
+请求示例
 
 ```json
 {
-  "chunkId": "chunk-101",
-  "documentId": "doc-42",
-  "content": "FastGPT 支持通过外部知识库插件实时检索远端数据。",
-  "title": "外部知识库概览",
-  "sourceName": "external-dataset-guide.md",
-  "chunkIndex": 0
+  "items": [
+    { "documentId": "doc-42", "chunkId": "chunk-101" },
+    { "chunkId": "chunk-102" },
+    { "chunkId": "chunk-103" }
+  ]
 }
 ```
 
-### 5. 原始文件下载：`GET /datasets/{datasetId}/documents/{documentId}/download`
+响应示例
 
-- 返回 HTTP `200` 与原始文件二进制流（上限 `20 MiB`）。
-- 建议附带 `Content-Type` 与 `Content-Disposition: attachment; filename*=UTF-8''<url-encoded-name>` 响应头，插件会自动解码中文文件名。
+```json
+{
+  "items": [
+    { "documentId": "doc-42", "chunkId": "chunk-101", "status": "ok", "content": "FastGPT" },
+    { "chunkId": "chunk-102", "status": "not_found" },
+    { "chunkId": "chunk-103", "status": "error" }
+  ]
+}
+```
 
 ## 三、常见问题排查
 
 - **测试连接提示 `Response JSON must contain a datasets array`**：检查 `GET {baseUrl}/datasets?page=1&pageSize=1` 是否返回顶层 `datasets` 数组。
 - **附加请求头报错**：确认 `extraHeadersJson` 为合法 JSON 对象（而非数组），且所有值均为字符串类型。
-- **引文读取提示不匹配**：检查 `getDocument` 与 `getChunk` 返回的 `documentId` / `chunkId` 是否与请求路径参数完全一致。
+- **引用显示错误** 检查 `getChunks` 是否逐条返回原请求的 `chunkId` 和可选的 `documentId`。同一身份只能有一条结果。

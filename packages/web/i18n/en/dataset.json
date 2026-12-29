@@ -385,8 +385,6 @@
   "external_dataset_connection_testing": "Testing",
   "external_dataset_connection_and_loaded": "Connected, loaded {{count}} remote knowledge base(s)",
   "external_dataset_no_plugin_short": "No external knowledge base plugins available",
-  "external_dataset_download_unsupported": "This third-party knowledge base does not support downloading the original file",
-  "external_dataset_download_failed": "Failed to download the external source file or it exceeds the size limit",
   "external_dataset_required_incomplete_tip": "Please complete all required fields above first",
   "external_dataset_remote_select_required_tip": "Please test the connection and select a target remote knowledge base first"
 }

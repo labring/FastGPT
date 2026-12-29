@@ -99,48 +99,49 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
               id: quoteIdCited,
               collectionId: `external:${datasetIdA}:doc-1`,
               datasetId: datasetIdA,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-1',
-              canReadExternalChunk: true,
               externalTargetFingerprint: validFingerprintA,
               chunkIndex: 1,
               sourceName: 'handbook.pdf',
-              metadata: { remoteChunkId: 'seg-1' }
+              externalSource: {
+                documentId: 'doc-1',
+                chunkId: 'seg-1',
+                capabilities: { getChunks: true }
+              }
             },
             {
               id: quoteIdUncited,
               collectionId: `external:${datasetIdA}:doc-2`,
               datasetId: datasetIdA,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-2',
-              canReadExternalChunk: true,
               externalTargetFingerprint: validFingerprintA,
               chunkIndex: 4,
               sourceName: 'extra.pdf',
-              metadata: { remoteChunkId: 'seg-2' }
+              externalSource: {
+                documentId: 'doc-2',
+                chunkId: 'seg-2',
+                capabilities: { getChunks: true }
+              }
             },
             {
               id: quoteIdUnsupported,
               collectionId: `external:${datasetIdB}:doc-3`,
               datasetId: datasetIdB,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-3',
               externalTargetFingerprint: validFingerprintB,
               chunkIndex: 0,
               sourceName: 'custom.txt',
-              metadata: { remoteChunkId: 'seg-3' }
+              externalSource: { documentId: 'doc-3', chunkId: 'seg-3' }
             },
             {
               id: quoteIdRebound,
               collectionId: `external:${datasetIdA}:doc-9`,
               datasetId: datasetIdA,
-              isExternalDataset: true,
-              remoteDocumentId: 'doc-9',
-              canReadExternalChunk: true,
               externalTargetFingerprint: 'v1:stale-fingerprint-after-rebind',
               chunkIndex: 0,
               sourceName: 'old.pdf',
-              metadata: { remoteChunkId: 'seg-9' }
+              externalSource: {
+                documentId: 'doc-9',
+                chunkId: 'seg-9',
+                capabilities: { getChunks: true }
+              }
             }
           ]
         }
@@ -176,7 +177,7 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
             pluginId: 'dify-dataset',
             type: 'externalDataset',
             version: '1.0.0',
-            supportedEvents: ['search', 'getDocument', 'getChunk', 'downloadDocument'],
+            supportedEvents: ['search', 'getDocument', 'getChunks'],
             secretSchema: baseSecretSchema,
             inputSchema: { type: 'object', properties: { query: { type: 'string' } } }
           };
@@ -191,12 +192,15 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
         };
       }
     );
-    mocks.getExternalDatasetChunk.mockResolvedValue({
-      chunkId: 'seg-1',
-      documentId: 'doc-1',
-      content: 'Live passthrough chunk text',
-      chunkIndex: 1,
-      sourceName: 'handbook.pdf'
+    mocks.getExternalDatasetChunks.mockResolvedValue({
+      items: [
+        {
+          chunkId: 'seg-1',
+          documentId: 'doc-1',
+          status: 'ok',
+          content: 'Live passthrough chunk text'
+        }
+      ]
     });
   });
 
@@ -214,22 +218,30 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
     const { req, res } = buildHttpContext();
     await expect(handler(req, res)).rejects.toBe(ChatErrEnum.unAuthChat);
     expect(mocks.listChatItemResponseByDataIds).not.toHaveBeenCalled();
-    expect(mocks.getExternalDatasetChunk).not.toHaveBeenCalled();
+    expect(mocks.getExternalDatasetChunks).not.toHaveBeenCalled();
   });
 
   it('allows showCite=true & showFullText=false for cited quotes and passes through directly with zero server cache', async () => {
-    mocks.getExternalDatasetChunk
+    mocks.getExternalDatasetChunks
       .mockResolvedValueOnce({
-        chunkId: 'seg-1',
-        documentId: 'doc-1',
-        content: 'Version 1 from third party',
-        chunkIndex: 1
+        items: [
+          {
+            chunkId: 'seg-1',
+            documentId: 'doc-1',
+            status: 'ok',
+            content: 'Version 1 from third party'
+          }
+        ]
       })
       .mockResolvedValueOnce({
-        chunkId: 'seg-1',
-        documentId: 'doc-1',
-        content: 'Version 2 updated in third party',
-        chunkIndex: 1
+        items: [
+          {
+            chunkId: 'seg-1',
+            documentId: 'doc-1',
+            status: 'ok',
+            content: 'Version 2 updated in third party'
+          }
+        ]
       });
 
     const firstCtx = buildHttpContext();
@@ -260,13 +272,13 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
       ]
     });
     // 每次请求都直接透传第三方，不做服务端缓存；远端 ID 仅从服务端 quoteAuth 还原
-    expect(mocks.getExternalDatasetChunk).toHaveBeenCalledTimes(2);
-    expect(mocks.getExternalDatasetChunk).toHaveBeenCalledWith(
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledTimes(2);
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledWith(
       expect.objectContaining({
         pluginId: 'dify-dataset',
         remoteDatasetId: 'remote-kb-1',
         secrets: { baseUrl: 'https://dify.example.com', apiKey: 'sk-live-a' },
-        input: { documentId: 'doc-1', chunkId: 'seg-1' }
+        input: { items: [{ documentId: 'doc-1', chunkId: 'seg-1' }] }
       }),
       expect.any(Object)
     );
@@ -277,7 +289,7 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
     await expect(handler(uncitedRestrictedCtx.req, uncitedRestrictedCtx.res)).rejects.toBe(
       ChatErrEnum.unAuthChat
     );
-    expect(mocks.getExternalDatasetChunk).not.toHaveBeenCalled();
+    expect(mocks.getExternalDatasetChunks).not.toHaveBeenCalled();
 
     // showFullText=true 时允许读取 quoteList 中的未引用分块（用于运行详情）
     mocks.authChatTargetCrud.mockResolvedValueOnce({
@@ -289,10 +301,10 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
       showCite: true,
       showFullText: true
     });
-    mocks.getExternalDatasetChunk.mockResolvedValueOnce({
-      chunkId: 'seg-2',
-      documentId: 'doc-2',
-      content: 'Uncited quoteList chunk'
+    mocks.getExternalDatasetChunks.mockResolvedValueOnce({
+      items: [
+        { chunkId: 'seg-2', documentId: 'doc-2', status: 'ok', content: 'Uncited quoteList chunk' }
+      ]
     });
 
     const fullTextCtx = buildHttpContext({ quoteIds: [quoteIdUncited] });
@@ -346,27 +358,85 @@ describe('POST /api/core/chat/record/getExternalQuoteChunks (Anti-IDOR & direct 
         }
       ]
     });
-    // 不支持的插件与指纹失配条目均不触发 getChunk
-    expect(mocks.getExternalDatasetChunk).toHaveBeenCalledTimes(1);
+    // 不支持的插件与指纹失配条目均不触发 getChunks
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledTimes(1);
 
-    // 远端删除分块（404）-> not_found；上游抛错 -> error
-    mocks.getExternalDatasetChunk.mockRejectedValueOnce(new Error('Dify API 404 Not Found'));
+    // 仅明确的分块状态表示已删除，整批调用失败不冒充不存在。
+    mocks.getExternalDatasetChunks.mockResolvedValueOnce({
+      items: [{ documentId: 'doc-1', chunkId: 'seg-1', status: 'not_found' }]
+    });
     const notFoundRes = await callHandler(buildHttpContext().req, buildHttpContext().res);
     expect(notFoundRes.items[0]?.status).toBe('not_found');
 
-    mocks.getExternalDatasetChunk.mockRejectedValueOnce(new Error('upstream 502'));
+    mocks.getExternalDatasetChunks.mockRejectedValueOnce(new Error('upstream 404 ModelNotFound'));
     const errorRes = await callHandler(buildHttpContext().req, buildHttpContext().res);
     expect(errorRes.items[0]?.status).toBe('error');
 
     // 插件返回不匹配的 chunkId 或 documentId -> 拒绝误返其他分块，标记为 error
-    mocks.getExternalDatasetChunk.mockResolvedValueOnce({
-      chunkId: 'seg-other',
-      documentId: 'doc-1',
-      content: 'Wrong chunk content'
+    mocks.getExternalDatasetChunks.mockResolvedValueOnce({
+      items: [
+        { chunkId: 'seg-other', documentId: 'doc-1', status: 'ok', content: 'Wrong chunk content' }
+      ]
     });
     const wrongChunkRes = await callHandler(buildHttpContext().req, buildHttpContext().res);
     expect(wrongChunkRes.items[0]?.status).toBe('error');
     expect(wrongChunkRes.items[0]?.q).toBeUndefined();
+  });
+
+  it.each([
+    [0, false],
+    [1, true],
+    [100, true],
+    [101, false]
+  ] as const)('validates the raw batch size %i before deduplication', async (count, allowed) => {
+    const ctx = buildHttpContext({ quoteIds: Array(count).fill(quoteIdCited) });
+    const result = callHandler(ctx.req, ctx.res);
+    if (!allowed) {
+      await expect(result).rejects.toBeDefined();
+      expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
+      return;
+    }
+    const { items } = await result;
+    expect(items[0]?.status).toBe('ok');
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledTimes(1);
+    expect(mocks.getExternalDatasetChunks.mock.calls[0][0].input.items).toHaveLength(1);
+  });
+
+  it('groups by knowledge base, reconciles reordered results and isolates missing or duplicate references', async () => {
+    const refs = [
+      { documentId: 'doc-1', chunkId: 'seg-1', status: 'ok', content: 'one' },
+      { documentId: 'doc-2', chunkId: 'seg-2', status: 'ok', content: 'two' }
+    ];
+    const request = async (items: object[]) => {
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chat: { chatId: 'chat-1' },
+        showCite: true,
+        showFullText: true
+      });
+      mocks.getExternalDatasetChunks.mockResolvedValueOnce({ items });
+      const { req, res } = buildHttpContext({ quoteIds: [quoteIdCited, quoteIdUncited] });
+      return (await callHandler(req, res)).items;
+    };
+    const [a, b] = refs;
+    expect((await request([b, a])).map((x) => x.q)).toEqual(['one', 'two']);
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledTimes(1);
+    expect(mocks.getExternalDatasetChunks.mock.calls[0][0].input.items).toEqual([
+      { documentId: 'doc-1', chunkId: 'seg-1' },
+      { documentId: 'doc-2', chunkId: 'seg-2' }
+    ]);
+    expect((await request([b])).map((x) => x.status)).toEqual(['error', 'ok']);
+    expect((await request([b, { ...a, documentId: 'other' }])).map((x) => x.status)).toEqual([
+      'error',
+      'ok'
+    ]);
+    expect((await request([b, a, { ...a, content: 'conflict' }])).map((x) => x.status)).toEqual([
+      'error',
+      'ok'
+    ]);
   });
 
   it('sanitizes unexpected downstream errors for outLink visitors and forwards auth-normalized sourceType', async () => {

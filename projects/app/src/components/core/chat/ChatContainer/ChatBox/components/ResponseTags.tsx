@@ -1,3 +1,4 @@
+import { getExternalQuoteAction } from '@/web/core/chat/record/externalQuote';
 import React, { useMemo, useState } from 'react';
 import { Button, Flex, useDisclosure, Box } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
@@ -229,6 +230,7 @@ const ResponseTags = ({
 
   const durationSeconds = historyItem.durationSeconds || 0;
   const isShowCite = useContextSelector(ChatItemContext, (v) => v.isShowCite);
+  const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
   const isShowFullText = useContextSelector(ChatItemContext, (v) => v.isShowFullText);
   const showWholeResponse = useContextSelector(ChatItemContext, (v) => v.showWholeResponse ?? true);
   const responseTags = useMemo(() => {
@@ -267,52 +269,47 @@ const ResponseTags = ({
       }, {})
     )
       .flat()
-      .map((item) => ({
-        type: 'dataset' as const,
-        key: item.collectionId,
-        displayText: item.sourceName,
-        icon:
-          'imageId' in item && item.imageId
-            ? 'core/dataset/imageFill'
-            : getCollectionIcon({
-                type: item.collectionType,
-                sourceId: item.sourceId,
-                name: item.sourceName
-              }) || 'core/chat/quoteFill',
-        ...(item.isExternalDataset
-          ? isShowFullText && item.canReadExternalSource && item.remoteDocumentId
+      .map((item) => {
+        const action = getExternalQuoteAction({
+          source: item.externalSource,
+          showFullText: isShowFullText,
+          canDownloadSource
+        });
+        const disabled = !!item.externalSource && !action;
+        return {
+          type: 'dataset' as const,
+          key: item.collectionId,
+          displayText: item.sourceName,
+          icon:
+            'imageId' in item && item.imageId
+              ? 'core/dataset/imageFill'
+              : getCollectionIcon({
+                  type: item.collectionType,
+                  sourceId: item.sourceId,
+                  name: item.sourceName
+                }) || 'core/chat/quoteFill',
+          ...(disabled
             ? {
+                disabled: true,
+                tooltip: t('chat:external_dataset_no_full_text_tip')
+              }
+            : {
                 onClick: () => {
+                  if (action?.type === 'link') {
+                    window.open(action.url, '_blank', 'noopener,noreferrer');
+                    return;
+                  }
                   onOpenCiteModal({
                     collectionId: item.collectionId,
                     sourceId: item.sourceId,
                     sourceName: item.sourceName,
                     datasetId: item.datasetId,
-                    quoteId: item.id,
-                    isExternalDataset: true,
-                    remoteDocumentId: item.remoteDocumentId,
-                    canReadExternalSource: true,
-                    canDownloadExternalSource: Boolean(
-                      item.canDownloadExternalSource && item.remoteDocumentId
-                    )
+                    ...(item.externalSource ? { quoteId: item.id } : {})
                   });
                 }
-              }
-            : {
-                disabled: true,
-                tooltip: t('chat:external_dataset_no_full_text_tip')
-              }
-          : {
-              onClick: () => {
-                onOpenCiteModal({
-                  collectionId: item.collectionId,
-                  sourceId: item.sourceId,
-                  sourceName: item.sourceName,
-                  datasetId: item.datasetId
-                });
-              }
-            })
-      }));
+              })
+        };
+      });
 
     // Link citations
     const linkItems = toolCiteLinks.map((r, index) => ({
@@ -326,7 +323,7 @@ const ResponseTags = ({
     }));
 
     return [...datasetItems, ...linkItems];
-  }, [responseTags, onOpenCiteModal, isShowCite, isShowFullText, t]);
+  }, [responseTags, onOpenCiteModal, isShowCite, isShowFullText, canDownloadSource, t]);
 
   const notEmptyTags =
     (showFooterMeta && notSharePage) || (showFooterMeta && isPc && durationSeconds > 0);

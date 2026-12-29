@@ -1,6 +1,9 @@
 import type { I18nStringType } from '../../common/i18n/type';
 import { i18nT } from '../../common/i18n/utils';
 
+/** 同一请求最多回源的引用数，与插件 getChunks 批次上限一致。 */
+export const MAX_EXTERNAL_QUOTE_CHUNKS = 100;
+
 export enum ChatRoleEnum {
   System = 'System',
   Human = 'Human',

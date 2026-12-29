@@ -286,18 +286,15 @@ describe('filterPublicNodeResponseData', () => {
       chunkIndex: 1,
       score: [],
       updateTime: new Date(),
-      isExternalDataset: true,
-      externalDatasetPluginName: 'Dify',
-      sourceUrl: 'https://internal.example.com/secret-doc',
-      remoteDocumentId: 'remote-doc-1',
-      canReadExternalSource: true,
-      canReadExternalChunk: true,
-      canDownloadExternalSource: true,
       externalTargetFingerprint: 'v1:deadbeef',
       retrievalRank: 1,
-      metadata: {
-        remoteChunkId: 'rc-1',
-        internalSecret: 'should-be-stripped'
+      metadata: { internalSecret: 'should-be-stripped' },
+      externalSource: {
+        pluginName: 'Dify',
+        sourceUrl: 'https://internal.example.com/secret-doc',
+        documentId: 'remote-doc-1',
+        chunkId: 'rc-1',
+        capabilities: { getDocument: true, getChunks: true }
       }
     };
     const nodeResponses: ChatHistoryItemResType[] = [
@@ -318,9 +315,8 @@ describe('filterPublicNodeResponseData', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true,
-            sourceUrl: 'https://internal.example.com/uncited',
-            metadata: { internalSecret: 'leak' }
+            metadata: { internalSecret: 'leak' },
+            externalSource: { sourceUrl: 'https://internal.example.com/uncited' }
           },
           {
             id: citedNativeId,
@@ -343,7 +339,7 @@ describe('filterPublicNodeResponseData', () => {
             a: '',
             chunkIndex: 0,
             score: [],
-            isExternalDataset: true
+            externalSource: {}
           }
         ]
       }
@@ -383,9 +379,7 @@ describe('filterPublicNodeResponseData', () => {
         sourceName: 'Remote Spec.md',
         chunkIndex: 1,
         score: [],
-        isExternalDataset: true,
-        canReadExternalChunk: true,
-        externalDatasetPluginName: 'Dify'
+        externalSource: { pluginName: 'Dify', capabilities: { getChunks: true } }
       },
       {
         id: citedNativeId,
@@ -406,7 +400,7 @@ describe('filterPublicNodeResponseData', () => {
     expect(failClosedRes[0].quoteList).toEqual([]);
     expect(failClosedRes[0].retrievalResults).toBeUndefined();
 
-    // showCite=true & showFullText=true: 仍必须剥离 internal target fingerprint、外部 q/a 与任意外部 metadata（仅保留 remoteChunkId）
+    // showCite=true & showFullText=true: 仍必须剥离 internal target fingerprint、外部 q/a 与任意外部 metadata
     const fullTextRes = filterPublicNodeResponseData({
       nodeRespones: nodeResponses,
       responseDetail: true,
@@ -416,8 +410,17 @@ describe('filterPublicNodeResponseData', () => {
     expect(fullTextRes[0].quoteList?.[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(fullTextRes[0].quoteList?.[0]).not.toHaveProperty('q');
     expect(fullTextRes[0].quoteList?.[0]).not.toHaveProperty('a');
-    expect(fullTextRes[0].quoteList?.[0]?.metadata).toEqual({ remoteChunkId: 'rc-1' });
-    expect(fullTextRes[0].quoteList?.[0]?.sourceUrl).toBe(
+    expect(fullTextRes[0].quoteList?.[0]?.externalSource?.chunkId).toBe('rc-1');
+    expect(fullTextRes[0].quoteList?.[0]?.metadata).toBeUndefined();
+    expect(fullTextRes[0].quoteList?.[0]?.externalSource?.sourceUrl).toBeUndefined();
+    const allowed = filterPublicNodeResponseData({
+      nodeRespones: nodeResponses,
+      responseDetail: true,
+      showFullText: true,
+      canDownloadSource: true,
+      aiResponseValue
+    });
+    expect(allowed[0].quoteList?.[0]?.externalSource?.sourceUrl).toBe(
       'https://internal.example.com/secret-doc'
     );
   });

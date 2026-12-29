@@ -948,8 +948,8 @@ describe('member knowledge search orchestration', () => {
           chunkIndex: 0,
           score: [],
           updateTime: new Date(),
-          isExternalDataset: true,
-          externalTargetFingerprint: 'v1:must-be-stripped'
+          externalTargetFingerprint: 'v1:must-be-stripped',
+          externalSource: {}
         }
       ],
       embeddingTokens: 0,

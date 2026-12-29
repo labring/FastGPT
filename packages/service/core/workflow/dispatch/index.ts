@@ -99,6 +99,7 @@ type Props = Pick<
   responseAllData?: boolean;
   responseDetail?: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   isPublicShare?: boolean;
   isOutLink?: boolean;
   isPlugin?: boolean;
@@ -176,6 +177,7 @@ export async function dispatchWorkFlow({
   responseAllData,
   responseDetail,
   showFullText,
+  canDownloadSource,
   isPublicShare,
   isOutLink,
   isPlugin,
@@ -423,6 +425,7 @@ export async function dispatchWorkFlow({
         responseAllData: responseAllData,
         responseDetail: responseDetail,
         showFullText,
+        canDownloadSource,
         isPublicShare,
         isOutLink,
         isPlugin

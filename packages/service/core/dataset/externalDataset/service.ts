@@ -5,6 +5,7 @@ import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInsta
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT, parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
+import { batchRun } from '@fastgpt/global/common/system/utils';
 import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { ExternalDatasetPluginsConfigSchema } from '@fastgpt/global/common/system/config/scopes';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -18,7 +19,6 @@ import type {
   GetExternalQuoteSourceResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
 import {
-  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES,
   type ExternalDatasetDetailType,
   type ExternalDatasetListDatasetsInputType,
   type ExternalDatasetListDatasetsResultType,
@@ -26,8 +26,7 @@ import {
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { decryptSecret, encryptSecret } from '../../../common/secret/aes256gcm';
 import {
-  downloadExternalDatasetDocument,
-  getExternalDatasetChunk,
+  getExternalDatasetChunks,
   getExternalDatasetDocument,
   getExternalDatasetPluginDetail,
   listExternalDatasetPlugins,
@@ -45,7 +44,6 @@ import {
 } from './config';
 
 const DEFAULT_EXTERNAL_CONTROL_TIMEOUT_MS = 30_000;
-const DEFAULT_EXTERNAL_DOWNLOAD_TIMEOUT_MS = 60_000;
 const DEFAULT_EXTERNAL_CHUNK_TIMEOUT_MS = 15_000;
 const MAX_EXTERNAL_CHUNK_CONCURRENCY = 4;
 
@@ -613,18 +611,13 @@ const loadExternalDatasetRuntime = async ({
 const loadExternalDocumentRuntime = async ({
   teamId,
   datasetId,
-  expectedTargetFingerprint,
-  event
+  expectedTargetFingerprint
 }: {
   teamId: string;
   datasetId: string;
   expectedTargetFingerprint?: string;
-  event: 'getDocument' | 'downloadDocument';
 }) => {
-  const unsupported =
-    event === 'getDocument'
-      ? i18nT('dataset:external_dataset_source_unsupported')
-      : i18nT('dataset:external_dataset_download_unsupported');
+  const unsupported = i18nT('dataset:external_dataset_source_unsupported');
   const fingerprint = expectedTargetFingerprint?.trim();
   if (!fingerprint) {
     throw new UserConfigError(
@@ -640,9 +633,9 @@ const loadExternalDocumentRuntime = async ({
       unsupported
     );
   }
-  if (!runtime.pluginDetail.supportedEvents.includes(event)) {
+  if (!runtime.pluginDetail.supportedEvents.includes('getDocument')) {
     throw new UserConfigError(
-      `External dataset plugin "${runtime.config.pluginId}" does not support ${event}`,
+      `External dataset plugin "${runtime.config.pluginId}" does not support getDocument`,
       unsupported
     );
   }
@@ -662,7 +655,8 @@ export const getExternalDatasetSourceDocument = async ({
   datasetId,
   documentId,
   expectedTargetFingerprint,
-  remoteChunkId,
+  canDownloadSource,
+  chunkId,
   chunkIndex,
   page = 1,
   pageSize = 20,
@@ -673,7 +667,8 @@ export const getExternalDatasetSourceDocument = async ({
   datasetId: string;
   documentId: string;
   expectedTargetFingerprint?: string;
-  remoteChunkId?: string;
+  canDownloadSource?: boolean;
+  chunkId?: string;
   chunkIndex?: number;
   page?: number;
   pageSize?: number;
@@ -682,11 +677,10 @@ export const getExternalDatasetSourceDocument = async ({
   const { config, pluginSource, decryptedSecrets } = await loadExternalDocumentRuntime({
     teamId,
     datasetId,
-    expectedTargetFingerprint,
-    event: 'getDocument'
+    expectedTargetFingerprint
   });
 
-  const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_DOWNLOAD_TIMEOUT_MS);
+  const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_CONTROL_TIMEOUT_MS);
   const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
   const requestedDocumentId = documentId.trim();
@@ -698,7 +692,7 @@ export const getExternalDatasetSourceDocument = async ({
       secrets: decryptedSecrets,
       input: {
         documentId: requestedDocumentId,
-        ...(remoteChunkId ? { chunkId: remoteChunkId } : {}),
+        ...(chunkId ? { chunkId } : {}),
         ...(typeof chunkIndex === 'number' && Number.isInteger(chunkIndex) && chunkIndex >= 0
           ? { chunkIndex }
           : {}),
@@ -719,9 +713,9 @@ export const getExternalDatasetSourceDocument = async ({
   }
 
   if (result.kind === 'url') {
-    if (!isValidHttpUrl(result.url)) {
+    if (!canDownloadSource || !isValidHttpUrl(result.url)) {
       throw new UserConfigError(
-        'External dataset plugin returned an unsafe preview URL',
+        'External dataset source URL unavailable',
         i18nT('dataset:external_dataset_source_unsupported')
       );
     }
@@ -734,7 +728,9 @@ export const getExternalDatasetSourceDocument = async ({
   }
 
   const safeSourceUrl =
-    result.sourceUrl && isValidHttpUrl(result.sourceUrl) ? result.sourceUrl.trim() : undefined;
+    canDownloadSource && result.sourceUrl && isValidHttpUrl(result.sourceUrl)
+      ? result.sourceUrl.trim()
+      : undefined;
 
   if (result.kind === 'text') {
     return {
@@ -769,18 +765,13 @@ export type ExternalQuoteChunkLookupInput = {
   quoteId: string;
   datasetId: string;
   documentId?: string;
-  remoteChunkId?: string;
+  chunkId?: string;
   expectedTargetFingerprint?: string;
   chunkIndex?: number;
   sourceName?: string;
 };
 
-/**
- * 服务端按需直接透传第三方知识库读取单个或多个命中分块正文（无任何服务端持久化或内存/Redis 缓存）：
- * - 同一请求内按 `datasetId` 复用一次活跃知识库与插件详情解析；
- * - 严格复核目标绑定指纹与 `getChunk` 能力声明，单条失败或不支持不拖垮整批响应；
- * - 有界并发（最多 4 路）+ 单分块 15s 超时保护。
- */
+/** 同一知识库只调一次插件。按远端文档和分块 ID 配对，结果不依赖插件返回顺序。 */
 export const getExternalDatasetSourceChunks = async ({
   teamId,
   tmbId,
@@ -792,237 +783,78 @@ export const getExternalDatasetSourceChunks = async ({
   items: readonly ExternalQuoteChunkLookupInput[];
   signal?: AbortSignal;
 }): Promise<GetExternalQuoteChunksResponseType> => {
-  if (items.length === 0) {
-    return { items: [] };
-  }
-
-  const runtimeByDatasetId = new Map<string, VerifiedExternalDatasetRuntime | null>();
-  const uniqueDatasetIds = Array.from(new Set(items.map((item) => item.datasetId).filter(Boolean)));
-
-  await Promise.all(
-    uniqueDatasetIds.map(async (datasetId) => {
-      try {
-        const runtime = await loadExternalDatasetRuntime({ teamId, datasetId });
-        runtimeByDatasetId.set(datasetId, runtime);
-      } catch {
-        runtimeByDatasetId.set(datasetId, null);
-      }
+  const results = items.map(
+    ({ quoteId, sourceName, chunkIndex }): ExternalQuoteChunkItemType => ({
+      quoteId,
+      status: 'unavailable',
+      ...(sourceName !== undefined ? { sourceName } : {}),
+      ...(chunkIndex !== undefined ? { chunkIndex } : {})
     })
   );
+  const groups = Map.groupBy(items.keys(), (i) => items[i].datasetId);
+  await batchRun({
+    arr: Array.from(groups),
+    batchSize: MAX_EXTERNAL_CHUNK_CONCURRENCY,
+    fn: async ([datasetId, indices]) => {
+      if (signal?.aborted) return;
+      const runtime = await loadExternalDatasetRuntime({ teamId, datasetId }).catch(
+        () => undefined
+      );
+      if (!runtime) return;
+      const { config, pluginSource, decryptedSecrets, currentTargetFingerprint, pluginDetail } =
+        runtime;
+      const refs = new Map<string, { documentId?: string; chunkId: string }>();
+      const requested = new Map<number, string>();
+      for (const index of indices) {
+        const item = items[index];
+        if (
+          !item.expectedTargetFingerprint ||
+          item.expectedTargetFingerprint !== currentTargetFingerprint
+        )
+          continue;
+        const documentId = item.documentId?.trim() || undefined;
+        const chunkId = item.chunkId?.trim();
+        if (!pluginDetail.supportedEvents.includes('getChunks') || !chunkId) {
+          results[index].status = 'unsupported';
+          continue;
+        }
+        const key = JSON.stringify([documentId, chunkId]);
+        refs.set(key, { ...(documentId ? { documentId } : {}), chunkId });
+        requested.set(index, key);
+        results[index].status = 'error';
+      }
+      if (!refs.size || signal?.aborted) return;
 
-  const results: ExternalQuoteChunkItemType[] = new Array(items.length);
-  const pendingIndices: number[] = [];
+      const timeout = AbortSignal.timeout(DEFAULT_EXTERNAL_CHUNK_TIMEOUT_MS);
+      const response = await getExternalDatasetChunks(
+        {
+          pluginId: config.pluginId,
+          source: pluginSource,
+          ...(config.remoteDatasetId ? { remoteDatasetId: config.remoteDatasetId } : {}),
+          secrets: decryptedSecrets,
+          input: { items: Array.from(refs.values()) },
+          systemVar: buildExternalDatasetSystemVar({ teamId, tmbId })
+        },
+        { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+      ).catch(() => undefined);
+      if (!response) return;
 
-  items.forEach((item, index) => {
-    const runtime = runtimeByDatasetId.get(item.datasetId);
-    if (!runtime) {
-      results[index] = {
-        quoteId: item.quoteId,
-        status: 'unavailable',
-        ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-        ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-      };
-      return;
-    }
-
-    const expectedFingerprint = item.expectedTargetFingerprint?.trim();
-    if (!expectedFingerprint || runtime.currentTargetFingerprint !== expectedFingerprint) {
-      results[index] = {
-        quoteId: item.quoteId,
-        status: 'unavailable',
-        ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-        ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-      };
-      return;
-    }
-
-    const documentId = item.documentId?.trim();
-    const remoteChunkId = item.remoteChunkId?.trim();
-    if (
-      !runtime.pluginDetail.supportedEvents.includes('getChunk') ||
-      !documentId ||
-      !remoteChunkId
-    ) {
-      results[index] = {
-        quoteId: item.quoteId,
-        status: 'unsupported',
-        ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-        ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-      };
-      return;
-    }
-
-    pendingIndices.push(index);
-  });
-
-  if (pendingIndices.length > 0) {
-    let cursor = 0;
-    const workerCount = Math.min(MAX_EXTERNAL_CHUNK_CONCURRENCY, pendingIndices.length);
-
-    const runWorker = async () => {
-      while (cursor < pendingIndices.length && !signal?.aborted) {
-        const idx = pendingIndices[cursor++];
-        const item = items[idx];
-        const runtime = runtimeByDatasetId.get(item.datasetId);
-        const documentId = item.documentId?.trim();
-        const remoteChunkId = item.remoteChunkId?.trim();
-        if (!runtime || !documentId || !remoteChunkId) continue;
-
-        const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_CHUNK_TIMEOUT_MS);
-        const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
-        try {
-          const res = await getExternalDatasetChunk(
-            {
-              pluginId: runtime.config.pluginId,
-              source: runtime.pluginSource,
-              ...(runtime.config.remoteDatasetId
-                ? { remoteDatasetId: runtime.config.remoteDatasetId }
-                : {}),
-              secrets: runtime.decryptedSecrets,
-              input: {
-                documentId,
-                chunkId: remoteChunkId
-              },
-              systemVar: buildExternalDatasetSystemVar({ teamId, tmbId })
-            },
-            { signal: effectiveSignal }
-          );
-
-          if (
-            (res.documentId?.trim() && res.documentId.trim() !== documentId) ||
-            (res.chunkId?.trim() && res.chunkId.trim() !== remoteChunkId)
-          ) {
-            results[idx] = {
-              quoteId: item.quoteId,
-              status: 'error',
-              ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-              ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-            };
-            continue;
-          }
-
-          if (!res.content.trim()) {
-            results[idx] = {
-              quoteId: item.quoteId,
-              status: 'not_found',
-              ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-              ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-            };
-            continue;
-          }
-
-          const resolvedChunkIndex =
-            typeof res.chunkIndex === 'number' && Number.isInteger(res.chunkIndex)
-              ? res.chunkIndex
-              : item.chunkIndex;
-          const resolvedSourceName = res.sourceName?.trim() || item.sourceName;
-
-          results[idx] = {
-            quoteId: item.quoteId,
-            status: 'ok',
-            q: res.content,
-            ...(res.title !== undefined ? { title: res.title } : {}),
-            ...(resolvedChunkIndex !== undefined ? { chunkIndex: resolvedChunkIndex } : {}),
-            ...(resolvedSourceName !== undefined ? { sourceName: resolvedSourceName } : {})
-          };
-        } catch (err) {
-          const errMessage = err instanceof Error ? err.message : String(err);
-          const isNotFound = /\b404\b|not[\s_-]*found/i.test(errMessage);
-          results[idx] = {
-            quoteId: item.quoteId,
-            status: isNotFound ? 'not_found' : 'error',
-            ...(item.chunkIndex !== undefined ? { chunkIndex: item.chunkIndex } : {}),
-            ...(item.sourceName !== undefined ? { sourceName: item.sourceName } : {})
-          };
+      // 缺项、身份不匹配或同一引用有多条冲突结果，均不向调用方返回正文。
+      const byRef = Map.groupBy(response.items, ({ documentId, chunkId }) =>
+        JSON.stringify([documentId, chunkId])
+      );
+      for (const [index, key] of requested) {
+        const matched = byRef.get(key);
+        if (matched?.length !== 1) continue;
+        const [item] = matched;
+        if (item.status === 'ok' && item.content.trim()) {
+          results[index].status = 'ok';
+          results[index].q = item.content;
+        } else if (item.status !== 'error') {
+          results[index].status = 'not_found';
         }
       }
-    };
-
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-  }
-
-  return {
-    items: results.map(
-      (entry, index) =>
-        entry ?? {
-          quoteId: items[index].quoteId,
-          status: 'error' as const
-        }
-    )
-  };
-};
-
-/**
- * 服务端代理下载外部知识库原始文档文件（校验目标指纹、插件 `downloadDocument` 能力与 20 MiB 上限）。
- */
-export const downloadExternalDatasetSourceDocument = async ({
-  teamId,
-  tmbId,
-  datasetId,
-  documentId,
-  expectedTargetFingerprint,
-  signal
-}: {
-  teamId: string;
-  tmbId?: string;
-  datasetId: string;
-  documentId: string;
-  expectedTargetFingerprint?: string;
-  signal?: AbortSignal;
-}): Promise<{
-  documentId: string;
-  filename?: string;
-  mimeType: string;
-  buffer: Buffer;
-}> => {
-  const { config, pluginSource, decryptedSecrets } = await loadExternalDocumentRuntime({
-    teamId,
-    datasetId,
-    expectedTargetFingerprint,
-    event: 'downloadDocument'
+    }
   });
-
-  const timeoutSignal = AbortSignal.timeout(DEFAULT_EXTERNAL_DOWNLOAD_TIMEOUT_MS);
-  const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-
-  const requestedDocumentId = documentId.trim();
-  const result = await downloadExternalDatasetDocument(
-    {
-      pluginId: config.pluginId,
-      source: pluginSource,
-      ...(config.remoteDatasetId ? { remoteDatasetId: config.remoteDatasetId } : {}),
-      secrets: decryptedSecrets,
-      input: {
-        documentId: requestedDocumentId
-      },
-      systemVar: buildExternalDatasetSystemVar({ teamId, tmbId })
-    },
-    { signal: effectiveSignal }
-  );
-
-  const returnedDocumentId = result.documentId?.trim() || '';
-  if (!returnedDocumentId || returnedDocumentId !== requestedDocumentId) {
-    throw new UserConfigError(
-      'External dataset plugin returned a mismatched document identity',
-      i18nT('dataset:external_dataset_download_unsupported')
-    );
-  }
-
-  const buffer = Buffer.from(result.contentBase64, 'base64');
-  if (buffer.byteLength === 0 || buffer.byteLength > MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES) {
-    throw new UserConfigError(
-      'Downloaded external document file is empty or exceeds size limit',
-      i18nT('dataset:external_dataset_download_failed')
-    );
-  }
-
-  const resolvedFilename = result.filename?.trim() || undefined;
-
-  return {
-    documentId: returnedDocumentId,
-    ...(resolvedFilename ? { filename: resolvedFilename } : {}),
-    mimeType: result.mimeType?.trim() || 'application/octet-stream',
-    buffer
-  };
+  return { items: results };
 };

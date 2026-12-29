@@ -432,11 +432,10 @@ describe('QuoteReader', () => {
         sourceName: 'Dify 外部文档.md',
         chunkIndex: 2,
         score: [],
-        isExternalDataset: true,
-        remoteDocumentId: 'remote-doc-1',
-        canReadExternalSource: true,
-        canReadExternalChunk: true,
-        canDownloadExternalSource: true
+        externalSource: {
+          documentId: 'remote-doc-1',
+          capabilities: { getDocument: true, getChunks: true }
+        }
       },
       {
         id: 'ext-chunk-unsupported',
@@ -445,11 +444,11 @@ describe('QuoteReader', () => {
         sourceName: 'Custom HTTP.txt',
         chunkIndex: 0,
         score: [],
-        isExternalDataset: true
+        externalSource: {}
       }
     ];
 
-    // 1. 允许全文且插件支持 getChunk / getDocument：不请求本地 getQuoteDataList，仅对支持 getChunk 的条目走透传，不支持的直接提示不支持
+    // 1. 允许全文且插件支持 getChunks / getDocument：不请求本地 getQuoteDataList，仅对支持 getChunks 的条目走透传，不支持的直接提示不支持
     await act(async () => {
       root.render(
         React.createElement(QuoteReader, {
@@ -502,10 +501,12 @@ describe('QuoteReader', () => {
     expect(onOpenExternalSource).toHaveBeenCalledWith(
       expect.objectContaining({
         datasetId: 'ds-ext-1',
-        remoteDocumentId: 'remote-doc-1',
         quoteId: 'ext-chunk-1',
         sourceName: 'Dify 外部文档.md',
-        canDownloadExternalSource: true
+        externalSource: expect.objectContaining({
+          documentId: 'remote-doc-1',
+          capabilities: { getDocument: true, getChunks: true }
+        })
       })
     );
 

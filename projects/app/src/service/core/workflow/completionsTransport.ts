@@ -74,6 +74,7 @@ type BuildAppChatWorkflowRunInputParams = {
   detail: boolean;
   showCite: boolean;
   showFullText?: boolean;
+  canDownloadSource?: boolean;
   showRunningStatus: boolean;
   responseAllData: boolean;
   workflowRetainDatasetCite: boolean;
@@ -130,6 +131,7 @@ export const buildAppChatWorkflowRunInput = (
     detail,
     showCite,
     showFullText,
+    canDownloadSource,
     showRunningStatus,
     responseAllData,
     workflowRetainDatasetCite,
@@ -273,6 +275,7 @@ export const buildAppChatWorkflowRunInput = (
     detail,
     showCite: Boolean(showCite),
     ...(showFullText !== undefined ? { showFullText } : {}),
+    ...(canDownloadSource !== undefined ? { canDownloadSource } : {}),
     showRunningStatus: showRunningStatus ?? true,
     responseAllData: Boolean(responseAllData),
     workflowRetainDatasetCite,
@@ -340,6 +343,7 @@ export const runAppChatCompletionsViaTransport = async (
     detail,
     showCite,
     showFullText,
+    canDownloadSource,
     showRunningStatus,
     responseAllData,
     canReadModerationRecords,
@@ -410,6 +414,7 @@ export const runAppChatCompletionsViaTransport = async (
       responseAllData,
       responseDetail: showCite,
       showFullText,
+      canDownloadSource,
       aiResponseValue: assistantResponses,
       isOutLink,
       isPlugin
@@ -562,6 +567,7 @@ export const runAppChatCompletionsViaTransport = async (
             responseAllData,
             responseDetail: showCite,
             showFullText,
+            canDownloadSource,
             aiResponseValue,
             isOutLink,
             isPlugin

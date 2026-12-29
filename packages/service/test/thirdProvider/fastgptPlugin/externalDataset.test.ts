@@ -4,16 +4,14 @@ const mocks = vi.hoisted(() => ({
   listPlugins: vi.fn(),
   listRetainedPlugins: vi.fn(),
   getExternalDataset: vi.fn(),
-  getExternalDatasetChunk: vi.fn(),
-  downloadExternalDatasetDocument: vi.fn()
+  getExternalDatasetChunks: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/index', () => ({
   pluginClient: {
     listPlugins: mocks.listPlugins,
     getExternalDataset: mocks.getExternalDataset,
-    getExternalDatasetChunk: mocks.getExternalDatasetChunk,
-    downloadExternalDatasetDocument: mocks.downloadExternalDatasetDocument
+    getExternalDatasetChunks: mocks.getExternalDatasetChunks
   },
   withPluginClientLocale: async (_lang: unknown, fn: () => unknown) => fn()
 }));
@@ -23,8 +21,7 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle', () => ({
 }));
 
 import {
-  downloadExternalDatasetDocument,
-  getExternalDatasetChunk,
+  getExternalDatasetChunks,
   listExternalDatasetPlugins
 } from '@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset';
 
@@ -56,54 +53,27 @@ describe('fastgptPlugin externalDataset isolation', () => {
     expect(res.map((p) => p.pluginId)).toEqual(['dify']);
   });
 
-  it('forwards getExternalDatasetChunk and downloadExternalDatasetDocument with abort signal', async () => {
-    const controller = new AbortController();
-    mocks.getExternalDatasetChunk.mockResolvedValue({
-      chunkId: 'c1',
-      documentId: 'd1',
-      content: 'hello'
-    });
-    mocks.downloadExternalDatasetDocument.mockResolvedValue({
-      documentId: 'd1',
-      filename: 'a.pdf',
-      mimeType: 'application/pdf',
-      contentBase64: 'JVBERg=='
-    });
-
-    const chunk = await getExternalDatasetChunk(
-      {
-        pluginId: 'dify',
-        input: { chunkId: 'c1', documentId: 'd1' },
-        systemVar: {
-          app: { id: 't1', name: 'n' },
-          chat: { chatId: 'c', uid: 'u' },
-          invokeToken: '',
-          time: ''
-        }
-      },
-      { signal: controller.signal }
-    );
-    expect(chunk.content).toBe('hello');
-    expect(mocks.getExternalDatasetChunk).toHaveBeenCalledWith(expect.any(Object), {
-      signal: controller.signal
-    });
-
-    const doc = await downloadExternalDatasetDocument(
-      {
-        pluginId: 'dify',
-        input: { documentId: 'd1' },
-        systemVar: {
-          app: { id: 't1', name: 'n' },
-          chat: { chatId: 'c', uid: 'u' },
-          invokeToken: '',
-          time: ''
-        }
-      },
-      { signal: controller.signal }
-    );
-    expect(doc.filename).toBe('a.pdf');
-    expect(mocks.downloadExternalDatasetDocument).toHaveBeenCalledWith(expect.any(Object), {
-      signal: controller.signal
-    });
+  it('forwards a batch to the SDK with the caller abort signal', async () => {
+    const { signal } = new AbortController();
+    const items = [{ documentId: 'd1', chunkId: 'c1' }, { chunkId: 'c2' }];
+    const result = {
+      items: [
+        { ...items[0], status: 'ok', content: 'hello' },
+        { ...items[1], status: 'error' }
+      ]
+    };
+    mocks.getExternalDatasetChunks.mockResolvedValue(result);
+    const input = {
+      pluginId: 'dify',
+      input: { items },
+      systemVar: {
+        app: { id: 't1', name: 'n' },
+        chat: { chatId: 'c', uid: 'u' },
+        invokeToken: '',
+        time: ''
+      }
+    };
+    await expect(getExternalDatasetChunks(input, { signal })).resolves.toEqual(result);
+    expect(mocks.getExternalDatasetChunks).toHaveBeenCalledWith(input, { signal });
   });
 });

@@ -35,7 +35,7 @@ const ChatQuoteListContent = ({
   const [activeMetadata, setActiveMetadata] = useState<GetQuoteProps>(metadata);
   const [canBackToQuoteList, setCanBackToQuoteList] = useState(false);
 
-  if (isShowFullText && 'remoteDocumentId' in activeMetadata) {
+  if (isShowFullText && 'externalSource' in activeMetadata) {
     return (
       <ExternalQuoteSourceReader
         rawSearch={rawSearch}
@@ -55,7 +55,7 @@ const ChatQuoteListContent = ({
   } else if (
     isShowFullText &&
     'collectionId' in activeMetadata &&
-    !('remoteDocumentId' in activeMetadata)
+    !('externalSource' in activeMetadata)
   ) {
     return (
       <CollectionQuoteReader

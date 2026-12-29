@@ -344,8 +344,6 @@
   "external_source_open_link": "在新視窗開啟原文",
   "external_source_view": "檢視原文",
   "external_source_retry": "重試",
-  "external_source_open_raw_unsupported": "該第三方知識庫不支援開啟原文",
-  "external_source_download_failed": "原文下載失敗",
   "external_chunk_read_unsupported": "該第三方知識庫不支援檢視分塊內容",
   "external_chunk_not_found": "該分塊在第三方知識庫中已不存在",
   "external_chunk_unavailable": "外部知識庫外掛或設定不可用，無法讀取分塊",

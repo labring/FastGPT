@@ -16,8 +16,7 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
   listExternalDatasetRemoteDatasets: mocks.listExternalDatasetRemoteDatasets,
   listExternalDatasetPlugins: vi.fn(),
   getExternalDatasetDocument: vi.fn(),
-  getExternalDatasetChunk: vi.fn(),
-  downloadExternalDatasetDocument: vi.fn()
+  getExternalDatasetChunks: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/secret/aes256gcm', () => ({

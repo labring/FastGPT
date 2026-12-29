@@ -347,7 +347,7 @@ describe('chat response & subagent per-row S3 offload', () => {
     expect(san[3]).toMatchObject({ message: 'hint' });
   });
 
-  it('preserves external dataset quote preview, quoteAuth fingerprint, and hydrated remoteChunkId across S3 offload', async () => {
+  it('preserves external dataset quote preview, quoteAuth fingerprint, and hydrated externalSource.chunkId across S3 offload', async () => {
     const extSrc = makeMem();
     const rowId = createEntityId();
     const extQuote = {
@@ -355,17 +355,16 @@ describe('chat response & subagent per-row S3 offload', () => {
       datasetId: createEntityId(),
       collectionId: 'external:ds-1:doc-1',
       sourceName: 'Remote Guide.pdf',
-      sourceUrl: 'https://kb.example.com/docs/1',
       chunkIndex: 3,
       score: [],
-      isExternalDataset: true,
-      remoteDocumentId: 'doc-1',
-      canReadExternalSource: true,
-      canReadExternalChunk: true,
-      canDownloadExternalSource: true,
-      externalDatasetPluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
       externalTargetFingerprint: 'v1:fp-abc123',
-      metadata: { remoteChunkId: 'rc-99' }
+      externalSource: {
+        sourceUrl: 'https://kb.example.com/docs/1',
+        documentId: 'doc-1',
+        pluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
+        chunkId: 'rc-99',
+        capabilities: { getDocument: true, getChunks: true }
+      }
     };
     const bigNode = {
       id: 'ds-ext-root',
@@ -398,15 +397,14 @@ describe('chat response & subagent per-row S3 offload', () => {
     expect(offloaded.data?.quoteList).toEqual([
       expect.objectContaining({
         id: 'ext-chunk-1',
-        isExternalDataset: true,
-        remoteDocumentId: 'doc-1',
-        canReadExternalSource: true,
-        canReadExternalChunk: true,
-        canDownloadExternalSource: true,
-        sourceUrl: 'https://kb.example.com/docs/1',
-        externalDatasetPluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
         externalTargetFingerprint: 'v1:fp-abc123',
-        metadata: { remoteChunkId: 'rc-99' }
+        externalSource: {
+          documentId: 'doc-1',
+          sourceUrl: 'https://kb.example.com/docs/1',
+          pluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
+          chunkId: 'rc-99',
+          capabilities: { getDocument: true, getChunks: true }
+        }
       })
     ]);
     // Nested child skeleton preserves quoteAuth fields required for external quote verification
@@ -414,16 +412,16 @@ describe('chat response & subagent per-row S3 offload', () => {
     expect(childSkeleton?.quoteList).toEqual([
       expect.objectContaining({
         id: 'ext-chunk-2',
-        isExternalDataset: true,
-        remoteDocumentId: 'doc-1',
-        canReadExternalChunk: true,
-        canDownloadExternalSource: true,
         externalTargetFingerprint: 'v1:fp-abc123',
-        metadata: { remoteChunkId: 'rc-99' }
+        externalSource: {
+          documentId: 'doc-1',
+          chunkId: 'rc-99',
+          capabilities: { getDocument: true, getChunks: true }
+        }
       })
     ]);
 
-    // Hydrated full node keeps remoteChunkId on external quote without q
+    // Hydrated full node keeps externalSource.chunkId on external quote without q
     const [hydrated] = await hydrateNodeResponseRows({
       ...scope,
       rows: [offloaded],
@@ -431,8 +429,7 @@ describe('chat response & subagent per-row S3 offload', () => {
     });
     expect((hydrated.data?.quoteList as Record<string, unknown>[])?.[0]).toMatchObject({
       id: 'ext-chunk-1',
-      isExternalDataset: true,
-      metadata: { remoteChunkId: 'rc-99' }
+      externalSource: { chunkId: 'rc-99' }
     });
   });
 });

@@ -133,19 +133,6 @@ const getResponseId = (response: ChatHistoryItemResType) => response.id || getNa
 
 const getParentId = (response: ChatHistoryItemResType) => response.parentId;
 
-const extractExternalRemoteChunkMeta = (
-  metadata: unknown
-): { remoteChunkId: string } | undefined => {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    return undefined;
-  }
-  const rawRemoteChunkId = (metadata as Record<string, unknown>).remoteChunkId;
-  if (typeof rawRemoteChunkId === 'string' && rawRemoteChunkId.trim()) {
-    return { remoteChunkId: rawRemoteChunkId.trim() };
-  }
-  return undefined;
-};
-
 const slimQuoteItem = (
   quote:
     | SearchDataResponseQuoteListItemType
@@ -157,13 +144,7 @@ const slimQuoteItem = (
     'externalTargetFingerprint' in quote && typeof quote.externalTargetFingerprint === 'string'
       ? quote.externalTargetFingerprint
       : undefined;
-  const mediaMeta = !quote.isExternalDataset
-    ? parseDatasetDataMediaMeta(quote.metadata)
-    : undefined;
-  const externalMeta =
-    quote.isExternalDataset && preserveExternalLocator
-      ? extractExternalRemoteChunkMeta(quote.metadata)
-      : undefined;
+  const mediaMeta = quote.externalSource ? undefined : parseDatasetDataMediaMeta(quote.metadata);
   return {
     id: quote.id,
     chunkIndex: quote.chunkIndex,
@@ -176,26 +157,12 @@ const slimQuoteItem = (
     ...(mediaMeta ? { metadata: mediaMeta } : {}),
     // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
     ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {}),
-    // 第三方只读知识库不落库分块正文 `q`（避免存储膨胀与脏数据），仅 quoteList 保留远端定位元数据、
-    // 能力声明与目标绑定指纹供按需透传读取；retrievalResults 重排候选集始终剥离定位元数据。
-    ...(quote.isExternalDataset
-      ? {
-          isExternalDataset: true,
-          ...(preserveExternalLocator
-            ? {
-                ...(quote.sourceUrl ? { sourceUrl: quote.sourceUrl } : {}),
-                ...(quote.remoteDocumentId ? { remoteDocumentId: quote.remoteDocumentId } : {}),
-                ...(quote.canReadExternalSource ? { canReadExternalSource: true } : {}),
-                ...(quote.canReadExternalChunk ? { canReadExternalChunk: true } : {}),
-                ...(quote.canDownloadExternalSource ? { canDownloadExternalSource: true } : {}),
-                ...(quote.externalDatasetPluginName
-                  ? { externalDatasetPluginName: quote.externalDatasetPluginName }
-                  : {}),
-                ...(internalFingerprint ? { externalTargetFingerprint: internalFingerprint } : {}),
-                ...(externalMeta ? { metadata: externalMeta } : {})
-              }
-            : {})
-        }
+    // 仅引用快照保留回源定位和绑定指纹。候选集只标记来源，不保存外部正文。
+    ...(quote.externalSource
+      ? { externalSource: preserveExternalLocator ? quote.externalSource : {} }
+      : {}),
+    ...(quote.externalSource && preserveExternalLocator && internalFingerprint
+      ? { externalTargetFingerprint: internalFingerprint }
       : {})
   };
 };
@@ -472,12 +439,8 @@ const normalizeReadQuoteItem = (
     | ChatItemResponseQuoteAuthQuoteItem
     | SearchDataResponseQuoteListItemType
 ): SearchDataResponseQuoteListItemType => {
-  const isExternal = 'isExternalDataset' in quote && quote.isExternalDataset === true;
-  const normalizedMeta = isExternal
-    ? 'metadata' in quote
-      ? extractExternalRemoteChunkMeta(quote.metadata)
-      : undefined
-    : 'metadata' in quote
+  const normalizedMeta =
+    !quote.externalSource && 'metadata' in quote
       ? parseDatasetDataMediaMeta(quote.metadata)
       : undefined;
   return {

@@ -65,7 +65,8 @@ async function handler(req: ApiRequestProps): Promise<GetExternalQuoteSourceResp
       datasetId,
       documentId,
       expectedTargetFingerprint: verifiedQuote.externalTargetFingerprint,
-      remoteChunkId: verifiedQuote.remoteChunkId,
+      chunkId: verifiedQuote.chunkId,
+      canDownloadSource: authRes.canDownloadSource,
       chunkIndex: verifiedQuote.chunkIndex,
       page,
       pageSize

@@ -938,7 +938,7 @@ describe('addStatisticalDataToHistoryItem', () => {
               a: '',
               chunkIndex: 0,
               score: [{ type: SearchScoreTypeEnum.embedding, value: 0.86, index: 0 }],
-              isExternalDataset: true
+              externalSource: {}
             }
           ]
         }
@@ -951,7 +951,7 @@ describe('addStatisticalDataToHistoryItem', () => {
       expect.objectContaining({
         id: extChunkId,
         q: '图 EF-05 阀门腐蚀',
-        isExternalDataset: true
+        externalSource: {}
       })
     );
   });

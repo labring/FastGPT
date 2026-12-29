@@ -2632,10 +2632,106 @@ type ChatQuoteItemScoreItem struct {
 	Index float64 `json:"index"`
 }
 
+type ChatQuoteItemExternalSourcePluginNameKV struct {
+	En     string  `json:"en"`
+	ZhCN   string  `json:"zh-CN"`
+	ZhHant *string `json:"zh-Hant,omitempty"`
+	KoKR   *string `json:"ko-KR,omitempty"`
+	TrTR   *string `json:"tr-TR,omitempty"`
+	Ar     *string `json:"ar,omitempty"`
+}
+
+// 插件显示名称
+type ChatQuoteItemExternalSourcePluginName struct {
+	kvVal   ChatQuoteItemExternalSourcePluginNameKV
+	hasKV   bool
+	textVal string
+	hasText bool
+	RawJSON json.RawMessage `json:"-"`
+}
+
+// KV returns the decoded ChatQuoteItemExternalSourcePluginNameKV variant when present.
+func (u ChatQuoteItemExternalSourcePluginName) KV() (*ChatQuoteItemExternalSourcePluginNameKV, bool) {
+	if !u.hasKV {
+		return nil, false
+	}
+	val := u.kvVal
+	return &val, true
+}
+
+// Text returns the decoded string variant when present.
+func (u ChatQuoteItemExternalSourcePluginName) Text() (string, bool) {
+	if !u.hasText {
+		return "", false
+	}
+	return u.textVal, true
+}
+
+func (u *ChatQuoteItemExternalSourcePluginName) UnmarshalJSON(data []byte) error {
+	if u == nil {
+		return errors.New("fastgpt.ChatQuoteItemExternalSourcePluginName: UnmarshalJSON on nil pointer")
+	}
+	u.RawJSON = bytes.Clone(data)
+	u.hasKV = false
+	u.hasText = false
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+	var decKV ChatQuoteItemExternalSourcePluginNameKV
+	if err := json.Unmarshal(data, &decKV); err == nil {
+		u.kvVal = decKV
+		u.hasKV = true
+		return nil
+	}
+	var decText string
+	if err := json.Unmarshal(data, &decText); err == nil {
+		u.textVal = decText
+		u.hasText = true
+		return nil
+	}
+	if json.Valid(data) {
+		return nil
+	}
+	return errors.New("fastgpt.ChatQuoteItemExternalSourcePluginName: invalid JSON")
+}
+
+func (u ChatQuoteItemExternalSourcePluginName) MarshalJSON() ([]byte, error) {
+	if u.hasKV {
+		return json.Marshal(u.kvVal)
+	}
+	if u.hasText {
+		return json.Marshal(u.textVal)
+	}
+	if len(u.RawJSON) > 0 {
+		return u.RawJSON, nil
+	}
+	return []byte("null"), nil
+}
+
+type ChatQuoteItemExternalSourceCapabilities struct {
+	// 允许回源读取引用分块
+	GetChunks *bool `json:"getChunks,omitempty"`
+	// 允许预览文档
+	GetDocument *bool `json:"getDocument,omitempty"`
+}
+
+// 第三方知识库的文档、分块和可用回源能力
+type ChatQuoteItemExternalSource struct {
+	// 远端文档 ID
+	DocumentID *string `json:"documentId,omitempty"`
+	// 远端分块 ID
+	ChunkID *string `json:"chunkId,omitempty"`
+	// 浏览器可直接打开的第三方 HTTP(S) 链接
+	SourceURL *string `json:"sourceUrl,omitempty"`
+	// 插件显示名称
+	PluginName   *ChatQuoteItemExternalSourcePluginName   `json:"pluginName,omitempty"`
+	Capabilities *ChatQuoteItemExternalSourceCapabilities `json:"capabilities,omitempty"`
+}
+
 type ChatQuoteItem struct {
 	// 问题/主文本
 	Q *string `json:"q,omitempty"`
-	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
@@ -2654,22 +2750,10 @@ type ChatQuoteItem struct {
 	Score []ChatQuoteItemScoreItem `json:"score"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
-	// 外部知识库原文链接（安全 http/https）
-	SourceURL *string `json:"sourceUrl,omitempty"`
-	// 是否来自第三方只读知识库（本地无分块记录）
-	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
-	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
-	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
-	// 外部知识库引用是否支持服务端按需拉取原文
-	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
-	// 外部知识库引用是否支持按需透传读取单个分块正文
-	CanReadExternalChunk *bool `json:"canReadExternalChunk,omitempty"`
-	// 外部知识库引用是否支持服务端代理下载原始文件
-	CanDownloadExternalSource *bool `json:"canDownloadExternalSource,omitempty"`
-	// 外部知识库所属插件多语言名称（仅展示）
-	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
-	legacyScore               float64
-	hasLegacyScore            bool
+	// 第三方知识库的文档、分块和可用回源能力
+	ExternalSource *ChatQuoteItemExternalSource `json:"externalSource,omitempty"`
+	legacyScore    float64
+	hasLegacyScore bool
 	// RawJSON holds the original JSON payload, preserving unknown future server variants or fields.
 	RawJSON json.RawMessage `json:"-"`
 }
@@ -2747,7 +2831,7 @@ type ChatQuoteItemFull struct {
 	A *string `json:"a,omitempty"`
 	// 图片 ID
 	ImageID *string `json:"imageId,omitempty"`
-	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
@@ -2781,22 +2865,10 @@ type ChatQuoteItemFull struct {
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
-	// 外部知识库原文链接（安全 http/https）
-	SourceURL *string `json:"sourceUrl,omitempty"`
-	// 是否来自第三方只读知识库（本地无分块记录）
-	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
-	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
-	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
-	// 外部知识库引用是否支持服务端按需拉取原文
-	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
-	// 外部知识库引用是否支持按需透传读取单个分块正文
-	CanReadExternalChunk *bool `json:"canReadExternalChunk,omitempty"`
-	// 外部知识库引用是否支持服务端代理下载原始文件
-	CanDownloadExternalSource *bool `json:"canDownloadExternalSource,omitempty"`
-	// 外部知识库所属插件多语言名称（仅展示）
-	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
-	legacyScore               float64
-	hasLegacyScore            bool
+	// 第三方知识库的文档、分块和可用回源能力
+	ExternalSource *ChatQuoteItemExternalSource `json:"externalSource,omitempty"`
+	legacyScore    float64
+	hasLegacyScore bool
 }
 
 // LegacyScore returns the historical scalar numeric value for score when present instead of structured items.
@@ -2880,47 +2952,9 @@ func (u ChatQuoteItem) AsFull() (*ChatQuoteItemFull, bool) {
 	return &out, true
 }
 
-// 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）
-type ChatQuoteItemBriefMetadata struct {
-	// 媒体片段起始秒数
-	StartSeconds *float64 `json:"startSeconds,omitempty"`
-	// 媒体片段结束秒数
-	EndSeconds *float64 `json:"endSeconds,omitempty"`
-	// 章节标题
-	Title *string `json:"title,omitempty"`
-	// AdditionalProperties holds any extra unrecognized JSON fields returned by the server.
-	AdditionalProperties map[string]any `json:"-"`
-}
-
-var chatQuoteItemBriefMetadataKnownKeys = map[string]struct{}{
-	"startSeconds": {},
-	"endSeconds":   {},
-	"title":        {},
-}
-
-func (v *ChatQuoteItemBriefMetadata) UnmarshalJSON(data []byte) error {
-	if v == nil {
-		return errors.New("fastgpt.ChatQuoteItemBriefMetadata: UnmarshalJSON on nil pointer")
-	}
-	type rawChatQuoteItemBriefMetadata ChatQuoteItemBriefMetadata
-	var plain rawChatQuoteItemBriefMetadata
-	extra, err := unmarshalExtraFields(data, &plain, chatQuoteItemBriefMetadataKnownKeys)
-	if err != nil {
-		return err
-	}
-	plain.AdditionalProperties = extra
-	*v = ChatQuoteItemBriefMetadata(plain)
-	return nil
-}
-
-func (v ChatQuoteItemBriefMetadata) MarshalJSON() ([]byte, error) {
-	type rawChatQuoteItemBriefMetadata ChatQuoteItemBriefMetadata
-	return marshalWithExtraFields(rawChatQuoteItemBriefMetadata(v), v.AdditionalProperties)
-}
-
 // 搜索数据引用响应项（精简）
 type ChatQuoteItemBrief struct {
-	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
 	ID string `json:"id"`
 	// 块索引
 	ChunkIndex float64 `json:"chunkIndex"`
@@ -2935,26 +2969,14 @@ type ChatQuoteItemBrief struct {
 	SourceID *string `json:"sourceId,omitempty"`
 	// 来源名称
 	SourceName string `json:"sourceName"`
-	// 外部知识库原文链接（安全 http/https）
-	SourceURL *string `json:"sourceUrl,omitempty"`
-	// 是否来自第三方只读知识库（本地无分块记录）
-	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
-	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
-	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
-	// 外部知识库引用是否支持服务端按需拉取原文
-	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
-	// 外部知识库引用是否支持按需透传读取单个分块正文
-	CanReadExternalChunk *bool `json:"canReadExternalChunk,omitempty"`
-	// 外部知识库引用是否支持服务端代理下载原始文件
-	CanDownloadExternalSource *bool `json:"canDownloadExternalSource,omitempty"`
-	// 外部知识库所属插件多语言名称（仅展示）
-	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
+	// 第三方知识库的文档、分块和可用回源能力
+	ExternalSource *ChatQuoteItemExternalSource `json:"externalSource,omitempty"`
 	// 检索排名
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
 	Q *string `json:"q,omitempty"`
-	// 引用扩展元数据（音视频片段时间轴或外部知识库扩展元数据）
-	Metadata *ChatQuoteItemBriefMetadata `json:"metadata,omitempty"`
+	// 音视频片段时间轴元数据
+	Metadata *ChatRecordsGetCollectionQuotesResListItemMetadata `json:"metadata,omitempty"`
 	// 评分列表（兼容历史数值评分）
 	Score          []ChatQuoteItemScoreItem `json:"score"`
 	legacyScore    float64
@@ -8089,7 +8111,7 @@ type DatasetsSearchResListItem struct {
 	A *string `json:"a,omitempty"`
 	// 图片 ID
 	ImageID *string `json:"imageId,omitempty"`
-	// 数据 ID（原生知识库为 ObjectId，外部知识库为远端分块 ID）
+	// 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
 	ID string `json:"id"`
 	// 数据集 ID
 	DatasetID string `json:"datasetId"`
@@ -8123,20 +8145,8 @@ type DatasetsSearchResListItem struct {
 	RetrievalRank *float64 `json:"retrievalRank,omitempty"`
 	// 分块或用户问题中出现的原词到标准词映射
 	SynonymMappings map[string]string `json:"synonymMappings,omitempty"`
-	// 外部知识库原文链接（安全 http/https）
-	SourceURL *string `json:"sourceUrl,omitempty"`
-	// 是否来自第三方只读知识库（本地无分块记录）
-	IsExternalDataset *bool `json:"isExternalDataset,omitempty"`
-	// 外部知识库远端文档 ID（用于服务端按需代理拉取原文）
-	RemoteDocumentID *string `json:"remoteDocumentId,omitempty"`
-	// 外部知识库引用是否支持服务端按需拉取原文
-	CanReadExternalSource *bool `json:"canReadExternalSource,omitempty"`
-	// 外部知识库引用是否支持按需透传读取单个分块正文
-	CanReadExternalChunk *bool `json:"canReadExternalChunk,omitempty"`
-	// 外部知识库引用是否支持服务端代理下载原始文件
-	CanDownloadExternalSource *bool `json:"canDownloadExternalSource,omitempty"`
-	// 外部知识库所属插件多语言名称（仅展示）
-	ExternalDatasetPluginName any `json:"externalDatasetPluginName,omitempty"`
+	// 第三方知识库的文档、分块和可用回源能力
+	ExternalSource *ChatQuoteItemExternalSource `json:"externalSource,omitempty"`
 }
 
 type DatasetsSearchResMeta struct {

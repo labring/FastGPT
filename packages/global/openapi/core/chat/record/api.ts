@@ -22,7 +22,7 @@ import {
   ResponseTagItemSchema
 } from '../../../../core/chat/type';
 import { AppTTSConfigInputSchema } from '../../app/common/api';
-import { GetChatTypeEnum } from '../../../../core/chat/constants';
+import { GetChatTypeEnum, MAX_EXTERNAL_QUOTE_CHUNKS } from '../../../../core/chat/constants';
 import {
   createChatSourceInputSchema,
   transformChatSourceInput,
@@ -134,7 +134,13 @@ const CollectionQuoteBodyPropsSchema = {
     description: '对话消息 dataId'
   }),
   collectionId: ObjectIdSchema.describe('集合 ID'),
-  pageSize: z.number().int().min(1).max(30).default(20).describe('每页条数，默认 20，范围 [1, 30]'),
+  pageSize: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_EXTERNAL_QUOTE_CHUNKS)
+    .default(20)
+    .describe('每页条数，默认 20，范围 [1, 30]'),
   anchor: z.number().optional().describe('当前锚点 chunkIndex'),
   initialId: z.string().optional().describe('初始定位数据 ID'),
   nextId: z.string().optional().describe('向后翻页的游标 ID'),
@@ -269,7 +275,7 @@ export type GetExternalQuoteSourceResponseType = z.infer<
  * API: 按需透传读取外部知识库单个或多个命中分块正文
  * Route: POST /api/core/chat/record/getExternalQuoteChunks
  * Method: POST
- * Description: 校验对话权限与消息实际引用白名单后，由服务端按 quoteId 还原远端分块身份并直接透传外部知识库插件 getChunk 返回正文（无服务端缓存）
+ * Description: 校验对话权限与消息实际引用白名单后，由服务端按 quoteId 还原远端分块身份并直接透传外部知识库插件 getChunks 批量返回正文（无服务端缓存）
  * Tags: ['Chat', 'Read']
  * ============================================================================ */
 
@@ -282,10 +288,10 @@ const ExternalQuoteChunksBodyPropsSchema = {
   quoteIds: z
     .array(z.string().trim().min(1).max(256))
     .min(1)
-    .max(30)
+    .max(MAX_EXTERNAL_QUOTE_CHUNKS)
     .meta({
       example: ['ext-12345678-abcdef0123456789'],
-      description: '要按需读取正文的外部引用分块 ID 列表（最多 30 条）'
+      description: `要按需读取正文的外部引用分块 ID 列表（1～${MAX_EXTERNAL_QUOTE_CHUNKS} 条）`
     })
 };
 
@@ -331,40 +337,6 @@ export const GetExternalQuoteChunksResponseSchema = z
 export type GetExternalQuoteChunksResponseType = z.infer<
   typeof GetExternalQuoteChunksResponseSchema
 >;
-
-/* ============================================================================
- * API: 代理下载外部知识库引用文档原始文件
- * Route: POST /api/core/chat/record/downloadExternalQuoteSource
- * Method: POST
- * Description: 校验对话权限、全文展示与原文下载开关及消息实际引用白名单后，由服务端通过外部知识库插件 downloadDocument 下载原始文件流
- * Tags: ['Chat', 'Read']
- * ============================================================================ */
-
-const DownloadExternalQuoteSourceBodyPropsSchema = {
-  chatId: ChatIdSchema.min(1).meta({ example: 'chat_abc123', description: '会话 ID' }),
-  chatItemDataId: z.string().min(1).max(256).meta({
-    example: 'item_abc123',
-    description: '对话消息 dataId'
-  }),
-  datasetId: ObjectIdSchema.meta({
-    example: '68ad85a7463006c963799a05',
-    description: '外部知识库 ID'
-  }),
-  documentId: z.string().trim().min(1).max(512).meta({
-    example: 'doc-12345',
-    description: '外部知识库远端文档 ID'
-  }),
-  quoteId: z.string().trim().min(1).max(256).optional().meta({
-    example: 'ext-12345678-abcdef0123456789',
-    description: '命中的外部引用分块 ID'
-  })
-};
-
-export const DownloadExternalQuoteSourceBodyRawSchema = createOutLinkChatTargetInputSchema(
-  DownloadExternalQuoteSourceBodyPropsSchema
-);
-export const DownloadExternalQuoteSourceBodySchema =
-  DownloadExternalQuoteSourceBodyRawSchema.transform(transformChatAuthTargetInput);
 
 /* ============================================================================
  * API: 获取对话引用集合轻量音视频时间轴

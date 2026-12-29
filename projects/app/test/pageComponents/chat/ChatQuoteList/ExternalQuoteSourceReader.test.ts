@@ -195,9 +195,9 @@ const baseMetadata: GetExternalQuoteSourceDataProps = {
   chatItemDataId: 'item-1',
   collectionId: 'external:ds-1:doc-1',
   datasetId: '68ad85a7463006c963799a05',
-  remoteDocumentId: 'doc-1',
   quoteId: 'ext-1',
-  sourceName: 'handbook.pdf'
+  sourceName: 'handbook.pdf',
+  externalSource: { documentId: 'doc-1' }
 };
 
 const baseRawSearch: SearchDataResponseQuoteListItemType[] = [
@@ -208,10 +208,7 @@ const baseRawSearch: SearchDataResponseQuoteListItemType[] = [
     sourceName: 'handbook.pdf',
     chunkIndex: 0,
     score: [],
-    isExternalDataset: true,
-    remoteDocumentId: 'doc-1',
-    canReadExternalSource: true,
-    metadata: { remoteChunkId: 'seg-1' }
+    externalSource: { documentId: 'doc-1', chunkId: 'seg-1', capabilities: { getDocument: true } }
   }
 ];
 
@@ -248,83 +245,88 @@ describe('ExternalQuoteSourceReader', () => {
     vi.unstubAllGlobals();
   });
 
-  it('downloads original file via downloadExternalQuoteSource when third-party platform supports downloadDocument', async () => {
-    mocks.downloadFetch.mockResolvedValue(undefined);
-
-    await act(async () => {
-      root.render(
-        React.createElement(ExternalQuoteSourceReader, {
-          rawSearch: baseRawSearch,
-          metadata: { ...baseMetadata, canDownloadExternalSource: true },
-          onClose: vi.fn()
-        })
-      );
-    });
-
-    const openRawBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('chat:read_raw_source')
-    );
-    expect(openRawBtn).toBeDefined();
-    expect(openRawBtn?.disabled).toBe(false);
-
-    await act(async () => {
-      openRawBtn?.click();
-    });
-
-    expect(mocks.downloadFetch).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadFetch).toHaveBeenCalledWith({
-      url: '/api/core/chat/record/downloadExternalQuoteSource',
-      fallbackFilename: 'handbook.pdf',
-      body: {
-        appId: '68ad85a7463006c963799a01',
-        chatId: 'chat-1',
-        chatItemDataId: 'item-1',
-        datasetId: '68ad85a7463006c963799a05',
+  it.each([
+    {
+      name: 'signed document URL takes precedence',
+      preview: 'https://docs.example.com/signed?v=2',
+      saved: 'https://docs.example.com/old',
+      allowed: true,
+      expected: 'https://docs.example.com/signed?v=2'
+    },
+    {
+      name: 'uses the saved link when the preview has none',
+      preview: undefined,
+      saved: 'https://docs.example.com/old',
+      allowed: true,
+      expected: 'https://docs.example.com/old'
+    },
+    { name: 'no link', preview: undefined, saved: undefined, allowed: true, expected: undefined },
+    {
+      name: 'invalid link',
+      preview: 'javascript:void(0)',
+      saved: 'https://',
+      allowed: true,
+      expected: undefined
+    },
+    {
+      name: 'restricted share',
+      preview: 'https://docs.example.com/signed',
+      saved: 'https://docs.example.com/old',
+      allowed: false,
+      expected: undefined
+    }
+  ])(
+    'opens the original only through a browser link: $name',
+    async ({ preview, saved, allowed, expected }) => {
+      mocks.canDownloadSource = allowed;
+      mocks.getExternalQuoteSource.mockResolvedValue({
+        kind: 'text',
         documentId: 'doc-1',
-        quoteId: 'ext-1'
-      }
-    });
-  });
+        content: 'Plain text',
+        sourceUrl: preview
+      });
+      await act(async () => {
+        root.render(
+          React.createElement(ExternalQuoteSourceReader, {
+            rawSearch: baseRawSearch,
+            metadata: {
+              ...baseMetadata,
+              externalSource: { ...baseMetadata.externalSource, sourceUrl: saved }
+            },
+            onClose: vi.fn()
+          })
+        );
+      });
+      const links = Array.from(container.querySelectorAll('a')).filter((link) =>
+        link.textContent?.includes('chat:read_raw_source')
+      );
+      expect(links).toHaveLength(expected ? 1 : 0);
+      expect(links[0]?.getAttribute('href')).toBe(expected);
+      expect(container.textContent?.includes('chat:read_raw_source')).toBe(!!expected);
+      expect(mocks.downloadFetch).not.toHaveBeenCalled();
+    }
+  );
 
-  it('renders disabled gray open-raw button with unsupported tooltip when third-party platform does not support downloading original file', async () => {
+  it('shows a single action for a URL-only document', async () => {
+    mocks.getExternalQuoteSource.mockResolvedValue({
+      kind: 'url',
+      documentId: 'doc-1',
+      url: 'https://docs.example.com/view'
+    });
     await act(async () => {
       root.render(
         React.createElement(ExternalQuoteSourceReader, {
           rawSearch: baseRawSearch,
-          metadata: { ...baseMetadata, canDownloadExternalSource: false },
+          metadata: baseMetadata,
           onClose: vi.fn()
         })
       );
     });
-
-    const openRawBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('chat:read_raw_source')
+    expect(container.querySelectorAll('a')).toHaveLength(1);
+    expect(container.querySelector('a')?.getAttribute('href')).toBe(
+      'https://docs.example.com/view'
     );
-    expect(openRawBtn).toBeDefined();
-    expect(openRawBtn?.disabled).toBe(true);
-    const tooltipWrapper = openRawBtn?.closest('[data-tooltip]');
-    expect(tooltipWrapper?.getAttribute('data-tooltip')).toBe(
-      'chat:external_source_open_raw_unsupported'
-    );
-  });
-
-  it('hides open-raw button when canDownloadSource is disabled in share context', async () => {
-    mocks.canDownloadSource = false;
-
-    await act(async () => {
-      root.render(
-        React.createElement(ExternalQuoteSourceReader, {
-          rawSearch: baseRawSearch,
-          metadata: { ...baseMetadata, canDownloadExternalSource: true },
-          onClose: vi.fn()
-        })
-      );
-    });
-
-    const openRawBtn = Array.from(container.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('chat:read_raw_source')
-    );
-    expect(openRawBtn).toBeUndefined();
+    expect(mocks.downloadFetch).not.toHaveBeenCalled();
   });
 
   it('renders native quote counter navigation and seamlessly appends next pages via infinite scroll instead of pagination buttons', async () => {
@@ -337,10 +339,11 @@ describe('ExternalQuoteSourceReader', () => {
         sourceName: 'handbook.pdf',
         chunkIndex: 21,
         score: [],
-        isExternalDataset: true,
-        remoteDocumentId: 'doc-1',
-        canReadExternalSource: true,
-        metadata: { remoteChunkId: 'seg-21' }
+        externalSource: {
+          documentId: 'doc-1',
+          chunkId: 'seg-21',
+          capabilities: { getDocument: true }
+        }
       }
     ];
 

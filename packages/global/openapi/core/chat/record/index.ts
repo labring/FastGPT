@@ -13,7 +13,6 @@ import {
   GetExternalQuoteSourceResponseSchema,
   GetExternalQuoteChunksBodyRawSchema,
   GetExternalQuoteChunksResponseSchema,
-  DownloadExternalQuoteSourceBodyRawSchema,
   GetCollectionMediaTimelineBodyRawSchema,
   GetPaginationRecordsBodyRawSchema,
   GetPaginationRecordsResponseSchema,
@@ -193,7 +192,7 @@ export const ChatRecordPath: OpenAPIPath = {
     post: {
       summary: '按需透传获取外部知识库分块正文',
       description:
-        '校验对话权限及消息引用白名单后，直接透传外部知识库插件 getChunk 返回单个或多个分块正文（无服务端缓存）',
+        '校验对话权限及消息引用白名单后，直接透传外部知识库插件 getChunks 批量返回分块正文（无服务端缓存）',
       tags: [DevApiTagsMap.chatRecord],
       requestBody: {
         content: {
@@ -214,27 +213,6 @@ export const ChatRecordPath: OpenAPIPath = {
       }
     }
   },
-  '/core/chat/record/downloadExternalQuoteSource': {
-    post: {
-      summary: '代理下载外部知识库引用原文文件',
-      description:
-        '校验对话权限、全文展示、原文下载权限及消息引用白名单后，由服务端通过外部知识库插件 downloadDocument 下载原始文件流',
-      tags: [DevApiTagsMap.chatRecord],
-      requestBody: {
-        content: {
-          'application/json': {
-            schema: DownloadExternalQuoteSourceBodyRawSchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '成功返回外部知识库原始文件二进制流'
-        }
-      }
-    }
-  },
-
   '/core/chat/record/delete': {
     delete: {
       summary: '删除对话',
