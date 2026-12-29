@@ -15,7 +15,13 @@ export async function handler(req: ApiRequestProps): Promise<ListRemoteExternalD
     bodySchema: ListRemoteExternalDatasetsBodySchema
   }).body;
 
-  const auth = await authExternalDatasetConnection({ req, datasetId, parentId });
+  const auth = await authExternalDatasetConnection({
+    req,
+    authToken: true,
+    authApiKey: true,
+    datasetId,
+    parentId
+  });
   const result = await listRemoteExternalDatasetsForConfig({
     pluginId,
     source,

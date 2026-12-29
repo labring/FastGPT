@@ -15,7 +15,13 @@ export async function handler(req: ApiRequestProps): Promise<ValidateExternalDat
     bodySchema: ValidateExternalDatasetBodySchema
   }).body;
 
-  const auth = await authExternalDatasetConnection({ req, datasetId, parentId });
+  const auth = await authExternalDatasetConnection({
+    req,
+    authToken: true,
+    authApiKey: true,
+    datasetId,
+    parentId
+  });
   const result = await validateExternalDatasetConfig({
     pluginId,
     source,

@@ -63,7 +63,12 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     inheritPermission
   } = parseApiInput({ req, bodySchema: CreateDatasetBodySchema }).body;
 
-  const { teamId, tmbId, isRoot, authType } = await authDatasetCreate({ req, parentId });
+  const { teamId, tmbId, isRoot, authType } = await authDatasetCreate({
+    req,
+    authToken: true,
+    authApiKey: true,
+    parentId
+  });
 
   const datasetRepo = injectRepo(DatasetRepoToken);
   await checkCreateResourceParent({
