@@ -57,7 +57,7 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     memberIds: outLinks.map((item) => item.tmbId),
     fields: '_id name avatar status'
   });
-  // 仅在列表响应中为缺少 limit 的历史记录补齐默认限制，不改变运行时限流语义。
+  // 缺少 limit 时仍展示默认积分上限，保留未设置的 QPM。
   const result = outLinks.map(({ limit = {}, ...item }) => ({
     ...item,
     limit,

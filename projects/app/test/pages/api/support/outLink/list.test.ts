@@ -114,12 +114,15 @@ describe('list outlink anonymous access', () => {
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
-  it('shows the effective QPM for a legacy zero limit without rewriting it', async () => {
+  it.each([
+    { stored: 0, displayed: 100 },
+    { stored: 1000, displayed: 1000 }
+  ])('shows the effective QPM for $stored without rewriting it', async ({ stored, displayed }) => {
     mocks.listByAppAndType.mockResolvedValue([
-      { ...baseOutLink, limit: { QPM: 0, maxUsagePoints: 0 } }
+      { ...baseOutLink, limit: { QPM: stored, maxUsagePoints: 0 } }
     ]);
     const [item] = await invokeList({ appId: id, type: PublishChannelEnum.share });
-    expect(item.limit).toMatchObject({ QPM: 100, maxUsagePoints: 0 });
+    expect(item.limit).toMatchObject({ QPM: displayed, maxUsagePoints: 0 });
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
@@ -144,7 +147,7 @@ describe('list outlink anonymous access', () => {
     expect(item.sourceMember).toBeUndefined();
   });
 
-  it('returns the creator, fills missing limits and disables citations for legacy MCP links', async () => {
+  it('keeps missing QPM and disables citations for legacy MCP links', async () => {
     const type = PublishChannelEnum.mcp;
     const app = { toolName: 'support', description: 'Support', authProxy: true };
     mocks.getTeamMemberMap.mockResolvedValueOnce(new Map([[tmbId, creator]]));
@@ -152,7 +155,8 @@ describe('list outlink anonymous access', () => {
 
     const [item] = await invokeList({ appId: id, type });
     expect(item.sourceMember).toEqual(creator);
-    expect(item).toMatchObject({ showCite: false, app, limit: { QPM: 1000, maxUsagePoints: -1 } });
+    expect(item).toMatchObject({ showCite: false, app, limit: { maxUsagePoints: -1 } });
+    expect(item.limit?.QPM).toBeUndefined();
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
@@ -271,22 +275,18 @@ describe('list outlink anonymous access', () => {
       fields: '_id name avatar status'
     });
     expect(result[0].sourceMember).toBeUndefined();
+    expect(result[0].limit?.QPM).toBeUndefined();
+    expect(result[1].limit?.QPM).toBeUndefined();
     expect(result[0]).toMatchObject({
       showRunningStatus: false,
       showCite: false,
       showWholeResponse: true,
       allowAnonymous: true,
-      limit: {
-        QPM: 1000,
-        maxUsagePoints: -1
-      }
+      limit: { maxUsagePoints: -1 }
     });
     expect(result[1]).toMatchObject({
       shareId: 'legacy-share-no-limit',
-      limit: {
-        QPM: 1000,
-        maxUsagePoints: -1
-      }
+      limit: { maxUsagePoints: -1 }
     });
   });
 

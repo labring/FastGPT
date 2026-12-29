@@ -549,12 +549,14 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
             tmbId: tmbId2,
             appId: appId2,
             type: PublishChannelEnum.share,
-            name: 'Foreign Share'
+            name: 'Foreign Share',
+            limit: { maxUsagePoints: 0 }
           }
         });
 
+        expect(foreignShare.limit).toEqual({ QPM: 100, maxUsagePoints: 0 });
         expect(minimalLink.limit).toEqual({
-          QPM: OUT_LINK_DEFAULT_QPM,
+          QPM: 100,
           maxUsagePoints: OUT_LINK_DEFAULT_MAX_USAGE_POINTS
         });
         expect(await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 })).toMatchObject({
