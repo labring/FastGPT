@@ -308,26 +308,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      # 复用 pnpm store 缓存，只读恢复，避免分片结束后重复打包和争抢保存。
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: '24'
-
-      # 复用 setup-node 的 pnpm key，只读恢复，避免分片结束后重复打包和争抢保存。
-      - name: Resolve pnpm store
-        id: pnpm-store
-        run: |
-          set -euo pipefail
-          STORE_PATH="$(pnpm store path --silent)"
-          echo "path=${STORE_PATH}" >> "$GITHUB_OUTPUT"
-          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          runtime: node@24
+          cache: true
+          save-cache: false
+          install: false
 
       - name: Generate local-only incremental test plan
         if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}

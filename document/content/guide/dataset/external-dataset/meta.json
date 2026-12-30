@@ -1,0 +1,11 @@
+{
+  "title": "外部知识库",
+  "description": "免迁移实时检索 Dify、RAGFlow、MaxKB 与自定义 HTTP 外部知识库。",
+  "pages": [
+    "overview",
+    "dify",
+    "ragflow",
+    "maxkb",
+    "custom-http"
+  ]
+}

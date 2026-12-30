@@ -1,0 +1,141 @@
+---
+title: 接入自定义 HTTP 知识库
+description: 通过四条 REST 路由将自研搜索服务接入 FastGPT，按需支持批量引用、文档预览和原文直链。
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**适用版本与协议版本**
+
+- **FastGPT**：所有 FastGPT 节点均需使用 v4.19 及以上版本，插件服务需支持 `getChunks`。管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **自定义 HTTP 知识库**（`custom-http-dataset`）插件。
+- 插件 `1.0.0` 使用统一的 `baseUrl`。同一条列表路由还承担连接测试。
+
+</Alert>
+
+## 一、在 FastGPT 创建自定义 HTTP 外部知识库
+
+1. 确保你的后端服务已按第二节规范在同一个 `{baseUrl}` 下暴露标准 REST 接口。
+2. 进入 FastGPT **知识库** 页面，点击右上角 **新建 → 外部知识库 → 自定义 HTTP 知识库**，填写配置：
+
+| 字段                                         | 必填 | 说明                                                                                          |
+| -------------------------------------------- | :--: | --------------------------------------------------------------------------------------------- |
+| **API 地址**（`baseUrl`）                    |  是  | 实现标准 REST 契约的服务基础地址（例如 `https://kb.example.com/api/v1`，末尾 `/` 会自动去除） |
+| **认证请求头名称**（`authHeaderName`）       |  否  | 鉴权 Header 名称，默认 `Authorization`                                                        |
+| **认证请求头值**（`authHeaderValue`）        |  否  | 鉴权 Header 值（如 `Bearer your-token`），服务端加密存储                                      |
+| **附加请求头（JSON）**（`extraHeadersJson`） |  否  | 可选 JSON 对象，用于透传租户或路由 Header（例如 `{"X-Tenant":"acme"}`）                       |
+
+3. 点击 **连接测试**；校验通过后在 **目标远端知识库** 下拉框中选择目标知识库并确认创建。
+
+![创建自定义 HTTP 外部知识库弹窗，红框标注配置表单与连接测试按钮](/imgs/optimized/external-dataset/create-custom-http-modal.png.webp)
+
+## 二、REST 路由
+
+| 路由                                               | 事件                       |
+| -------------------------------------------------- | -------------------------- |
+| `GET /datasets`                                    | `validate`、`listDatasets` |
+| `POST /datasets/{datasetId}/search`                | `search`                   |
+| `GET /datasets/{datasetId}/documents/{documentId}` | `getDocument`              |
+| `POST /datasets/{datasetId}/chunks`                | `getChunks`                |
+
+仅需检索时，实现前两条路由即可。如需保留 ID，请在命中项设置 `"capabilities": {"getChunks": false, "getDocument": false}`。省略 `documentId` 只会关闭文档预览，带 `id` 的分块仍能单独回源。
+
+检索命中、文本或分块预览可返回 `sourceUrl`，纯链接预览用 `kind: "url"` 和 `url`。请提供浏览器能打开的 HTTP(S) 地址，可使用临时签名链接。浏览器直接请求该地址，不携带插件的鉴权请求头。
+
+### 1. 列表与连通性校验：`GET /datasets`
+
+返回 HTTP `200` 与 JSON：
+
+```json
+{
+  "datasets": [
+    {
+      "id": "ds-prod-docs",
+      "name": "产品帮助中心",
+      "description": "面向客户的公开帮助文档"
+    }
+  ],
+  "hasMore": false
+}
+```
+
+### 2. 检索：`POST /datasets/{datasetId}/search`
+
+FastGPT 会透传当前启用的检索参数（`Content-Type: application/json`，未配置的可选字段不会下发）：
+
+```json
+{
+  "query": "如何配置外部知识库",
+  "topK": 15,
+  "maxTokens": 3000,
+  "scoreThreshold": 0.5,
+  "filter": { "tags": { "and": [{ "tag": "env", "op": "$eq", "value": "prod" }] } }
+}
+```
+
+响应格式（HTTP `200`）：
+
+```json
+{
+  "requestId": "req-001",
+  "chunks": [
+    {
+      "id": "chunk-101",
+      "documentId": "doc-42",
+      "content": "FastGPT 支持通过外部知识库插件实时检索远端数据。",
+      "title": "外部知识库概览",
+      "sourceName": "external-dataset-guide.md",
+      "sourceUrl": "https://docs.example.com/external-dataset",
+      "score": 0.86,
+      "chunkIndex": 0,
+      "metadata": { "category": "guide" }
+    }
+  ]
+}
+```
+
+- 仅在上游存在真实相关性分数时返回有限数字 `score`，不要返回虚假分数。
+- `sourceUrl` 仅接受 `http://` 与 `https://`，其他协议会被插件自动过滤。
+
+### 3. 文档原文读取：`GET /datasets/{datasetId}/documents/{documentId}`
+
+支持查询参数 `page`、`pageSize`、`chunkId`、`chunkIndex`，返回体支持三种 `kind`：
+
+- `kind: "chunks"`：返回 `{ kind: "chunks", documentId, title?, sourceUrl?, chunks: [{ id?, content, chunkIndex?, title?, metadata? }], total?, page?, pageSize?, hasMore? }`；
+- `kind: "text"`：返回 `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }`（正文最多 2,097,152 个 UTF-16 码元）；
+- `kind: "url"`：返回 `{ kind: "url", documentId, title?, url }`（仅允许 `http://` / `https://`）。
+
+### 4. 通过 `POST /datasets/{datasetId}/chunks` 批量读取引用
+
+单次提交 1～100 条，悬浮时也使用数组。响应逐条原样返回请求里的定位 ID，可乱序。只有 `ok` 携带非空 `content`。缺项或重复匹配只影响对应引用。
+
+请求示例
+
+```json
+{
+  "items": [
+    { "documentId": "doc-42", "chunkId": "chunk-101" },
+    { "chunkId": "chunk-102" },
+    { "chunkId": "chunk-103" }
+  ]
+}
+```
+
+响应示例
+
+```json
+{
+  "items": [
+    { "documentId": "doc-42", "chunkId": "chunk-101", "status": "ok", "content": "FastGPT" },
+    { "chunkId": "chunk-102", "status": "not_found" },
+    { "chunkId": "chunk-103", "status": "error" }
+  ]
+}
+```
+
+## 三、常见问题排查
+
+- **测试连接提示 `Response JSON must contain a datasets array`**：检查 `GET {baseUrl}/datasets?page=1&pageSize=1` 是否返回顶层 `datasets` 数组。
+- **附加请求头报错**：确认 `extraHeadersJson` 为合法 JSON 对象（而非数组），且所有值均为字符串类型。
+- **引用显示错误** 检查 `getChunks` 是否逐条返回原请求的 `chunkId` 和可选的 `documentId`。同一身份只能有一条结果。

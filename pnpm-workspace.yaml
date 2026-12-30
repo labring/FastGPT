@@ -84,7 +84,7 @@ catalog:
   mime: ^4.1.0
   mime-types: 3.0.2
   mongodb-memory-server: ^12.1.0
-  mongoose: ^8.24.10
+  mongoose: ^8.24.14
   nanoid: ^5.1.16
   next: 16.4.6
   next-i18next: 15.4.2
@@ -124,6 +124,15 @@ catalog:
 
 catalogMode: prefer
 
+publicHoistPattern:
+  - '*tiktoken*'
+  - '*@zilliz/milvus2-sdk-node*'
+
+minimumReleaseAgeExclude:
+  - '@fastgpt/*'
+  - '@fastgpt-plugin/*'
+  - '@fastgpt-sdk/*'
+
 catalogs:
   lint:
     eslint: ^10
@@ -135,19 +144,18 @@ catalogs:
     textlint-rule-preset-zh-technical-writing: ^0.0.3
     typescript-eslint: ^8.74.0
 
-onlyBuiltDependencies:
-  - '@parcel/watcher'
-  - bufferutil
-  - canvas
-  - core-js
-  - esbuild
-  - mongodb-memory-server
-  - msgpackr-extract
-  - protobufjs
-  - puppeteer
-  - sharp
-  - utf-8-validate
-  - vue-demi
+allowBuilds:
+  '@parcel/watcher': true
+  bufferutil: true
+  canvas: true
+  core-js: true
+  esbuild: true
+  mongodb-memory-server: true
+  msgpackr-extract: true
+  protobufjs: true
+  puppeteer: true
+  utf-8-validate: true
+  vue-demi: true
 
 overrides:
   '@ai-sdk/provider-utils@4': ^4.0.33
