@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
+import type { VerificationCodeType } from '@fastgpt/global/support/user/account/verification/type';
 import {
   closeRedisRuntime,
   configureRedisRuntime,
@@ -11,6 +12,19 @@ import { verificationSendCooldown } from '@fastgpt/dal/redis/caches/verification
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
+
+const createRequest = (type: VerificationCodeType) => ({
+  type,
+  account: `${randomUUID()}@example.com`,
+  ownerToken: randomUUID(),
+  ttlMs: 60_000
+});
+
+const expectImmediateRetry = async (request: ReturnType<typeof createRequest>) => {
+  const retry = { ...request, ownerToken: randomUUID() };
+  expect(await verificationSendCooldown.acquire(retry)).toBe(true);
+  expect(await verificationSendCooldown.release(retry)).toBe(true);
+};
 
 describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
   beforeEach(() => {
@@ -57,12 +71,7 @@ describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
     async (phase) => {
       const client = getRedisRuntime().getCommandConnection();
       await client.ping();
-      const request = {
-        type: VerificationCodeTypeEnum.bindNotification as const,
-        account: `${randomUUID()}@example.com`,
-        ownerToken: randomUUID(),
-        ttlMs: 60_000
-      };
+      const request = createRequest(VerificationCodeTypeEnum.bindNotification);
 
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const reconnecting = once(client, 'reconnecting');
@@ -80,21 +89,37 @@ describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
       await ready;
       vi.useRealTimers();
 
-      const retry = { ...request, ownerToken: randomUUID() };
-      expect(await verificationSendCooldown.acquire(retry)).toBe(true);
-      expect(await verificationSendCooldown.release(retry)).toBe(true);
+      await expectImmediateRetry(request);
     }
   );
+
+  it('allows immediate retry when a writable connection stalls past the deadline', async () => {
+    const client = getRedisRuntime().getCommandConnection();
+    await client.ping();
+    const request = createRequest(VerificationCodeTypeEnum.bindNotification);
+
+    // 模拟半开连接：客户端仍为 ready，socket 接受写入，但网络恢复后才发出缓冲的命令。
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    client.stream.cork();
+    try {
+      const failed = expect(verificationSendCooldown.acquire(request)).rejects.toMatchObject({
+        code: 'REDIS_OPERATION_TIMEOUT'
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await failed;
+    } finally {
+      client.stream.uncork();
+      vi.useRealTimers();
+    }
+
+    await client.ping();
+    await expectImmediateRetry(request);
+  });
 
   it('does not acquire a cooldown after the initial connection missed the deadline', async () => {
     const client = getRedisRuntime().getCommandConnection();
     const ready = once(client, 'ready');
-    const request = {
-      type: VerificationCodeTypeEnum.login as const,
-      account: `${randomUUID()}@example.com`,
-      ownerToken: randomUUID(),
-      ttlMs: 60_000
-    };
+    const request = createRequest(VerificationCodeTypeEnum.login);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const failed = expect(verificationSendCooldown.acquire(request)).rejects.toMatchObject({
       code: 'REDIS_OPERATION_TIMEOUT'
@@ -105,9 +130,7 @@ describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
     vi.useRealTimers();
     await ready;
     await client.ping();
-    const retry = { ...request, ownerToken: randomUUID() };
-    expect(await verificationSendCooldown.acquire(retry)).toBe(true);
-    expect(await verificationSendCooldown.release(retry)).toBe(true);
+    await expectImmediateRetry(request);
   });
 
   it('expires without renewal and rejects a stale release after takeover', async () => {

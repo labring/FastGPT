@@ -750,12 +750,13 @@ export class RedisCacheAdapter {
       execute: async () => {
         const client = this.getCommandClient();
         if (requireReady) {
-          // 建连期间只排队无副作用的 PING，沿用本次申请的超时预算。
-          if (client.status === 'connecting' || client.status === 'connect') {
+          const isWritable = () => client.status === 'ready' && client.stream?.writable !== false;
+          // 半开连接仍可能显示可写。先在同一连接上等 PING 返回，避免超时后 TCP 补发 SET。
+          if (client.status === 'connecting' || client.status === 'connect' || isWritable()) {
             await client.ping();
           }
           // 超时后 PING 仍可能返回。检查与 SET 之间不能让出执行权，避免写入离线队列。
-          if (settled || client.status !== 'ready' || client.stream?.writable === false) {
+          if (settled || !isWritable()) {
             throw new RedisOperationError({
               code: 'REDIS_OPERATION_FAILED',
               operation,
