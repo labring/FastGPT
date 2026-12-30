@@ -6,11 +6,13 @@ import { env } from '../env';
 
 const truthyEnvValues = new Set(['true', '1', 'yes', 'y']);
 
-const { isInternalAddress, isInternalResolvedIP } = createInternalAddressChecker({
-  checkInternalIp: () => {
-    const raw = process.env.CHECK_INTERNAL_IP;
-    return raw === undefined ? env.CHECK_INTERNAL_IP : truthyEnvValues.has(raw.toLowerCase());
-  }
-});
+const { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin } =
+  createInternalAddressChecker({
+    internalIpAllowlist: () => env.INTERNAL_IP_ALLOWLIST,
+    checkInternalIp: () => {
+      const raw = process.env.CHECK_INTERNAL_IP;
+      return raw === undefined ? env.CHECK_INTERNAL_IP : truthyEnvValues.has(raw.toLowerCase());
+    }
+  });
 
-export { isInternalAddress, isInternalResolvedIP, PRIVATE_URL_TEXT };
+export { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin, PRIVATE_URL_TEXT };

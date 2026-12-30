@@ -213,6 +213,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
     section: 'security',
     keys: [
       'checkInternalIp',
+      'internalIpAllowlist',
       'csrfEnabled',
       'authCookieSecure',
       'allowedOriginsEnabled',

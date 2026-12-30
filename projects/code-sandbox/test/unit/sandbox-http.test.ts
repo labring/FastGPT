@@ -1,3 +1,4 @@
+import type { LookupAllOptions, LookupAddress } from 'node:dns';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -201,6 +202,11 @@ const createSocks5Proxy = async ({
   };
 };
 
+// 显式选择 all: true 对应的重载，Vitest 默认推导为单地址返回值。
+const resolver: {
+  lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+} = dns;
+
 describe('sandbox HTTP request lifecycle', () => {
   const originalCheckInternalIp = process.env.CHECK_INTERNAL_IP;
   const originalProxyEnv = Object.fromEntries(
@@ -232,6 +238,46 @@ describe('sandbox HTTP request lifecycle', () => {
         process.env[key] = value;
       }
     }
+  });
+
+  it('启动时解析逗号分隔的内网来源，直连请求按域名和端口复检', async () => {
+    process.env.CHECK_INTERNAL_IP = 'true';
+    vi.spyOn(dns, 'resolve4').mockResolvedValue(['10.20.30.40']);
+    vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '10.20.30.40', family: 4 }]);
+    const sent = new Error('mock transport reached');
+    const transport = vi.spyOn(http, 'request').mockImplementation(() => {
+      throw sent;
+    });
+    vi.stubEnv(
+      'INTERNAL_IP_ALLOWLIST',
+      ' https://api.example.org, , http://*.apps.example.org:8080,'
+    );
+    vi.resetModules();
+    try {
+      const { runSandboxHttpRequest: run } = await import('../../src/utils/sandbox-http');
+      const request = (url: string) =>
+        run({
+          payload: { url, headers: { host: 'other.example.org' } },
+          limits: defaultLimits,
+          state: { requestCount: 0 }
+        });
+      await expect(request('http://one.apps.example.org:8080/data')).rejects.toBe(sent);
+      await expect(request('http://one.apps.example.org/data')).rejects.toThrow(
+        'Request to private network not allowed'
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostname: '10.20.30.40',
+        headers: { Host: 'one.apps.example.org:8080' }
+      }),
+      expect.any(Function)
+    );
   });
 
   it('任务已结束时不再启动代理请求', async () => {
@@ -649,7 +695,7 @@ describe('sandbox HTTP request lifecycle', () => {
 
       const proxy = await startServer(http.createServer((_req, res) => res.writeHead(405).end()));
       process.env.HTTPS_PROXY = `http://127.0.0.1:${getServerPort(proxy)}`;
-      let proxySocket: net.Socket | undefined;
+      let proxySocket: Duplex | undefined;
       const socketClosed = Promise.withResolvers<void>();
 
       proxy.once('connect', (_req, socket) => {

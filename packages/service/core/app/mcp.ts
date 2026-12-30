@@ -39,7 +39,12 @@ import {
 } from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../../common/proxy/utils';
-import { checkUrlSafety, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../../common/system/utils';
+import {
+  checkUrlSafety,
+  isInternalResolvedIP,
+  isAllowlistedOrigin,
+  PRIVATE_URL_TEXT
+} from '../../common/system/utils';
 import { decodeMcpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { McpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
@@ -137,12 +142,12 @@ type ResolvedAddress = {
  * 预检使用的是独立的 DNS 请求，不能防止 DNS rebinding；这里的地址会被
  * createPinnedLookup 固定交给 Node 建连，因此校验结果和实际连接目标保持一致。
  */
-const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddress> => {
-  const normalizedHostname = hostname.replace(/^\[|\]$/g, '');
+const resolveMcpConnectAddress = async (target: URL): Promise<ResolvedAddress> => {
+  const normalizedHostname = target.hostname.replace(/^\[|\]$/g, '');
   const ipFamily = isIP(normalizedHostname);
 
   if (ipFamily) {
-    if (isInternalResolvedIP(normalizedHostname)) {
+    if (isInternalResolvedIP(normalizedHostname, target)) {
       throw new UserConfigError(PRIVATE_URL_TEXT);
     }
 
@@ -171,7 +176,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
   });
 
   // 不能只检查第一条记录，否则 Node 的地址选择可能落到未校验的内网地址。
-  if (validatedResolved.some(({ address }) => isInternalResolvedIP(address))) {
+  if (validatedResolved.some(({ address }) => isInternalResolvedIP(address, target))) {
     throw new UserConfigError(PRIVATE_URL_TEXT);
   }
 
@@ -465,7 +470,7 @@ export const createMcpSafeFetch = ({
       return dispatcher;
     }
 
-    const resolved = await resolveMcpConnectAddress(parsedUrl.hostname);
+    const resolved = await resolveMcpConnectAddress(parsedUrl);
     const key = `${parsedUrl.origin}|${resolved.address}|${resolved.family}`;
     const existing = dispatchers.get(key);
     if (existing) return existing;
@@ -489,8 +494,19 @@ export const createMcpSafeFetch = ({
     const rawUrl = url.toString();
     await assertMCPUrlNotInternal(rawUrl);
     let currentUrl = new URL(rawUrl).toString();
+    const effectiveHeaders = init?.headers;
+    // 白名单限定的虚拟主机由已校验的 URL 决定。后续跳转已有独立的 Host 清理。
+    const requestHeaders =
+      effectiveHeaders && isAllowlistedOrigin(new URL(currentUrl))
+        ? Object.fromEntries(
+            Object.entries(headersInitToRecord(effectiveHeaders)).filter(
+              ([key]) => key.toLowerCase() !== 'host'
+            )
+          )
+        : effectiveHeaders;
     let currentInit: McpRequestInit = {
       ...init,
+      ...(requestHeaders !== undefined ? { headers: requestHeaders } : {}),
       redirect: 'manual'
     };
 

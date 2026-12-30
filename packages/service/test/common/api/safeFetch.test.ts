@@ -7,7 +7,9 @@ import {
   runWithSafeLegacyFetch,
   safeLegacyFetch
 } from '@fastgpt/service/common/api/safeFetch';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { mockDnsRebinding } from './fixtures/dnsRebinding';
 
 const lanAddress = Object.values(os.networkInterfaces())
   .flat()
@@ -34,6 +36,36 @@ describe('safeLegacyFetch', () => {
       )
     );
   });
+
+  it.skipIf(!lanAddress || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(lanAddress))(
+    '私网域名仅在匹配的端口放行，移除规则后不复用原授权',
+    async () => {
+      if (!lanAddress) return;
+      const security = getTestInstanceConfig().security;
+      const { checkInternalIp, internalIpAllowlist } = security;
+      const server = await startHttpServer((_req, res) => res.end('ok'), lanAddress);
+      const port = (server.address() as AddressInfo).port;
+      const origin = 'http://model.apps.example.org:' + port;
+      try {
+        vi.stubEnv('no_proxy', '*');
+        security.checkInternalIp = true;
+        security.internalIpAllowlist = ['http://*.apps.example.org:' + port];
+        mockDnsRebinding({
+          initialIpv4: [lanAddress],
+          rebindAddresses: [{ address: lanAddress, family: 4 }],
+          includeCallbackLookup: true
+        });
+        const response = await safeLegacyFetch(origin);
+        await expect(response.text()).resolves.toBe('ok');
+        security.internalIpAllowlist = [];
+        await expect(safeLegacyFetch(origin)).rejects.toThrow(PRIVATE_URL_TEXT);
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        Object.assign(security, { checkInternalIp, internalIpAllowlist });
+      }
+    }
+  );
 
   it('rejects loopback addresses and only intercepts inside the matching endpoint scope', async () => {
     installSafeLegacyFetchShim();

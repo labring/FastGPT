@@ -1,3 +1,4 @@
+import type { LookupAllOptions, LookupAddress } from 'node:dns';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import http from 'http';
@@ -94,6 +95,11 @@ const getReachablePrivateHost = () => {
   }
   return undefined;
 };
+
+// 显式选择 all: true 对应的重载，Vitest 默认推导为单地址返回值。
+const resolver: {
+  lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+} = dns;
 
 describe('MCPClient', () => {
   const config = { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer test' } };
@@ -1493,11 +1499,40 @@ describe('createMcpSafeFetch', () => {
     }
   });
 
+  it('白名单只在当前 MCP 目标生效，跳转到其他私网服务前停止', async () => {
+    const security = getTestInstanceConfig().security;
+    const previous = security.internalIpAllowlist;
+    security.checkInternalIp = true;
+    security.internalIpAllowlist = ['https://*.apps.example.org'];
+    vi.spyOn(dns, 'resolve4').mockResolvedValue(['10.20.30.40']);
+    vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '10.20.30.40', family: 4 }]);
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { location: 'https://other.example.org/mcp' }
+      })
+    );
+    const safeFetch = createMcpSafeFetch({ fetchImpl });
+    try {
+      await expect(
+        safeFetch('https://mcp.apps.example.org/mcp', {
+          headers: { Host: 'other.example.org', Accept: 'application/json' }
+        })
+      ).rejects.toThrow(PRIVATE_URL_TEXT);
+      expect(fetchImpl.mock.calls[0]?.[1].headers).toEqual({ Accept: 'application/json' });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      security.internalIpAllowlist = previous;
+      await safeFetch.close();
+    }
+  });
+
   it('should reject a DNS rebinding answer before sending the request', async () => {
     getTestInstanceConfig().security.checkInternalIp = true;
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
     const fetchImpl = vi.fn();
     const safeFetch = createMcpSafeFetch({ fetchImpl });
 
@@ -1513,7 +1548,7 @@ describe('createMcpSafeFetch', () => {
     getTestInstanceConfig().security.checkInternalIp = true;
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    vi.spyOn(dns, 'lookup').mockResolvedValue([
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([
       { address: '198.51.100.12', family: 4 },
       { address: '169.254.169.254', family: 4 }
     ]);
@@ -1532,7 +1567,7 @@ describe('createMcpSafeFetch', () => {
     getTestInstanceConfig().security.checkInternalIp = true;
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    vi.spyOn(dns, 'lookup')
+    vi.spyOn(resolver, 'lookup')
       .mockResolvedValueOnce([{ address: '8.8.8.8', family: 4 }])
       .mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
     const fetchImpl = vi.fn().mockResolvedValue(
@@ -1554,7 +1589,9 @@ describe('createMcpSafeFetch', () => {
   it('should reject unexpected non-IP lookup results rather than resolving them again', async () => {
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: 'unexpected.example.test', family: 4 }]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([
+      { address: 'unexpected.example.test', family: 4 }
+    ]);
     const fetchImpl = vi.fn();
     const safeFetch = createMcpSafeFetch({ fetchImpl });
 
@@ -1575,7 +1612,9 @@ describe('createMcpSafeFetch', () => {
 
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    const lookup = vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: carrierHost, family: 4 }]);
+    const lookup = vi
+      .spyOn(resolver, 'lookup')
+      .mockResolvedValue([{ address: carrierHost, family: 4 }]);
     const server = await listen((req, res) => res.end(req.headers.host), '0.0.0.0');
     const safeFetch = createMcpSafeFetch();
     const hostname = 'pinned.example.test';
@@ -1593,7 +1632,7 @@ describe('createMcpSafeFetch', () => {
   it('should delegate proxied requests to ProxyAgent without requiring local DNS resolution', async () => {
     vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
     vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
-    const lookup = vi.spyOn(dns, 'lookup');
+    const lookup = vi.spyOn(resolver, 'lookup');
     const proxyRequests: Array<{ url?: string; host?: string }> = [];
     const proxyServer = await listen((req, res) => {
       proxyRequests.push({ url: req.url, host: req.headers.host });
@@ -1683,7 +1722,7 @@ describe('createMcpSafeFetch', () => {
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
     const lookup = vi
-      .spyOn(dns, 'lookup')
+      .spyOn(resolver, 'lookup')
       .mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
     const fetchImpl = vi.fn().mockResolvedValue(new Response('ok'));
     const safeFetch = createMcpSafeFetch({ fetchImpl });
@@ -1820,7 +1859,7 @@ describe('createMcpSafeFetch', () => {
     async (scheme) => {
       vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
       vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
-      const lookup = vi.spyOn(dns, 'lookup').mockRejectedValue(new Error('DNS unavailable'));
+      const lookup = vi.spyOn(resolver, 'lookup').mockRejectedValue(new Error('DNS unavailable'));
 
       const targetServer = await listen((req, res) => {
         res.end(JSON.stringify({ ok: true, host: req.headers.host, url: req.url }));
@@ -2047,7 +2086,7 @@ describe('createMcpSafeFetch', () => {
       getTestInstanceConfig().security.checkInternalIp = true;
       vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
       vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-      vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+      vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
       const fetchImpl = vi.fn().mockResolvedValue(
         new Response('redirect', {
           status: 302,
@@ -2188,7 +2227,9 @@ describe('SSE fallback redirect and error classification', () => {
       throw new Error('DNS unavailable');
     });
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: 'unexpected.example.test', family: 4 }]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([
+      { address: 'unexpected.example.test', family: 4 }
+    ]);
 
     const methods: string[] = [];
     const proxyServer = await listen((req, res) => {

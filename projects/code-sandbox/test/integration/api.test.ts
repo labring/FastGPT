@@ -3,9 +3,11 @@
  * 无需启动服务或配置 CODE_SANDBOX_URL
  */
 import { serve, type ServerType } from '@hono/node-server';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { app, poolReady } from '../../src/index';
 import { env } from '../../src/env';
+import { ProcessPool } from '../../src/pool/process-pool';
+import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 
 type RunWindow = {
   label: string;
@@ -73,6 +75,25 @@ describe('API Routes', () => {
   beforeAll(async () => {
     await poolReady;
   }, 30000);
+
+  it.each([
+    ['js', ProcessPool.prototype],
+    ['python', PythonIsolatedRunner.prototype]
+  ] as const)('%s 只向执行器传递任务参数，不接受请求携带的内网白名单', async (engine, runner) => {
+    const execute = vi.spyOn(runner, 'execute').mockResolvedValue({ success: true });
+    const task = { code: 'main', variables: {}, queueId: 'test' };
+    try {
+      const response = await app.request('/sandbox/' + engine, {
+        method: 'POST',
+        headers: headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ ...task, internalIpAllowlist: ['https://api.example.org'] })
+      });
+      expect(response.status).toBe(200);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(task);
+    } finally {
+      execute.mockRestore();
+    }
+  });
 
   // ===== Health =====
   it('GET /health 返回 200', async () => {

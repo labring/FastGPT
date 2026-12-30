@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import dns from 'node:dns';
-import { Agent, Dispatcher, type ProxyAgent } from 'undici';
+import { Agent, Dispatcher, Pool, type ProxyAgent } from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../proxy/utils';
 import { isInternalAddress, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../system/utils';
@@ -19,19 +19,29 @@ const proxyAgentCache = new Map<string, ProxyAgent>();
 const originalFetch = globalThis.fetch;
 let shimInstalled = false;
 
+// 每个连接池绑定真实 origin，lookup 仅有主机名，不能单独判断协议和端口。
 const safeAgent = new Agent({
-  connect: {
-    lookup: (hostname, options, callback) => {
-      dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
-        if (error) return (callback as (...args: unknown[]) => void)(error, [], 0);
-        const list = addresses as dns.LookupAddress[];
-        if (list.length === 0 || list.some(({ address }) => isInternalResolvedIP(address))) {
-          return (callback as (...args: unknown[]) => void)(new Error(PRIVATE_URL_TEXT), [], 0);
+  factory: (origin, options) => {
+    const target = new URL(origin);
+    return new Pool(origin, {
+      ...options,
+      connect: {
+        lookup: (hostname, options, callback) => {
+          dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+            if (error) return (callback as (...args: unknown[]) => void)(error, [], 0);
+            const list = addresses as dns.LookupAddress[];
+            if (
+              list.length === 0 ||
+              list.some(({ address }) => isInternalResolvedIP(address, target))
+            ) {
+              return (callback as (...args: unknown[]) => void)(new Error(PRIVATE_URL_TEXT), [], 0);
+            }
+            if (options.all) return (callback as (...args: unknown[]) => void)(null, list, 0);
+            (callback as (...args: unknown[]) => void)(null, list[0].address, list[0].family);
+          });
         }
-        if (options.all) return (callback as (...args: unknown[]) => void)(null, list, 0);
-        (callback as (...args: unknown[]) => void)(null, list[0].address, list[0].family);
-      });
-    }
+      }
+    });
   }
 });
 
