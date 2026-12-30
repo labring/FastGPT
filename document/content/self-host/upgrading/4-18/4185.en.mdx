@@ -11,6 +11,14 @@ To reduce the risk of unauthorized access, FastGPT V4.18.5 and later allow only 
 
 If your integration sends `customUid` with a personal API key, switch to an app API key bound to the same app before upgrading. Keep the original `chatId` and `customUid` to continue an existing chat. You don't need to migrate existing sessions.
 
+Before configuring a private network allowlist, upgrade all instances of the service that will use it. Older versions ignore the allowlist and continue to enforce their existing settings. Both lists are empty by default. No data migration is required.
+
+## 🚀 New features
+
+1. **[System & operations]** The main app and the code sandbox now have separate private network allowlists. With private network blocking enabled, you can allow requests to specific HTTP or HTTPS origins. Only add origins you control. The scheme and port must match. A wildcard such as `https://*.apps.example.org:8443` matches exactly one subdomain level. Each list supports up to 100 entries of up to 1,000 characters each.
+   - **Main app** — In the admin console, go to **System settings → Security policy** and enable **Block internal network access**. Select **Allowlist**, enter one origin per line, and select **Confirm**. Select **Save** on the page to apply the changes to the entire instance.
+   - **Code sandbox** — Set `CHECK_INTERNAL_IP=true` on the sandbox service and specify a comma-separated list of origins in `INTERNAL_IP_ALLOWLIST`. Restart the sandbox to apply the list to both JavaScript and Python. Invalid entries or entries that exceed either limit prevent the sandbox from starting.
+
 ## 🐛 Bug fixes
 
 1. **[Workflows & Agents]** When you click **Restart** in a Workflow tool, the new chat keeps files added by URL. Files uploaded in the previous chat no longer carry over. If you uploaded files, you'll see a prompt to upload them again.
