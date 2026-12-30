@@ -1,6 +1,16 @@
 import { useRouter } from 'next/router';
 import { useEffect } from 'react';
 
+const queryValue = (value: string | string[] | undefined) =>
+  (Array.isArray(value) ? value[0] : value) || undefined;
+
+export function useEditorTarget() {
+  const { pathname, query } = useRouter();
+  if (pathname === '/app/detail') return { appId: queryValue(query.appId) };
+  if (pathname === '/skill/detail') return { skillId: queryValue(query.skillId) };
+  return {};
+}
+
 export type UseRequiredQueryParamOptions = {
   /** 缺少参数时的重定向目标路由 */
   fallbackRoute: string;
@@ -16,8 +26,7 @@ export function useRequiredQueryParam(
   { fallbackRoute }: UseRequiredQueryParamOptions
 ) {
   const router = useRouter();
-  const rawValue = router.query[key];
-  const value = (Array.isArray(rawValue) ? rawValue[0] : rawValue) || undefined;
+  const value = queryValue(router.query[key]);
 
   useEffect(() => {
     if (!value) {

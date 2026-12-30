@@ -206,7 +206,13 @@ describe('frontend HTTP read boundary helpers', () => {
           source: 'future_channel',
           appName: 'B',
           totalPoints: 2,
-          list: [],
+          list: [
+            {
+              moduleName: 'Tool',
+              amount: 2,
+              relatedObjectType: 'future_object_type'
+            }
+          ],
           sourceMember: { name: 'Bob', avatar: '', status: 'future_status' }
         }
       ]
@@ -222,7 +228,8 @@ describe('frontend HTTP read boundary helpers', () => {
       UsageSourceEnum.fastgpt,
       UNKNOWN_ENUM_VALUE
     ]);
-    expect(res.list.map((item) => item.sourceMember.status)).toEqual([
+    expect(res.list[1].list[0].relatedObjectType).toBeUndefined();
+    expect(res.list.map((item) => item.sourceMember?.status)).toEqual([
       TeamMemberStatusEnum.active,
       UNKNOWN_ENUM_VALUE
     ]);

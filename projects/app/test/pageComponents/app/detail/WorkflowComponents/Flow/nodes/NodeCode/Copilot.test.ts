@@ -8,6 +8,9 @@ import Copilot, {
 
 const { updateNode, toast } = vi.hoisted(() => ({ updateNode: vi.fn(), toast: vi.fn() }));
 
+vi.mock('next/router', () => ({
+  useRouter: () => ({ pathname: '/app/detail', query: { appId: '68ad85a7463006c963799a05' } })
+}));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@chakra-ui/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@chakra-ui/react')>()),
@@ -20,7 +23,8 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
 vi.mock('@/components/Markdown', () => ({ default: () => null }));
 vi.mock('@/components/Select/AIModelSelector', () => ({ default: () => null }));
 vi.mock('@/web/common/api/fetch', () => ({
-  onOptimizeCode: async ({ onResult }: OnOptimizeCodeProps) => {
+  onOptimizeCode: async ({ onResult, appId }: OnOptimizeCodeProps) => {
+    expect(appId).toBe('68ad85a7463006c963799a05');
     onResult('function main() { return { result: 1 }; }');
   }
 }));
