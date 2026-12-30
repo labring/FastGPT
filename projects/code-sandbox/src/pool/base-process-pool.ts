@@ -346,7 +346,7 @@ export abstract class BaseProcessPool {
       return await this.sendTask(
         worker,
         { code, variables: variables || {}, timeoutMs },
-        timeoutMs
+        options.internalIpAllowlist
       );
     } finally {
       this.release(worker);
@@ -356,12 +356,13 @@ export abstract class BaseProcessPool {
   protected sendTask(
     worker: PoolWorker,
     task: { code: string; variables: Record<string, any>; timeoutMs: number },
-    timeoutMs: number
+    internalIpAllowlist?: string[]
   ): Promise<ExecuteResult> {
+    const { timeoutMs } = task;
     return new Promise<ExecuteResult>((resolve) => {
       let settled = false;
       let rssTimer: ReturnType<typeof setInterval> | undefined;
-      const httpState: SandboxHttpState = { requestCount: 0 };
+      const httpState: SandboxHttpState = { requestCount: 0, internalIpAllowlist };
       const httpAbortController = new AbortController();
 
       const settle = (result: ExecuteResult, opts: { recycleWorker?: boolean } = {}) => {

@@ -17,7 +17,12 @@ import {
   PROXY_AUTHORIZATION_HEADER
 } from '@fastgpt/global/common/proxy/utils';
 import { createNodeOutboundProxyAgent } from '../proxy/utils';
-import { isInternalAddress, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../system/utils';
+import {
+  isInternalAddress,
+  isInternalResolvedIP,
+  isAllowlistedOrigin,
+  PRIVATE_URL_TEXT
+} from '../system/utils';
 import { getServiceAxiosMaxContentLength } from '../system/constants';
 
 /**
@@ -168,6 +173,9 @@ const prepareSafeRequestConfig = async (
     return Promise.reject(new Error(PRIVATE_URL_TEXT));
   }
 
+  if (config.headers.has('host') && isAllowlistedOrigin(parsedUrl)) {
+    config.headers.delete('host');
+  }
   return attachRequestAgent(config, parsedUrl);
 };
 
@@ -219,7 +227,7 @@ const createSingleHopAgent = async ({
     });
   }
 
-  const resolved = await resolveSafeConnectAddress(parsedUrl.hostname);
+  const resolved = await resolveSafeConnectAddress(parsedUrl);
   const lookup = createPinnedLookup(resolved);
   return parsedUrl.protocol === 'https:'
     ? new https.Agent({ lookup, rejectUnauthorized })
@@ -310,8 +318,8 @@ const attachRequestAgent = async (
   };
 };
 
-const resolveSafeConnectAddress = async (hostname: string): Promise<ResolvedAddress> => {
-  const normalizedHostname = hostname.replace(/^\[|\]$/g, '');
+const resolveSafeConnectAddress = async (target: URL): Promise<ResolvedAddress> => {
+  const normalizedHostname = target.hostname.replace(/^\[|\]$/g, '');
   const ipFamily = isIP(normalizedHostname);
   if (ipFamily) {
     return {
@@ -325,7 +333,7 @@ const resolveSafeConnectAddress = async (hostname: string): Promise<ResolvedAddr
     return Promise.reject(new Error('DNS lookup returned no address'));
   }
 
-  if (resolved.some(({ address }) => isInternalResolvedIP(address))) {
+  if (resolved.some(({ address }) => isInternalResolvedIP(address, target))) {
     return Promise.reject(new Error(PRIVATE_URL_TEXT));
   }
 

@@ -106,6 +106,46 @@ const changeTextarea = async (textarea: HTMLTextAreaElement, value: string) => {
 };
 
 describe('security allowlist controls', () => {
+  it('开启内网拦截后编辑和清空白名单，关闭时不覆盖已保存的规则', async () => {
+    const rule = 'https://*.apps.example.org';
+    await renderSettings({ checkInternalIp: false, internalIpAllowlist: [rule] });
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-label="admin:internal_ip_access_blocking_ssrf"]'
+    )!;
+    const field = () =>
+      container.querySelector<HTMLTextAreaElement>('[name="internalIpAllowlistText"]');
+    expect(field()).toBeNull();
+    await act(async () => toggle.click());
+    expect(field()?.value).toBe(rule);
+    await changeTextarea(field()!, 'https://*');
+    await act(async () => {
+      await mocks.save!();
+    });
+    expect(mocks.patch).not.toHaveBeenCalled();
+    await changeTextarea(field()!, rule + '\n http://10.20.30.40:8080 ');
+    await act(async () => {
+      await mocks.save!();
+    });
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        checkInternalIp: true,
+        internalIpAllowlist: [rule, 'http://10.20.30.40:8080']
+      })
+    );
+    await changeTextarea(field()!, '');
+    await act(async () => {
+      await mocks.save!();
+    });
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ internalIpAllowlist: [] })
+    );
+    await act(async () => toggle.click());
+    await act(async () => {
+      await mocks.save!();
+    });
+    expect(mocks.patch.mock.calls.at(-1)?.[0]).not.toHaveProperty('internalIpAllowlist');
+  });
+
   it.each([
     { value: 'https://legacy.example.com', text: 'https://legacy.example.com' },
     { value: { legacy: 'invalid' }, text: '{"legacy":"invalid"}' },

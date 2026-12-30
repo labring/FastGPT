@@ -1,11 +1,13 @@
 import dns from 'dns/promises';
 import ipaddr from 'ipaddr.js';
 import { isIPv6 } from 'net';
+import { matchesInternalIpAllowlist } from './internalIpAllowlist';
 
 export const PRIVATE_URL_TEXT = 'Request to private network not allowed';
 
 export type InternalAddressCheckerOptions = {
   checkInternalIp: () => boolean;
+  internalIpAllowlist?: () => readonly string[];
   nodeEnv?: string;
   hostname?: string;
   port?: string | number;
@@ -100,15 +102,6 @@ const normalizeDomain = (rawHostname: string): string =>
     .toLowerCase();
 
 /**
- * ipaddr.js range() 返回的所有非 'unicast' 分类都视为内部地址。
- * 主要范围：private / loopback / linkLocal / uniqueLocal / reserved /
- * multicast / broadcast / unspecified / carrierGradeNat 等
- */
-const isInternalIPAddress = (addr: ipaddr.IPv4 | ipaddr.IPv6): boolean => {
-  return addr.range() !== 'unicast';
-};
-
-/**
  * 无论 CHECK_INTERNAL_IP 是否开启都始终拦截的地址：
  *  - loopback（127.0.0.0/8、::1）与 unspecified（0.0.0.0、::）
  *  - link-local（IPv4 169.254.0.0/16 云元数据段与 IPv6 fe80::/10 链路本地段）
@@ -131,18 +124,24 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
       ? `[${hostname}]:${serviceLocalPort}`
       : `${hostname || 'localhost'}:${serviceLocalPort}`;
 
-  /**
-   * 对已解析出的 IP 复检（防 DNS rebinding TOCTOU）。
-   * 调用方先用 isInternalAddress(url) 通过预检，再用 dns.lookup 拿到将要连接的 IP，
-   * 在真正建连前用此函数二次校验，确保两次解析的 IP 都在策略允许范围内。
-   */
-  const isInternalResolvedIP = (rawIP: string): boolean => {
-    if (isDevEnv) return false;
-    if (!ipaddr.isValid(rawIP)) return false;
-    const addr = ipaddr.process(rawIP);
+  /** 仅对当前启用的例外锁定请求来源，其他请求沿用原有的自定义 Host 行为。 */
+  const isAllowlistedOrigin = (target: URL) =>
+    options.checkInternalIp() &&
+    matchesInternalIpAllowlist(target, options.internalIpAllowlist?.() ?? []);
+
+  // 预检和建连复检共用判定，名单只豁免普通私网和 IPv6 ULA，不能覆盖强制拦截地址。
+  const shouldBlock = (addr: ipaddr.IPv4 | ipaddr.IPv6, target?: URL): boolean => {
     if (isAlwaysBlockedIP(addr)) return true;
-    if (options.checkInternalIp() && isInternalIPAddress(addr)) return true;
-    return false;
+    const range = addr.range();
+    if (range === 'unicast' || !options.checkInternalIp()) return false;
+    if (!target || (range !== 'private' && range !== 'uniqueLocal')) return true;
+    return !isAllowlistedOrigin(target);
+  };
+
+  /** 只有携带本跳真实目标的建连方可以使用域名例外。 */
+  const isInternalResolvedIP = (rawIP: string, target?: URL): boolean => {
+    if (isDevEnv || !ipaddr.isValid(rawIP)) return false;
+    return shouldBlock(ipaddr.process(rawIP), target);
   };
 
   const isInternalAddress = async (url: string): Promise<boolean> => {
@@ -171,11 +170,7 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
     // 3. IP 字面量（含各种编码变体）
     const ip = parseHostAsIP(parsedUrl.hostname);
 
-    if (ip) {
-      if (isAlwaysBlockedIP(ip)) return true;
-      if (options.checkInternalIp()) return isInternalIPAddress(ip);
-      return false;
-    }
+    if (ip) return shouldBlock(ip, parsedUrl);
 
     // 4. 域名：解析 DNS；恒拦地址（loopback/unspecified/link-local/元数据）始终阻止，私网段受 CHECK_INTERNAL_IP 控制
     try {
@@ -191,8 +186,7 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
       for (const raw of resolvedIPs) {
         if (!ipaddr.isValid(raw)) continue;
         const addr = ipaddr.process(raw);
-        if (isAlwaysBlockedIP(addr)) return true;
-        if (options.checkInternalIp() && isInternalIPAddress(addr)) return true;
+        if (shouldBlock(addr, parsedUrl)) return true;
       }
       return false;
     } catch {
@@ -200,5 +194,5 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
     }
   };
 
-  return { isInternalAddress, isInternalResolvedIP };
+  return { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin };
 };

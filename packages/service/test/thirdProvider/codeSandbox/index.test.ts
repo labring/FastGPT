@@ -7,11 +7,17 @@ import { CodeSandbox } from '@fastgpt/service/thirdProvider/codeSandbox';
 describe('CodeSandbox runtime configuration', () => {
   let server: http.Server;
   let baseUrl: string;
+  const bodies: unknown[] = [];
   let requests: Array<{ url?: string; auth?: string }> = [];
   let previous: ReturnType<typeof getTestInstanceConfig>['subservice']['codeSandbox'];
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        if (chunks.length) bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
+      });
       requests.push({ url: req.url, auth: req.headers.authorization });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, data: { js: [], python: [], builtinGlobals: [] } }));
@@ -37,6 +43,25 @@ describe('CodeSandbox runtime configuration', () => {
   });
   afterEach(() => {
     getTestInstanceConfig().subservice.codeSandbox = previous;
+  });
+
+  it('每次执行按主站实时配置下发规则，关闭开关不携带历史名单', async () => {
+    const security = getTestInstanceConfig().security;
+    const { checkInternalIp, internalIpAllowlist } = security;
+    const client = new CodeSandbox();
+    const input = { code: 'main', variables: {}, codeType: 'js' };
+    bodies.length = 0;
+    try {
+      security.checkInternalIp = true;
+      security.internalIpAllowlist = ['https://*.apps.example.org'];
+      await client.runCode(input);
+      security.checkInternalIp = false;
+      await client.runCode(input);
+      expect(bodies[0]).toMatchObject({ internalIpAllowlist: security.internalIpAllowlist });
+      expect(bodies[1]).toEqual({ code: 'main', variables: {} });
+    } finally {
+      Object.assign(security, { checkInternalIp, internalIpAllowlist });
+    }
   });
 
   it('rebuilds clients on credential or address change and fails closed on disabled or missing values', async () => {

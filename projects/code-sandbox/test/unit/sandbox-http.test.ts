@@ -1,3 +1,4 @@
+import type { LookupAllOptions, LookupAddress } from 'node:dns';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -201,6 +202,11 @@ const createSocks5Proxy = async ({
   };
 };
 
+// 显式选择 all: true 对应的重载，Vitest 默认推导为单地址返回值。
+const resolver: {
+  lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+} = dns;
+
 describe('sandbox HTTP request lifecycle', () => {
   const originalCheckInternalIp = process.env.CHECK_INTERNAL_IP;
   const originalProxyEnv = Object.fromEntries(
@@ -232,6 +238,36 @@ describe('sandbox HTTP request lifecycle', () => {
         process.env[key] = value;
       }
     }
+  });
+
+  it('受控请求按任务独立使用白名单，变量与前一个任务不影响下一次请求', async () => {
+    process.env.CHECK_INTERNAL_IP = 'true';
+    vi.spyOn(dns, 'resolve4').mockResolvedValue(['10.20.30.40']);
+    vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '10.20.30.40', family: 4 }]);
+    const sent = new Error('mock transport reached');
+    const transport = vi.spyOn(http, 'request').mockImplementation(() => {
+      throw sent;
+    });
+    const request = (internalIpAllowlist?: string[]) =>
+      runSandboxHttpRequest({
+        payload: {
+          url: 'http://one.apps.example.org:8080/data',
+          headers: { host: 'other.example.org' }
+        },
+        limits: defaultLimits,
+        state: { requestCount: 0, internalIpAllowlist }
+      });
+    await expect(request(['http://*.apps.example.org:8080'])).rejects.toBe(sent);
+    await expect(request()).rejects.toThrow('Request to private network not allowed');
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostname: '10.20.30.40',
+        headers: { Host: 'one.apps.example.org:8080' }
+      }),
+      expect.any(Function)
+    );
   });
 
   it('任务已结束时不再启动代理请求', async () => {

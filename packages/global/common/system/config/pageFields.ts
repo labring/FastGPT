@@ -129,6 +129,7 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
   ],
   '/admin/settings/security': [
     'security.checkInternalIp',
+    'security.internalIpAllowlist',
     'security.csrfEnabled',
     'security.authCookieSecure',
     'security.allowedOriginsEnabled',

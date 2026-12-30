@@ -5,6 +5,8 @@ import { useForm, Controller, useWatch } from 'react-hook-form';
 import { useDomainConfig } from '@/web/common/system/useDomainConfig';
 import AdminSettingPage from '@/pageComponents/admin/settings/AdminSettingPage';
 import AdminSettingSection from '@/pageComponents/admin/settings/AdminSettingSection';
+import AdminFormItem from '@/pageComponents/admin/settings/AdminFormItem';
+import { InternalIpAllowlistSchema } from '@fastgpt/global/common/system/internalIpAllowlist';
 import AdminSwitchRow from '@/pageComponents/admin/settings/AdminSwitchRow';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
@@ -13,12 +15,14 @@ type SecurityConfigForm = Omit<
   SystemInstanceConfigDomainMap['security'],
   | 'allowedOrigins'
   | 'allowedOriginsEnabled'
+  | 'internalIpAllowlist'
   | 'fileUrlWhitelist'
   | 'passwordLoginMinuteLimitCount'
   | 'maxLoginSession'
 > & {
   allowedOriginsEnabled: boolean;
   allowedOriginsText: string;
+  internalIpAllowlistText: string;
   fileUrlWhitelistText: string;
 };
 
@@ -38,6 +42,7 @@ const SecuritySettingComponent = () => {
   const form = useForm<SecurityConfigForm>({
     defaultValues: {
       checkInternalIp: false,
+      internalIpAllowlistText: '',
       csrfEnabled: true,
       authCookieSecure: false,
       skipFileTypeCheck: false,
@@ -50,6 +55,7 @@ const SecuritySettingComponent = () => {
   });
   const { control, handleSubmit, reset, register } = form;
 
+  const checkInternalIp = useWatch({ control, name: 'checkInternalIp' });
   const checkExternalFile = useWatch({ control, name: 'checkExternalFile' });
   const allowedOriginsEnabled = useWatch({ control, name: 'allowedOriginsEnabled' });
 
@@ -71,6 +77,7 @@ const SecuritySettingComponent = () => {
         ...effectiveConfig,
         allowedOriginsEnabled:
           effectiveConfig.allowedOriginsEnabled ?? Boolean(effectiveConfig.allowedOrigins?.length),
+        internalIpAllowlistText: toListText(effectiveConfig.internalIpAllowlist),
         allowedOriginsText: toListText(effectiveConfig.allowedOrigins),
         fileUrlWhitelistText: toListText(effectiveConfig.fileUrlWhitelist)
       });
@@ -85,7 +92,25 @@ const SecuritySettingComponent = () => {
         .map((item) => item.trim())
         .filter(Boolean);
 
+    const internalIpAllowlist = formData.internalIpAllowlistText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const changed = form.getFieldState('internalIpAllowlistText').isDirty;
+    if (
+      formData.checkInternalIp &&
+      !InternalIpAllowlistSchema.safeParse(internalIpAllowlist).success
+    ) {
+      form.setError(
+        'internalIpAllowlistText',
+        { message: t('admin:internal_ip_allowlist_invalid') },
+        { shouldFocus: true }
+      );
+      return;
+    }
+
     const payload = {
+      ...(changed && formData.checkInternalIp ? { internalIpAllowlist } : {}),
       checkInternalIp: Boolean(formData.checkInternalIp),
       csrfEnabled: Boolean(formData.csrfEnabled),
       authCookieSecure: Boolean(formData.authCookieSecure),
@@ -105,6 +130,7 @@ const SecuritySettingComponent = () => {
     <AdminSettingPage
       form={form}
       fieldAliases={{
+        'security.internalIpAllowlist': 'internalIpAllowlistText',
         'security.allowedOrigins': 'allowedOriginsText',
         'security.fileUrlWhitelist': 'fileUrlWhitelistText'
       }}
@@ -173,6 +199,23 @@ const SecuritySettingComponent = () => {
             )}
           />
         </SimpleGrid>
+
+        {checkInternalIp && (
+          <AdminFormItem
+            label={t('admin:internal_ip_allowlist')}
+            description={t('admin:internal_ip_allowlist_tip')}
+          >
+            <Textarea
+              {...register('internalIpAllowlistText')}
+              aria-label={t('admin:internal_ip_allowlist')}
+              rows={4}
+              dir="ltr"
+              placeholder={
+                'https://api.example.com\nhttps://*.apps.example.com:8443\nhttp://10.20.30.40:8080'
+              }
+            />
+          </AdminFormItem>
+        )}
 
         <Box mb={6}>
           <SimpleGrid columns={[1, 2]} spacingX={16}>

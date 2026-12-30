@@ -98,10 +98,21 @@ export class CodeSandbox {
       }
     })();
 
+    // 每个任务读取当前策略，关闭时不下发例外，沙箱自身的独立防护仍然有效。
+    const { checkInternalIp, internalIpAllowlist } = getSystemInstanceConfig().security;
     const { data } = await this.getClient().post<{
       codeReturn: unknown;
       log: string;
-    }>(url, { code, variables, queueId }, { signal });
+    }>(
+      url,
+      {
+        code,
+        variables,
+        queueId,
+        internalIpAllowlist: checkInternalIp ? (internalIpAllowlist ?? []) : undefined
+      },
+      { signal }
+    );
 
     return data;
   }
