@@ -1,0 +1,201 @@
+---
+title: 外部知识库插件开发
+description: 介绍 FastGPT 外部知识库（externalDataset）插件架构、五个协议事件、版本兼容文档规范与本地调试打包流程。
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+所有 FastGPT 节点均需使用 v4.19 及以上版本，插件服务需支持 `getChunks`。本文使用的开发工具为 `@fastgpt-plugin/sdk-factory@1.3.0-alpha.5`、`@fastgpt-plugin/sdk-client@1.3.0-alpha.5`、`@fastgpt-plugin/cli@0.2.3-alpha.4`。如需直接在界面中配置和使用官方外部知识库（Dify、RAGFlow、MaxKB、自定义 HTTP），请参阅[外部知识库使用指南](/guide/dataset/external-dataset/overview)。
+
+</Alert>
+
+FastGPT 将**只读实时检索型外部知识库**抽象为独立插件类型 `externalDataset`，由 `fastgpt-plugin` 插件服务统一托管运行。相比把外部文件复制入库的同步方案，`externalDataset` 插件让团队在不迁移文档的前提下，将任意远端知识平台（或企业自研检索引擎）作为一等知识库实体接入 FastGPT 的搜索测试、对话 Agent、工作流与开放检索 API。
+
+## 一、请求如何流转
+
+FastGPT 保存知识库配置，校验访问权限，并合并本地和远端检索结果。插件服务加载插件包，把选中的 `ctx.remoteDatasetId` 和凭据传给适配器。文档、分块和索引仍由上游平台维护。
+
+检索时，插件返回回答问题所需的正文。外部引用记录保存定位信息，读者查看引用时再按需获取最新正文。FastGPT 会比对历史目标与当前绑定，避免改绑后误读其他知识库的同名文档。
+
+## 二、插件结构与事件
+
+一个标准的 `externalDataset` 插件目录包含：
+
+```text
+my-external-dataset/
+├── index.ts            # 默认导出 defineExternalDataset(...)
+├── src/client.ts       # 上游 HTTP 客户端、secretSchema 与协议实现
+├── index.spec.ts       # Vitest 单元测试
+├── logo.svg            # 插件图标
+├── README.zh-CN.md     # 中文版本说明与兼容矩阵（随 .pkg 版本托管）
+├── README.en.md        # 英文版本说明与兼容矩阵
+├── package.json
+└── tsconfig.json
+```
+
+### 1. 协议事件
+
+SDK 根据 `provider` 实现的方法生成 `supportedEvents`。只有 `search` 必填。下表列出插件服务提供的接口。
+
+| 事件           | 运行时接口                             | 调用时机                                     |
+| -------------- | -------------------------------------- | -------------------------------------------- |
+| `search`       | `POST /external-dataset/search`        | 搜索测试、应用、工作流或开放 API 发起检索    |
+| `validate`     | `POST /external-dataset/validate`      | 测试连接和凭据                               |
+| `listDatasets` | `POST /external-dataset/list-datasets` | 建库或编辑时分页列出可选的远端知识库         |
+| `getChunks`    | `POST /external-dataset/get-chunks`    | 悬浮查看单条引用或批量读取引用列表           |
+| `getDocument`  | `POST /external-dataset/get-document`  | 预览引用文档，支持 `chunks`、`text` 和 `url` |
+
+插件检索返回 `chunks[]`。FastGPT 把每条命中的 `id` 映射到 `externalSource.chunkId`，文档 ID、原文链接、插件名称和能力也放入 `externalSource`。`metadata` 只放上游检索元数据。原生库结果不带 `externalSource`。
+
+- `getChunks` 要求命中包含 `id`，`getDocument` 要求包含 `documentId`。可以将某条命中的 `capabilities.getChunks` 或 `capabilities.getDocument` 设为 `false`，关闭相应能力。设为 `true` 无法补齐缺失的事件或 ID。
+- 每次 `getChunks` 传入同一知识库的 1～100 条 `items`。结果逐条原样返回 `chunkId` 和可选的 `documentId`，成功返回 `ok` 和非空 `content`，查无数据返回 `not_found`，单条异常返回 `error`。顺序可变，缺项或重复项不能替代其他引用。
+- `getDocument` 可用 `chunkId` 定位命中，用 `page` 和 `pageSize` 分页。阅读器优先使用文档新返回的 `sourceUrl`，再尝试检索结果中的链接。仅提供链接时可返回 `{ kind: 'url', documentId, url }`。没有有效链接时隐藏打开原文入口。
+
+### 2. 核心 Schema 与字段约定
+
+- **`manifest`（`defineExternalDatasetManifest`）**：
+  - `pluginId`：全局稳定标识（建议采用 `<provider>-dataset` 命名，如 `dify-dataset`）。
+  - `version`：语义化版本号（如 `1.0.0`），用于区分上游平台协议变更对应的插件版本。
+  - `name` / `description`：多语言对象 `{ en, 'zh-CN' }`。
+  - `meta`：可选 `{ provider?: string, docUrl?: string }`。
+- **`secretSchema`（`defineSecretSchema`）**：
+  - 必须为**单层扁平**对象（不支持深层嵌套），远端知识库标识统一由顶层 `ctx.remoteDatasetId` 传入，无需重复定义在 `secretSchema` 中。
+  - 密钥字段必须标注 `isSecret: true`，FastGPT 会自动使用 AES-256-GCM 加密落库并在编辑态复用脱敏组件。
+- **`inputSchema`（Zod Object）**：
+  - 仅声明上游实际支持的检索参数子集（标准字段为 `query`、`topK`、`maxTokens`、`scoreThreshold`、`filter`、`imageUrls`）。未声明的参数会自动在搜索测试界面隐藏，且开放 API 传入未声明的 `filter` 会在计费前直接拒绝。
+
+### 3. 各事件入参、出参与最小示例
+
+示例只在测试连接时访问上游，其余事件用一篇固定文档演示返回结构。发布前请替换为真实的上游调用。
+
+```ts
+import {
+  defineExternalDataset,
+  defineExternalDatasetManifest,
+  defineSecretSchema
+} from '@fastgpt-plugin/sdk-factory';
+import z from 'zod';
+
+const secretSchema = defineSecretSchema({
+  baseUrl: {
+    type: z.string().trim().url(),
+    title: { en: 'API Base URL', 'zh-CN': 'API 地址' },
+    description: {
+      en: 'Upstream knowledge service base URL',
+      'zh-CN': '上游知识服务基础地址'
+    },
+    isSecret: false
+  },
+  apiKey: {
+    type: z.string().trim().min(1),
+    title: { en: 'API Key', 'zh-CN': 'API Key' },
+    description: {
+      en: 'Bearer API key (stored encrypted)',
+      'zh-CN': '鉴权 API Key（加密保存）'
+    },
+    isSecret: true
+  }
+});
+
+const inputSchema = z.object({
+  query: z.string().min(1),
+  topK: z.number().int().positive().max(200).optional()
+});
+
+export default defineExternalDataset({
+  manifest: defineExternalDatasetManifest({
+    pluginId: 'acme-dataset',
+    version: '1.0.0',
+    name: { en: 'Acme Knowledge Base', 'zh-CN': 'Acme 知识库' },
+    description: {
+      en: 'Read-only external dataset adapter for Acme Knowledge API v1.',
+      'zh-CN': '对接 Acme 知识库 API v1 的只读外部知识库适配器。'
+    },
+    meta: { provider: 'acme', docUrl: 'https://docs.acme.example.com/api' }
+  }),
+  secretSchema,
+  inputSchema,
+  provider: {
+    async validate(ctx) {
+      const res = await fetch(`${ctx.secrets.baseUrl}/datasets?page=1&pageSize=1`, {
+        headers: { Authorization: `Bearer ${ctx.secrets.apiKey}` },
+        signal: AbortSignal.timeout(30_000)
+      });
+      return res.ok ? { ok: true } : { ok: false, message: `HTTP ${res.status}` };
+    },
+    async listDatasets() {
+      return { datasets: [{ id: 'kb-1', name: 'Product Docs' }], hasMore: false };
+    },
+    async search() {
+      return {
+        chunks: [
+          {
+            id: 'chunk-1',
+            documentId: 'doc-1',
+            content: 'Matched chunk text',
+            sourceName: 'guide.pdf',
+            score: 0.88,
+            chunkIndex: 0
+          }
+        ]
+      };
+    },
+    async getDocument(input) {
+      return {
+        kind: 'chunks',
+        documentId: input.documentId,
+        chunks: [{ id: 'chunk-1', content: 'Matched chunk text', chunkIndex: 0 }],
+        page: input.page ?? 1,
+        pageSize: input.pageSize ?? 20,
+        hasMore: false
+      };
+    },
+    async getChunks({ items }) {
+      return {
+        items: items.map((ref) =>
+          ref.chunkId === 'chunk-1' && ref.documentId === 'doc-1'
+            ? { ...ref, status: 'ok' as const, content: 'Matched chunk text' }
+            : { ...ref, status: 'not_found' as const }
+        )
+      };
+    }
+  }
+});
+```
+
+## 三、第三方版本兼容与多语言 README 规范
+
+第三方知识库平台升级时可能调整路由或鉴权协议，建议按以下规范做好版本治理：
+
+1. **按协议大版本迭代插件 `manifest.version`**：上游 API 出现不兼容变更时，发布新的插件版本号（例如 `1.0.0` 适配旧版 API，`2.0.0` 适配新版 API），管理员可在插件市场按需选择与自身部署匹配的插件版本。
+2. **必须随包提供 `README.zh-CN.md` 与 `README.en.md`**：`@fastgpt-plugin/cli pack` 会将两份文档打进对应版本的 `.pkg` 包，并在插件市场详情抽屉「使用说明」中按版本与当前语言展示。README 应包含：
+   - 插件版本与上游平台版本的兼容矩阵；
+   - 所需 API Key / Token 类型及不同凭证的能力差异；
+   - 调用的上游接口清单与已知限制（如不支持下载非文件上传类文档）。
+3. **关键提示写入 `secretSchema` 字段描述**：普通成员建库时只看到表单字段描述，因此将「填错会导致连接失败或能力降级」的关键说明写在对应字段的 `description` 中。
+
+## 四、链接与异常处理
+
+- 只返回上游实际提供的有效分数。读取文档或分块时核对返回的 ID，尤其要注意列表接口可能返回相似结果。
+- 遵守 `showCite`、`showFullText` 和 `canDownloadSource` 权限。浏览器直接打开 HTTP(S) 链接，需要鉴权时可在预览时生成短期签名链接。勿把 API Key 放进链接或元数据。FastGPT 不转发文件，也不替浏览器附加上游鉴权头。
+- 上游请求应设置超时。鉴权、超时和业务错误应明确报告，只有确定满足接口兼容条件时才改用备用请求。
+
+## 五、直接接入自定义 HTTP 服务
+
+[自定义 HTTP 知识库指南](/guide/dataset/external-dataset/custom-http) 说明了同一 `baseUrl` 下的四条路由。`GET /datasets` 同时用于连接测试和列库，检索、分块回源和预览分别使用 `POST /datasets/{datasetId}/search`、`POST /datasets/{datasetId}/chunks` 和 `GET /datasets/{datasetId}/documents/{documentId}`。
+
+## 六、本地测试、校验与打包发布
+
+在插件目录下完成单元测试、类型检查、规范检查与打包：
+
+```bash
+pnpm test
+pnpm type-check
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 build --minify
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 check --entry . --output ./dist
+npx @fastgpt-plugin/cli@0.2.3-alpha.4 pack
+```
+
+生成 `.pkg` 文件后，系统管理员（`root` 账号）可在 **管理员 → 系统资源 → 外部知识库** 点击本地上传验证，或在打包发布前参阅[调试、打包与发布](/plugin/debugging-and-publishing)与[插件包与 SDK 参考](/plugin/package-reference)。

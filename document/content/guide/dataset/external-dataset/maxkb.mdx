@@ -1,0 +1,50 @@
+---
+title: 接入 MaxKB 知识库
+description: 介绍如何在 FastGPT 中配置 MaxKB 只读外部知识库，详细对比 MaxKB v1/v2/v3 与管理员 Token / chat- API Key 的能力差异及操作步骤。
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**适用版本与前提条件**
+
+- **FastGPT**：所有 FastGPT 节点均需使用 v4.19 及以上版本，插件服务需支持 `getChunks`。管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **MaxKB 知识库**（`maxkb-dataset`）插件。
+- **MaxKB 版本**：插件 `v1.0.0` 同时兼容 **MaxKB v2 / v3**（默认 `apiVersion=v2`，自动适配 `2.4.x` 的 `PUT` 与 `2.10+` / `v3.0+` 的 `POST` 命中测试接口）与老版本 **MaxKB v1**（`apiVersion=v1`，使用 `PUT` 命中测试接口）。
+
+</Alert>
+
+## 一、MaxKB 版本与凭证能力差异（重要）
+
+管理员令牌无需填写 `Bearer` 前缀。插件会根据接口版本选择鉴权方式。
+
+| MaxKB                    | `apiVersion` | 检索方式                                  | 分块和整篇预览 |
+| ------------------------ | ------------ | ----------------------------------------- | -------------- |
+| v1 管理员登录令牌        | `v1`         | 原始令牌，直接 PUT                        | 支持           |
+| v2/v3 管理员令牌         | `v2`         | Bearer，先 POST，明确拒绝该方法时改用 PUT | 支持           |
+| v3 对话用户 `chat-` 密钥 | `v2`         | 通过 MCP 列表选库并检索                   | 不支持         |
+
+`chat-` 密钥没有管理端段落读取权限。需要在对话中读取分块或查看文档时，请使用有相应读取权限的管理员令牌。
+
+## 二、在 FastGPT 创建 MaxKB 外部知识库
+
+1. 进入 FastGPT **知识库** 页面，点击右上角 **新建 → 外部知识库 → MaxKB 知识库**。
+2. 填写以下参数：
+
+| 字段                             | 必填 | 说明                                                                                  |
+| -------------------------------- | :--: | ------------------------------------------------------------------------------------- |
+| **MaxKB 服务地址**（`baseUrl`）  |  是  | MaxKB 服务基础地址，例如 `http://maxkb.example.com:8080`                              |
+| **API Key / Token**（`apiKey`）  |  是  | MaxKB 管理员登录 Token 或 MaxKB v3 `chat-` 对话用户 API Key（仅检索），服务端加密存储 |
+| **API 版本**（`apiVersion`）     |  是  | MaxKB v2 / v3 选 `v2`（自动识别 `chat-` Key 与管理员 Token）；老版 MaxKB v1 选 `v1`   |
+| **工作空间 ID**（`workspaceId`） |  否  | MaxKB v2 / v3 工作空间 ID，默认 `default`（使用管理员 Token 时生效）                  |
+
+3. 点击 **连接测试**；校验通过后在 **目标远端知识库** 下拉框中选择目标知识库并确认创建。
+
+![创建 MaxKB 外部知识库弹窗，红框标注配置表单与连接测试按钮](/imgs/optimized/external-dataset/create-maxkb-modal.png.webp)
+
+## 三、常见问题排查
+
+- **使用 v2/v3 管理员 Token 报 `Folder not found` 或列表为空**：确认 `workspaceId` 与目标知识库所属工作空间一致（社区版默认为 `default`）。
+- **使用 `chat-` Key 连接测试失败**：检查 MaxKB v3 侧是否已开启外部知识库检索开关，以及该对话用户是否已被授权访问对应知识库。
+- **没有打开原文入口** 管理员可预览段落和文档，插件没有可直接提供给浏览器的原文件链接。
+- **管理员 Token 过期导致检索失败**：重新获取管理员 Token 后，在外部知识库详情页点击右侧 **编辑配置** 更新 `API Key / Token` 即可恢复。
