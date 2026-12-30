@@ -10,7 +10,7 @@ COPY --from=go-runtime /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 # 安装 pnpm
-RUN npm install -g pnpm@10.33.2
+RUN npm install -g pnpm@11.29.1
 
 # 复制 workspace 配置和依赖包
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.json ./
@@ -49,7 +49,7 @@ ARG proxy
 RUN [ -z "$proxy" ] || sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources
 
 # 安装 pnpm（用于 runner 阶段安装 prod 依赖）
-RUN npm install -g pnpm@10.33.2
+RUN npm install -g pnpm@11.29.1
 
 # 复制编译产物（index/worker 已 bundle 自身静态依赖，自包含）
 COPY --from=builder /app/projects/code-sandbox/dist /app/code-sandbox

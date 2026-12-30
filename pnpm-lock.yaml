@@ -551,7 +551,7 @@ importers:
         specifier: ^18
         version: 18.3.0
       postcss:
-        specifier: 'catalog:'
+        specifier: ^8.5.23
         version: 8.5.28
       tailwindcss:
         specifier: ^4.1.11
@@ -1936,7 +1936,7 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
       qs:
-        specifier: 'catalog:'
+        specifier: ^6.16.1
         version: 6.17.0
       socks-proxy-agent:
         specifier: ^8.0.5
@@ -2061,7 +2061,7 @@ importers:
         specifier: catalog:lint
         version: 16.4.6(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3)
       postcss:
-        specifier: 'catalog:'
+        specifier: ^8.5.23
         version: 8.5.28
       tailwindcss:
         specifier: ^3.4.1

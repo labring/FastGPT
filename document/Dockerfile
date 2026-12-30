@@ -39,8 +39,6 @@ ENV NEXT_PUBLIC_BAIDU_SITE_VERIFICATION=$BAIDU_SITE_VERIFICATION
 
 COPY . .
 RUN corepack enable
-# The standalone docs context needs shared catalogs, but does not use the app SDK patches.
-RUN pnpm config delete patchedDependencies --location=project
 RUN pnpm install
 RUN pnpm build
 
