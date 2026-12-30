@@ -1,11 +1,10 @@
-import { getChatUsageOrigin } from '@fastgpt/service/support/wallet/usage/controller';
-import { authType2UsageSource } from '@/service/support/wallet/usage/utils';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createQuestionGuideUsageRecorder } from '@/service/support/wallet/usage/questionGuide';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import type { NextApiResponse } from 'next';
 
 import { NextAPI } from '@/service/middleware/entry';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
-import { pushQuestionGuideUsage } from '@/service/support/wallet/usage/push';
 import { type ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import {
   CreateQuestionGuideBodySchema,
@@ -42,26 +41,20 @@ async function handler(
   });
   const qgModel = modelHandle.getDefaultModelData('llm', { authorizedIds });
 
-  const { result, calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
-    await createQuestionGuide({
-      messages: messages as ChatCompletionMessageParam[],
-      model: qgModel,
-      teamId
-    });
-
-  await pushQuestionGuideUsage({
-    origin: appId
-      ? getChatUsageOrigin({ appId, source: authType2UsageSource({ authType }) })
-      : undefined,
-    model: qgModel,
-    calls,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
+  const recordUsage = createQuestionGuideUsageRecorder({
     teamId,
-    tmbId
+    tmbId,
+    model: qgModel,
+    authType,
+    target: appId ? { type: ChatSourceTypeEnum.app, id: appId } : undefined
   });
+  const { result, ...usage } = await createQuestionGuide({
+    messages: messages as ChatCompletionMessageParam[],
+    model: qgModel,
+    teamId
+  });
+
+  await recordUsage(usage);
 
   return CreateQuestionGuideResponseSchema.parse(result);
 }

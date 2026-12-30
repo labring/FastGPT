@@ -1,5 +1,5 @@
-import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
-import { createChatUsageRecord, createUsageSink } from '../../../support/wallet/usage/controller';
+import { checkTeamAIPoints } from '../../permission/teamLimit';
+import { createChatUsageRecord, createUsageSink } from './controller';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { type UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 

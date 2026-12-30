@@ -27,14 +27,13 @@ import type {
   DatasetEntityType
 } from '@fastgpt/global/core/dataset/type';
 import { isMediaCollectionType, predictDataLimitLength } from '@fastgpt/global/core/dataset/utils';
-import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getTrainingModeByCollection } from '@fastgpt/service/core/dataset/collection/utils';
 import { parseDatasetMediaCollection } from '@fastgpt/service/core/dataset/mediaParse';
 import { rawText2Chunks, readDatasetSourceRawText } from '@fastgpt/service/core/dataset/read';
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
-import type { pushLLMTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { prepareParseUsage } from '@fastgpt/service/support/wallet/usage/training';
 import type { AdminLlmParagraphResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { postCreateParagraphTitle } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { getDatasetIultmzhFileParseConfig } from '@fastgpt/service/thirdProvider/sangfor/parseConfig';
@@ -353,28 +352,19 @@ export const prepareDatasetCollectionParse = async ({
     billId: usageId,
     paragraphChunkAIMode: importedTable ? undefined : collection.paragraphChunkAIMode
   });
-  // 跳过 AI 分段时没有用量，不要求文本模型存在；实际消耗不能在缺少计费元数据时静默漏记。
-  let paragraphUsage: Parameters<typeof pushLLMTrainingUsage>[0] | undefined;
-  if (
-    calls?.length ||
-    totalInputTokens > 0 ||
-    totalOutputTokens > 0 ||
-    (cacheReadTokens ?? 0) > 0 ||
-    (cacheCreationTokens ?? 0) > 0
-  ) {
-    if (!agentModelData) throw new Error('AI paragraph model metadata unavailable for billing');
-    paragraphUsage = {
+  const paragraphUsage = prepareParseUsage({
+    stage: 'paragraph',
+    teamId,
+    usageId,
+    model: agentModelData,
+    usage: {
       calls,
-      teamId,
-      model: agentModelData,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
       cacheReadTokens,
-      cacheCreationTokens,
-      usageId,
-      type: UsageItemTypeEnum.training_paragraph
-    };
-  }
+      cacheCreationTokens
+    }
+  });
 
   // 4. Chunk split
   const chunks =

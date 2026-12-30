@@ -37,10 +37,7 @@ import { getUserChatInfo } from '../../../support/user/team/utils';
 import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import {
-  createChatUsageRecord,
-  getChatUsageOrigin
-} from '../../../support/wallet/usage/controller';
+import { openWorkflowUsage } from '../../../support/wallet/usage/run';
 import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
@@ -60,7 +57,7 @@ import type { IncomingMessage } from 'node:http';
 import type { NodeHttpResponse } from '../../../types/http';
 import type { WorkflowNodeResponseWriteConfig } from './utils/entry';
 import { createWorkflowEntryNodeResponseSink } from './context/nodeResponse';
-import { ChatSourceTypeEnum, isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
+import { isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
 import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
@@ -349,29 +346,17 @@ export async function dispatchWorkFlow({
                 externalProvider: runningUserInfo.externalProvider
               }
             : getUserChatInfo(runningUserInfo.tmbId),
-          (() => {
-            if (!usageSource) return usageId;
-            return createChatUsageRecord({
-              appName: runningAppInfo.name,
-              usageId,
-              teamId: runningUserInfo.teamId,
-              tmbId: runningUserInfo.tmbId,
-              ...getChatUsageOrigin({
-                relatedObjectName: runningAppInfo.name,
+          usageSource
+            ? openWorkflowUsage({
+                runningAppInfo,
+                usageId,
+                teamId: runningUserInfo.teamId,
+                tmbId: runningUserInfo.tmbId,
                 source: usageSource,
                 debug: mode === 'test',
-                isWorkflowTool,
-                appId:
-                  runningAppInfo.sourceType === ChatSourceTypeEnum.app
-                    ? runningAppInfo.sourceId
-                    : undefined,
-                skillId:
-                  runningAppInfo.sourceType === ChatSourceTypeEnum.skillEdit
-                    ? runningAppInfo.sourceId
-                    : undefined
+                isWorkflowTool
               })
-            });
-          })(),
+            : usageId,
           // 复用 Context 的鉴权和请求级签名缓存，刷新 history 里其它服务端文件引用。
           addPreviewUrlToChatItems({
             histories: preparedHistories,

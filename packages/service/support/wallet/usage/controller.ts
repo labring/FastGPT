@@ -59,6 +59,12 @@ export const createPdfParseUsage = async ({
 }) => {
   const unitPrice = getSystemInstanceConfig().providers.documentParse.customPdf.price;
   const totalPoints = pages * unitPrice;
+  const item = {
+    itemType: UsageItemTypeEnum.pdfParse as const,
+    moduleName: i18nT('account_usage:pdf_enhanced_parse'),
+    amount: totalPoints,
+    pages
+  };
 
   if (usageId) {
     await submitUsage({
@@ -66,20 +72,13 @@ export const createPdfParseUsage = async ({
       detailMode: 'append',
       teamId,
       usageId,
-      items: [
-        {
-          itemType: UsageItemTypeEnum.pdfParse,
-          moduleName: i18nT('account_usage:pdf_enhanced_parse'),
-          amount: totalPoints,
-          pages
-        }
-      ]
+      items: [item]
     });
   } else {
     await submitNewUsage({
       teamId,
       tmbId,
-      appName: i18nT('account_usage:pdf_enhanced_parse'),
+      appName: item.moduleName,
       totalPoints,
       ...TeamUsageOriginSchema.parse({
         usageCategory: 'dataset',
@@ -90,14 +89,7 @@ export const createPdfParseUsage = async ({
           ? { datasetId, relatedObjectType: 'dataset', relatedObjectId: datasetId }
           : {})
       }),
-      list: [
-        {
-          itemType: UsageItemTypeEnum.pdfParse,
-          moduleName: i18nT('account_usage:pdf_enhanced_parse'),
-          amount: totalPoints,
-          pages
-        }
-      ]
+      list: [item]
     });
   }
 };
@@ -125,7 +117,7 @@ export const pushLLMTrainingUsage = async (
   },
   { event, tx }: { event: ReturnType<typeof newUsageEvent>; tx: DbSession }
 ) => {
-  // Compute points
+  const itemType = TrainingUsageTypeSchema.parse(type);
   const { modelId, totalPoints } = formatModelChars2Points({
     model,
     inputTokens,
@@ -138,7 +130,7 @@ export const pushLLMTrainingUsage = async (
     { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens },
     totalPoints
   ).map(({ totalPoints: amount, ...meter }) => ({
-    itemType: TrainingUsageTypeSchema.parse(type),
+    itemType,
     modelId,
     amount,
     ...meter
@@ -663,67 +655,27 @@ export const ensureTrainingUsageItems = async (
 };
 
 export const createTrainingUsage = async ({
-  teamId,
-  tmbId,
   appName,
-  billSource,
-  datasetId,
   trainingCollectionId,
-  vectorModelId,
-  agentModelId,
-  vllmModelId,
-  tx
-}: {
+  tx,
+  ...input
+}: TrainingUsageModelIds & {
   teamId: string;
   tmbId: string;
   appName: string;
-  billSource: UsageSourceEnum.training;
   datasetId: string;
   trainingCollectionId?: string;
-
-  vectorModelId: string;
-  agentModelId?: string;
-  vllmModelId?: string;
   tx?: DbSession;
-}): Promise<{ usageId: string }> => {
-  const create = async (tx: DbSession) => {
-    const relatedObjectName = (
-      await injectRepo(DatasetRepoToken).findNameById({ id: datasetId, teamId, tx })
-    )?.name;
-    const created = await injectRepo(UsageRepoToken).create({
-      data: {
-        teamId: String(teamId),
-        tmbId: String(tmbId),
-        source: billSource,
-        datasetId,
-        usageCategory: 'dataset',
-        sourceChannel: 'internal',
-        relatedObjectType: 'dataset',
-        relatedObjectId: datasetId,
-        usageScene: 'training',
-        relatedObjectName,
-        appName,
-        ...(trainingCollectionId ? { trainingCollectionId: String(trainingCollectionId) } : {}),
-        totalPoints: 0
-      },
-      tx
-    });
-    await injectRepo(UsageItemRepoToken).createMany({
-      items: getTrainingUsageItems({
-        teamId: String(teamId),
-        usageId: created._id,
-        vectorModelId,
-        agentModelId,
-        vllmModelId
-      }),
-      tx
-    });
-
-    return { usageId: created._id };
-  };
-  return tx
-    ? create(tx)
-    : runInTransaction(create, { repos: [DatasetRepoToken, UsageRepoToken, UsageItemRepoToken] });
+}) => {
+  const [usageId] = await createTrainingUsages(
+    {
+      ...input,
+      usageScene: 'training',
+      bills: [{ appName, trainingCollectionId }]
+    },
+    tx
+  );
+  return { usageId };
 };
 
 /** 批量建立文档训练账单，明细和账户由调用方事务一起提交。 */
@@ -740,7 +692,7 @@ export const createTrainingUsages = async (
     tmbId: string;
     datasetId: string;
     usageScene: 'training' | 'indexBuild';
-    bills: { appName: string; trainingCollectionId: string }[];
+    bills: { appName: string; trainingCollectionId?: string }[];
   },
   tx?: DbSession
 ): Promise<string[]> => {
@@ -765,7 +717,9 @@ export const createTrainingUsages = async (
     const usageIds = await usageRepo.createMany({
       items: bills.slice(offset, offset + batchSize).map((bill) => ({
         appName: bill.appName,
-        trainingCollectionId: String(bill.trainingCollectionId),
+        ...(bill.trainingCollectionId
+          ? { trainingCollectionId: String(bill.trainingCollectionId) }
+          : {}),
         teamId: String(teamId),
         tmbId: String(tmbId),
         source: UsageSourceEnum.training,

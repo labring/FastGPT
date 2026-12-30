@@ -179,13 +179,21 @@ const detail = z
       (row.itemType === Item.toolCall && !!row.relatedObjectId),
     'Invalid parent charge'
   )
-  .refine(
-    (row) =>
-      row.itemType === undefined || isLegacyUsageItemType(row.itemType)
-        ? !row.relatedObjectId && !row.relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS
-        : UsageMeterWriteSchema.safeParse(row).success,
-    'Invalid usage meter'
-  );
+  .transform((row, ctx) => {
+    // 直接复用已校验的明细类型，避免结算时再次解析整行。旧协议不允许携带关联对象。
+    if (row.itemType === undefined || isLegacyUsageItemType(row.itemType)) {
+      const { relatedObjectId, relatedObjectType, ...legacy } = row;
+      if (!relatedObjectId && !relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS) {
+        const item: typeof legacy & { relatedObjectId?: never; relatedObjectType?: never } = legacy;
+        return item;
+      }
+    } else {
+      const meter = UsageMeterWriteSchema.safeParse(row);
+      if (meter.success) return Object.assign(row, meter.data);
+    }
+    ctx.addIssue({ code: 'custom', message: 'Invalid usage meter' });
+    return z.NEVER;
+  });
 
 const aggregateItem = z
   .union([
@@ -215,9 +223,7 @@ const legacyUsage = usageBase.extend({
   relatedObjectName: none,
   sourceChannel: none,
   tmbId: EntityIdStringSchema,
-  source: strictEnum(UsageSourceEnum, { reason: '旧版消费登记仍须校验来源' }).transform(
-    (source) => `${source}` as const
-  ),
+  source: strictEnum(UsageSourceEnum, { reason: '旧版消费登记仍须校验来源' }),
   appId: EntityIdStringSchema.optional(),
   skillId: EntityIdStringSchema.optional(),
   datasetId: EntityIdStringSchema.optional(),
@@ -309,7 +315,7 @@ export const SubmitUsageSchema = z.discriminatedUnion('detailMode', [
     items: z.tuple([aggregateItem], aggregateItem)
   })
 ]);
-export type SubmitUsageInput = z.infer<typeof SubmitUsageSchema>;
+export type SubmitUsageInput = z.input<typeof SubmitUsageSchema>;
 
 /** 滚动升级期间的内部上报协议。允许历史展示字段及无模型的归集请求。 */
 export const CreateUsageRequestSchema = legacyUsage

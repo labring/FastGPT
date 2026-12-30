@@ -19,7 +19,7 @@ import {
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { openAppUsage } from '@fastgpt/service/support/wallet/usage/run';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
@@ -57,7 +57,6 @@ import { resolveWorkflowEpochJobEntry } from '@fastgpt/service/core/workflow/tra
 import { settleInterruptedChatRound } from '@fastgpt/service/core/workflow/transport/workerRunner';
 import { prepareWorkflowFileQuery } from '@fastgpt/service/core/workflow/utils/fileLimits';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
-import { createChatUsageRecord } from '@fastgpt/service/support/wallet/usage/controller';
 import {
   getWorkflowShutdownSignal,
   WORKFLOW_SHUTDOWN_INTERRUPTED_ERROR,
@@ -442,18 +441,12 @@ export const runScheduledTriggerApp = async ({
 
     // 计费记录写入非幂等，不包裹外层 retryFn，避免网络抖动时生成重复账单；跨代续跑复用同一 usageId。
     if (!usageId) {
-      usageId = await createChatUsageRecord({
-        relatedObjectName: app.name,
+      usageId = await openAppUsage({
+        action: 'scheduled',
         appName: app.name,
         appId: app._id,
         teamId: app.teamId,
-        tmbId: app.tmbId,
-        usageCategory: 'appRun',
-        usageScene: 'appUsage',
-        sourceChannel: 'cronJob',
-        relatedObjectId: app._id,
-        relatedObjectType: 'app',
-        source: UsageSourceEnum.cronJob
+        tmbId: app.tmbId
       });
     }
 

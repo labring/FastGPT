@@ -22,6 +22,7 @@ import {
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import {
+  CreateUsageItemBatchWriteSchema,
   CreateUsageItemWriteSchema,
   IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
@@ -457,6 +458,18 @@ describe('UsageItemRepository contract suite', () => {
             usageId = createEntityId(),
             datasetId = createEntityId(),
             platform = createEntityId();
+          const title = {
+            _id: platform,
+            usageId: platform,
+            name: 'title',
+            amount: 0,
+            itemType: UsageItemTypeEnum.chatTitle as const,
+            modelId: 'llm',
+            totalTokens: 3
+          };
+          expect(CreateUsageItemBatchWriteSchema.safeParse({ ...title, teamId }).success).toBe(
+            false
+          );
           await repo.createMany({
             items: [
               {
@@ -470,15 +483,7 @@ describe('UsageItemRepository contract suite', () => {
                 relatedObjectId: datasetId,
                 inputTokens: 0
               },
-              {
-                _id: platform,
-                usageId: platform,
-                name: 'title',
-                amount: 0,
-                itemType: UsageItemTypeEnum.chatTitle,
-                modelId: 'llm',
-                totalTokens: 3
-              }
+              title
             ]
           });
           expect(

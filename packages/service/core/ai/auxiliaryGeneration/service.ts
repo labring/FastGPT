@@ -1,5 +1,5 @@
 import { createAuxiliaryGenerationStream } from './stream';
-import { createAuxiliaryGenerationUsage } from './usage';
+import { createAuxiliaryGenerationUsage } from '../../../support/wallet/usage/auxiliary';
 import { createChatStopController } from '../../chat/stop';
 import type { AuxiliaryGenerationRunParams, AuxiliaryGenerationRunResult } from './type';
 
