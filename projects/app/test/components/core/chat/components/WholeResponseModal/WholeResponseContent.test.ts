@@ -7,7 +7,7 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { WholeResponseContent } from '@/components/core/chat/components/WholeResponseModal/WholeResponseContent';
 
 const translations: Record<string, string> = {
-  'chat:auto_generated_tag_filter': '自动生成标签过滤',
+  'chat:auto_generated_tag_filter': '自动生成标签过滤条件',
   'workflow:tag_filter_op_eq': '等于',
   'workflow:tag_filter_op_gt': '大于',
   'workflow:tag_filter_input_value': '输入值'
@@ -57,7 +57,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
       }
     } as ChatHistoryItemResType);
 
-    expect(html).toContain('自动生成标签过滤');
+    expect(html).toContain('自动生成标签过滤条件');
     expect(html).toContain('物料编码');
     expect(html).toContain('等于');
     expect(html).toContain('A-1001');
@@ -66,6 +66,26 @@ describe('WholeResponseContent automatic tag filter log', () => {
     expect(html).toContain('>9<');
     expect(html).toContain('AND');
     expect(html).toContain('1.23s');
+  });
+
+  it('renders tool plugin collectionFilterMatch from toolRes when top-level field is absent', () => {
+    const html = renderContent({
+      ...baseModule,
+      moduleType: FlowNodeTypeEnum.tool,
+      moduleName: 'Agentic Search',
+      toolRes: {
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          filterTime: 0.45,
+          conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+        }
+      } as ChatHistoryItemResType['toolRes']
+    } as ChatHistoryItemResType);
+
+    expect(html).toContain('自动生成标签过滤条件');
+    expect(html).toContain('文档类型');
+    expect(html).toContain('同义词');
   });
 
   it('renders reference values and hides rows for manual filters', () => {
