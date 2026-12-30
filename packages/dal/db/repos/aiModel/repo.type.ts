@@ -56,6 +56,7 @@ export const AIModelDomainReadSchema = z.object({
   teamId: EntityIdSchema.nullish(),
   isActive: z.boolean().nullish(),
   isUpcomingDeprecation: z.boolean().nullish(),
+  /** @ob-pending [model.plannedDeprecationAt] 补齐下架日期列、排期索引、完整读写、导入和软删除清理 */
   plannedDeprecationAt: PersistedDateSchema.nullish(),
   requestUrl: z.string().nullish(),
   requestAuth: z.string().nullish(),
@@ -88,6 +89,7 @@ export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
   model: true,
   type: true,
   isActive: true,
+  /** @ob-pending [listSystemModelIdentities.plannedDeprecationAt] 覆盖导入时读取原排期 */
   plannedDeprecationAt: true,
   isUpcomingDeprecation: true
 });
@@ -105,6 +107,7 @@ export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
 /** 启停、删除时读取审计字段及变更前的下架状态。 */
 export const AIModelStatusSummaryReadSchema = AIModelSummaryReadSchema.extend({
   isActive: optionalNullToUndefined(z.boolean()),
+  /** @ob-pending [listStatusSummariesByIdsInScope.plannedDeprecationAt] 启停时读取原排期 */
   plannedDeprecationAt: AIModelDomainReadSchema.shape.plannedDeprecationAt,
   isUpcomingDeprecation: optionalNullToUndefined(z.boolean())
 });
@@ -159,6 +162,7 @@ export type AIModelDisplayNameDTO = z.infer<typeof AIModelDisplayNameReadSchema>
 export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   name: true,
+  /** @ob-pending [listSystemDeprecationConfigsByIds.schedule] 补齐下架日期和启用状态投影 */
   plannedDeprecationAt: true,
   scope: true
 }).extend({
