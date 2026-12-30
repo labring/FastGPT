@@ -9,6 +9,7 @@ import {
 } from '@fastgpt/global/common/system/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
+import { isRequestFromTrustedProxy } from '../../../common/security/clientIp';
 import Cookie from 'cookie';
 import {
   SESSION_ACCESS_COOKIE_NAME,
@@ -114,9 +115,20 @@ const assertBrowserOriginHeaders = (req: NodeHttpRequest) => {
     if (!['http:', 'https:'].includes(sourceUrl.protocol))
       throw new Error('Invalid origin protocol');
     const configuredOrigin = parseOptionalOrigin(getSystemInstanceConfig().site.publicUrl);
+    // Behind a trusted reverse proxy (e.g. BFF proxy on another port) req.headers.host is the
+    // upstream origin, while the browser Origin carries the public host. Only trust
+    // X-Forwarded-Host from explicitly configured trusted proxies and validate host characters.
+    const forwardedHostRaw = isRequestFromTrustedProxy(req)
+      ? req.headers['x-forwarded-host']
+      : undefined;
+    const forwardedHost =
+      typeof forwardedHostRaw === 'string' ? forwardedHostRaw.split(',')[0]?.trim() : undefined;
+    const safeForwardedHost =
+      forwardedHost && /^[^/\s\\?#@]+$/.test(forwardedHost) ? forwardedHost : undefined;
+    const requestHost = safeForwardedHost || req.headers.host;
     if (
       (!configuredOrigin || sourceUrl.origin !== configuredOrigin) &&
-      sourceUrl.host !== req.headers.host
+      sourceUrl.host !== requestHost
     )
       throw new Error('Origin mismatch');
   } catch {
