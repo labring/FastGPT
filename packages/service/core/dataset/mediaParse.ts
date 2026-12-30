@@ -544,8 +544,9 @@ export const parseDatasetMediaCollection = async ({
       }
     : undefined;
 
-  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
+  const { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
   const hasUsage =
+    !!calls?.length ||
     inputTokens > 0 ||
     outputTokens > 0 ||
     (cacheReadTokens ?? 0) > 0 ||
@@ -555,6 +556,7 @@ export const parseDatasetMediaCollection = async ({
     ? {
         teamId,
         model,
+        calls,
         inputTokens,
         outputTokens,
         cacheReadTokens,

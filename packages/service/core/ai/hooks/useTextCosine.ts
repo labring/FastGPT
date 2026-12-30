@@ -154,6 +154,7 @@ export const useTextCosine = ({ embeddingModel }: { embeddingModel: EmbeddingMod
 
     return {
       selectedData: selected,
+      embeddingCalled: true,
       embeddingTokens
     };
   };

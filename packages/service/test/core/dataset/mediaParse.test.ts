@@ -363,7 +363,11 @@ describe('parseDatasetMediaCollection dispatch, cache, and billing', () => {
           }
         ]
       }),
-      usage: { inputTokens: 1200, outputTokens: 300 }
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 300,
+        calls: [{ inputTokens: 1200, outputTokens: 300, totalTokens: 1520 }]
+      }
     });
 
     const result = await runParse();
@@ -378,6 +382,7 @@ describe('parseDatasetMediaCollection dispatch, cache, and billing', () => {
       usageId: 'usage-1',
       inputTokens: 1200,
       outputTokens: 300,
+      calls: [{ inputTokens: 1200, outputTokens: 300, totalTokens: 1520 }],
       type: UsageItemTypeEnum.training_videoParse
     });
     // 解析阶段不提前写缓存，由外层提交并记账后通过 writeDatasetMediaParseCache 写回。
@@ -427,7 +432,7 @@ describe('parseDatasetMediaCollection dispatch, cache, and billing', () => {
           }
         ]
       }),
-      usage: { inputTokens: 500, outputTokens: 120 }
+      usage: { inputTokens: 0, outputTokens: 0, calls: [{ totalTokens: 12 }] }
     });
 
     const result = await runParse({
@@ -442,7 +447,10 @@ describe('parseDatasetMediaCollection dispatch, cache, and billing', () => {
         body: expect.objectContaining({ useAudio: true, useVideo: false })
       })
     );
-    expect(result.mediaParseUsage?.type).toBe(UsageItemTypeEnum.training_audioParse);
+    expect(result.mediaParseUsage).toMatchObject({
+      type: UsageItemTypeEnum.training_audioParse,
+      calls: [{ totalTokens: 12 }]
+    });
   });
 
   it('skips cache on plain-text fallback, throws non-retryable UserConfigError on empty segments, and rejects foreign dataset keys', async () => {

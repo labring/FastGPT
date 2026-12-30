@@ -3,7 +3,7 @@ import { UsageTaskRepoToken } from '@fastgpt/dal/db/repos/usageTask/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { usageSettlementMQService } from '@fastgpt/dal/redis/bullmq/services/usageSettlement';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { CreateUsageProps } from '@fastgpt/global/support/wallet/usage/api';
+
 import {
   SubmitUsageSchema,
   type SubmitUsageInput
@@ -37,5 +37,8 @@ export const submitUsage = async (input: SubmitUsageInput, { tx }: { tx?: DbSess
   else await enqueue();
 };
 
-export const submitNewUsage = ({ teamId, source, ...usage }: CreateUsageProps) =>
-  submitUsage({ ...newUsageEvent(), teamId, detailMode: 'create', usage: { ...usage, source } });
+export const submitNewUsage = ({
+  teamId,
+  ...usage
+}: Extract<SubmitUsageInput, { detailMode: 'create' }>['usage'] & { teamId: string }) =>
+  submitUsage({ ...newUsageEvent(), teamId, detailMode: 'create', usage });

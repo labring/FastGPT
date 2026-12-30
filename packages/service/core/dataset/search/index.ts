@@ -101,6 +101,7 @@ export const defaultSearchDatasetData = async ({
       const queryExtensionResult = aiExtensionResult
         ? {
             llmModel: aiExtensionResult.llmModel,
+            calls: aiExtensionResult.calls,
             requestId: aiExtensionResult.requestId,
             seconds: aiExtensionResult.seconds,
             inputTokens: aiExtensionResult.inputTokens,
@@ -109,12 +110,21 @@ export const defaultSearchDatasetData = async ({
             cacheCreationTokens: aiExtensionResult.cacheCreationTokens,
             usedUserOpenAIKey: aiExtensionResult.usedUserOpenAIKey,
             embeddingModel: aiExtensionResult.embeddingModel,
+            embeddingCalled: aiExtensionResult.embeddingCalled,
             embeddingTokens: aiExtensionResult.embeddingTokens,
             query: searchQueries.join('\n')
           }
         : undefined;
 
-      if (queryExtensionResult) {
+      if (
+        queryExtensionResult &&
+        (!props.stopSignal?.aborted ||
+          Boolean(
+            queryExtensionResult.calls?.length ||
+              queryExtensionResult.inputTokens > 0 ||
+              queryExtensionResult.outputTokens > 0
+          ))
+      ) {
         props.onStageUsage?.({ queryExtensionResult });
       }
 

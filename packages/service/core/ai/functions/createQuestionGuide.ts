@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import {
@@ -24,6 +25,7 @@ export async function createQuestionGuide({
   teamId: string;
 }): Promise<{
   result: string[];
+  calls?: ModelCallUsage[];
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
@@ -40,7 +42,7 @@ export async function createQuestionGuide({
   const lowestReasoningEffort = getLowestReasoningEffort(model);
   const {
     answerText: answer,
-    usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }
+    usage: { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }
   } = await createLLMResponse({
     teamId,
     saveLLMResponseRecord: false,
@@ -64,6 +66,7 @@ export async function createQuestionGuide({
     );
     return {
       result: [],
+      calls,
       inputTokens,
       outputTokens,
       cacheReadTokens,
@@ -90,6 +93,7 @@ export async function createQuestionGuide({
 
     return {
       result: moderatedList,
+      calls,
       inputTokens,
       outputTokens,
       cacheReadTokens,
@@ -103,6 +107,7 @@ export async function createQuestionGuide({
 
     return {
       result: [],
+      calls,
       inputTokens,
       outputTokens,
       cacheReadTokens,

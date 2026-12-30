@@ -6,7 +6,7 @@ import type {
   DatasetCiteMode,
   LLMCompletionUsage
 } from '@fastgpt/global/core/ai/llm/type';
-import { getLLMDefaultUsage, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createMediaCiteTagStreamFilter } from '@fastgpt/global/core/dataset/mediaCitation';
 import { isDatasetCiteId, removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
 import json5 from 'json5';
@@ -264,7 +264,8 @@ export const parseLLMStreamResponse = () => {
 
   // Buffer
   let buffer_finishReason: CompletionFinishReason = null;
-  let buffer_usage: LLMCompletionUsage = getLLMDefaultUsage();
+  // 没有收到用量帧时保留缺省，避免占位零值覆盖调用层的估算。
+  let buffer_usage: LLMCompletionUsage | undefined;
   let buffer_reasoningContent = '';
   let buffer_content = '';
   let error: any = undefined;

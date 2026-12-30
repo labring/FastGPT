@@ -515,6 +515,7 @@ export const ensureDatasetCollectionTraining = async (
         tmbId,
         appName: collection.name,
         billSource: UsageSourceEnum.training,
+        datasetId: normalizedDatasetId,
         trainingCollectionId: collectionId,
         tx
       });

@@ -295,7 +295,7 @@ export const multiQueryRecall = async ({
   const recordedUsageMap = new Map<string, DatasetSearchEmbeddingUsage>();
   let recordedTokens = 0;
   const recordEmbeddingUsage = (usage: DatasetSearchEmbeddingUsage) => {
-    if (usage.inputTokens <= 0) return;
+    if (usage.inputTokens < 0) return;
     recordedTokens += usage.inputTokens;
     const existing = recordedUsageMap.get(usage.model.modelId);
     if (existing) {

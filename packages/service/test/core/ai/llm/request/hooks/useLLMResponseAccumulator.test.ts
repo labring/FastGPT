@@ -201,7 +201,7 @@ describe('useLLMResponseAccumulator', () => {
     ]);
   });
 
-  it('keeps empty provider usage at zero', () => {
+  it('keeps explicit zero tokens and omits unreported cache usage', () => {
     const accumulator = useLLMResponseAccumulator();
     accumulator.appendResponse({
       answerText: '',
@@ -209,12 +209,10 @@ describe('useLLMResponseAccumulator', () => {
       finish_reason: 'stop',
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
     });
-    expect(accumulator.getResponse().usage).toMatchObject({
+    expect(accumulator.getResponse().usage).toEqual({
       prompt_tokens: 0,
       completion_tokens: 0,
-      total_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0
+      total_tokens: 0
     });
   });
 });
