@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { axios } from '../../api/axios';
 import { getFileMaxSize } from '../utils';
 import { readStreamToBuffer } from '../../s3/utils';
+import { getAxiosResponseFinalUrl } from './sniff';
 
 const EXTERNAL_FILE_DOWNLOAD_TIMEOUT_MS = 180_000;
 
@@ -75,6 +76,7 @@ export const readExternalFileBuffer = async ({
       onReadBytes
     }),
     contentType: getAxiosHeaderValue(response.headers['content-type']),
-    contentDisposition: getAxiosHeaderValue(response.headers['content-disposition'])
+    contentDisposition: getAxiosHeaderValue(response.headers['content-disposition']),
+    finalUrl: getAxiosResponseFinalUrl(response)
   };
 };

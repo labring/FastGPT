@@ -22,6 +22,11 @@ import {
 } from '@fastgpt/global/core/chat/type';
 import path from 'node:path';
 import { getFileMaxSize } from '../../../../common/file/utils';
+import {
+  extractValidFilenameFromUrl,
+  hasValidFileExtension,
+  isConcreteFileExtension
+} from '../../../../common/file/read/sniff';
 import type { FileSource } from '../../../../common/file/read/source';
 import {
   createExternalHttpFileSource,
@@ -281,7 +286,7 @@ const resolveExternalDisplayName = (params: {
   return params.parsedFilename?.trim() || 'file';
 };
 
-/** 优先采用带有效后缀的显示名称，否则复用探测文件名；均无格式时允许下载响应补充。 */
+/** 优先按「显示名有效后缀 → 原 URL 有效后缀 → 探测有效后缀」锁定解析名；均无有效后缀时允许前置探测补充。 */
 const createWorkflowExternalFileSource = ({
   url,
   name,
@@ -293,30 +298,46 @@ const createWorkflowExternalFileSource = ({
   filename?: string;
   maxSizeBytes: number;
 }) => {
-  const inputFilename = isAbsoluteHttpUrl(name)
-    ? (getFileNameFromUrl(name) ?? 'file')
-    : name || getFileNameFromUrl(url) || 'file';
-  const nameSourceUrl = isAbsoluteHttpUrl(name) ? name : url;
-  // 手动输入链接时 name 默认也是 URL；本实例短链或跨实例旧 v1 签名不能覆盖探测或下载响应提供的真实文件名，
-  // 但外部 CDN 上形如 v2-...pdf 的普通文件需保留其文件名与扩展名。
-  const displayFilename = isSignedDownloadAliasFilename({
-    url: nameSourceUrl,
-    filename: inputFilename
-  })
-    ? 'file'
-    : inputFilename;
-  const displayExtension = path.extname(displayFilename);
-  const filename =
-    displayExtension && displayExtension !== '.'
-      ? displayFilename
-      : inferredFilename || displayFilename;
-  const extension = path.extname(filename);
+  const trimmedName = name.trim();
+  const isUrlName = isAbsoluteHttpUrl(trimmedName);
+  const isOpaqueInferredFallback = Boolean(
+    inferredFilename &&
+    trimmedName === inferredFilename &&
+    !isConcreteFileExtension(inferredFilename)
+  );
+  const validDisplayFilename = isUrlName
+    ? extractValidFilenameFromUrl(trimmedName)
+    : !isOpaqueInferredFallback && hasValidFileExtension({ url, filename: trimmedName })
+      ? trimmedName
+      : undefined;
+  const validInferredFilename =
+    inferredFilename &&
+    hasValidFileExtension({ url, filename: inferredFilename }) &&
+    isConcreteFileExtension(inferredFilename)
+      ? inferredFilename
+      : undefined;
+  const resolvedFilename =
+    validDisplayFilename || extractValidFilenameFromUrl(url) || validInferredFilename;
+
+  const fallbackFilename = (() => {
+    if (resolvedFilename) return resolvedFilename;
+    if (inferredFilename && !path.extname(inferredFilename)) return inferredFilename;
+    const raw = isUrlName
+      ? (getFileNameFromUrl(trimmedName) ?? 'file')
+      : trimmedName || getFileNameFromUrl(url) || 'file';
+    const isAlias = isSignedDownloadAliasFilename({
+      url: isUrlName ? trimmedName : url,
+      filename: raw
+    });
+    return isAlias || path.extname(raw) ? 'file' : raw;
+  })();
+
   return createExternalHttpFileSource({
     url,
     maxSizeBytes,
-    // 无后缀名称不提供解析格式，允许 Content-Disposition 补充；Ref 的显示名称保持不变。
-    trustMetadataFilename: Boolean(extension && extension !== '.'),
-    metadata: { filename }
+    // 有效后缀（显示名/原 URL/前置探测）直接信任，无有效后缀（含伪后缀/动态脚本）允许前置有限探测补充。
+    trustMetadataFilename: Boolean(resolvedFilename),
+    metadata: { filename: fallbackFilename }
   });
 };
 
@@ -713,10 +734,11 @@ export const fromAuthorizedManifest = ({
             filename,
             contentType: metadata.contentType
           },
-          getStream: async (signal) => {
+          getStream: async (signal, range) => {
             const response = await bucket.client
               .downloadObject({
                 key: objectKey,
+                ...(range ? { range } : {}),
                 abortSignal: signal
               })
               .catch(rethrowChatFileReadError);

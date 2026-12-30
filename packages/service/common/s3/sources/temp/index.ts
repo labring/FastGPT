@@ -38,8 +38,11 @@ export class S3TempFileSource extends S3PrivateBucket {
       source: createS3FileSource({
         sizeBytes,
         metadata: { filename, contentType, encoding },
-        getStream: async (signal) => {
-          const fileStream = await this.getFileStream(fileKey, { abortSignal: signal });
+        getStream: async (signal, range) => {
+          const fileStream = await this.getFileStream(fileKey, {
+            abortSignal: signal,
+            ...(range ? { range } : {})
+          });
           if (!fileStream) throw new Error('Temporary S3 file stream is empty');
           return fileStream;
         }

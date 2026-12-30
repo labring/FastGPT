@@ -5,8 +5,7 @@ import {
   fileParseResourceConstants,
   getFileParseMaxWorkers,
   getFileParseMemoryState,
-  getFileParseSafetyReserveBytes,
-  getUnknownFileParseBaseMemoryBytes
+  getFileParseSafetyReserveBytes
 } from '@fastgpt/service/worker/fileParseResource';
 
 const MIB = 1024 * 1024;
@@ -114,16 +113,5 @@ describe('worker/fileParseResource materialization estimate', () => {
     expect(estimateFileMaterializationMemoryBytes({ extension: 'xlsx', fileSizeBytes: MIB })).toBe(
       130 * MIB
     );
-  });
-
-  it('未知外链使用当前最重解析器 base', () => {
-    expect(getUnknownFileParseBaseMemoryBytes()).toBe(128 * MIB);
-    expect(
-      estimateFileMaterializationMemoryBytes({
-        extension: '',
-        fileSizeBytes: MIB,
-        unknownUsesMaximumBase: true
-      })
-    ).toBe(130 * MIB);
   });
 });

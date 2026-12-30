@@ -110,9 +110,10 @@ import {
 import {
   createExternalHttpFileSource,
   createS3FileSource,
-  resolveFileSourceEncoding,
-  resolveFileSourceExtension
+  resolveFileSourceDeclaredExtension,
+  resolveFileSourceEncoding
 } from '@fastgpt/service/common/file/read/source';
+import { resolveSniffedDocumentExtension } from '@fastgpt/service/common/file/read/sniff';
 
 const createEmptyWorkflowFileContext = (): FileReadContext => ({
   limits: { maxBytesPerFile: 1024 },
@@ -382,7 +383,9 @@ describe('parseFileContentFromUrls (external fetch)', () => {
     mockReadFileContentByBuffer.mockResolvedValue({ rawText: 'parsed text' });
     mockReadFileContentBySource.mockImplementation(async ({ source, ...props }) => {
       const materialized = await source.materialize({ signal: new AbortController().signal });
-      const extension = resolveFileSourceExtension(materialized);
+      const extension =
+        resolveFileSourceDeclaredExtension(materialized.metadata) ||
+        (await resolveSniffedDocumentExtension({ buffer: materialized.buffer }));
       const encoding = resolveFileSourceEncoding(materialized);
       const result = await mockReadFileContentByBuffer({
         ...props,
@@ -622,7 +625,7 @@ describe('parseFileContentFromUrls (external fetch)', () => {
     );
   });
 
-  it('外部地址显式不支持后缀时不使用文本 fallback 放行', async () => {
+  it('外部地址显式不支持后缀时不使用文本 fallback 放行，且 ?filename= 优先于 pathname 后缀', async () => {
     mockAxiosGet.mockResolvedValue({
       data: Buffer.from('{"ok":true}', 'utf8'),
       headers: {
@@ -642,6 +645,27 @@ describe('parseFileContentFromUrls (external fetch)', () => {
         extension: 'json'
       })
     );
+
+    for (const url of [
+      'https://cdn.example.com/objects/b03d.bin?filename=report.pdf',
+      'https://cdn.example.com/objects/raw.txt?filename=report.pdf'
+    ]) {
+      mockReadFileContentByBuffer.mockClear();
+      mockAxiosGet.mockResolvedValueOnce({
+        data: Buffer.from('%PDF-1.4\n', 'ascii'),
+        headers: { 'content-type': 'application/octet-stream' }
+      });
+      const res = await parseFileContentFromUrls({
+        urls: [url],
+        maxFiles: 20,
+        teamId: 'team-1',
+        tmbId: 'tmb-1'
+      });
+      expect(mockReadFileContentByBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ extension: 'pdf' })
+      );
+      expect(res[0]).toMatchObject({ success: true });
+    }
   });
 
   it('chat S3 key URL 走 S3ChatSource.parseChatUrl 解析路径', async () => {
@@ -761,6 +785,30 @@ describe('parseFileContentFromUrls (external fetch)', () => {
         ]);
         expect(fileContext.resolve(shortUrl)).toBeUndefined();
         expect(mockAxiosGet).not.toHaveBeenCalled();
+
+        // 已验签非 chat/ 短链（仅 objectKey 携带有效后缀、无 filename）附加 ?filename=other.bin/.txt 仍锁定 pdf。
+        mockVerifyS3DownloadAccess.mockResolvedValue({
+          bucketName: S3Buckets.private,
+          objectKey: 'dataset/ds1/report.pdf'
+        });
+        for (const query of ['?filename=other.bin', '?filename=other.txt']) {
+          mockReadFileContentByBuffer.mockClear();
+          mockAxiosGet.mockResolvedValueOnce({
+            data: Buffer.from('%PDF-1.4\n', 'ascii'),
+            headers: { 'content-type': 'application/octet-stream' }
+          });
+          const res = await parseFileContentFromUrls({
+            urls: [`${shortUrl}${query}`],
+            maxFiles: 20,
+            teamId: 'team-1',
+            tmbId: 'tmb-1',
+            fileContext
+          });
+          expect(mockReadFileContentByBuffer).toHaveBeenCalledWith(
+            expect.objectContaining({ extension: 'pdf' })
+          );
+          expect(res[0]).toMatchObject({ success: true, name: 'report.pdf' });
+        }
       } finally {
         global.systemInstanceConfig = savedConfig;
         (

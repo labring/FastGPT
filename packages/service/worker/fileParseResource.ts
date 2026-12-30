@@ -123,25 +123,17 @@ export const getFileParseMemoryRule = (extension: string): FileParseMemoryRule =
   return { baseBytes: 64 * MIB, multiplier: 4 };
 };
 
-/** 未知外链无法信任后缀，初始准入使用当前所有解析器中最大的固定基础开销。 */
-export const getUnknownFileParseBaseMemoryBytes = () => 128 * MIB;
-
 /** 估算主线程 stream chunks 与最终 Buffer 短时共存的物化峰值。 */
 export const estimateFileMaterializationMemoryBytes = ({
   extension,
-  fileSizeBytes,
-  unknownUsesMaximumBase = false
+  fileSizeBytes
 }: {
   extension: string;
   fileSizeBytes: number;
-  unknownUsesMaximumBase?: boolean;
 }) => {
   const normalizedFileSizeBytes = Math.max(0, fileSizeBytes);
   const normalizedExtension = extension.trim().toLowerCase().replace(/^\./, '');
-  const baseBytes =
-    unknownUsesMaximumBase && !normalizedExtension
-      ? getUnknownFileParseBaseMemoryBytes()
-      : getFileParseMemoryRule(normalizedExtension).baseBytes;
+  const { baseBytes } = getFileParseMemoryRule(normalizedExtension);
 
   return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(baseBytes + normalizedFileSizeBytes * 2));
 };

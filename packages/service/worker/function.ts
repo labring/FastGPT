@@ -2,6 +2,7 @@ import type { SplitProps, SplitResponse } from '../common/string/textSplitter';
 import { getWorkerController, WorkerNameEnum } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
+import { normalizeDocumentFileExtension } from '@fastgpt/global/common/file/utils';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { raceWithAbortSignal } from '../common/system/abort';
 import { uploadImage2S3Bucket } from '../common/s3/utils';
@@ -14,8 +15,7 @@ import {
   fileParseResourceConstants,
   getFileParseMaxWorkers,
   getFileParseMemoryRule,
-  getFileParseMemoryState,
-  getUnknownFileParseBaseMemoryBytes
+  getFileParseMemoryState
 } from './fileParseResource';
 import {
   getReadFileFormat,
@@ -23,11 +23,8 @@ import {
   type ReadFileCaller
 } from '../common/metrics/readFileWorker';
 import type { FileSource } from '../common/file/read/source';
-import {
-  resolveFileSourceDeclaredExtension,
-  resolveFileSourceEncoding,
-  resolveFileSourceExtension
-} from '../common/file/read/source';
+import { resolveFileSourceEncoding } from '../common/file/read/source';
+import { isValidFileExtension } from '../common/file/read/sniff';
 import { getLightweightWorkerPoolOptions } from './lightweightResource';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
 
@@ -138,6 +135,7 @@ const createUploadFileHandler = (imageKeyOptions?: ReadFileWorkerProps['imageKey
  */
 export const readRawContentFromSource = ({
   source,
+  extension: rawExtension,
   caller,
   imageKeyOptions,
   sparseXlsxRows,
@@ -145,6 +143,7 @@ export const readRawContentFromSource = ({
   signal: callerSignal
 }: {
   source: FileSource;
+  extension: string;
   caller?: ReadFileCaller;
   imageKeyOptions?: ReadFileWorkerProps['imageKeyOptions'];
   sparseXlsxRows?: boolean;
@@ -155,11 +154,16 @@ export const readRawContentFromSource = ({
     return Promise.reject(getAbortError(callerSignal));
   }
 
-  const initialExtension = resolveFileSourceDeclaredExtension(source.metadata);
-  const initialResourceBytes = (() => {
-    if (source.kind !== 'externalHttp') {
-      const estimateForExtension = (extension: string) =>
-        Math.max(
+  const extension = normalizeDocumentFileExtension(rawExtension);
+  if (!isValidFileExtension(extension)) {
+    return Promise.reject(
+      new Error('Unable to determine a supported file extension from source metadata')
+    );
+  }
+
+  const initialResourceBytes =
+    source.kind !== 'externalHttp'
+      ? Math.max(
           estimateFileParseMemoryBytes({
             extension,
             fileSizeBytes: source.sizeBytes
@@ -168,22 +172,12 @@ export const readRawContentFromSource = ({
             extension,
             fileSizeBytes: source.sizeBytes
           })
-        );
-
-      // 无声明格式时内容探测可能按 TXT 解析，初始预留覆盖未知格式与 TXT 两种估算。
-      return initialExtension
-        ? estimateForExtension(initialExtension)
-        : Math.max(estimateForExtension(''), estimateForExtension('txt'));
-    }
-
-    return initialExtension
-      ? getFileParseMemoryRule(initialExtension).baseBytes
-      : getUnknownFileParseBaseMemoryBytes();
-  })();
+        )
+      : getFileParseMemoryRule(extension).baseBytes;
 
   const runPromise = getReadFileWorker().run(
     {
-      extension: initialExtension,
+      extension,
       encoding: source.metadata.encoding ?? '',
       bufferSize: source.kind === 'externalHttp' ? 0 : source.sizeBytes,
       initialResourceBytes,
@@ -196,7 +190,7 @@ export const readRawContentFromSource = ({
     withReadFileMetrics({
       source: source.kind,
       caller,
-      extension: initialExtension,
+      extension,
       sizeBytes: source.kind === 'externalHttp' ? undefined : source.sizeBytes,
       signal: sparseXlsxRows ? callerSignal : undefined,
       uploadFile: createUploadFileHandler(imageKeyOptions),
@@ -213,30 +207,24 @@ export const readRawContentFromSource = ({
               ? (readBytes) => {
                   controller.updateResourceBytes(
                     estimateFileMaterializationMemoryBytes({
-                      extension: initialExtension,
-                      fileSizeBytes: readBytes,
-                      unknownUsesMaximumBase: true
+                      extension,
+                      fileSizeBytes: readBytes
                     })
                   );
                 }
               : undefined
         });
-        const finalExtension = resolveFileSourceExtension(materialized);
-        // 文件已完整读取。后续即使无法识别格式或解析预算超限，终态指标也要保留实际大小和格式。
-        onMaterialized({ extension: finalExtension, sizeBytes: materialized.buffer.length });
-        if (!finalExtension) {
-          throw new Error('Unable to determine a supported file extension from source metadata');
-        }
+        // 文件已完整读取。后续即使解析预算超限，终态指标也要保留已确认格式与实际字节大小。
+        onMaterialized({ extension, sizeBytes: materialized.buffer.length });
         const finalEncoding = resolveFileSourceEncoding(materialized);
 
         if (source.kind === 'externalHttp') {
           const materializeBytes = estimateFileMaterializationMemoryBytes({
-            extension: initialExtension,
-            fileSizeBytes: materialized.buffer.length,
-            unknownUsesMaximumBase: true
+            extension,
+            fileSizeBytes: materialized.buffer.length
           });
           const parseBytes = estimateFileParseMemoryBytes({
-            extension: finalExtension,
+            extension,
             fileSizeBytes: materialized.buffer.length
           });
           controller.updateResourceBytes(Math.max(materializeBytes, parseBytes));
@@ -255,7 +243,7 @@ export const readRawContentFromSource = ({
           bufferSize: materialized.buffer.length,
           metadata: {
             ...materialized.metadata,
-            extension: finalExtension,
+            extension,
             encoding: finalEncoding
           }
         };

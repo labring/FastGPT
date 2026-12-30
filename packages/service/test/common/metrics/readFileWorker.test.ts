@@ -88,71 +88,64 @@ describe('文件读取 Worker 指标', () => {
     ]);
   });
 
-  it.each([
-    {
-      name: '格式识别失败',
-      metadata: {},
-      sizeMiB: 1,
-      error: 'Unable to determine a supported file extension',
-      format: 'unknown',
-      size_bucket: '1mib_10mib'
-    },
-    {
-      name: '最终解析预算超限',
-      metadata: { filename: 'data.xlsx', encoding: 'utf-8' },
-      sizeMiB: 24,
-      error: WorkerTaskResourceLimitError,
+  it('空后缀拒绝入队不产生指标，外链下载成功后最终解析预算超限保留已确认格式与实际大小', async () => {
+    await expect(
+      readRawContentFromSource({
+        caller: 'chat',
+        extension: '',
+        source: { kind: 'externalHttp', metadata: {}, maxSizeBytes: 1024, materialize: vi.fn() }
+      })
+    ).rejects.toThrow('Unable to determine a supported file extension');
+    expect([run.mock.calls.length, add.mock.calls.length]).toEqual([0, 0]);
+
+    const mib = 1024 * 1024;
+    const size = 24 * mib;
+    await readRawContentFromSource({
+      caller: 'chat',
+      extension: 'xlsx',
+      source: {
+        kind: 'externalHttp',
+        metadata: {},
+        maxSizeBytes: size,
+        materialize: async ({ onReadBytes }) => {
+          onReadBytes?.(size);
+          return {
+            buffer: Buffer.alloc(size),
+            metadata: { filename: 'other.docx', encoding: 'utf-8' }
+          };
+        }
+      }
+    });
+    const handlers: WorkerRunHandlers = run.mock.calls[0][2];
+    const updateResourceBytes = (requiredBytes: number) => {
+      const maximumBytes = 256 * mib;
+      if (requiredBytes > maximumBytes) {
+        throw new WorkerTaskResourceLimitError({ requiredBytes, maximumBytes });
+      }
+    };
+    await expect(
+      handlers.loadFile!({ updateResourceBytes }, new AbortController().signal)
+    ).rejects.toThrow(WorkerTaskResourceLimitError);
+    handlers.onFinished!({ ...finished, outcome: 'error' });
+    const attributes = {
+      caller: 'chat',
+      source: 'externalHttp',
       format: 'xlsx',
-      size_bucket: '10mib_50mib'
-    }
-  ])(
-    '外链下载成功后$name，终态保留已知的格式和大小',
-    async ({ metadata, sizeMiB, error, format, size_bucket }) => {
-      const mib = 1024 * 1024;
-      const size = sizeMiB * mib;
-      await readRawContentFromSource({
-        caller: 'chat',
-        source: {
-          kind: 'externalHttp',
-          metadata: {},
-          maxSizeBytes: size,
-          materialize: async ({ onReadBytes }) => {
-            onReadBytes?.(size);
-            return { buffer: Buffer.alloc(size), metadata };
-          }
-        }
-      });
-      const handlers: WorkerRunHandlers = run.mock.calls[0][2];
-      const updateResourceBytes = (requiredBytes: number) => {
-        const maximumBytes = 256 * mib;
-        if (requiredBytes > maximumBytes) {
-          throw new WorkerTaskResourceLimitError({ requiredBytes, maximumBytes });
-        }
-      };
-      await expect(
-        handlers.loadFile!({ updateResourceBytes }, new AbortController().signal)
-      ).rejects.toThrow(error);
-      handlers.onFinished!({ ...finished, outcome: 'error' });
-      const attributes = {
-        caller: 'chat',
-        source: 'externalHttp',
-        format,
-        size_bucket,
-        outcome: 'error'
-      };
-      expect(add).toHaveBeenCalledExactlyOnceWith('fastgpt.file.worker.tasks', 1, attributes);
-      expect(record).toHaveBeenCalledWith(
-        'fastgpt.file.worker.load.duration',
-        expect.any(Number),
-        attributes
-      );
-      expect(record).not.toHaveBeenCalledWith(
-        'fastgpt.file.worker.parse.duration',
-        expect.anything(),
-        expect.anything()
-      );
-    }
-  );
+      size_bucket: '10mib_50mib',
+      outcome: 'error'
+    };
+    expect(add).toHaveBeenCalledExactlyOnceWith('fastgpt.file.worker.tasks', 1, attributes);
+    expect(record).toHaveBeenCalledWith(
+      'fastgpt.file.worker.load.duration',
+      expect.any(Number),
+      attributes
+    );
+    expect(record).not.toHaveBeenCalledWith(
+      'fastgpt.file.worker.parse.duration',
+      expect.anything(),
+      expect.anything()
+    );
+  });
 
   it('超时截断未完成的加载，不上报未执行的解析、图片上传或迟到回包', async () => {
     let now = 10;
