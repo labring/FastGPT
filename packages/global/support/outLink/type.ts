@@ -12,6 +12,10 @@ import {
 export const OutLinkQpmWriteSchema = z.int().positive();
 export type OutLinkQpmWriteType = z.infer<typeof OutLinkQpmWriteSchema>;
 
+// 仅新建渠道时补齐 QPM，更新和读取保留缺省。
+export const OutLinkQpmCreateSchema =
+  OutLinkQpmWriteSchema.optional().default(DEFAULT_OUT_LINK_QPM);
+
 // 新建和编辑只允许正整数。兼容历史 QPM 为 0 等无效值，列表和运行时均按默认每分钟 100 次处理。
 export const OutLinkQpmReadSchema = OutLinkQpmWriteSchema.catch(DEFAULT_OUT_LINK_QPM);
 export type OutLinkQpmReadType = z.infer<typeof OutLinkQpmReadSchema>;

@@ -760,9 +760,13 @@ public final class DatasetsUpdateParams {
     @JsonProperty("selector")
     private final String selector;
 
+    @JsonProperty("saveUrlPrefix")
+    private final JsonField<String> saveUrlPrefix;
+
     private DatasetsUpdateParamsWebsiteConfig(Builder builder) {
       this.url = Objects.requireNonNull(builder.url, "url must not be null");
       this.selector = Objects.requireNonNull(builder.selector, "selector must not be null");
+      this.saveUrlPrefix = builder.saveUrlPrefix;
     }
 
     public static Builder builder() {
@@ -773,6 +777,7 @@ public final class DatasetsUpdateParams {
       Builder b = new Builder();
       b.url = this.url;
       b.selector = this.selector;
+      b.saveUrlPrefix = this.saveUrlPrefix;
       return b;
     }
 
@@ -792,9 +797,18 @@ public final class DatasetsUpdateParams {
       return selector;
     }
 
+    /**
+     * 仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制
+     */
+    @JsonProperty("saveUrlPrefix")
+    public JsonField<String> saveUrlPrefix() {
+      return saveUrlPrefix;
+    }
+
     public static final class Builder {
       private String url;
       private String selector;
+      private JsonField<String> saveUrlPrefix = JsonField.ofMissing();
 
       private Builder() {}
 
@@ -811,6 +825,29 @@ public final class DatasetsUpdateParams {
        */
       public Builder selector(String value) {
         this.selector = value;
+        return this;
+      }
+
+      /**
+       * 仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制
+       */
+      public Builder saveUrlPrefix(String value) {
+        this.saveUrlPrefix = JsonField.ofNullable(value);
+        return this;
+      }
+
+      public Builder saveUrlPrefixField(JsonField<String> field) {
+        this.saveUrlPrefix = field == null ? JsonField.ofMissing() : field;
+        return this;
+      }
+
+      public Builder saveUrlPrefixNull() {
+        this.saveUrlPrefix = JsonField.ofNull();
+        return this;
+      }
+
+      public Builder omitSaveUrlPrefix() {
+        this.saveUrlPrefix = JsonField.ofMissing();
         return this;
       }
 

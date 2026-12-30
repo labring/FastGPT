@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createSchema } from 'zod-openapi';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { PushOutLinkBrandTrackBodySchema } from '@fastgpt/global/openapi/common/other/api';
 import {
   OutLinkCreateBodySchema,
+  OutLinkSchema,
   OutLinkUpdateBodySchema,
   OutLinkListQuerySchema,
   OutLinkListResponseSchema
@@ -21,6 +23,28 @@ import {
   WecomAppSchema,
   WecomWebSocketAppSchema
 } from '@fastgpt/global/support/outLink/type';
+
+it('documents a missing QPM without treating the legacy fallback as a list default', () => {
+  const qpm = OutLinkSchema.shape.limit.unwrap().shape.QPM;
+  expect(qpm.parse(undefined)).toBeUndefined();
+  expect(qpm.parse(0)).toBe(100);
+  expect(createSchema(qpm, { io: 'output' }).schema).not.toHaveProperty('default');
+});
+
+it.each([
+  { type: PublishChannelEnum.share },
+  { type: PublishChannelEnum.mcp, app: { toolName: 'support', description: 'Support' } },
+  { type: PublishChannelEnum.wechat },
+  { type: PublishChannelEnum.feishu }
+])('defaults QPM only on creation of $type channels', (channel) => {
+  const input = { appId: '68ad85a7463006c963799a01', name: 'link', ...channel };
+  expect(OutLinkCreateBodySchema.parse(input).limit).toEqual({ QPM: 100, maxUsagePoints: -1 });
+  expect(OutLinkCreateBodySchema.parse({ ...input, limit: { maxUsagePoints: 0 } }).limit).toEqual({
+    QPM: 100,
+    maxUsagePoints: 0
+  });
+  expect(OutLinkCreateBodySchema.parse({ ...input, limit: { QPM: 1000 } }).limit?.QPM).toBe(1000);
+});
 
 it.each([0, -1, 0.5, 1])('validates QPM=%i on create and update', (QPM) => {
   const id = '68ad85a7463006c963799a01';

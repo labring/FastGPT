@@ -1,13 +1,11 @@
-import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import {
   getFileAmountLimit,
-  getFileSizeLimitBytes,
   getModuleFileAmountLimit,
   getUserFileAmountLimit
 } from '@fastgpt/global/core/workflow/fileLimit';
-import { getTeamPlanStatus } from '../../../support/wallet/sub/utils';
+import { getTeamFileUploadLimits } from '../../../support/wallet/sub/service';
 import type { WorkflowFileLimits } from '../dispatch/context/file';
 
 /** 分别计算用户可用的 Workflow 文件额度与应用 query 上传额度。 */
@@ -38,17 +36,10 @@ export const getWorkflowFileLimits = async ({
 }: {
   teamId: string;
 }): Promise<WorkflowFileLimits> => {
-  const planStatus = await getTeamPlanStatus({ teamId });
-
+  const { maxUploadFileCount, maxUploadFileSize } = await getTeamFileUploadLimits(teamId);
   return {
-    maxFileAmount: getUserFileAmountLimit({
-      teamMaxFileAmount: planStatus.standard?.maxUploadFileCount,
-      systemMaxFileAmount: getSystemInstanceConfig().resource.uploadFileMaxAmount
-    }),
-    maxBytesPerFile: getFileSizeLimitBytes({
-      teamMaxFileSize: planStatus.standard?.maxUploadFileSize,
-      systemMaxFileSize: getSystemInstanceConfig().resource.uploadFileMaxSize
-    })
+    maxFileAmount: maxUploadFileCount,
+    maxBytesPerFile: maxUploadFileSize * 1024 ** 2
   };
 };
 

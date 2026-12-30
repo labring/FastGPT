@@ -202,6 +202,7 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     const result = await invokeHandler();
 
     expect(result).toBeUndefined();
+    expect(mockGetTeamPlanStatus).toHaveBeenCalledExactlyOnceWith({ teamId: 'team-id' });
     expect(mockAppendDatasetIndexTraining).toHaveBeenCalledWith({
       teamId: 'team-id',
       tmbId: 'tmb-id',
@@ -273,6 +274,30 @@ describe('POST /api/core/dataset/data/insertImages', () => {
       teamId: 'team-id',
       collectionIds: [collectionId]
     });
+  });
+
+  it('charges the member for the whole batch before uploading either file', async () => {
+    const files = ['cat.png', 'dog.png'].map((filename) => ({
+      filename,
+      path: `/tmp/${filename}`,
+      mimetype: 'image/png'
+    }));
+    mockResolveMultipleFormData.mockResolvedValueOnce({
+      data: { collectionId },
+      fileMetadata: files
+    });
+    const error = new Error('Upload limit exceeded');
+    mockAssertUploadRateLimit.mockRejectedValueOnce(error);
+
+    await expect(invokeHandler()).rejects.toBe(error);
+    expect(mockGetTeamPlanStatus).toHaveBeenCalledExactlyOnceWith({ teamId: 'team-id' });
+    expect(mockAssertUploadRateLimit).toHaveBeenCalledExactlyOnceWith({
+      identity: 'tmb-id',
+      limit: 10,
+      increment: 2
+    });
+    expect(mockUploadImage2S3Bucket).not.toHaveBeenCalled();
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/cat.png', '/tmp/dog.png']);
   });
 
   it('rejects empty image files', async () => {

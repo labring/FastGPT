@@ -96,6 +96,7 @@ export type DatasetMongoDoc = {
   websiteConfig?: {
     url: string;
     selector?: string;
+    saveUrlPrefix?: string;
   } | null;
   websiteRebuildPending?: boolean;
   chunkSettings?: ChunkSettingsType | null;
@@ -210,7 +211,8 @@ const DatasetMongoSchema = new Schema<DatasetMongoDoc>(
         selector: {
           type: String,
           default: 'body'
-        }
+        },
+        saveUrlPrefix: String
       }
     },
     websiteRebuildPending: Boolean,

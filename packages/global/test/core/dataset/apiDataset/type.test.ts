@@ -13,6 +13,19 @@ import { OwnerRoleVal } from '@fastgpt/global/support/permission/constant';
 
 const objectId = '68ad85a7463006c963799a05';
 
+describe('websiteConfig.saveUrlPrefix', () => {
+  it.each(['/hap', '', 'https://other.example.com/hap', 'https://docs.example.com/hap?lang=en'])(
+    'rejects invalid save scope %s',
+    (saveUrlPrefix) => {
+      const result = UpdateDatasetBodySchema.safeParse({
+        id: objectId,
+        websiteConfig: { url: 'https://docs.example.com', selector: 'article', saveUrlPrefix }
+      });
+      expect(result.error?.issues[0].path).toEqual(['websiteConfig', 'saveUrlPrefix']);
+    }
+  );
+});
+
 describe('APIFileServerSchema', () => {
   it('keeps complete http/https addresses and trims surrounding whitespace', () => {
     expect(APIFileServerSchema.parse({ baseUrl: ' https://api.example.com ' })).toEqual({

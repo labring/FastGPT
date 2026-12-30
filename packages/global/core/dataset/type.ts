@@ -314,7 +314,11 @@ export const DatasetSchema = z
     websiteConfig: z
       .object({
         url: z.string().meta({ description: '网站 URL' }),
-        selector: z.string().meta({ description: '网站选择器' })
+        selector: z.string().meta({ description: '网站选择器' }),
+        saveUrlPrefix: z.string().optional().meta({
+          description: '仅保存此地址及其子路径的页面，未设置时保存同域名页面',
+          example: 'https://docs.example.com/hap'
+        })
       })
       .optional()
       .meta({ description: '网站配置' }),

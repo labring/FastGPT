@@ -4,19 +4,16 @@ import type { OceanBaseDdlMigration } from './types';
  * 开源主仓 OceanBase（4.3+ / SeekDB MySQL 兼容模式）版本化 DDL 迁移注册表。
  *
  * 不可变与兼容性红线：
- * - 已发布的迁移严禁原地修改 `up` 语句，也不得直接导入可变的 `oceanbase/table.ts` DDL 常量
- *   （必须冻结对应版本的 SQL 快照；否则后续扩列修改 `table.ts` 会立即触发已部署环境 SHA-256 `checksum_mismatch`）；
- * - Phase 1B 迁移必须严格按 `PHASE1B_OCEANBASE_MIGRATION_SLOTS` 预分配的 `id` 与 `datasource` 升序插入
- *   （`OB-1`: `20261215_0100_infra_locks` .. `OB-20`: `20261215_2000_dataset_datas_qa`），
- *   并在 `up` 中冻结与该版本 `oceanbase/table.ts` 一致的建表 SQL；
- * - 后续增量表结构变更按 `YYYYMMDD_NNNN_<slug>` 严格递增追加新版本 `ALTER` 迁移（Expand-Contract），
+ * - GA（正式发布）前所有初始建表收敛为 `main` / `log` 两条 baseline，原地精简时同步维护 `table.ts` 与本文件；
+ * - 严禁反向导入可变的 `oceanbase/table.ts` DDL 常量（必须保持静态字面量 SQL 快照，避免后续扩列触发 SHA-256 `checksum_mismatch`）；
+ * - GA 发布后冻结以下 baseline，所有增量表结构变更按 `YYYYMMDD_NNNN_<slug>` 严格递增追加新版本 `ALTER` 迁移（Expand-Contract），
  *   避免破坏性删列/删表阻断旧版本二进制回滚。
  */
 export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   {
-    id: '20261208_0001_app_registrations',
+    id: '20261230_0001_baseline_main',
     datasource: 'main',
-    description: 'Create app_registrations table (Pilot 0)',
+    description: 'Create baseline main OceanBase tables',
     up: [
       `CREATE TABLE IF NOT EXISTS \`app_registrations\` (
   \`_id\` VARCHAR(24) NOT NULL,
@@ -26,15 +23,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`created_at\` DATETIME(3) NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_app_reg_team\` (\`team_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0100_infra_locks',
-    datasource: 'main',
-    description:
-      'Create buffer_tts, system_timer_locks, system_count_limits, tmp_datas, images tables (PR OB-1)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`buffer_tts\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`buffer_id\` MEDIUMBLOB NOT NULL,
@@ -94,15 +83,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   KEY \`fg_images_expired_time\` (\`expired_time\`),
   KEY \`fg_images_team_related\` (\`team_id\`, \`related_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0200_s3_moderation',
-    datasource: 'main',
-    description:
-      'Create s3_download_aliases, s3_upload_sessions, s3_ttls, and system_moderation_records tables (PR OB-2)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`s3_download_aliases\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`alias_id\` VARCHAR(128) NOT NULL,
@@ -178,14 +159,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_mod_rec_stage_ctime_id\` (\`stage\`, \`create_time\`, \`_id\`),
   KEY \`fg_mod_rec_app_ctime_id\` (\`app_id\`, \`create_time\`, \`_id\`),
   KEY \`fg_mod_rec_action_ctime_id\` (\`action_taken\`, \`create_time\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0300_plugin_config',
-    datasource: 'main',
-    description: 'Create plugin and system config tables (PR OB-3)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`plugin_tool_secrets\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -290,15 +264,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tip_team_plugin_uniq\` (\`team_id\`, \`plugin_id\`),
   KEY \`fg_tip_team_status_upd\` (\`team_id\`, \`status\`, \`update_time\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0400_migration_ai_models',
-    datasource: 'main',
-    description:
-      'Create system_migration_states, system_migration_failed_records, model_status_probe_records, ai_default_models, ai_default_model_pending_scans, and ai_models tables (PR OB-4)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`system_migration_states\` (
   \`_id\` VARBINARY(764) NOT NULL,
   \`status\` VARCHAR(32) NOT NULL,
@@ -393,15 +359,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_ai_model_scope_del_model\` (\`scope\`, \`delete_time\`, \`model_hash\`),
   KEY \`fg_ai_model_scope_team_del_id\` (\`scope\`, \`team_id\`, \`delete_time\`, \`_id\`),
   KEY \`fg_ai_model_scope_del_id\` (\`scope\`, \`delete_time\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0500_app_aux_outlinks',
-    datasource: 'main',
-    description:
-      'Create app_records, app_log_keys, app_template_types, app_templates, app_template_tags, chat_input_guides, and outlinks tables (PR OB-5)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_records\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(24) NOT NULL,
@@ -514,15 +472,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_outlinks_app_type\` (\`app_id\`, \`type\`, \`_id\`),
   UNIQUE KEY \`fg_outlinks_wecom_bot_hash\` (\`wecom_bot_id_hash\`),
   KEY \`fg_outlinks_wechat_online\` (\`type\`, \`wechat_is_online\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0600_openapi_mcp_chat_pref',
-    datasource: 'main',
-    description:
-      'Create openapi_tags, openapis, openapi_key_tags, mcp_keys, mcp_key_apps, chat_settings, chat_setting_quick_apps, chat_favourite_apps, and chat_favourite_app_tags tables',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`openapi_tags\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -632,14 +582,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   KEY \`fg_cfat_fav_seq\` (\`favourite_app_id\`, \`seq\`),
   KEY \`fg_cfat_tag_hash_fav\` (\`tag_id_hash\`, \`favourite_app_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0701_tracks_main',
-    datasource: 'main',
-    description: 'Create tracks table (PR OB-7)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`tracks\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`event\` VARCHAR(64) NOT NULL,
@@ -667,160 +610,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   UNIQUE KEY \`fg_trk_count_bucket_uq\` (\`count_bucket_key\`),
   KEY \`fg_trk_ds_search\` (\`event\`, \`team_id\`, \`dataset_id\`, \`create_time\`),
   KEY \`fg_trk_evt_ct\` (\`event\`, \`create_time\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0702_telemetry_log',
-    datasource: 'log',
-    description: 'Create telemetry and log tables on log datasource (PR OB-7)',
-    up: [
-      `CREATE TABLE IF NOT EXISTS \`llm_request_records\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`team_id\` VARCHAR(24) NOT NULL,
-  \`request_id\` VARBINARY(2048) NOT NULL,
-  \`body\` JSON NOT NULL,
-  \`response\` JSON NOT NULL,
-  \`created_at\` DATETIME(3) NULL,
-  \`expired_time\` DATETIME(3) NULL,
-  PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_llm_req_team_req\` (\`team_id\`, \`request_id\`),
-  KEY \`fg_llm_req_expired_time\` (\`expired_time\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`operationlogs\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`team_id\` VARCHAR(24) NOT NULL,
-  \`tmb_id\` VARCHAR(24) NULL,
-  \`scope\` VARCHAR(32) NULL,
-  \`timestamp\` DATETIME(3) NOT NULL,
-  \`event\` VARCHAR(128) NOT NULL,
-  \`resources\` JSON NULL,
-  \`metadata\` JSON NULL,
-  PRIMARY KEY (\`_id\`),
-  KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`, \`tmb_id\`, \`event\`),
-  KEY \`fg_op_log_team_tmb_evt\` (\`team_id\`, \`tmb_id\`, \`event\`),
-  KEY \`fg_op_log_evt_id\` (\`event\`, \`_id\`),
-  KEY \`fg_op_log_evt_ts_id\` (\`event\`, \`timestamp\`, \`_id\`),
-  KEY \`fg_op_log_ts_team\` (\`timestamp\`, \`team_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`ops_perf_buckets\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`schema_version\` INT NOT NULL DEFAULT 1,
-  \`domain\` VARCHAR(64) NOT NULL,
-  \`granularity\` VARCHAR(16) NOT NULL,
-  \`bucket_time\` DATETIME(3) NOT NULL,
-  \`expire_at\` DATETIME(3) NOT NULL,
-  \`dim_key\` VARBINARY(2048) NOT NULL,
-  \`dim_search_mode\` VARCHAR(32) NULL,
-  \`dim_index_scale\` VARCHAR(32) NULL,
-  \`dims\` JSON NULL,
-  \`total\` JSON NULL,
-  \`stages\` JSON NULL,
-  \`metrics\` JSON NULL,
-  PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ops_perf_bkt_uq\` (\`domain\`, \`granularity\`, \`bucket_time\`, \`dim_key\`),
-  KEY \`fg_ops_perf_bkt_dom_g_bt\` (\`domain\`, \`granularity\`, \`bucket_time\`),
-  KEY \`fg_ops_perf_bkt_dom_dims\` (\`domain\`, \`granularity\`, \`dim_search_mode\`, \`dim_index_scale\`, \`bucket_time\`),
-  KEY \`fg_ops_perf_bkt_expire\` (\`expire_at\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`ops_perf_events\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`schema_version\` INT NOT NULL DEFAULT 1,
-  \`domain\` VARCHAR(64) NOT NULL,
-  \`create_time\` DATETIME(3) NOT NULL,
-  \`expire_at\` DATETIME(3) NOT NULL,
-  \`reason\` VARCHAR(32) NOT NULL,
-  \`status\` VARCHAR(32) NOT NULL,
-  \`error_code\` VARCHAR(64) NULL,
-  \`team_id\` VARCHAR(24) NULL,
-  \`resource_ids\` JSON NULL,
-  \`total_ms\` DOUBLE NOT NULL,
-  \`dim_search_mode\` VARCHAR(32) NULL,
-  \`dim_index_scale\` VARCHAR(32) NULL,
-  \`dims\` JSON NULL,
-  \`stages\` JSON NULL,
-  \`detail\` JSON NULL,
-  PRIMARY KEY (\`_id\`),
-  KEY \`fg_ops_perf_evt_dom_ct_id\` (\`domain\`, \`create_time\`, \`_id\`),
-  KEY \`fg_ops_perf_evt_dom_rsn_ct_id\` (\`domain\`, \`reason\`, \`create_time\`, \`_id\`),
-  KEY \`fg_ops_perf_evt_dom_team_ct\` (\`domain\`, \`team_id\`, \`create_time\`),
-  KEY \`fg_ops_perf_evt_dom_dims_ct\` (\`domain\`, \`dim_search_mode\`, \`dim_index_scale\`, \`create_time\`, \`_id\`),
-  KEY \`fg_ops_perf_evt_expire\` (\`expire_at\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`ops_perf_event_resources\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`event_id\` VARCHAR(24) NOT NULL,
-  \`domain\` VARCHAR(64) NOT NULL,
-  \`create_time\` DATETIME(3) NOT NULL,
-  \`expire_at\` DATETIME(3) NOT NULL,
-  \`resource_id\` VARBINARY(512) NOT NULL,
-  PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_ops_perf_evt_res_uq\` (\`event_id\`, \`resource_id\`),
-  KEY \`fg_ops_perf_evt_res_lookup\` (\`domain\`, \`resource_id\`, \`create_time\`, \`event_id\`),
-  KEY \`fg_ops_perf_evt_res_expire\` (\`expire_at\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`app_chat_logs\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`team_id\` VARCHAR(24) NOT NULL,
-  \`app_id\` VARCHAR(24) NOT NULL,
-  \`chat_id\` VARCHAR(1024) NOT NULL,
-  \`user_id\` MEDIUMTEXT NOT NULL,
-  \`active_chat_key\` VARCHAR(64) NULL,
-  \`publish_source_type\` VARCHAR(64) NULL,
-  \`publish_source_id\` VARCHAR(24) NULL,
-  \`source\` VARCHAR(64) NOT NULL,
-  \`source_name\` MEDIUMTEXT NULL,
-  \`create_time\` DATETIME(3) NOT NULL,
-  \`update_time\` DATETIME(3) NOT NULL,
-  \`chat_item_count\` DOUBLE NULL DEFAULT 0,
-  \`error_count\` DOUBLE NULL DEFAULT 0,
-  \`total_points\` DOUBLE NULL DEFAULT 0,
-  \`total_input_tokens\` DOUBLE NULL DEFAULT 0,
-  \`total_output_tokens\` DOUBLE NULL DEFAULT 0,
-  \`good_feedback_count\` DOUBLE NULL DEFAULT 0,
-  \`bad_feedback_count\` DOUBLE NULL DEFAULT 0,
-  \`total_response_time\` DOUBLE NULL DEFAULT 0,
-  \`is_first_chat\` TINYINT(1) NULL DEFAULT 0,
-  PRIMARY KEY (\`_id\`),
-  UNIQUE KEY \`fg_acl_active_chat_uq\` (\`active_chat_key\`),
-  KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`(191)),
-  KEY \`fg_acl_first_ct\` (\`team_id\`, \`app_id\`, \`is_first_chat\`, \`create_time\`),
-  KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`(191), \`create_time\`),
-  KEY \`fg_acl_chat_ut\` (\`team_id\`, \`app_id\`, \`chat_id\`(191), \`update_time\`, \`_id\`),
-  KEY \`fg_acl_create_time\` (\`create_time\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
-      `CREATE TABLE IF NOT EXISTS \`ops_events\` (
-  \`_id\` VARCHAR(24) NOT NULL,
-  \`schema_version\` INT NOT NULL DEFAULT 1,
-  \`domain\` VARCHAR(64) NOT NULL,
-  \`created_at\` DATETIME(3) NOT NULL,
-  \`expire_at\` DATETIME(3) NOT NULL,
-  \`level\` VARCHAR(32) NOT NULL,
-  \`operation\` VARCHAR(64) NOT NULL,
-  \`category\` VARCHAR(64) NOT NULL,
-  \`resource_type\` VARCHAR(64) NULL,
-  \`resource_id\` VARCHAR(255) NULL,
-  \`source_type\` VARCHAR(64) NULL,
-  \`source_id\` VARCHAR(255) NULL,
-  \`team_id\` VARCHAR(128) NULL,
-  \`user_id\` VARCHAR(128) NULL,
-  \`message\` MEDIUMTEXT NOT NULL,
-  \`trace_id\` VARCHAR(128) NULL,
-  \`detail\` JSON NULL,
-  PRIMARY KEY (\`_id\`),
-  KEY \`fg_ops_evt_expire\` (\`expire_at\`),
-  KEY \`fg_ops_evt_dom_ct_id\` (\`domain\`, \`created_at\`, \`_id\`),
-  KEY \`fg_ops_evt_dom_res_ct_id\` (\`domain\`, \`resource_id\`, \`created_at\`, \`_id\`),
-  KEY \`fg_ops_evt_dom_cat_ct_id\` (\`domain\`, \`category\`, \`created_at\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_0800_dataset_tags_synonyms',
-    datasource: 'main',
-    description:
-      'Create dataset_collection_tags_v2, dataset_collection_tag_v2_options, dataset_synonyms, and dataset_synonym_mappings tables (PR OB-8)',
-    up: [
       `CREATE TABLE IF NOT EXISTS \`dataset_collection_tags_v2\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -880,14 +670,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   UNIQUE KEY \`fg_ds_syn_map_team_ds_ver_term\` (\`team_id\`, \`dataset_id\`, \`file_version\`, \`normalized_standardized_term\`),
   UNIQUE KEY \`fg_ds_syn_map_team_ds_ver_lmid\` (\`team_id\`, \`dataset_id\`, \`file_version\`, \`logical_mapping_id\`),
   KEY \`fg_ds_syn_map_team_file\` (\`team_id\`, \`synonym_file_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1100_eval_sandbox',
-    datasource: 'main',
-    description: 'Create eval_items, evals, and agent_sandbox_instances_v3 tables (OB-11)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`eval_items\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`eval_id\` VARCHAR(24) NOT NULL,
@@ -970,15 +753,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_sb_v3_ws_claim\` (\`workspace_claim_name\`),
   KEY \`fg_sb_v3_extra_claims\` (\`has_extra_volume_claims\`),
   KEY \`fg_sb_v3_last_active\` (\`last_active_at\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1200_usage_coupon_sub',
-    datasource: 'main',
-    description:
-      'Create usage_items, usages, usage_tasks, team_discount_coupons, team_sub_coupons, and team_subscriptions tables (PR OB-12)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`usage_items\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -1103,15 +878,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_tsub_type_exp_lvl\` (\`type\`, \`expired_time\`, \`current_sub_level\`, \`_id\`),
   KEY \`fg_tsub_exp_lvl\` (\`expired_time\`, \`current_sub_level\`, \`team_id\`),
   KEY \`fg_tsub_start_id\` (\`start_time\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1300_cancel_group_org',
-    datasource: 'main',
-    description:
-      'Create account_cancellation, team_member_groups, team_group_members, team_orgs, team_org_members tables (OB-13)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`account_cancellation\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`user_id\` VARCHAR(24) NOT NULL,
@@ -1164,14 +931,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_tom_team_org_tmb\` (\`team_id\`, \`org_id\`, \`tmb_id\`),
   KEY \`fg_tom_team_tmb\` (\`team_id\`, \`tmb_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1400_resource_permissions',
-    datasource: 'main',
-    description: 'Create resource_permissions table (PR OB-14)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`resource_permissions\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -1188,14 +948,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_rp_clb_type_res_team\` (\`collaborator_type\`, \`collaborator_id\`, \`resource_type\`, \`resource_id\`, \`team_id\`),
   KEY \`fg_rp_team_type_res_id\` (\`team_id\`, \`resource_type\`, \`resource_id\`, \`_id\`),
   KEY \`fg_rp_type_res\` (\`resource_type\`, \`resource_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1500_identity_team_core',
-    datasource: 'main',
-    description: 'Create users, teams, team_members, and user_external_accounts tables (PR OB-15)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`users\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`status\` VARCHAR(32) NULL,
@@ -1281,15 +1034,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   UNIQUE KEY \`fg_user_acct_identity_uq\` (\`type\`, \`external_id_hash\`),
   KEY \`fg_user_acct_user_type_idx\` (\`user_id\`, \`type\`),
   KEY \`fg_user_acct_type_user_idx\` (\`type\`, \`user_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1600_chat_checkpoints',
-    datasource: 'main',
-    description:
-      'Create chats, chat_checkpoints, chatitems, chat_item_responses, and chat_subagent_items tables (PR OB-16)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`chats\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`chat_id\` VARBINARY(4096) NOT NULL,
@@ -1426,15 +1171,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   UNIQUE KEY \`fg_sub_item_session_run\` (\`sub_session_id\`, \`run_seq\`),
   KEY \`fg_sub_item_root_chat\` (\`root_source_type\`, \`root_source_id\`, \`root_chat_id\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1700_app_core',
-    datasource: 'main',
-    description:
-      'Create app_versions, app_version_resources, apps, app_ancestors, and app_model_issues tables (PR OB-17)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`app_versions\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`tmb_id\` VARCHAR(64) NULL,
@@ -1533,14 +1270,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`model_type\` VARCHAR(64) NULL,
   PRIMARY KEY (\`app_id\`, \`seq\`),
   KEY \`fg_ami_model_hash_app\` (\`model_id_hash\`, \`app_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1800_agent_skills',
-    datasource: 'main',
-    description: 'Create agent_skills_versions, agent_skills and agent_skill_categories tables',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`agent_skills_versions\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`skill_id\` VARCHAR(24) NOT NULL,
@@ -1586,15 +1316,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`position\` INT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`skill_id\`, \`position\`),
   KEY \`fg_asc_cat_skill\` (\`category\`, \`skill_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_1900_dataset_collections',
-    datasource: 'main',
-    description:
-      'Create datasets, dataset_ancestors, dataset_collections, and dataset_collection_tag_values tables (PR OB-19)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`datasets\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`parent_id\` VARCHAR(24) NULL,
@@ -1763,15 +1485,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dctv_team_ds_tag_val\` (\`team_id\`, \`dataset_id\`, \`tag_id\`, \`value_hash\`, \`collection_id\`),
   KEY \`fg_dctv_team_ds_tag_num\` (\`team_id\`, \`dataset_id\`, \`tag_id\`, \`value_type\`, \`num_value\`, \`collection_id\`),
   KEY \`fg_dctv_col_tag\` (\`collection_id\`, \`tag_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261215_2000_dataset_datas_qa',
-    datasource: 'main',
-    description:
-      'Create dataset_datas, dataset_data_indexes, dataset_qa_trainings, and vector_tasks tables (PR OB-20)',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`dataset_datas\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -1853,14 +1567,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   PRIMARY KEY (\`_id\`),
   KEY \`fg_vt_due\` (\`store_key\`, \`expired_time\`, \`_id\`),
   KEY \`fg_vt_scope_due\` (\`store_key\`, \`team_id\`, \`dataset_id\`, \`collection_id\`, \`type\`, \`expired_time\`, \`_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261222_0001_dataset_training_pause',
-    datasource: 'main',
-    description: 'Create dataset_training_pauses table',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`dataset_training_pauses\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -1870,14 +1577,7 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   \`gate_version\` BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_dataset_training_pause_team\` (\`status\`, \`team_id\`)
-) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
-    ]
-  },
-  {
-    id: '20261224_0001_dataset_parse_chunks',
-    datasource: 'main',
-    description: 'Create dataset_parse_chunks table',
-    up: [
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
       `CREATE TABLE IF NOT EXISTS \`dataset_parse_chunks\` (
   \`_id\` VARCHAR(24) NOT NULL,
   \`team_id\` VARCHAR(24) NOT NULL,
@@ -1904,6 +1604,151 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_dpc_created_at\` (\`created_at\`, \`_id\`),
   KEY \`fg_dpc_dataset_collection\` (\`dataset_id\`, \`collection_id\`, \`_id\`),
   KEY \`fg_dpc_collection\` (\`collection_id\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
+  },
+  {
+    id: '20261230_0002_baseline_log',
+    datasource: 'log',
+    description: 'Create baseline log OceanBase tables',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`llm_request_records\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`request_id\` VARBINARY(2048) NOT NULL,
+  \`body\` JSON NOT NULL,
+  \`response\` JSON NOT NULL,
+  \`created_at\` DATETIME(3) NULL,
+  \`expired_time\` DATETIME(3) NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_llm_req_team_req\` (\`team_id\`, \`request_id\`),
+  KEY \`fg_llm_req_expired_time\` (\`expired_time\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`operationlogs\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NULL,
+  \`scope\` VARCHAR(32) NULL,
+  \`timestamp\` DATETIME(3) NOT NULL,
+  \`event\` VARCHAR(128) NOT NULL,
+  \`resources\` JSON NULL,
+  \`metadata\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_op_log_team_ts_id\` (\`team_id\`, \`timestamp\`, \`_id\`, \`tmb_id\`, \`event\`),
+  KEY \`fg_op_log_team_tmb_evt\` (\`team_id\`, \`tmb_id\`, \`event\`),
+  KEY \`fg_op_log_evt_id\` (\`event\`, \`_id\`),
+  KEY \`fg_op_log_evt_ts_id\` (\`event\`, \`timestamp\`, \`_id\`),
+  KEY \`fg_op_log_ts_team\` (\`timestamp\`, \`team_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`ops_perf_buckets\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`schema_version\` INT NOT NULL DEFAULT 1,
+  \`domain\` VARCHAR(64) NOT NULL,
+  \`granularity\` VARCHAR(16) NOT NULL,
+  \`bucket_time\` DATETIME(3) NOT NULL,
+  \`expire_at\` DATETIME(3) NOT NULL,
+  \`dim_key\` VARBINARY(2048) NOT NULL,
+  \`dim_search_mode\` VARCHAR(32) NULL,
+  \`dim_index_scale\` VARCHAR(32) NULL,
+  \`dims\` JSON NULL,
+  \`total\` JSON NULL,
+  \`stages\` JSON NULL,
+  \`metrics\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ops_perf_bkt_uq\` (\`domain\`, \`granularity\`, \`bucket_time\`, \`dim_key\`),
+  KEY \`fg_ops_perf_bkt_dom_g_bt\` (\`domain\`, \`granularity\`, \`bucket_time\`),
+  KEY \`fg_ops_perf_bkt_dom_dims\` (\`domain\`, \`granularity\`, \`dim_search_mode\`, \`dim_index_scale\`, \`bucket_time\`),
+  KEY \`fg_ops_perf_bkt_expire\` (\`expire_at\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`ops_perf_events\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`schema_version\` INT NOT NULL DEFAULT 1,
+  \`domain\` VARCHAR(64) NOT NULL,
+  \`create_time\` DATETIME(3) NOT NULL,
+  \`expire_at\` DATETIME(3) NOT NULL,
+  \`reason\` VARCHAR(32) NOT NULL,
+  \`status\` VARCHAR(32) NOT NULL,
+  \`error_code\` VARCHAR(64) NULL,
+  \`team_id\` VARCHAR(24) NULL,
+  \`resource_ids\` JSON NULL,
+  \`total_ms\` DOUBLE NOT NULL,
+  \`dim_search_mode\` VARCHAR(32) NULL,
+  \`dim_index_scale\` VARCHAR(32) NULL,
+  \`dims\` JSON NULL,
+  \`stages\` JSON NULL,
+  \`detail\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_ops_perf_evt_dom_ct_id\` (\`domain\`, \`create_time\`, \`_id\`),
+  KEY \`fg_ops_perf_evt_dom_rsn_ct_id\` (\`domain\`, \`reason\`, \`create_time\`, \`_id\`),
+  KEY \`fg_ops_perf_evt_dom_team_ct\` (\`domain\`, \`team_id\`, \`create_time\`),
+  KEY \`fg_ops_perf_evt_dom_dims_ct\` (\`domain\`, \`dim_search_mode\`, \`dim_index_scale\`, \`create_time\`, \`_id\`),
+  KEY \`fg_ops_perf_evt_expire\` (\`expire_at\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`ops_perf_event_resources\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`event_id\` VARCHAR(24) NOT NULL,
+  \`domain\` VARCHAR(64) NOT NULL,
+  \`create_time\` DATETIME(3) NOT NULL,
+  \`expire_at\` DATETIME(3) NOT NULL,
+  \`resource_id\` VARBINARY(512) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_ops_perf_evt_res_uq\` (\`event_id\`, \`resource_id\`),
+  KEY \`fg_ops_perf_evt_res_lookup\` (\`domain\`, \`resource_id\`, \`create_time\`, \`event_id\`),
+  KEY \`fg_ops_perf_evt_res_expire\` (\`expire_at\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`app_chat_logs\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`app_id\` VARCHAR(24) NOT NULL,
+  \`chat_id\` VARCHAR(1024) NOT NULL,
+  \`user_id\` MEDIUMTEXT NOT NULL,
+  \`active_chat_key\` VARCHAR(64) NULL,
+  \`publish_source_type\` VARCHAR(64) NULL,
+  \`publish_source_id\` VARCHAR(24) NULL,
+  \`source\` VARCHAR(64) NOT NULL,
+  \`source_name\` MEDIUMTEXT NULL,
+  \`create_time\` DATETIME(3) NOT NULL,
+  \`update_time\` DATETIME(3) NOT NULL,
+  \`chat_item_count\` DOUBLE NULL DEFAULT 0,
+  \`error_count\` DOUBLE NULL DEFAULT 0,
+  \`total_points\` DOUBLE NULL DEFAULT 0,
+  \`total_input_tokens\` DOUBLE NULL DEFAULT 0,
+  \`total_output_tokens\` DOUBLE NULL DEFAULT 0,
+  \`good_feedback_count\` DOUBLE NULL DEFAULT 0,
+  \`bad_feedback_count\` DOUBLE NULL DEFAULT 0,
+  \`total_response_time\` DOUBLE NULL DEFAULT 0,
+  \`is_first_chat\` TINYINT(1) NULL DEFAULT 0,
+  PRIMARY KEY (\`_id\`),
+  UNIQUE KEY \`fg_acl_active_chat_uq\` (\`active_chat_key\`),
+  KEY \`fg_acl_team_app_ut_usr\` (\`team_id\`, \`app_id\`, \`update_time\`, \`user_id\`(191)),
+  KEY \`fg_acl_first_ct\` (\`team_id\`, \`app_id\`, \`is_first_chat\`, \`create_time\`),
+  KEY \`fg_acl_usr_ct\` (\`team_id\`, \`app_id\`, \`user_id\`(191), \`create_time\`),
+  KEY \`fg_acl_chat_ut\` (\`team_id\`, \`app_id\`, \`chat_id\`(191), \`update_time\`, \`_id\`),
+  KEY \`fg_acl_create_time\` (\`create_time\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`,
+      `CREATE TABLE IF NOT EXISTS \`ops_events\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`schema_version\` INT NOT NULL DEFAULT 1,
+  \`domain\` VARCHAR(64) NOT NULL,
+  \`created_at\` DATETIME(3) NOT NULL,
+  \`expire_at\` DATETIME(3) NOT NULL,
+  \`level\` VARCHAR(32) NOT NULL,
+  \`operation\` VARCHAR(64) NOT NULL,
+  \`category\` VARCHAR(64) NOT NULL,
+  \`resource_type\` VARCHAR(64) NULL,
+  \`resource_id\` VARCHAR(255) NULL,
+  \`source_type\` VARCHAR(64) NULL,
+  \`source_id\` VARCHAR(255) NULL,
+  \`team_id\` VARCHAR(128) NULL,
+  \`user_id\` VARCHAR(128) NULL,
+  \`message\` MEDIUMTEXT NOT NULL,
+  \`trace_id\` VARCHAR(128) NULL,
+  \`detail\` JSON NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_ops_evt_expire\` (\`expire_at\`),
+  KEY \`fg_ops_evt_dom_ct_id\` (\`domain\`, \`created_at\`, \`_id\`),
+  KEY \`fg_ops_evt_dom_res_ct_id\` (\`domain\`, \`resource_id\`, \`created_at\`, \`_id\`),
+  KEY \`fg_ops_evt_dom_cat_ct_id\` (\`domain\`, \`category\`, \`created_at\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
   }

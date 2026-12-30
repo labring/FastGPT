@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidWebsiteSaveUrl } from '../../../core/dataset/website';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '../../../core/dataset/constants';
 import {
   ApiDatasetServerPatchSchema,
@@ -550,15 +551,26 @@ export const UpdateDatasetBodySchema = z.object({
     description: '视频理解模型 ID；未传不修改，null 或空字符串表示清空',
     example: null
   }),
-  websiteConfig: z
-    .object({
-      url: z.string().meta({ description: '网站 URL' }),
-      selector: z.string().meta({ description: '网站选择器' })
+  websiteConfig: DatasetSchema.shape.websiteConfig
+    .unwrap()
+    .extend({
+      saveUrlPrefix: z.string().trim().nullish().meta({
+        description: '仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制',
+        example: 'https://docs.example.com/hap'
+      })
     })
+    .refine(
+      ({ url, saveUrlPrefix }) =>
+        saveUrlPrefix === undefined ||
+        saveUrlPrefix === null ||
+        isValidWebsiteSaveUrl(url, saveUrlPrefix),
+      {
+        path: ['saveUrlPrefix'],
+        message: 'Expected an absolute HTTP(S) URL on the same host without query or fragment'
+      }
+    )
     .optional()
-    .meta({
-      description: '网站知识库配置'
-    }),
+    .meta({ description: '网站知识库配置' }),
   externalReadUrl: z.string().optional().meta({
     description: '外部读取 URL'
   }),

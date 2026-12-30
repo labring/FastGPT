@@ -81,7 +81,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 });
 vi.mock('@fastgpt/service/common/response', () => ({ jsonRes: vi.fn() }));
 
-import { teamQPM } from '@fastgpt/service/support/wallet/sub/utils';
+import { getWorkflowFileLimits } from '@fastgpt/service/core/workflow/utils/fileLimits';
+import { getTeamFileSizeLimitBytes } from '@fastgpt/service/support/permission/fileLimit';
+import { getTeamPlanStatus, teamQPM } from '@fastgpt/service/support/wallet/sub/utils';
 import {
   assertTeamFrequencyLimit,
   LimitTypeEnum
@@ -126,7 +128,6 @@ describe('chat maxQpm runtime fallback and actual limiter consumption', () => {
       snapshot.performance.chat.maxQpm = limit;
       expect(await teamQpmCache.getCachedLimit(uncached)).toBeNull();
       expect(await teamQPM.getTeamQPMLimit(uncached)).toBe(limit);
-      // 初始化普通 free 订阅是真实业务分支，但没有套餐配置，不能凭它覆盖实例 fallback。
       expect(await teamQpmCache.getCachedLimit(uncached)).toBeNull();
       const teamId = newTeam();
       for (let count = 1; count <= limit; count++)
@@ -142,7 +143,31 @@ describe('chat maxQpm runtime fallback and actual limiter consumption', () => {
         resetAt: Date.now() + 60_000
       });
     }
-    expect(fixture.created.mock.calls.filter(([teamId]) => teamId === uncached)).toHaveLength(1);
+    expect(fixture.reads).not.toHaveBeenCalled();
+    expect(fixture.created).not.toHaveBeenCalled();
+  });
+
+  it('skips subscription access for chat and files until a full plan is requested', async () => {
+    const snapshot = global.systemInstanceConfig!;
+    snapshot.commercial.subPlans = {};
+    snapshot.performance.chat.maxQpm = 10;
+    snapshot.resource.uploadFileMaxAmount = 6;
+    snapshot.resource.uploadFileMaxSize = 37;
+    const teamId = newTeam();
+
+    for (let i = 1; i <= 10; i++) {
+      expect(await consume(teamId)).toMatchObject({ limit: 10, remaining: 10 - i });
+      expect(await getWorkflowFileLimits({ teamId })).toEqual({
+        maxFileAmount: 6,
+        maxBytesPerFile: 37 * 1024 ** 2
+      });
+    }
+    expect(await getTeamFileSizeLimitBytes({ teamId })).toBe(37 * 1024 ** 2);
+    expect(fixture.reads).not.toHaveBeenCalled();
+    expect(fixture.created).not.toHaveBeenCalled();
+
+    await getTeamPlanStatus({ teamId });
+    expect(fixture.created).toHaveBeenCalledExactlyOnceWith(teamId);
   });
 
   it('prefers an effective plan and retains its cached quota until explicit invalidation', async () => {
@@ -165,11 +190,28 @@ describe('chat maxQpm runtime fallback and actual limiter consumption', () => {
     const teamId = newTeam();
     expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(4);
     const reads = fixture.reads.mock.calls.length;
+    const plansConfig = snapshot.commercial.subPlans;
+    snapshot.commercial.subPlans = undefined;
+    expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(4);
+    snapshot.commercial.subPlans = plansConfig;
     snapshot.commercial.subPlans.standard!.free!.requestsPerMinute = 9;
     expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(4);
     expect(fixture.reads).toHaveBeenCalledTimes(reads);
     await teamQPM.clearTeamQPMLimitCache(teamId);
     expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(9);
+
+    // 团队显式覆盖为 0 时跟随实时系统上限，不能回退到套餐模板。
+    const plans = fixture.plans.get(teamId) ?? [];
+    fixture.plans.set(
+      teamId,
+      plans.map((plan) => ({ ...plan, requestsPerMinute: 0 }))
+    );
+    await teamQPM.clearTeamQPMLimitCache(teamId);
+    for (const limit of [2, 0]) {
+      snapshot.performance.chat.maxQpm = limit;
+      expect(await teamQPM.getTeamQPMLimit(teamId)).toBe(limit);
+      expect(await teamQpmCache.getCachedLimit(teamId)).toBeNull();
+    }
   });
 
   it('treats zero fallback as unlimited without incrementing a rate-limit counter', async () => {

@@ -5176,11 +5176,11 @@ describe('dataset_training_pauses DDL & coreOceanBaseDdls parity', () => {
   it('registers byte-identical DDL in both coreOceanBaseDdls and coreOceanBaseDdlMigrations', () => {
     expect(coreOceanBaseDdls).toContain(DATASET_TRAINING_PAUSE_OCEANBASE_DDL);
     const migration = coreOceanBaseDdlMigrations.find(
-      (item) => item.id === '20261222_0001_dataset_training_pause'
+      (item) => item.id === '20261230_0001_baseline_main'
     );
     expect(migration).toBeDefined();
     expect(migration?.datasource).toBe('main');
-    expect(migration?.up[0]).toBe(DATASET_TRAINING_PAUSE_OCEANBASE_DDL);
+    expect(migration?.up).toContain(DATASET_TRAINING_PAUSE_OCEANBASE_DDL);
     expect(
       inspectOceanBaseDdlCompliance(
         DATASET_TRAINING_PAUSE_OCEANBASE_DDL,

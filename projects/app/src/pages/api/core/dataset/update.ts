@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { isValidWebsiteSaveUrl } from '@fastgpt/global/core/dataset/website';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   UpdateDatasetBodySchema,
@@ -316,6 +317,19 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     if (lockedDataset.collectionPermissionTask && hasApiDatasetServerUpdate)
       throw DatasetErrEnum.collectionPermissionBusy;
 
+    // 旧客户端只回传根地址和选择器。以锁后配置为准保留限制，显式 null 才关闭。
+    const previousWebsiteConfig = websiteConfig
+      ? (await datasetRepo.findById({ id, teamId: datasetTeamId, tx }))?.websiteConfig
+      : undefined;
+    const nextWebsiteConfig = (() => {
+      if (!websiteConfig) return;
+      const { url, selector, saveUrlPrefix = previousWebsiteConfig?.saveUrlPrefix } = websiteConfig;
+      if (saveUrlPrefix && !isValidWebsiteSaveUrl(url, saveUrlPrefix)) {
+        throw CommonErrEnum.invalidParams;
+      }
+      return { url, selector, ...(saveUrlPrefix && { saveUrlPrefix }) };
+    })();
+
     // 外部知识库配置在锁后最新记录上重新合并并做目标地址绑定校验，防止并发轮换密钥被锁前旧密文覆盖。
     const nextExternalDatasetConfig =
       incomingExternalDatasetConfig !== undefined && externalPluginDetail
@@ -440,7 +454,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(clearAudioModel && { clearAudioModel: true }),
         ...(videoModelData && { videoModelId: videoModelData.modelId }),
         ...(clearVideoModel && { clearVideoModel: true }),
-        ...(websiteConfig && { websiteConfig }),
+        ...(nextWebsiteConfig && { websiteConfig: nextWebsiteConfig }),
         ...(chunkSettings && { chunkSettings }),
         ...(needsWebsiteRebuild && { websiteRebuildPending: true }),
         ...(intro !== undefined && { intro }),
@@ -487,7 +501,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     await getS3AvatarSource().refreshAvatar(avatar, dataset.avatar, tx);
     // 普通配置在登记事务提交时就已生效。托管配置等到权限快照发布后才写入审计。
     const configAuditLogs = buildDatasetUpdateAuditLogs({
-      dataset: { ...dataset, apiDatasetServer: lockedDataset.apiDatasetServer },
+      dataset: {
+        ...dataset,
+        websiteConfig: previousWebsiteConfig,
+        apiDatasetServer: lockedDataset.apiDatasetServer
+      },
       modelHandle,
       update: {
         name,
@@ -506,7 +524,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         videoModelId,
         videoModelData,
         clearVideoModel,
-        websiteConfig,
+        websiteConfig: nextWebsiteConfig,
         externalReadUrl,
         apiDatasetServer: {
           enabled: hasApiDatasetServerUpdate && !pending?.task,
