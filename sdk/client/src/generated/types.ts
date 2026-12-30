@@ -1102,6 +1102,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -1488,6 +1499,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -1902,6 +1924,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -2288,6 +2321,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -2702,6 +2746,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -3088,6 +3143,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -3500,6 +3566,17 @@ export type ChatInitRes =
               avatar?: string;
               /** 可选知识库名称 */
               name: string;
+              /** 可选知识库类型快照 */
+              type?:
+                | 'folder'
+                | 'dataset'
+                | 'websiteDataset'
+                | 'externalFile'
+                | 'apiDataset'
+                | 'feishu'
+                | 'yuque'
+                | 'dingtalk'
+                | 'externalDataset';
               vectorModel: {
                 /** 知识库绑定的向量模型 ID */
                 modelId?: string;
@@ -3886,6 +3963,17 @@ export type ChatInitRes =
             avatar?: string;
             /** 可选知识库名称 */
             name: string;
+            /** 可选知识库类型快照 */
+            type?:
+              | 'folder'
+              | 'dataset'
+              | 'websiteDataset'
+              | 'externalFile'
+              | 'apiDataset'
+              | 'feishu'
+              | 'yuque'
+              | 'dingtalk'
+              | 'externalDataset';
             vectorModel: {
               /** 知识库绑定的向量模型 ID */
               modelId?: string;
@@ -4141,6 +4229,15 @@ export type ChatRecordsGetCollectionQuotesRes = {
     a?: string;
     /** 图片预览 URL */
     imagePreivewUrl?: string;
+    /** 音视频片段时间轴元数据 */
+    metadata?: {
+      /** 媒体片段起始秒数 */
+      startSeconds: number;
+      /** 媒体片段结束秒数 */
+      endSeconds: number;
+      /** 章节标题 */
+      title?: string;
+    };
     /** 历史版本 */
     history?: Array<{
       /** 问题/主文本 */
@@ -4204,6 +4301,15 @@ export type ChatRecordsGetQuotesRes = Array<{
   a?: string;
   /** 图片预览 URL */
   imagePreivewUrl?: string;
+  /** 音视频片段时间轴元数据 */
+  metadata?: {
+    /** 媒体片段起始秒数 */
+    startSeconds: number;
+    /** 媒体片段结束秒数 */
+    endSeconds: number;
+    /** 章节标题 */
+    title?: string;
+  };
   /** 历史版本 */
   history?: Array<{
     /** 问题/主文本 */
@@ -4344,11 +4450,11 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
@@ -4376,6 +4482,17 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
+        /** 集合类型 */
+        collectionType?:
+          | 'folder'
+          | 'virtual'
+          | 'file'
+          | 'link'
+          | 'externalFile'
+          | 'apiFile'
+          | 'images'
+          | 'audio'
+          | 'video';
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4393,22 +4510,94 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
       }
     | {
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
+        /** 集合类型 */
+        collectionType?:
+          | 'folder'
+          | 'virtual'
+          | 'file'
+          | 'link'
+          | 'externalFile'
+          | 'apiFile'
+          | 'images'
+          | 'audio'
+          | 'video';
         /** 来源 ID */
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
         /** 检索排名 */
         retrievalRank?: number;
+        /** 音视频片段时间轴元数据 */
+        metadata?: {
+          /** 媒体片段起始秒数 */
+          startSeconds: number;
+          /** 媒体片段结束秒数 */
+          endSeconds: number;
+          /** 章节标题 */
+          title?: string;
+        };
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4474,11 +4663,11 @@ export type ChatRecordsGetResponseDataRes = Array<{
         a?: string;
         /** 图片 ID */
         imageId?: string;
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
         /** 图片预览 URL */
         imagePreivewUrl?: string;
@@ -4506,6 +4695,17 @@ export type ChatRecordsGetResponseDataRes = Array<{
         indexErrorMsg?: string;
         /** 图片描述映射 */
         imageDescMap?: Record<string, string>;
+        /** 集合类型 */
+        collectionType?:
+          | 'folder'
+          | 'virtual'
+          | 'file'
+          | 'link'
+          | 'externalFile'
+          | 'apiFile'
+          | 'images'
+          | 'audio'
+          | 'video';
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4523,22 +4723,94 @@ export type ChatRecordsGetResponseDataRes = Array<{
         retrievalRank?: number;
         /** 分块或用户问题中出现的原词到标准词映射 */
         synonymMappings?: Record<string, string>;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
       }
     | {
-        /** 数据 ID */
+        /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
         id: string;
         /** 块索引 */
         chunkIndex: number;
         /** 数据集 ID */
         datasetId: string;
-        /** 集合 ID */
+        /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
         collectionId: string;
+        /** 集合类型 */
+        collectionType?:
+          | 'folder'
+          | 'virtual'
+          | 'file'
+          | 'link'
+          | 'externalFile'
+          | 'apiFile'
+          | 'images'
+          | 'audio'
+          | 'video';
         /** 来源 ID */
         sourceId?: string;
         /** 来源名称 */
         sourceName: string;
+        /** 第三方知识库的文档、分块和可用回源能力 */
+        externalSource?: {
+          /** 远端文档 ID */
+          documentId?: string;
+          /** 远端分块 ID */
+          chunkId?: string;
+          /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+          sourceUrl?: string;
+          /** 插件显示名称 */
+          pluginName?:
+            | {
+                en: string;
+                'zh-CN': string;
+                'zh-Hant'?: string;
+                'ko-KR'?: string;
+                'tr-TR'?: string;
+                ar?: string;
+              }
+            | string;
+          capabilities?: {
+            /** 允许回源读取引用分块 */
+            getChunks?: boolean;
+            /** 允许预览文档 */
+            getDocument?: boolean;
+          };
+        };
         /** 检索排名 */
         retrievalRank?: number;
+        /** 音视频片段时间轴元数据 */
+        metadata?: {
+          /** 媒体片段起始秒数 */
+          startSeconds: number;
+          /** 媒体片段结束秒数 */
+          endSeconds: number;
+          /** 章节标题 */
+          title?: string;
+        };
         /** 评分列表（兼容历史数值评分） */
         score: Array<{
           /** 评分类型 */
@@ -4862,11 +5134,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -4894,6 +5166,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -4911,22 +5194,94 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
+              /** 音视频片段时间轴元数据 */
+              metadata?: {
+                /** 媒体片段起始秒数 */
+                startSeconds: number;
+                /** 媒体片段结束秒数 */
+                endSeconds: number;
+                /** 章节标题 */
+                title?: string;
+              };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -4980,11 +5335,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -5012,6 +5367,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -5029,22 +5395,94 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
+              /** 音视频片段时间轴元数据 */
+              metadata?: {
+                /** 媒体片段起始秒数 */
+                startSeconds: number;
+                /** 媒体片段结束秒数 */
+                endSeconds: number;
+                /** 章节标题 */
+                title?: string;
+              };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -5850,11 +6288,11 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
@@ -5882,6 +6320,17 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
+                /** 集合类型 */
+                collectionType?:
+                  | 'folder'
+                  | 'virtual'
+                  | 'file'
+                  | 'link'
+                  | 'externalFile'
+                  | 'apiFile'
+                  | 'images'
+                  | 'audio'
+                  | 'video';
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -5899,22 +6348,94 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
               }
             | {
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
+                /** 集合类型 */
+                collectionType?:
+                  | 'folder'
+                  | 'virtual'
+                  | 'file'
+                  | 'link'
+                  | 'externalFile'
+                  | 'apiFile'
+                  | 'images'
+                  | 'audio'
+                  | 'video';
                 /** 来源 ID */
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 音视频片段时间轴元数据 */
+                metadata?: {
+                  /** 媒体片段起始秒数 */
+                  startSeconds: number;
+                  /** 媒体片段结束秒数 */
+                  endSeconds: number;
+                  /** 章节标题 */
+                  title?: string;
+                };
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -5980,11 +6501,11 @@ export type ChatRecordsListByAnchorRes = {
                 a?: string;
                 /** 图片 ID */
                 imageId?: string;
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
                 /** 图片预览 URL */
                 imagePreivewUrl?: string;
@@ -6012,6 +6533,17 @@ export type ChatRecordsListByAnchorRes = {
                 indexErrorMsg?: string;
                 /** 图片描述映射 */
                 imageDescMap?: Record<string, string>;
+                /** 集合类型 */
+                collectionType?:
+                  | 'folder'
+                  | 'virtual'
+                  | 'file'
+                  | 'link'
+                  | 'externalFile'
+                  | 'apiFile'
+                  | 'images'
+                  | 'audio'
+                  | 'video';
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -6029,22 +6561,94 @@ export type ChatRecordsListByAnchorRes = {
                 retrievalRank?: number;
                 /** 分块或用户问题中出现的原词到标准词映射 */
                 synonymMappings?: Record<string, string>;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
               }
             | {
-                /** 数据 ID */
+                /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
                 id: string;
                 /** 块索引 */
                 chunkIndex: number;
                 /** 数据集 ID */
                 datasetId: string;
-                /** 集合 ID */
+                /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
                 collectionId: string;
+                /** 集合类型 */
+                collectionType?:
+                  | 'folder'
+                  | 'virtual'
+                  | 'file'
+                  | 'link'
+                  | 'externalFile'
+                  | 'apiFile'
+                  | 'images'
+                  | 'audio'
+                  | 'video';
                 /** 来源 ID */
                 sourceId?: string;
                 /** 来源名称 */
                 sourceName: string;
+                /** 第三方知识库的文档、分块和可用回源能力 */
+                externalSource?: {
+                  /** 远端文档 ID */
+                  documentId?: string;
+                  /** 远端分块 ID */
+                  chunkId?: string;
+                  /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                  sourceUrl?: string;
+                  /** 插件显示名称 */
+                  pluginName?:
+                    | {
+                        en: string;
+                        'zh-CN': string;
+                        'zh-Hant'?: string;
+                        'ko-KR'?: string;
+                        'tr-TR'?: string;
+                        ar?: string;
+                      }
+                    | string;
+                  capabilities?: {
+                    /** 允许回源读取引用分块 */
+                    getChunks?: boolean;
+                    /** 允许预览文档 */
+                    getDocument?: boolean;
+                  };
+                };
                 /** 检索排名 */
                 retrievalRank?: number;
+                /** 音视频片段时间轴元数据 */
+                metadata?: {
+                  /** 媒体片段起始秒数 */
+                  startSeconds: number;
+                  /** 媒体片段结束秒数 */
+                  endSeconds: number;
+                  /** 章节标题 */
+                  title?: string;
+                };
                 /** 评分列表（兼容历史数值评分） */
                 score: Array<{
                   /** 评分类型 */
@@ -6233,11 +6837,11 @@ export type ChatRecordsListByAnchorRes = {
               a?: string;
               /** 图片 ID */
               imageId?: string;
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
               /** 图片预览 URL */
               imagePreivewUrl?: string;
@@ -6265,6 +6869,17 @@ export type ChatRecordsListByAnchorRes = {
               indexErrorMsg?: string;
               /** 图片描述映射 */
               imageDescMap?: Record<string, string>;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -6282,22 +6897,94 @@ export type ChatRecordsListByAnchorRes = {
               retrievalRank?: number;
               /** 分块或用户问题中出现的原词到标准词映射 */
               synonymMappings?: Record<string, string>;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
             }
           | {
-              /** 数据 ID */
+              /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
               id: string;
               /** 块索引 */
               chunkIndex: number;
               /** 数据集 ID */
               datasetId: string;
-              /** 集合 ID */
+              /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
               collectionId: string;
+              /** 集合类型 */
+              collectionType?:
+                | 'folder'
+                | 'virtual'
+                | 'file'
+                | 'link'
+                | 'externalFile'
+                | 'apiFile'
+                | 'images'
+                | 'audio'
+                | 'video';
               /** 来源 ID */
               sourceId?: string;
               /** 来源名称 */
               sourceName: string;
+              /** 第三方知识库的文档、分块和可用回源能力 */
+              externalSource?: {
+                /** 远端文档 ID */
+                documentId?: string;
+                /** 远端分块 ID */
+                chunkId?: string;
+                /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+                sourceUrl?: string;
+                /** 插件显示名称 */
+                pluginName?:
+                  | {
+                      en: string;
+                      'zh-CN': string;
+                      'zh-Hant'?: string;
+                      'ko-KR'?: string;
+                      'tr-TR'?: string;
+                      ar?: string;
+                    }
+                  | string;
+                capabilities?: {
+                  /** 允许回源读取引用分块 */
+                  getChunks?: boolean;
+                  /** 允许预览文档 */
+                  getDocument?: boolean;
+                };
+              };
               /** 检索排名 */
               retrievalRank?: number;
+              /** 音视频片段时间轴元数据 */
+              metadata?: {
+                /** 媒体片段起始秒数 */
+                startSeconds: number;
+                /** 媒体片段结束秒数 */
+                endSeconds: number;
+                /** 章节标题 */
+                title?: string;
+              };
               /** 评分列表（兼容历史数值评分） */
               score: Array<{
                 /** 评分类型 */
@@ -6719,7 +7406,17 @@ export type DatasetsCollectionsDetailRes = {
   /** 名称 */
   name: string;
   /** 集合类型 */
-  type: 'folder' | 'virtual' | 'file' | 'link' | 'externalFile' | 'apiFile' | 'images' | 'unknown';
+  type:
+    | 'folder'
+    | 'virtual'
+    | 'file'
+    | 'link'
+    | 'externalFile'
+    | 'apiFile'
+    | 'images'
+    | 'audio'
+    | 'video'
+    | 'unknown';
   /** 标签。string 为标签名；新格式为 { tag, value } */
   tags?: Array<
     | string
@@ -6786,6 +7483,11 @@ export type DatasetsCollectionsDetailRes = {
     updateTime: string;
     /** 继承权限 */
     inheritPermission: boolean;
+    /** 文档权限切换中，仅公开方向 */
+    collectionPermissionTask?: {
+      /** 正在开启文档权限，false 表示正在清理 */
+      enable: boolean;
+    };
     /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
     collectionPermissionEnabled?: boolean;
     /** 头像 */
@@ -6804,6 +7506,7 @@ export type DatasetsCollectionsDetailRes = {
       | 'feishu'
       | 'yuque'
       | 'dingtalk'
+      | 'externalDataset'
       | 'unknown';
     /** 向量模型 ID */
     vectorModelId?: string;
@@ -6811,6 +7514,10 @@ export type DatasetsCollectionsDetailRes = {
     agentModelId?: string;
     /** 视觉语言模型 ID */
     vlmModelId?: string;
+    /** 音频理解模型 ID */
+    audioModelId?: string;
+    /** 视频理解模型 ID */
+    videoModelId?: string;
     /**
      * 向量模型
      * @deprecated
@@ -6911,6 +7618,19 @@ export type DatasetsCollectionsDetailRes = {
       };
       /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
       permissionSync?: boolean;
+    };
+    /** 第三方只读知识库插件配置 */
+    externalDatasetConfig?: {
+      /** 第三方知识库插件 ID */
+      pluginId: string;
+      /** 插件来源，默认 system */
+      source?: string;
+      /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+      remoteDatasetId?: string;
+      /** 远端平台知识库名称（仅展示） */
+      remoteDatasetName?: string;
+      /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+      secrets?: Record<string, unknown>;
     };
     /** 删除时间 */
     deleteTime?: string | null;
@@ -7098,6 +7818,8 @@ export type DatasetsCollectionsListRes = {
       | 'externalFile'
       | 'apiFile'
       | 'images'
+      | 'audio'
+      | 'video'
       | 'unknown';
     /** 创建时间 */
     createTime: string;
@@ -7244,7 +7966,8 @@ export type DatasetsCreateReq = {
     | 'apiDataset'
     | 'feishu'
     | 'yuque'
-    | 'dingtalk';
+    | 'dingtalk'
+    | 'externalDataset';
   /** 知识库名称 */
   name: string;
   /** 知识库简介 */
@@ -7272,6 +7995,10 @@ export type DatasetsCreateReq = {
    * @deprecated
    */
   vlmModel?: string;
+  /** 音频理解模型 ID；未传或 null/空字符串表示不设置 */
+  audioModelId?: string | null;
+  /** 视频理解模型 ID；未传或 null/空字符串表示不设置 */
+  videoModelId?: string | null;
   /** 第三方知识库服务器配置(API/飞书/语雀/钉钉) */
   apiDatasetServer?: {
     /** API 服务器配置 */
@@ -7304,6 +8031,19 @@ export type DatasetsCreateReq = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填） */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效 */
   sangforFileParseConfig?: {
@@ -7449,6 +8189,8 @@ export type DatasetsDataListRes = {
     indexErrorMsg?: string;
     /** 是否已更新 */
     updated?: boolean;
+    /** 自定义元数据 */
+    metadata?: Record<string, unknown>;
   }>;
 };
 
@@ -7530,6 +8272,8 @@ export type DatasetsDataUpdateReq = {
   imageId?: string;
   /** 索引前缀标题 */
   indexPrefix?: string;
+  /** 音视频分块章节标题（仅媒体集合生效，时间区间不可修改） */
+  title?: string;
 };
 
 /** 更新数据 响应数据（PUT /core/dataset/data/update） */
@@ -7538,6 +8282,8 @@ export type DatasetsDataUpdateRes = {
   q?: string;
   /** 展示态回答/补充文本，内部 S3 图片会替换为签名访问地址 */
   a?: string;
+  /** 更新后的自定义元数据（如音视频章节标题） */
+  metadata?: Record<string, unknown>;
 };
 
 /** 删除知识库 请求参数（DELETE /core/dataset/delete） */
@@ -7571,6 +8317,11 @@ export type DatasetsDetailRes = {
   updateTime: string;
   /** 继承权限 */
   inheritPermission: boolean;
+  /** 文档权限切换中，仅公开方向 */
+  collectionPermissionTask?: {
+    /** 正在开启文档权限，false 表示正在清理 */
+    enable: boolean;
+  };
   /** collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset） */
   collectionPermissionEnabled?: boolean;
   /** 头像 */
@@ -7589,6 +8340,7 @@ export type DatasetsDetailRes = {
     | 'feishu'
     | 'yuque'
     | 'dingtalk'
+    | 'externalDataset'
     | 'unknown';
   /** 向量模型 ID */
   vectorModelId?: string;
@@ -7596,6 +8348,10 @@ export type DatasetsDetailRes = {
   agentModelId?: string;
   /** 视觉语言模型 ID */
   vlmModelId?: string;
+  /** 音频理解模型 ID */
+  audioModelId?: string;
+  /** 视频理解模型 ID */
+  videoModelId?: string;
   /** 网站配置 */
   websiteConfig?: {
     /** 网站 URL */
@@ -7681,6 +8437,19 @@ export type DatasetsDetailRes = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 第三方只读知识库插件配置 */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 删除时间 */
   deleteTime?: string | null;
@@ -7909,6 +8678,149 @@ export type DatasetsDetailRes = {
     modelId: string;
     avatar?: string;
   };
+  /** 音频理解模型 */
+  audioModel?: {
+    /** LLM 每百万 Tokens 阶梯价格；缺省免费 */
+    pricing?: {
+      /** LLM 阶梯价格，下限从上一档上限推导 */
+      tiers?: Array<{
+        /** 本档输入上限，单位 K Tokens；省略表示无限 */
+        maxInputTokensK?: number;
+        /** 每百万输入 Tokens 的积分单价 */
+        inputPrice: number;
+        /** 每百万输出 Tokens 的积分单价 */
+        outputPrice: number;
+        /** 每百万缓存读取 Tokens 的积分单价；缺省沿用输入价，0 表示免费 */
+        cacheReadPrice?: number;
+        /** 每百万缓存创建 Tokens 的积分单价；缺省沿用输入价，0 表示免费 */
+        cacheCreationPrice?: number;
+      }>;
+    };
+    provider: string;
+    model: string;
+    name: string;
+    scope: 'system' | 'team';
+    /** 同一作用域内的模型展示 rank，数值越小越靠前 */
+    sortOrder?: number;
+    tmbId?: string | null;
+    teamId?: string | null;
+    isActive?: boolean;
+    /** 模型是否即将下架 */
+    isUpcomingDeprecation?: boolean;
+    requestUrl?: string;
+    requestAuth?: string;
+    testMode?: boolean;
+    type: 'llm';
+    config: {
+      maxContext: number;
+      maxResponse: number;
+      quoteMaxToken: number;
+      maxTemperature?: number | null;
+      showTopP?: boolean;
+      responseFormatList?: string[];
+      showStopSign?: boolean;
+      /**
+       * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+       * @deprecated
+       */
+      censor?: boolean;
+      vision?: boolean;
+      audio?: boolean;
+      video?: boolean;
+      reasoning?: boolean;
+      reasoningEffort?: boolean;
+      /** 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置 */
+      reasoningEffortList?: Array<'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'>;
+      functionCall?: boolean;
+      toolChoice?: boolean;
+      defaultSystemChatPrompt?: string;
+      defaultConfig?: Record<string, unknown>;
+      fieldMap?: Record<string, string>;
+    };
+    modelId: string;
+    avatar?: string;
+  };
+  /** 视频理解模型 */
+  videoModel?: {
+    /** LLM 每百万 Tokens 阶梯价格；缺省免费 */
+    pricing?: {
+      /** LLM 阶梯价格，下限从上一档上限推导 */
+      tiers?: Array<{
+        /** 本档输入上限，单位 K Tokens；省略表示无限 */
+        maxInputTokensK?: number;
+        /** 每百万输入 Tokens 的积分单价 */
+        inputPrice: number;
+        /** 每百万输出 Tokens 的积分单价 */
+        outputPrice: number;
+        /** 每百万缓存读取 Tokens 的积分单价；缺省沿用输入价，0 表示免费 */
+        cacheReadPrice?: number;
+        /** 每百万缓存创建 Tokens 的积分单价；缺省沿用输入价，0 表示免费 */
+        cacheCreationPrice?: number;
+      }>;
+    };
+    provider: string;
+    model: string;
+    name: string;
+    scope: 'system' | 'team';
+    /** 同一作用域内的模型展示 rank，数值越小越靠前 */
+    sortOrder?: number;
+    tmbId?: string | null;
+    teamId?: string | null;
+    isActive?: boolean;
+    /** 模型是否即将下架 */
+    isUpcomingDeprecation?: boolean;
+    requestUrl?: string;
+    requestAuth?: string;
+    testMode?: boolean;
+    type: 'llm';
+    config: {
+      maxContext: number;
+      maxResponse: number;
+      quoteMaxToken: number;
+      maxTemperature?: number | null;
+      showTopP?: boolean;
+      responseFormatList?: string[];
+      showStopSign?: boolean;
+      /**
+       * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+       * @deprecated
+       */
+      censor?: boolean;
+      vision?: boolean;
+      audio?: boolean;
+      video?: boolean;
+      reasoning?: boolean;
+      reasoningEffort?: boolean;
+      /** 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置 */
+      reasoningEffortList?: Array<'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'>;
+      functionCall?: boolean;
+      toolChoice?: boolean;
+      defaultSystemChatPrompt?: string;
+      defaultConfig?: Record<string, unknown>;
+      fieldMap?: Record<string, string>;
+    };
+    modelId: string;
+    avatar?: string;
+  };
+  /** 第三方知识库关联插件的实时可用状态与能力声明 */
+  externalDatasetMeta?: {
+    /** 绑定插件当前是否处于激活可用状态 */
+    available: boolean;
+    /** 不可用原因说明 */
+    reason?: string;
+    /** 插件多语言名称 */
+    pluginName?: unknown;
+    /** 插件图标 URL */
+    pluginAvatar?: string;
+    /** 插件单层配置 Schema */
+    secretSchema?: Record<string, unknown>;
+    /** 插件检索参数能力 Schema */
+    inputSchema?: Record<string, unknown>;
+    /** 插件声明支持的运行时事件集合 */
+    supportedEvents?: Array<
+      'search' | 'validate' | 'listDatasets' | 'getDocument' | 'getChunks' | 'unknown'
+    >;
+  };
   /** 权限对象序列化后的 JSON 结构 */
   permission: {
     /** 权限角色值 */
@@ -7945,6 +8857,7 @@ export type DatasetsListReq = {
     | 'feishu'
     | 'yuque'
     | 'dingtalk'
+    | 'externalDataset'
     | Array<
         | 'folder'
         | 'dataset'
@@ -7954,6 +8867,7 @@ export type DatasetsListReq = {
         | 'feishu'
         | 'yuque'
         | 'dingtalk'
+        | 'externalDataset'
       >;
   /** 搜索关键词,按名称和简介模糊匹配 */
   searchKey?: string;
@@ -8003,6 +8917,7 @@ export type DatasetsListRes = {
       | 'feishu'
       | 'yuque'
       | 'dingtalk'
+      | 'externalDataset'
       | 'unknown';
     /** 权限对象序列化后的 JSON 结构 */
     permission: {
@@ -8071,6 +8986,10 @@ export type DatasetsListRes = {
     private?: boolean;
     /** 文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限 */
     folderAccessMode?: 'read' | 'navigate';
+    /** 外部知识库关联插件展示名称（如 Dify 知识库） */
+    externalDatasetPluginName?: string;
+    /** 外部知识库关联插件图标 */
+    externalDatasetPluginAvatar?: string;
     /** 来源成员 */
     sourceMember?: {
       /** 成员名称 */
@@ -8266,11 +9185,11 @@ export type DatasetsSearchRes = {
     a?: string;
     /** 图片 ID */
     imageId?: string;
-    /** 数据 ID */
+    /** 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID） */
     id: string;
     /** 数据集 ID */
     datasetId: string;
-    /** 集合 ID */
+    /** 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识） */
     collectionId: string;
     /** 图片预览 URL */
     imagePreivewUrl?: string;
@@ -8298,6 +9217,17 @@ export type DatasetsSearchRes = {
     indexErrorMsg?: string;
     /** 图片描述映射 */
     imageDescMap?: Record<string, string>;
+    /** 集合类型 */
+    collectionType?:
+      | 'folder'
+      | 'virtual'
+      | 'file'
+      | 'link'
+      | 'externalFile'
+      | 'apiFile'
+      | 'images'
+      | 'audio'
+      | 'video';
     /** 评分列表 */
     score: Array<{
       /** 评分类型 */
@@ -8313,6 +9243,32 @@ export type DatasetsSearchRes = {
     retrievalRank?: number;
     /** 分块或用户问题中出现的原词到标准词映射 */
     synonymMappings?: Record<string, string>;
+    /** 第三方知识库的文档、分块和可用回源能力 */
+    externalSource?: {
+      /** 远端文档 ID */
+      documentId?: string;
+      /** 远端分块 ID */
+      chunkId?: string;
+      /** 浏览器可直接打开的第三方 HTTP(S) 链接 */
+      sourceUrl?: string;
+      /** 插件显示名称 */
+      pluginName?:
+        | {
+            en: string;
+            'zh-CN': string;
+            'zh-Hant'?: string;
+            'ko-KR'?: string;
+            'tr-TR'?: string;
+            ar?: string;
+          }
+        | string;
+      capabilities?: {
+        /** 允许回源读取引用分块 */
+        getChunks?: boolean;
+        /** 允许预览文档 */
+        getDocument?: boolean;
+      };
+    };
   }>;
   meta: {
     /** 搜索耗时，毫秒 */
@@ -8352,6 +9308,10 @@ export type DatasetsUpdateReq = {
    * @deprecated
    */
   vlmModel?: string | null;
+  /** 音频理解模型 ID；未传不修改，null 或空字符串表示清空 */
+  audioModelId?: string | null;
+  /** 视频理解模型 ID；未传不修改，null 或空字符串表示清空 */
+  videoModelId?: string | null;
   /** 网站知识库配置 */
   websiteConfig?: {
     /** 网站 URL */
@@ -8393,6 +9353,19 @@ export type DatasetsUpdateReq = {
     };
     /** 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL */
     permissionSync?: boolean;
+  };
+  /** 基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文） */
+  externalDatasetConfig?: {
+    /** 第三方知识库插件 ID */
+    pluginId: string;
+    /** 插件来源，默认 system */
+    source?: string;
+    /** 远端平台知识库 ID（支持 listDatasets 的插件） */
+    remoteDatasetId?: string;
+    /** 远端平台知识库名称（仅展示） */
+    remoteDatasetName?: string;
+    /** 插件实例配置（密文字段入库加密、接口返回脱敏） */
+    secrets?: Record<string, unknown>;
   };
   /** 是否自动同步 */
   autoSync?: boolean;
@@ -8917,6 +9890,12 @@ export type ModelsSummaryRes = {
         isUpcomingDeprecation?: boolean;
         /** 模型类型，用于应用资源校验；旧版响应可能不包含此字段 */
         type?: 'llm' | 'embedding' | 'tts' | 'stt' | 'rerank';
+        /** 语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段 */
+        vision?: boolean;
+        /** 语言模型是否开启音频识别能力；非语言模型或旧版响应不包含此字段 */
+        audio?: boolean;
+        /** 语言模型是否开启视频识别能力；非语言模型或旧版响应不包含此字段 */
+        video?: boolean;
         /** 模型展示名称；无权限时也用于提示 */
         name: string;
         /** 模型 logo 地址 */

@@ -256,6 +256,7 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
                   quoteList: [
                     {
                       id: 'q1',
+                      externalSource: { chunkId: 'ext-q1' },
                       q: '历史正文',
                       datasetId: 'ds-1',
                       collectionId: 'col-1',
@@ -274,6 +275,7 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
                     },
                     {
                       id: 'q3',
+                      externalSource: { chunkId: 'ext-q3' },
                       datasetId: 'ds-1',
                       collectionId: 'col-1',
                       sourceName: 'brief-legacy.md',
@@ -393,6 +395,8 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
       { date: '2026-01-01', values: [0.91] }
     ]);
     expect('updateTime' in quotes[2]!).toBe(false);
+    expect(quotes[0]?.externalSource?.chunkId).toBe('ext-q1');
+    expect(quotes[2]?.externalSource?.chunkId).toBe('ext-q3');
 
     expect(quotes[0]?.legacyScore).toBe(0.75);
     expect(quotes[1]?.legacyScore).toBe(0);
