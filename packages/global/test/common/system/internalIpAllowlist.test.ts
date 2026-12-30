@@ -1,5 +1,6 @@
 import dns from 'dns/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createInternalAddressChecker } from '@fastgpt/global/common/system/network';
 import {
   getDomainDefaultConfig,
@@ -29,7 +30,16 @@ describe('实例内网访问白名单', () => {
       'https://user@example.org',
       'ftp://example.org'
     ]) {
-      expect(() => save([...rules, invalid]), invalid).toThrow();
+      try {
+        save([...rules, invalid]);
+      } catch (error) {
+        if (!(error instanceof ZodError)) throw error;
+        expect(error.issues, invalid).toMatchObject([
+          { code: 'custom', path: ['internalIpAllowlist', rules.length] }
+        ]);
+        continue;
+      }
+      expect.fail(`非法来源不应通过校验：${invalid}`);
     }
   });
 

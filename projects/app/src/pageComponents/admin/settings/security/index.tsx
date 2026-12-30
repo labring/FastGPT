@@ -145,6 +145,11 @@ const SecuritySettingComponent = () => {
                       variant={'link'}
                       size={'sm'}
                       color="primary.600"
+                      _focusVisible={{
+                        outline: '2px solid',
+                        outlineColor: 'primary.500',
+                        outlineOffset: '2px'
+                      }}
                       aria-haspopup="dialog"
                       onClick={() => setEditingAllowlist(true)}
                     >
