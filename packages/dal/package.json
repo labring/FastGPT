@@ -228,7 +228,9 @@
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
     "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts",
     "./db/repos/userAccount/repo": "./db/repos/userAccount/repo.ts",
-    "./db/repos/userAccount/repo.type": "./db/repos/userAccount/repo.type.ts"
+    "./db/repos/userAccount/repo.type": "./db/repos/userAccount/repo.type.ts",
+    "./db/repos/scheduledTask/repo": "./db/repos/scheduledTask/repo.ts",
+    "./db/repos/scheduledTask/repo.type": "./db/repos/scheduledTask/repo.type.ts"
   },
   "scripts": {
     "test": "vitest run -c vitest.config.ts",

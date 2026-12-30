@@ -19,6 +19,7 @@ const onWorkflowAsyncJobFailed = (
     jobId: job?.id,
     kind: job?.data?.kind,
     appId: job?.data?.appId,
+    taskId: job?.data && job.data.kind === 'scheduledTask' ? job.data.taskId : undefined,
     slotTime: job?.data?.slotTime,
     error
   };
@@ -43,6 +44,12 @@ export const processWorkflowAsyncJob = async (
       epoch: job.data.epoch ?? 1,
       attemptsStarted: job.attemptsStarted ?? 1,
       enableRecovery: true
+    });
+  } else if (job.data.kind === 'scheduledTask') {
+    await runScheduledTriggerApp({
+      appId: job.data.appId,
+      taskId: job.data.taskId,
+      slotTime: job.data.slotTime
     });
   }
 };

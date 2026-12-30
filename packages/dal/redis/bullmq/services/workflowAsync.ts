@@ -18,10 +18,32 @@ export type WorkflowAsyncScheduleTriggerJobData = {
   epoch?: number;
 };
 
-export type WorkflowAsyncJobData = WorkflowAsyncScheduleTriggerJobData;
+export type WorkflowAsyncScheduledTaskJobData = {
+  kind: 'scheduledTask';
+  appId: string;
+  taskId: string;
+  slotTime: number;
+};
+
+export type WorkflowAsyncJobData =
+  | WorkflowAsyncScheduleTriggerJobData
+  | WorkflowAsyncScheduledTaskJobData;
 
 export const WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME = 'workflow_schedule_trigger';
+export const WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME = 'workflow_scheduled_task';
 export const WORKFLOW_ASYNC_DEFAULT_CONCURRENCY = 10;
+
+/** 构造多定时任务工作流的稳定去重 jobId（同一任务同一槽位仅执行一次）。 */
+export const buildWorkflowScheduledTaskJobId = ({
+  appId,
+  taskId,
+  slotTime
+}: {
+  appId: string;
+  taskId: string;
+  slotTime: number;
+}): string =>
+  `workflow-scheduled-task-${normalizeEntityId(String(appId))}-${normalizeEntityId(String(taskId))}-${slotTime}`;
 
 /**
  * 构造定时触发工作流的稳定去重 jobId（使用 `-` 分隔以兼容 BullMQ 自定义 jobId 规范）。
@@ -123,6 +145,42 @@ export class WorkflowAsyncMQService {
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME, payload, {
+      jobId,
+      deduplication: {
+        id: jobId,
+        ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS
+      }
+    });
+  }
+
+  /**
+   * 按 `(appId, taskId, slotTime)` 投递多定时任务工作流：
+   * 稳定 jobId + deduplication 保证同一任务同一到期槽位只入队一次。
+   */
+  enqueueScheduledTask({
+    appId,
+    taskId,
+    slotTime
+  }: {
+    appId: string;
+    taskId: string;
+    slotTime: number;
+  }): Promise<Job<WorkflowAsyncJobData>> {
+    const normalizedAppId = normalizeEntityId(String(appId));
+    const normalizedTaskId = normalizeEntityId(String(taskId));
+    const jobId = buildWorkflowScheduledTaskJobId({
+      appId: normalizedAppId,
+      taskId: normalizedTaskId,
+      slotTime
+    });
+    const payload: WorkflowAsyncScheduledTaskJobData = {
+      kind: 'scheduledTask',
+      appId: normalizedAppId,
+      taskId: normalizedTaskId,
+      slotTime
+    };
+
+    return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME, payload, {
       jobId,
       deduplication: {
         id: jobId,

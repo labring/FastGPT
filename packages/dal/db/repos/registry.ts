@@ -25,6 +25,8 @@ import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { APP_CHAT_LOG_OCEANBASE_DDL } from './appChatLog/oceanbase/table';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { APP_LOG_KEYS_OCEANBASE_DDL } from './appLogKeys/oceanbase/table';
+import { scheduledTaskMongoCollection } from './scheduledTask/mongo/schema';
+import { SCHEDULED_TASK_OCEANBASE_DDL } from './scheduledTask/oceanbase/table';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { APP_RECORD_OCEANBASE_DDL } from './appRecord/oceanbase/table';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
@@ -200,6 +202,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appMongoCollection,
   appChatLogMongoCollection,
   appLogKeysMongoCollection,
+  scheduledTaskMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,
   appTemplateMongoCollection,
@@ -293,6 +296,7 @@ export const coreOceanBaseDdls: readonly string[] = [
   TEAM_INSTALLED_PLUGIN_OCEANBASE_DDL,
   APP_RECORD_OCEANBASE_DDL,
   APP_LOG_KEYS_OCEANBASE_DDL,
+  SCHEDULED_TASK_OCEANBASE_DDL,
   APP_TEMPLATE_TYPE_OCEANBASE_DDL,
   APP_TEMPLATE_OCEANBASE_DDL,
   APP_TEMPLATE_TAG_OCEANBASE_DDL,

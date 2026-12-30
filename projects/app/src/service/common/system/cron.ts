@@ -10,7 +10,7 @@ import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
 import { timerLockService } from '@fastgpt/service/common/system/timerLock/service';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { addHours } from 'date-fns';
-import { getScheduleTriggerApp } from '@/service/core/app/utils';
+import { getDueScheduledTasks, getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';

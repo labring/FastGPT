@@ -12,6 +12,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
 import { normalizeAppVersionWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { getScheduledTaskClientItems } from '@/service/core/app/scheduledTask';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import type { NextApiRequest } from 'next';
 
@@ -46,9 +47,14 @@ async function handler(req: NextApiRequest): Promise<GetAppVersionDetailResponse
     lang: getLocale(req),
     resources: normalizedWorkflow.resources
   });
+  const scheduledTasks = await getScheduledTaskClientItems({
+    appId,
+    versionId: String(result._id)
+  });
   return GetAppVersionDetailResponseSchema.parse({
     ...result,
     ...normalizedWorkflow,
+    scheduledTasks,
     versionName: result?.versionName ?? formatTime2YMDHM(result?.time)
   });
 }

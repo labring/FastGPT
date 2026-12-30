@@ -4352,6 +4352,24 @@ export class OceanBaseAppRepository
     return Number(res.numUpdatedRows ?? 0n) === 1;
   }
 
+  async clearLegacyScheduledTrigger({
+    appId,
+    tx
+  }: { appId: string } & DbWriteOptions): Promise<boolean> {
+    const executor = this.db(tx);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedAppId === null) {
+      return false;
+    }
+    const res = await executor
+      .updateTable(AppTableName)
+      .set({ scheduled_trigger_config_json: null, scheduled_trigger_next_time: null })
+      .where('_id', '=', normalizedAppId)
+      .limit(1)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows ?? 0n) === 1;
+  }
+
   async updatePin({
     teamId,
     appId,

@@ -31,7 +31,8 @@ const SimpleEdit = () => {
             ...defaultAppSelectFileConfig,
             canSelectFile: true
           }
-        }
+        },
+        scheduledTasks: appDetail.scheduledTasks
       });
     }
     return past[0].appForm;

@@ -1,5 +1,6 @@
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
   FlowNodeInputTypeEnum,
@@ -46,12 +47,16 @@ import {
 /** 将简易应用的已存工作流还原为表单；标签过滤版本沿用默认的 structured。 */
 export const appWorkflow2Form = ({
   nodes,
-  chatConfig
+  chatConfig,
+  scheduledTasks
 }: {
   nodes: StoreNodeItemType[];
   chatConfig: AppChatConfigType;
+  /** 载入版本的定时任务；缺省按空列表处理。 */
+  scheduledTasks?: ScheduledTaskClientItemType[];
 }) => {
   const defaultAppForm = getDefaultAppForm();
+  defaultAppForm.scheduledTasks = scheduledTasks ?? [];
   defaultAppForm.chatConfig = getAppChatConfig({
     chatConfig,
     isPublicFetch: true

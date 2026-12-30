@@ -17,6 +17,10 @@ import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
 import { cleanupLegacyData } from './tasks/4190/20261229_cleanup_legacy_data';
+import {
+  backfillScheduledTaskVersions,
+  SCHEDULED_TASK_VERSION_MIGRATION_ID
+} from './tasks/4190/20261225_backfill_scheduled_task_versions';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -268,6 +272,34 @@ export const systemMigrations = [
       }
     ],
     run: cleanupLegacyData
+  },
+  {
+    id: SCHEDULED_TASK_VERSION_MIGRATION_ID,
+    version: '4.19.0',
+    // 启动后在后台独立分批执行：旧单定时器迁移 + 存量定时任务回填版本绑定；写入幂等且与懒迁移兼容。
+    independent: true,
+    nameKey: i18nT('system_migration:migrations.20261225_backfill_scheduled_task_versions.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261225_backfill_scheduled_task_versions.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261225_backfill_scheduled_task_versions.result'
+    ),
+    progressSteps: [
+      {
+        key: 'apps',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_backfill_scheduled_task_versions.apps'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_backfill_scheduled_task_versions.validation'
+        )
+      }
+    ],
+    run: backfillScheduledTaskVersions
   }
 ] as const satisfies readonly SystemMigration[];
 

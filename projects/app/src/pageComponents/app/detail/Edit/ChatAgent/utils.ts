@@ -4,6 +4,7 @@ import {
   type SelectedToolItemType,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import { isKnownAgentSkillSource } from '@fastgpt/global/core/ai/skill/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type {
@@ -161,12 +162,16 @@ export const validateAgentImportWorkflow = (
 /* format app nodes to edit form */
 export const appWorkflow2AgentForm = ({
   nodes,
-  chatConfig
+  chatConfig,
+  scheduledTasks
 }: {
   nodes: StoreNodeItemType[];
   chatConfig: AppChatConfigType;
+  /** 载入版本的定时任务；缺省按空列表处理。 */
+  scheduledTasks?: ScheduledTaskClientItemType[];
 }) => {
   const defaultAppForm = getDefaultAppForm();
+  defaultAppForm.scheduledTasks = scheduledTasks ?? [];
   defaultAppForm.chatConfig = getAppChatConfig({
     chatConfig,
     isPublicFetch: true

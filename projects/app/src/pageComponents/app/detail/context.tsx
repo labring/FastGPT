@@ -54,6 +54,9 @@ type AppContextType = {
   appDetail: AppDetailType;
   openPublishedVersion: boolean;
   setAppDetail: Dispatch<SetStateAction<AppDetailType>>;
+  /** 最近一次从服务端加载或保存成功的定时任务列表（JSON 快照）；用于判断仅任务改动时的未保存状态。 */
+  savedScheduledTasks: string | null;
+  setSavedScheduledTasks: Dispatch<SetStateAction<string | null>>;
   /** 切换编辑快照（云端版本、本地草稿或历史回放）时同步推进文档世代与来源版本 ID，阻断飞行中旧保存回执污染。 */
   setDocumentSourceVersion?: (versionId: string | undefined) => void;
   loadingApp: boolean;
@@ -124,6 +127,10 @@ export const AppContext = createContext<AppContextType>({
     throw new Error('Function not implemented.');
   },
   setAppDetail: function (_value: SetStateAction<AppDetailType>): void {
+    throw new Error('Function not implemented.');
+  },
+  savedScheduledTasks: null,
+  setSavedScheduledTasks: function (_value: SetStateAction<string | null>): void {
     throw new Error('Function not implemented.');
   },
   onOpenInfoEdit: function (): void {
@@ -228,6 +235,7 @@ const AppContextProvider = ({
   );
 
   const [appDetail, setAppDetail] = useState<AppDetailType>(defaultApp);
+  const [savedScheduledTasks, setSavedScheduledTasks] = useState<string | null>(null);
 
   const setDocumentSourceVersion = useCallback((nextVersionId: string | undefined) => {
     const scope = saveScopeRef.current;
@@ -259,6 +267,7 @@ const AppContextProvider = ({
           saveScopeRef.current.sourceVersionId = res.versionId;
         }
         setAppDetail(res);
+        setSavedScheduledTasks(JSON.stringify(res.scheduledTasks ?? []));
         const { version, ...query } = router.query;
         if (openPublishedVersion && version === 'published' && query.appId === res._id) {
           void router.replace(
@@ -393,11 +402,17 @@ const AppContextProvider = ({
             nodes: data.nodes,
             edges: data.edges,
             ...(state.chatConfig === chatConfigSnapshot ? { chatConfig: data.chatConfig } : {}),
+            ...(data.scheduledTasks !== undefined && {
+              scheduledTasks: data.scheduledTasks
+            }),
             ...(data.referenceSnapshots !== undefined && {
               referenceSnapshots: data.referenceSnapshots
             })
           };
         });
+        if (data.scheduledTasks !== undefined) {
+          setSavedScheduledTasks(JSON.stringify(data.scheduledTasks));
+        }
       } else if (savedVersionId && isCurrentDocument()) {
         setAppDetail((state) =>
           state._id === scope.appId ? { ...state, versionId: savedVersionId } : state
@@ -525,6 +540,8 @@ const AppContextProvider = ({
       appDetail,
       openPublishedVersion,
       setAppDetail,
+      savedScheduledTasks,
+      setSavedScheduledTasks,
       setDocumentSourceVersion,
       loadingApp,
       updateAppDetail,
@@ -537,6 +554,7 @@ const AppContextProvider = ({
     }),
     [
       appDetail,
+      savedScheduledTasks,
       appId,
       appLatestVersion,
       currentTab,

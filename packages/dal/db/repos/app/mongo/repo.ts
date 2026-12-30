@@ -2577,6 +2577,23 @@ export class MongoAppRepository
     return result.modifiedCount === 1;
   }
 
+  async clearLegacyScheduledTrigger({
+    appId,
+    tx
+  }: { appId: string } & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const appOid = this.tryOid(appId);
+    if (appOid === null) {
+      return false;
+    }
+    const result = await this.model.updateOne(
+      { _id: appOid },
+      { $unset: { scheduledTriggerConfig: '', scheduledTriggerNextTime: '' } },
+      txOpts
+    );
+    return result.matchedCount === 1;
+  }
+
   async updatePin({
     teamId,
     appId,

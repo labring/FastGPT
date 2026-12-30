@@ -6,7 +6,7 @@ import TTSSelect from '@/components/core/app/TTSSelect';
 import WhisperConfig from '@/components/core/app/WhisperConfig';
 import InputGuideConfig from '@/components/core/app/InputGuideConfig';
 import { TTSTypeEnum } from '@/web/core/app/constants';
-import ScheduledTriggerConfig from '@/components/core/app/ScheduledTriggerConfig';
+import ScheduledTaskEntry from '@/components/core/app/ScheduledTask/entry';
 import { useContextSelector } from 'use-context-selector';
 import { AppChatConfigTypeSchema, type AppDetailType } from '@fastgpt/global/core/app/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
@@ -369,24 +369,29 @@ function WhisperGuide({ setAppDetail }: ComponentProps) {
 }
 
 function ScheduledTrigger({ setAppDetail }: ComponentProps) {
-  const scheduledTriggerConfig = useContextSelector(
+  const appId = useContextSelector(AppContext, (v) => v.appDetail._id);
+  const variables = useContextSelector(AppContext, (v) => v.appDetail.chatConfig?.variables ?? []);
+  const scheduledTasks = useContextSelector(AppContext, (v) => v.appDetail.scheduledTasks ?? []);
+  const fileConfig = useContextSelector(
     AppContext,
-    (v) => v.appDetail.chatConfig?.scheduledTriggerConfig
+    (v) => v.appDetail.chatConfig?.fileSelectConfig
   );
-  return (
-    <ScheduledTriggerConfig
-      value={scheduledTriggerConfig}
-      onChange={(e) => {
-        setAppDetail((state) => ({
-          ...state,
-          chatConfig: {
-            ...state.chatConfig,
-            scheduledTriggerConfig: e
-          }
-        }));
-      }}
+  const fileUploadEnabled = !!(
+    fileConfig &&
+    (fileConfig.canSelectFile ||
+      fileConfig.canSelectImg ||
+      fileConfig.canSelectVideo ||
+      fileConfig.canSelectAudio ||
+      fileConfig.canSelectCustomFileExtension)
+  );
+  return appId ? (
+    <ScheduledTaskEntry
+      tasks={scheduledTasks}
+      onChangeTasks={(tasks) => setAppDetail((state) => ({ ...state, scheduledTasks: tasks }))}
+      appVariables={variables}
+      fileUploadEnabled={fileUploadEnabled}
     />
-  );
+  ) : null;
 }
 
 function QuestionInputGuide({ setAppDetail }: ComponentProps) {

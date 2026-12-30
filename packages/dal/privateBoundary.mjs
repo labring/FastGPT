@@ -25,7 +25,7 @@ const LEGACY_COMMON_MONGO_ALIAS_RE = /^@fastgpt\/service\/common\/mongo(?:\/|\.[
 const RESOLVED_LEGACY_COMMON_MONGO_PATH_RE =
   /(?:^|\/)packages\/service\/common\/mongo(?:\/|\.[cm]?[jt]sx?$|$)/;
 const AUTHORIZED_LEGACY_COMMON_MONGO_IMPORTER_RE =
-  /^(?:packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/(?:20261203_backfill_user_external_accounts|20261210_migrate_chat_interactive_checkpoints|20261213_reconcile_dataset_storage)\/|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)|(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
+  /^(?:packages\/service\/common\/mongo\/|packages\/service\/common\/db\/dalRuntime\.ts$|projects\/app\/src\/instrumentation-node\.ts$|pro\/admin\/src\/instrumentation-node\.ts$|projects\/app\/src\/migration\/mongoIndexCleanup\.ts$|projects\/app\/src\/migration\/tasks\/4190\/(?:20261203_backfill_user_external_accounts|20261210_migrate_chat_interactive_checkpoints|20261213_reconcile_dataset_storage|20261225_backfill_scheduled_task_versions)\/|packages\/service\/core\/dataset\/image\/(?:schema|controller)\.ts$|projects\/app\/src\/pages\/api\/core\/dataset\/data\/v2\/list\.ts$)|(?:^|\/)(?:(?:test|tests|__tests__)\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
 const LEGACY_COMMON_MONGO_ESCAPED_LITERAL_RE = /\\(?:u|x|[\r\n\u2028\u2029])/;
 // 仅在源码包含相关路径关键字或字符串转义序列时再构建完整 TS AST，避免对数千个无关文件做无谓语法解析。
 const PRIVATE_DAL_IMPORT_PREFILTER_RE =

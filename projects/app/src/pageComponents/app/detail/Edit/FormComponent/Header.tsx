@@ -105,6 +105,7 @@ const Header = ({
         nodes,
         edges,
         chatConfig: submittedForm.chatConfig,
+        scheduledTasks: submittedForm.scheduledTasks ?? [],
         isPublish,
         versionName,
         autoSave
@@ -142,7 +143,8 @@ const Header = ({
     async (appVersion: AppVersionSchemaType) => {
       const appForm = form2AppWorkflowFn({
         nodes: appVersion.nodes,
-        chatConfig: appVersion.chatConfig
+        chatConfig: appVersion.chatConfig,
+        scheduledTasks: appVersion.scheduledTasks
       });
 
       forbiddenSaveSnapshotRef.current = false;

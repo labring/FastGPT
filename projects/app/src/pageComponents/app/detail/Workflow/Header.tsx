@@ -49,6 +49,10 @@ const Header = () => {
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
   const parentId = useContextSelector(AppContext, (v) => v.appDetail.parentId);
+  const scheduledTasks = useContextSelector(AppContext, (v) => v.appDetail.scheduledTasks);
+  const setAppDetail = useContextSelector(AppContext, (v) => v.setAppDetail);
+  const savedScheduledTasks = useContextSelector(AppContext, (v) => v.savedScheduledTasks);
+  const setSavedScheduledTasks = useContextSelector(AppContext, (v) => v.setSavedScheduledTasks);
   const {
     isOpen: isOpenBackConfirm,
     onOpen: onOpenBackConfirm,
@@ -57,8 +61,23 @@ const Header = () => {
 
   const openWorkflowTest = useWorkflowModalValue((v) => v.openWorkflowTest);
   const { versions, switchVersion, switchCloudVersion } = useWorkflowHistory();
+
+  // Scheduled tasks are part of a version: loading a cloud version must load its tasks too,
+  // otherwise the next save would carry the previous task list onto the new version.
+  const onSwitchCloudVersion = useCallback(
+    (appVersion: Parameters<typeof switchCloudVersion>[0]) => {
+      const switched = switchCloudVersion(appVersion);
+      if (switched) {
+        const versionTasks = JSON.stringify(appVersion.scheduledTasks ?? []);
+        setAppDetail((state) => ({ ...state, scheduledTasks: appVersion.scheduledTasks ?? [] }));
+        setSavedScheduledTasks(versionTasks);
+      }
+      return switched;
+    },
+    [setAppDetail, setSavedScheduledTasks, switchCloudVersion]
+  );
   const {
-    isSaved,
+    isSaved: workflowIsSaved,
     leaveSaveSign,
     createSaveRequest,
     markSaved,
@@ -66,6 +85,10 @@ const Header = () => {
     serializeWorkflowAndCheck: flowData2StoreDataAndCheck,
     checkWorkflowForPublish
   } = useWorkflowPersistence();
+  // The workflow runtime does not observe scheduled tasks: a task-only change is unsaved work too.
+  const tasksDirty =
+    savedScheduledTasks !== null && savedScheduledTasks !== JSON.stringify(scheduledTasks ?? []);
+  const isSaved = workflowIsSaved && !tasksDirty;
   const leaveSaveSignRef = leaveSaveSign;
 
   const activePanel = useWorkflowModalValue((v) => v.activePanel);
@@ -89,6 +112,8 @@ const Header = () => {
       const saved = await onSaveApp(
         {
           ...request.data,
+          // 定时任务的工作副本独立于工作流 Runtime，显式保存时随载荷整体提交。
+          scheduledTasks: scheduledTasks ?? [],
           isPublish,
           versionName
         },
@@ -100,7 +125,7 @@ const Header = () => {
     },
     {
       manual: true,
-      refreshDeps: [appId, onSaveApp, createSaveRequest, markSaved]
+      refreshDeps: [appId, onSaveApp, createSaveRequest, markSaved, scheduledTasks]
     }
   );
 
@@ -225,7 +250,7 @@ const Header = () => {
             closePanel();
           }}
           past={versions}
-          onSwitchCloudVersion={switchCloudVersion}
+          onSwitchCloudVersion={onSwitchCloudVersion}
           onSwitchTmpVersion={switchVersion}
         />
       )}
