@@ -316,9 +316,14 @@ export const setInputValue = ({
     isLiteralInputRenderType(currentSelectedType)
       ? currentSelectedType
       : input.renderTypeList.find(isLiteralInputRenderType)!;
+  const automationMeta = getInputAutomationMeta(
+    document.nodes.find((item) => item.nodeId === nodeId)!.flowNodeType,
+    inputKey
+  );
   const effectiveValue = getWorkflowInputValueForValidation({
     input: { ...input, selectedType: literalType },
-    value
+    value,
+    automationMeta
   });
   if (!valueMatchesType(effectiveValue, input.valueType)) {
     throw new WorkflowCommandError([
@@ -331,13 +336,7 @@ export const setInputValue = ({
       }
     ]);
   }
-  const valueSchema = getNodeInputValueSchema({
-    input,
-    automationMeta: getInputAutomationMeta(
-      document.nodes.find((item) => item.nodeId === nodeId)!.flowNodeType,
-      inputKey
-    )
-  });
+  const valueSchema = getNodeInputValueSchema({ input, automationMeta });
   if (valueSchema)
     assertValueSchema({ value: effectiveValue, schema: valueSchema, nodeId, inputKey });
 

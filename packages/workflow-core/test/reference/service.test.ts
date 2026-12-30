@@ -277,6 +277,35 @@ describe('input mutation services', () => {
     setInputValue({ document, nodeId: 'ai', inputKey: promptInput.key, value: 'valid' });
   });
 
+  it('sets datasetSearchNode datasets without projecting objects to IDs when automationMeta owns schema', () => {
+    const nodeId = 'kbNode';
+    document.nodes.push({
+      nodeId,
+      name: 'KB',
+      flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.datasetSelectList,
+          label: 'Select dataset',
+          renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+          selectedType: FlowNodeInputTypeEnum.selectDataset,
+          valueType: WorkflowIOValueTypeEnum.selectDataset,
+          required: true,
+          customJsonSchema: { type: 'array', items: { type: 'string' } },
+          value: []
+        }
+      ],
+      outputs: []
+    });
+    const params = { document, nodeId, inputKey: NodeInputKeyEnum.datasetSelectList };
+    const value = [{ datasetId: '507f1f77bcf86cd799439011' }];
+    expect(() => setInputValue({ ...params, value })).not.toThrow();
+    expect(document.nodes.find((node) => node.nodeId === nodeId)?.inputs[0]?.value).toEqual(value);
+    expect(() => setInputValue({ ...params, value: [{ name: 'Missing ID' }] })).toThrow(
+      WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid
+    );
+  });
+
   it.each([
     { valueType: WorkflowIOValueTypeEnum.object, value: { name: 'Alice', enabled: true } },
     { valueType: WorkflowIOValueTypeEnum.arrayObject, value: [{ name: 'Alice' }] },
