@@ -15,7 +15,12 @@ const i18nMocks = vi.hoisted(() => ({
   setLangToStorage: vi.fn(),
   getLangMapping: vi.fn((lang: string) => lang)
 }));
-const userMocks = vi.hoisted(() => ({ getTokenLogin: vi.fn(), putUserInfo: vi.fn() }));
+const userMocks = vi.hoisted(() => ({
+  getTokenLogin: vi.fn(),
+  putUserInfo: vi.fn(),
+  updateContact: vi.fn(),
+  updateNotificationAccount: vi.fn()
+}));
 vi.mock('@/web/support/user/api', () => userMocks);
 const planMocks = vi.hoisted(() => ({ getTeamPlanStatus: vi.fn() }));
 vi.mock('@/web/support/user/team/api', () => ({
@@ -78,6 +83,7 @@ describe('useUserStore', () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
+    userMocks.getTokenLogin.mockReset();
     planMocks.getTeamPlanStatus.mockResolvedValue(null);
     localStorageMock.clear();
     vi.stubGlobal('localStorage', localStorageMock);
@@ -119,6 +125,59 @@ describe('useUserStore', () => {
       expect(useUserStore.getState().userInfo?._id).toBe(user._id);
     }
   );
+
+  it.each(['contact', 'notification_account'] as const)(
+    'keeps the saved %s unbind if session reads fail without repeating the write',
+    async (mode) => {
+      const user = buildUser('en');
+      user.contact = 'personal@example.com';
+      user.team.notificationAccount = 'team@example.com';
+      const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+      setUserInfo(user);
+      userMocks.getTokenLogin.mockRejectedValue(new Error('offline'));
+
+      await expect(saveNotificationBinding(mode, { contact: null })).resolves.toEqual({
+        refreshed: false
+      });
+      expect(userMocks.getTokenLogin).toHaveBeenCalledTimes(2);
+      expect(userMocks.updateContact).toHaveBeenCalledTimes(mode === 'contact' ? 1 : 0);
+      expect(userMocks.updateNotificationAccount).toHaveBeenCalledTimes(mode === 'contact' ? 0 : 1);
+      expect(useUserStore.getState().userInfo).toMatchObject({
+        contact: mode === 'contact' ? '' : user.contact,
+        team: { notificationAccount: mode === 'contact' ? user.team.notificationAccount : '' }
+      });
+    }
+  );
+
+  it('retries only the read and keeps the server profile when changing a team notification address', async () => {
+    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+    setUserInfo(buildUser('en'));
+    const account = 'team@example.com';
+    const refreshed = buildUser('en');
+    refreshed.contact = account;
+    refreshed.team.notificationAccount = account;
+    userMocks.getTokenLogin
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(refreshed);
+
+    await expect(
+      saveNotificationBinding('notification_account', { contact: account, verifyCode: '123456' })
+    ).resolves.toEqual({ refreshed: true });
+    expect(userMocks.updateNotificationAccount).toHaveBeenCalledExactlyOnceWith({
+      account,
+      verifyCode: '123456'
+    });
+    expect(useUserStore.getState().userInfo).toEqual(refreshed);
+  });
+
+  it('does not retry or restore a rejected identity after saving notifications', async () => {
+    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+    setUserInfo(buildUser('en'));
+    userMocks.getTokenLogin.mockRejectedValueOnce(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
+    await saveNotificationBinding('contact', { contact: null });
+    expect(userMocks.getTokenLogin).toHaveBeenCalledTimes(1);
+    expect(useUserStore.getState().userInfo).toBeNull();
+  });
 
   const startTimezoneEdit = (timezone: string) => {
     const pending = Promise.withResolvers<void>();

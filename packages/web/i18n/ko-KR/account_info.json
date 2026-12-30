@@ -107,6 +107,7 @@
   "current_notification_contact": "현재 연결된 연락처",
   "new_notification_contact": "새 연락처",
   "notification_bind": "연결",
+  "notification_saved_refresh_failed": "알림 설정이 저장되었습니다. 최신 정보를 동기화하려면 페이지를 새로 고침하세요.",
   "notification_unbind": "연결 해제",
   "notification_unbound": "연결 안 됨",
   "notification_unbound_success": "알림 계정 연결이 해제되었습니다",

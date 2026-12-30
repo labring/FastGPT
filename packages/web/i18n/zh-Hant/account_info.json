@@ -106,6 +106,7 @@
   "current_notification_contact": "目前綁定",
   "new_notification_contact": "新聯絡方式",
   "notification_bind": "綁定",
+  "notification_saved_refresh_failed": "通知設定已儲存，暫時無法同步最新資訊，請重新整理頁面。",
   "notification_unbind": "解除綁定",
   "notification_unbound": "未綁定",
   "notification_unbound_success": "已解除通知帳號綁定",

@@ -4,7 +4,7 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
 import { useForm, useWatch } from 'react-hook-form';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { updateContact, updateNotificationAccount } from '@/web/support/user/api';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSendCode } from '@/web/support/user/hooks/useSendCode';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -23,7 +23,8 @@ const UpdateContactModal = ({
   mode: 'contact' | 'notification_account';
 }) => {
   const { t } = useTranslation();
-  const { userInfo, initUserInfo } = useUserStore();
+  const { toast } = useToast();
+  const { userInfo, saveNotificationBinding } = useUserStore();
   const { feConfigs } = useSystemStore();
   const isTeam = mode === 'notification_account';
   const boundAccount = isTeam ? userInfo?.team.notificationAccount : userInfo?.contact;
@@ -38,38 +39,24 @@ const UpdateContactModal = ({
 
   const [account, verifyCode] = useWatch({ control, name: ['contact', 'verifyCode'] });
 
-  const { runAsync: onSubmit, loading: isLoading } = useRequest(
-    async (data: FormType) => {
-      if (mode === 'contact') {
-        await updateContact(data);
-      } else {
-        await updateNotificationAccount({
-          account: data.contact,
-          verifyCode: data.verifyCode
-        });
-      }
-      await initUserInfo();
-    },
-    {
-      onSuccess: onClose,
-      successToast: t('common:support.user.info.bind_notification_success'),
-      errorToast: t('common:support.user.info.bind_notification_error')
-    }
-  );
-
   const [confirmingUnbind, setConfirmingUnbind] = useState(false);
-  const { run: unbind, loading: unbinding } = useRequest(
-    async () => {
-      if (isTeam) {
-        await updateNotificationAccount({ account: null });
-      } else {
-        await updateContact({ contact: null });
-      }
-      await initUserInfo();
-    },
+  const { run: save, loading: isLoading } = useRequest(
+    (data: FormType | null) => saveNotificationBinding(mode, data ?? { contact: null }),
     {
-      onSuccess: onClose,
-      successToast: t('account_info:notification_unbound_success')
+      onSuccess: ({ refreshed }, [data]) => {
+        onClose();
+        toast({
+          status: refreshed ? 'success' : 'warning',
+          title: !refreshed
+            ? t('account_info:notification_saved_refresh_failed')
+            : data
+              ? t('common:support.user.info.bind_notification_success')
+              : t('account_info:notification_unbound_success')
+        });
+      },
+      errorToast: confirmingUnbind
+        ? t('common:Error')
+        : t('common:support.user.info.bind_notification_error')
     }
   );
   const { SendCodeBox } = useSendCode({
@@ -83,17 +70,17 @@ const UpdateContactModal = ({
       <MyModal
         isOpen
         isCentered
-        onClose={unbinding ? undefined : cancelUnbind}
+        onClose={isLoading ? undefined : cancelUnbind}
         title={
           isTeam ? t('account_info:unbind_team_title') : t('account_info:unbind_personal_title')
         }
         borderRadius="10px"
         footer={
           <>
-            <Button size="sm" variant="whiteBase" isDisabled={unbinding} onClick={cancelUnbind}>
+            <Button size="sm" variant="whiteBase" isDisabled={isLoading} onClick={cancelUnbind}>
               {t('common:Cancel')}
             </Button>
-            <Button size="sm" variant="dangerFill" isLoading={unbinding} onClick={() => unbind()}>
+            <Button size="sm" variant="dangerFill" isLoading={isLoading} onClick={() => save(null)}>
               {t('account_info:notification_unbind')}
             </Button>
           </>
@@ -129,14 +116,14 @@ const UpdateContactModal = ({
     <MyModal
       isOpen
       isCentered
-      onClose={onClose}
+      onClose={isLoading ? undefined : onClose}
       title={
         isTeam ? t('account_team:team_notifications') : t('account_info:personal_notifications')
       }
       borderRadius="10px"
       footer={
         <>
-          <Button variant="whiteBase" size="sm" onClick={onClose}>
+          <Button variant="whiteBase" size="sm" isDisabled={isLoading} onClick={onClose}>
             {canBind ? t('common:Cancel') : t('common:Close')}
           </Button>
           {canBind && (
@@ -145,7 +132,7 @@ const UpdateContactModal = ({
               size="sm"
               isLoading={isLoading}
               isDisabled={!account || !verifyCode}
-              onClick={handleSubmit((data) => onSubmit(data))}
+              onClick={handleSubmit((data) => save(data))}
             >
               {t('common:Confirm')}
             </Button>

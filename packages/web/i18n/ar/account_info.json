@@ -106,6 +106,7 @@
   "current_notification_contact": "جهة الاتصال المرتبطة حاليًا",
   "new_notification_contact": "جهة اتصال جديدة",
   "notification_bind": "ربط",
+  "notification_saved_refresh_failed": "تم حفظ إعدادات الإشعارات. حدّث الصفحة لمزامنة أحدث المعلومات.",
   "notification_unbind": "إلغاء الربط",
   "notification_unbound": "غير مرتبط",
   "notification_unbound_success": "تم إلغاء ربط حساب الإشعارات",

@@ -4,7 +4,14 @@ import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { getErrResponse } from '@fastgpt/global/common/error/utils';
 
 import type { UserUpdateParams } from '@/types/user';
-import { getTokenLogin, putUserInfo } from '@/web/support/user/api';
+import type { UpdateContactBodyType } from '@fastgpt/global/openapi/support/user/account/update/api';
+import { canManageTeamNotifications } from '@fastgpt/global/support/user/team/controller';
+import {
+  getTokenLogin,
+  putUserInfo,
+  updateContact,
+  updateNotificationAccount
+} from '@/web/support/user/api';
 import type { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import type { UserType } from '@fastgpt/global/support/user/type';
 import type { ClientTeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
@@ -22,6 +29,10 @@ type State = {
   loadUserInfo: () => Promise<UserType>;
   initUserInfo: () => Promise<UserType | null>;
   setUserInfo: (user: UserType | null) => void;
+  saveNotificationBinding: (
+    mode: 'contact' | 'notification_account',
+    data: UpdateContactBodyType
+  ) => Promise<{ refreshed: boolean }>;
   updateUserInfo: (user: UserUpdateParams) => Promise<void>;
 
   teamPlanStatus: ClientTeamPlanStatusType | null;
@@ -82,6 +93,36 @@ export const useUserStore = create<State>()(
               state.userInfo = user ? user : null;
               state.isTeamAdmin = !!user?.team?.permission?.hasManagePer;
             });
+          },
+          async saveNotificationBinding(mode, data) {
+            const memberId = get().userInfo?.team.tmbId;
+            if (mode === 'contact') {
+              await updateContact(data);
+            } else {
+              await updateNotificationAccount(
+                data.contact === null
+                  ? { account: null }
+                  : { account: data.contact, verifyCode: data.verifyCode }
+              );
+            }
+
+            // 写入已成功，验证码可能已消费。只重试会话读取，切换身份或失去权限后不回填。
+            const sameMember = () => !!memberId && get().userInfo?.team.tmbId === memberId;
+            for (let attempt = 0; attempt < 2 && sameMember(); attempt++) {
+              if (await get().initUserInfo()) return { refreshed: true };
+            }
+            const current = get().userInfo;
+            if (current && sameMember()) {
+              const account = data.contact ?? '';
+              if (mode === 'contact') {
+                set({ userInfo: { ...current, contact: account } });
+              } else if (canManageTeamNotifications(current.team)) {
+                set({
+                  userInfo: { ...current, team: { ...current.team, notificationAccount: account } }
+                });
+              }
+            }
+            return { refreshed: false };
           },
           async updateUserInfo(user: UserUpdateParams) {
             const current = get().userInfo;
