@@ -301,7 +301,9 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
       <Box mt={[0, 6]} fontSize={'sm'}>
         <Flex alignItems={'center'}>
           <Box {...labelStyles}>{t('account_info:user_account')}&nbsp;</Box>
-          <Box flex={1}>{userInfo?.username}</Box>
+          <Box flex={1} minW={0} overflowWrap="anywhere">
+            {userInfo?.username}
+          </Box>
         </Flex>
         {canManagePassword && (
           <Flex mt={4} alignItems={'center'}>
@@ -394,7 +396,9 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         {feConfigs?.isPlus && (
           <Flex mt={[4, 4]} alignItems={'center'}>
             <Box {...labelStyles}>{t('account_info:member_name')}&nbsp;</Box>
-            <Box flex={1}>{memberDisplayName}</Box>
+            <Box flex={1} minW={0} overflowWrap="anywhere">
+              {memberDisplayName}
+            </Box>
             <Button
               {...actionButtonStyles}
               variant={'whitePrimary'}
