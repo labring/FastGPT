@@ -18,6 +18,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish_latest: ${{ steps.version.outputs.publish_latest }}
     steps:
       - name: Validate release version
         id: version
@@ -38,6 +39,10 @@ jobs:
           if [[ ! "$VERSION" =~ ^v ]]; then
             echo "::error::Version must start with v. Current value: ${VERSION}"
             exit 1
+          fi
+          # Only stable release versions may move latest. Check before adding any image suffix.
+          if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "publish_latest=true" >> "$GITHUB_OUTPUT"
           fi
           RANDOM_SUFFIX="$(openssl rand -hex 4)"
           echo "version=${VERSION}-${RANDOM_SUFFIX}" >> "$GITHUB_OUTPUT"
@@ -170,8 +175,9 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Set image name and tag
+        env:
+          VERSION: ${{ needs.validate-version.outputs.version }}
         run: |
-          VERSION="${{ needs.validate-version.outputs.version }}"
           echo "Git_Tag=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:${VERSION}" >> $GITHUB_ENV
           echo "Git_Latest=ghcr.io/${{ github.repository_owner }}/${{ matrix.sub_routes.repo }}:latest" >> $GITHUB_ENV
 
@@ -210,7 +216,11 @@ jobs:
             done
           }
 
-          for TAG in "${Git_Tag}" "${Git_Latest}"; do
+          TAGS=("${Git_Tag}")
+          if [[ "${{ needs.validate-version.outputs.publish_latest }}" == "true" ]]; then
+            TAGS+=("${Git_Latest}")
+          fi
+          for TAG in "${TAGS[@]}"; do
             retry_imagetools_create "$TAG" "${GHCR_SOURCES[@]}"
             sleep 5
           done
