@@ -1,6 +1,5 @@
 import Avatar from '@fastgpt/web/components/common/Avatar';
-import { Box } from '@chakra-ui/react';
-import { useTheme } from '@chakra-ui/system';
+import { Box, useTheme } from '@chakra-ui/react';
 import React from 'react';
 import type { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 
