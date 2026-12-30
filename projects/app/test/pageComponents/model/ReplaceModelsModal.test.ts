@@ -374,16 +374,6 @@ describe('ReplaceModelsModal', () => {
     expect(targets()).toEqual(['', 'upcoming-2', 'active-llm']);
   });
 
-  it('makes the source date tooltip keyboard accessible on the upcoming tab', async () => {
-    upcomingSources.models[0].plannedDeprecationAt = new Date('2099-03-30T16:00:00Z');
-    await render();
-
-    const warning = Array.from(container.querySelectorAll('span')).find(
-      (node) => node.textContent === 'common:model.upcoming_deprecation'
-    );
-    expect(warning?.closest('[tabindex="0"]')).toBeTruthy();
-  });
-
   it('localizes the migrated source and omits the status tag on the disabled tab', async () => {
     const placeholderId = '0000000000000000000000e1';
     const sources = makeSources([

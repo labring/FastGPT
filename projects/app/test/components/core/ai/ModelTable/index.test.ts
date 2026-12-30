@@ -138,12 +138,18 @@ describe('ModelTable display ordering', () => {
     expect(mocks.useRequest).toHaveBeenCalledWith(mocks.getPublicModelCatalog, { manual: false });
   });
 
-  it('shows the date before the warning window only in the member catalog and keeps legacy warnings', () => {
+  it('uses the warning flag for member tags and never shows warnings on public pricing', () => {
+    const scheduled = {
+      ...models[4],
+      testMode: true,
+      plannedDeprecationAt: '2099-03-30T16:00:00Z'
+    };
     const catalog = {
       providers,
       models: [
-        { ...models[4], testMode: true, plannedDeprecationAt: '2099-03-30T16:00:00.000Z' },
-        { ...models[5], testMode: true, isUpcomingDeprecation: true }
+        { ...scheduled, isUpcomingDeprecation: true },
+        { ...models[5], testMode: true, isUpcomingDeprecation: true },
+        { ...scheduled, modelId: 'later', isUpcomingDeprecation: false }
       ]
     };
     mocks.useModelQuery.mockReturnValue({ data: catalog });
@@ -151,7 +157,9 @@ describe('ModelTable display ordering', () => {
     const member = renderTable(true);
     expect(member.labels[0]).toContain('common:model.deprecation_date:2099-03-31');
     expect(member.labels[1]).toContain('common:model.upcoming_deprecation');
-    expect(member.labels.join('')).not.toContain('Beta');
+    expect(member.labels.slice(0, 2).join('')).not.toContain('Beta');
+    expect(member.labels[2]).not.toContain('deprecation');
+    expect(member.labels[2]).toContain('Beta');
     const price = renderTable(false);
     expect(price.labels.join('')).not.toContain('deprecation');
     expect(price.labels[0]).toContain('Beta');

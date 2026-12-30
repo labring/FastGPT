@@ -308,23 +308,22 @@ afterAll(() => {
 });
 
 describe('ModelConfigTable sorting', () => {
-  it('shows dates for active models, keeps disabled status and opens notification history directly', async () => {
+  it('shows dates only for active warnings and opens notification history directly', async () => {
     await act(async () => button('cancel_sort').click());
     const plannedDeprecationAt = new Date('2099-03-30T16:00:00Z');
     await act(async () =>
       mocks.setMockModels?.([
-        { ...models[0], plannedDeprecationAt },
-        { ...models[1], isActive: false, plannedDeprecationAt },
-        { ...models[2], isActive: undefined, isUpcomingDeprecation: true, plannedDeprecationAt }
+        { ...models[0], isUpcomingDeprecation: true, plannedDeprecationAt },
+        { ...models[1], isActive: false, isUpcomingDeprecation: true, plannedDeprecationAt },
+        { ...models[2], isUpcomingDeprecation: false, plannedDeprecationAt }
       ])
     );
     const rows = host.querySelectorAll('tbody tr');
     expect(rows[0].textContent).toContain('common:model.deprecation_date:2099-03-31');
-    for (const row of [rows[1], rows[2]]) {
-      expect(row.textContent).toContain('config_model:replace_inactive');
-      expect(row.textContent).not.toContain('2099-03-31');
-      expect(row.textContent).not.toContain('common:model.upcoming_deprecation');
-    }
+    expect(rows[1].textContent).toContain('config_model:replace_inactive');
+    expect(rows[1].textContent).not.toContain('2099-03-31');
+    expect(rows[2].textContent).not.toContain('2099-03-31');
+    expect(rows[2].textContent).not.toContain('common:model.upcoming_deprecation');
     const history = Array.from(host.querySelectorAll('button')).find(
       (item) => item.textContent === 'config_model:model_deprecation.history_title'
     );

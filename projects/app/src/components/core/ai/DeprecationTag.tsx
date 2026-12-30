@@ -1,8 +1,5 @@
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  formatDeprecationDate,
-  getDeprecationDaysRemaining
-} from '@fastgpt/global/core/ai/model/deprecation';
+import { formatDeprecationDate } from '@fastgpt/global/core/ai/model/deprecation';
 import type { MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyTag from '@fastgpt/web/components/common/Tag';
@@ -35,7 +32,7 @@ const DeprecationTag = ({
   );
 };
 
-/** 管理和账号列表从登记时显示日期，停用、预警和 Beta 三种标签互斥。 */
+/** 列表沿用模型开关，日期只决定预警文案。 */
 export const ModelTableStatusTag = ({
   model
 }: {
@@ -55,7 +52,8 @@ export const ModelTableStatusTag = ({
         </MyTag>
       );
     }
-    if (model.plannedDeprecationAt && getDeprecationDaysRemaining(model.plannedDeprecationAt) > 0) {
+    if (model.isUpcomingDeprecation) {
+      if (!model.plannedDeprecationAt) return <DeprecationTag size="sm" />;
       return (
         <MyTag type="fill" colorSchema="lightRed" fontSize="10px" px={2} flexShrink={0}>
           {t('common:model.deprecation_date', {
@@ -64,7 +62,6 @@ export const ModelTableStatusTag = ({
         </MyTag>
       );
     }
-    if (model.isUpcomingDeprecation) return <DeprecationTag size="sm" />;
   }
   return model.testMode ? <TestModeBetaTag /> : null;
 };

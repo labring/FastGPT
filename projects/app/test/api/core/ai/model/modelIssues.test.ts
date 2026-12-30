@@ -83,7 +83,7 @@ afterEach(() => {
 });
 
 describe('GET /api/core/ai/model/references/issues', () => {
-  it('adds the current deprecation date to personal replacement issues and their summary', async () => {
+  it('adds the current date only to the warning shown for a personal replacement issue', async () => {
     const owner = await getUser('model-issues-upcoming-owner');
     const { llm } = getModelTestDefaults();
     if (!llm) throw new Error('Expected the default language model');
@@ -104,7 +104,7 @@ describe('GET /api/core/ai/model/references/issues', () => {
       query: { category: 'agent', pageSize: '10' }
     });
     expect(data.list[0].issues[0]).toMatchObject({ modelId, plannedDeprecationAt });
-    expect(data.models[0]).toMatchObject({ modelId, plannedDeprecationAt });
+    expect(data.models[0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
   it('short-circuits without resource ACL or model catalog reads and rejects an inactive member', async () => {
