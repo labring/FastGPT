@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   getTeamModelHandle: vi.fn(),
   getAuthorizedModelIds: vi.fn(),
   getModelData: vi.fn(),
-  getTeamPlanStatus: vi.fn(),
+  getTeamFileUploadLimits: vi.fn(),
   assertUploadRateLimit: vi.fn(),
   createUploadDatasetFileURL: vi.fn(),
   isDatasetMediaParseInlineMode: vi.fn()
@@ -27,8 +27,8 @@ vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
 vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
   getAuthorizedModelIds: mocks.getAuthorizedModelIds
 }));
-vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
-  getTeamPlanStatus: mocks.getTeamPlanStatus
+vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
+  getTeamFileUploadLimits: mocks.getTeamFileUploadLimits
 }));
 vi.mock('@fastgpt/service/common/rateLimit/interface/upload', () => ({
   assertUploadRateLimit: mocks.assertUploadRateLimit
@@ -54,10 +54,6 @@ const invoke = (body: Record<string, unknown>) => {
 describe('presignDatasetFilePostUrl upload limits', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    global.feConfigs = {
-      ...global.feConfigs,
-      limit: { ...global.feConfigs?.limit, uploadFileMaxSize: 1000, uploadFileMaxAmount: 1000 }
-    };
     mocks.isProVersion.mockReturnValue(true);
     mocks.isDatasetMediaParseInlineMode.mockReturnValue(false);
     mocks.authDataset.mockResolvedValue({
@@ -74,9 +70,6 @@ describe('presignDatasetFilePostUrl upload limits', () => {
     mocks.getTeamModelHandle.mockResolvedValue({ getModelData: mocks.getModelData });
     mocks.getAuthorizedModelIds.mockResolvedValue(new Set([AUDIO_MODEL_ID, VIDEO_MODEL_ID]));
     mocks.getModelData.mockReturnValue({ modelId: AUDIO_MODEL_ID });
-    mocks.getTeamPlanStatus.mockResolvedValue({
-      standard: { maxUploadFileSize: 0, maxUploadFileCount: 0 }
-    });
     mocks.createUploadDatasetFileURL.mockImplementation(async ({ maxFileSize }) => ({
       uploadMode: 'single',
       url: 'https://storage.example.com/upload',
@@ -88,20 +81,21 @@ describe('presignDatasetFilePostUrl upload limits', () => {
     }));
   });
 
-  it.each([
-    { maxUploadFileSize: 0, maxUploadFileCount: 0, expectedSize: 1000, expectedCount: 1000 },
-    { maxUploadFileSize: 20, maxUploadFileCount: 2, expectedSize: 20, expectedCount: 2 }
-  ])('uses the same limits for validation and response: %j', async (plan) => {
-    mocks.getTeamPlanStatus.mockResolvedValue({ standard: plan });
+  it('uses the resolved file limits for document presigning and rate limiting', async () => {
+    mocks.getTeamFileUploadLimits.mockResolvedValue({
+      maxUploadFileSize: 20,
+      maxUploadFileCount: 2
+    });
     const result = await invoke({ filename: 'file.pdf' });
+    expect(mocks.getTeamFileUploadLimits).toHaveBeenCalledExactlyOnceWith('team-1');
     expect(mocks.assertUploadRateLimit).toHaveBeenCalledWith({
       identity: 'user-1',
-      limit: plan.expectedCount
+      limit: 2
     });
     expect(mocks.createUploadDatasetFileURL).toHaveBeenCalledWith(
-      expect.objectContaining({ maxFileSize: plan.expectedSize })
+      expect.objectContaining({ maxFileSize: 20 })
     );
-    expect(result).toMatchObject({ maxSize: plan.expectedSize * 1024 ** 2 });
+    expect(result).toMatchObject({ maxSize: 20 * 1024 ** 2 });
   });
 
   it('blocks media presign on community edition and non-generic datasets', async () => {
@@ -139,11 +133,8 @@ describe('presignDatasetFilePostUrl upload limits', () => {
   ])(
     'validates matching model slot and applies independent $maxFileSize MB / 10 files limit for $fileCategory',
     async ({ fileCategory, filename, modelId, maxFileSize }) => {
-      mocks.getTeamPlanStatus.mockResolvedValue({
-        standard: { maxUploadFileSize: 50, maxUploadFileCount: 5 }
-      });
       const result = await invoke({ filename, fileCategory });
-      expect(mocks.getTeamPlanStatus).not.toHaveBeenCalled();
+      expect(mocks.getTeamFileUploadLimits).not.toHaveBeenCalled();
       expect(mocks.getModelData).toHaveBeenCalledWith(
         { modelId },
         expect.objectContaining({ type: 'llm', [fileCategory]: true })

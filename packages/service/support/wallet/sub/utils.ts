@@ -679,22 +679,25 @@ export const teamPoint = {
 };
 export const teamQPM = {
   getTeamQPMLimit: async (teamId: string): Promise<number | undefined> => {
-    // 1. 尝试从缓存中获取
     const cached = await teamQpmCache.getCachedLimit(teamId);
 
     if (cached !== null) {
       return cached;
     }
 
-    // 2. Computed
+    // 缺少标准套餐时只读取系统上限，避免触发免费订阅的补建或重置。
+    const { commercial, performance } = getSystemInstanceConfig();
+    if (!commercial.subPlans?.standard) {
+      return performance.chat.maxQpm;
+    }
+
     const { status: teamPlanStatus, cacheable } = await readTeamPlanSnapshot({ teamId });
     const limit = teamPlanStatus[SubTypeEnum.standard]?.requestsPerMinute;
 
     if (!limit) {
-      return getSystemInstanceConfig().performance.chat.maxQpm;
+      return performance.chat.maxQpm;
     }
 
-    // 3. Set cache
     if (cacheable) {
       await teamQPM.setCachedTeamQPMLimit(teamId, limit);
     }

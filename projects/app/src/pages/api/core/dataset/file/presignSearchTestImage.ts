@@ -1,11 +1,9 @@
-import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
-import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
+import { getTeamFileUploadLimits } from '@fastgpt/service/support/wallet/sub/service';
 import { imageFileType } from '@fastgpt/global/common/file/constants';
 import {
   parseAllowedExtensions,
@@ -36,11 +34,7 @@ async function handler(
     authApiKey: true
   });
 
-  const planStatus = await getTeamPlanStatus({ teamId });
-  const uploadLimits = getFileUploadLimits({
-    teamPlan: planStatus.standard,
-    systemLimit: getSystemInstanceConfig().resource
-  });
+  const uploadLimits = await getTeamFileUploadLimits(teamId);
   await assertUploadRateLimit({
     identity: String(userId),
     limit: uploadLimits.maxUploadFileCount

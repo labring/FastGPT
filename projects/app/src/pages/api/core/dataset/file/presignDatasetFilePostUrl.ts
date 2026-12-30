@@ -1,12 +1,8 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import { isDatasetMediaParseInlineMode } from '@fastgpt/service/core/dataset/mediaParse';
-import {
-  getDatasetMediaUploadLimits,
-  getFileUploadLimits
-} from '@fastgpt/global/common/file/limit';
+import { getDatasetMediaUploadLimits } from '@fastgpt/global/common/file/limit';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
@@ -14,7 +10,7 @@ import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interfa
 import { assertDatasetMediaModelAvailable } from '@fastgpt/service/core/dataset/model';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
+import { getTeamFileUploadLimits } from '@fastgpt/service/support/wallet/sub/service';
 import {
   PresignDatasetFilePostUrlBodySchema,
   type PresignDatasetFilePostUrlBody,
@@ -65,10 +61,7 @@ async function handler(
       ? getDatasetMediaUploadLimits(fileCategory, {
           inlineBase64: isDatasetMediaParseInlineMode()
         })
-      : getFileUploadLimits({
-          teamPlan: (await getTeamPlanStatus({ teamId })).standard,
-          systemLimit: getSystemInstanceConfig().resource
-        });
+      : await getTeamFileUploadLimits(teamId);
   await assertUploadRateLimit({
     identity: String(userId),
     limit: uploadLimits.maxUploadFileCount

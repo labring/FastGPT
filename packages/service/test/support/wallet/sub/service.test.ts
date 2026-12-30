@@ -303,6 +303,21 @@ describe('getTeamCanHideShareBrand', () => {
 });
 
 describe('getTeamFileUploadLimits', () => {
+  it('reads only standard subscriptions from the primary when plans are configured', async () => {
+    const listByTeam = vi.fn<TeamSubscriptionRepository['listByTeam']>().mockResolvedValue([]);
+    teamSubRepoOverrides.listByTeam = listByTeam;
+    await getTeamFileUploadLimits(teamId);
+    expect(listByTeam).toHaveBeenCalledExactlyOnceWith({
+      teamId,
+      type: SubTypeEnum.standard,
+      useReadReplica: false
+    });
+
+    delete getTestInstanceConfig().commercial.subPlans!.standard;
+    await getTeamFileUploadLimits(teamId);
+    expect(listByTeam).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves team overrides, standard plan limits, and system fallback without writing', async () => {
     const repo = injectRepo(TeamSubscriptionRepoToken);
     getTestInstanceConfig().resource.uploadFileMaxSize = 200;
