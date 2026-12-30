@@ -18,8 +18,10 @@ import {
 } from '@fastgpt/dal/redis/bullmq/options';
 import {
   buildWorkflowScheduleJobId,
+  buildWorkflowScheduledTaskJobId,
   WORKFLOW_ASYNC_DEFAULT_CONCURRENCY,
   WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
+  WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME,
   WorkflowAsyncMQService,
   workflowAsyncMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
@@ -179,6 +181,56 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
         deduplication: { id: expectedJobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
       }
     );
+  });
+
+  it('builds epoch-aware scheduled task jobIds and checks scheduled task job existence', async () => {
+    const appId = '65f000000000000000000001';
+    const taskId = '65f000000000000000000002';
+    const otherTaskId = '65f000000000000000000003';
+    const slotTime = 1765872000000;
+    const baseJobId = `workflow-scheduled-task-${appId}-${taskId}-${slotTime}`;
+    const epochJobId = `${baseJobId}-e2`;
+
+    // 代次缺省或为 1 时 jobId 与历史保持一致；代次大于 1 时追加后缀。
+    expect(buildWorkflowScheduledTaskJobId({ appId, taskId, slotTime })).toBe(baseJobId);
+    expect(buildWorkflowScheduledTaskJobId({ appId, taskId, slotTime, epoch: 1 })).toBe(baseJobId);
+    expect(buildWorkflowScheduledTaskJobId({ appId, taskId, slotTime, epoch: 2 })).toBe(epochJobId);
+    // 同槽不同任务的 jobId 彼此独立。
+    expect(buildWorkflowScheduledTaskJobId({ appId, taskId: otherTaskId, slotTime })).not.toBe(
+      baseJobId
+    );
+
+    await workflowAsyncMQService.enqueueScheduledTask({ appId, taskId, slotTime });
+    expect(mocks.add).toHaveBeenNthCalledWith(
+      1,
+      WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME,
+      { kind: 'scheduledTask', appId, taskId, slotTime },
+      {
+        jobId: baseJobId,
+        deduplication: { id: baseJobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
+      }
+    );
+
+    // 停机交接 / 硬崩接管的接力投递：代次写入载荷，jobId 带代次后缀。
+    await workflowAsyncMQService.enqueueScheduledTask({ appId, taskId, slotTime, epoch: 2 });
+    expect(mocks.add).toHaveBeenNthCalledWith(
+      2,
+      WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME,
+      { kind: 'scheduledTask', appId, taskId, slotTime, epoch: 2 },
+      {
+        jobId: epochJobId,
+        deduplication: { id: epochJobId, ttl: WORKFLOW_ENQUEUE_DEDUPLICATION_TTL_MS }
+      }
+    );
+
+    mocks.getJob.mockResolvedValueOnce({ id: epochJobId }).mockResolvedValueOnce(null);
+    await expect(
+      workflowAsyncMQService.hasScheduledTaskJob({ appId, taskId, slotTime, epoch: 2 })
+    ).resolves.toBe(true);
+    await expect(
+      workflowAsyncMQService.hasScheduledTaskJob({ appId, taskId, slotTime, epoch: 2 })
+    ).resolves.toBe(false);
+    expect(mocks.getJob).toHaveBeenCalledWith(epochJobId);
   });
 
   it('configures workflowAsync worker with default concurrency 10 and overrides BullMQBinding stall/lock defaults', () => {

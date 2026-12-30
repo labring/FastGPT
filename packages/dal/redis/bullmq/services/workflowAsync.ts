@@ -23,6 +23,8 @@ export type WorkflowAsyncScheduledTaskJobData = {
   appId: string;
   taskId: string;
   slotTime: number;
+  /** 可选执行代次（初始投递省略视为 1；优雅停机交接或硬崩接管时显式递增）。 */
+  epoch?: number;
 };
 
 export type WorkflowAsyncJobData =
@@ -33,17 +35,27 @@ export const WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME = 'workflow_schedule_trigg
 export const WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME = 'workflow_scheduled_task';
 export const WORKFLOW_ASYNC_DEFAULT_CONCURRENCY = 10;
 
-/** 构造多定时任务工作流的稳定去重 jobId（同一任务同一槽位仅执行一次）。 */
+/**
+ * 构造多定时任务工作流的稳定去重 jobId（同一任务同一槽位仅执行一次）。
+ * 代次大于 1 时追加 `-e{epoch}` 后缀，与旧单定时器的代次口径保持一致，
+ * 便于停机交接与硬崩接管把接力任务投递到同一个任务的不同代次。
+ */
 export const buildWorkflowScheduledTaskJobId = ({
   appId,
   taskId,
-  slotTime
+  slotTime,
+  epoch
 }: {
   appId: string;
   taskId: string;
   slotTime: number;
-}): string =>
-  `workflow-scheduled-task-${normalizeEntityId(String(appId))}-${normalizeEntityId(String(taskId))}-${slotTime}`;
+  epoch?: number;
+}): string => {
+  const normalizedAppId = normalizeEntityId(String(appId));
+  const normalizedTaskId = normalizeEntityId(String(taskId));
+  const baseJobId = `workflow-scheduled-task-${normalizedAppId}-${normalizedTaskId}-${slotTime}`;
+  return epoch !== undefined && epoch > 1 ? `${baseJobId}-e${epoch}` : baseJobId;
+};
 
 /**
  * 构造定时触发工作流的稳定去重 jobId（使用 `-` 分隔以兼容 BullMQ 自定义 jobId 规范）。
@@ -154,30 +166,59 @@ export class WorkflowAsyncMQService {
   }
 
   /**
-   * 按 `(appId, taskId, slotTime)` 投递多定时任务工作流：
-   * 稳定 jobId + deduplication 保证同一任务同一到期槽位只入队一次。
+   * 检查指定代次的多定时任务是否已存在于 `workflowAsync` 队列，供交接入队回执丢失后的归属核验。
    */
-  enqueueScheduledTask({
+  async hasScheduledTaskJob({
     appId,
     taskId,
-    slotTime
+    slotTime,
+    epoch
   }: {
     appId: string;
     taskId: string;
     slotTime: number;
+    epoch?: number;
+  }): Promise<boolean> {
+    const jobId = buildWorkflowScheduledTaskJobId({
+      appId: String(appId),
+      taskId: String(taskId),
+      slotTime,
+      epoch
+    });
+    return Boolean(await this.getQueue().getJob(jobId));
+  }
+
+  /**
+   * 按 `(appId, taskId, slotTime)` 投递多定时任务工作流：
+   * 稳定 jobId + deduplication 保证同一任务同一到期槽位只入队一次。
+   * `epoch` 用于停机交接与硬崩接管的接力投递：同一任务的不同代次是不同 job，
+   * 但代次缺省时 jobId 与历史保持一致。
+   */
+  enqueueScheduledTask({
+    appId,
+    taskId,
+    slotTime,
+    epoch
+  }: {
+    appId: string;
+    taskId: string;
+    slotTime: number;
+    epoch?: number;
   }): Promise<Job<WorkflowAsyncJobData>> {
     const normalizedAppId = normalizeEntityId(String(appId));
     const normalizedTaskId = normalizeEntityId(String(taskId));
     const jobId = buildWorkflowScheduledTaskJobId({
       appId: normalizedAppId,
       taskId: normalizedTaskId,
-      slotTime
+      slotTime,
+      epoch
     });
     const payload: WorkflowAsyncScheduledTaskJobData = {
       kind: 'scheduledTask',
       appId: normalizedAppId,
       taskId: normalizedTaskId,
-      slotTime
+      slotTime,
+      ...(epoch !== undefined && epoch > 1 ? { epoch } : {})
     };
 
     return this.getQueue().add(WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME, payload, {

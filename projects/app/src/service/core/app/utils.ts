@@ -183,14 +183,20 @@ export const getScheduleTriggerApp = async () => {
   });
 };
 
-/** 构造定时触发工作流的确定性 runId，供多代次 CAS、备忘预加载与硬崩 stall 接管共享。 */
+/**
+ * 构造定时触发工作流的确定性 runId，供多代次 CAS、备忘预加载与硬崩 stall 接管共享。
+ * 多定时任务路径按 `(应用, 任务, 触发时刻)` 隔离：同一应用同一槽位的不同任务不得共用运行状态，
+ * 否则一个任务的接管 / 结算会互相干扰。
+ */
 export const buildScheduledTriggerRunId = ({
   appId,
+  taskId,
   slotTime
 }: {
   appId: string;
+  taskId?: string;
   slotTime: number;
-}): string => `sched-${appId}-${slotTime}`;
+}): string => (taskId ? `sched-${appId}-${taskId}-${slotTime}` : `sched-${appId}-${slotTime}`);
 
 /**
  * 扫描到期定时任务（多任务）：按 `enabled && nextRunAt <= now` 捞取任务，
@@ -359,7 +365,7 @@ export const runScheduledTriggerApp = async ({
   };
   const chatEpochSupported = supportsChatGenerationEpoch();
   const maxRecoveryEpochs = chatEpochSupported ? MAX_WORKFLOW_RECOVERY_EPOCHS : 1;
-  const runId = buildScheduledTriggerRunId({ appId: String(app._id), slotTime });
+  const runId = buildScheduledTriggerRunId({ appId: String(app._id), taskId, slotTime });
   let effectiveEpoch = epoch;
   let recoveryState: WorkflowRunState | undefined;
   let ownsRunState = false;
@@ -459,19 +465,34 @@ export const runScheduledTriggerApp = async ({
           }).catch(() => undefined);
         }
       },
+      // 交接时保留任务身份：多定时任务按 (应用, 任务, 槽位, 代次) 投递，旧单定时器沿用原口径。
       enqueueNextEpoch: (nextEpoch) =>
-        workflowAsyncMQService.enqueueScheduleTrigger({
-          appId: String(app._id),
-          slotTime,
-          publishedVersionId: app.publishedVersionId,
-          epoch: nextEpoch
-        }),
+        taskId
+          ? workflowAsyncMQService.enqueueScheduledTask({
+              appId: String(app._id),
+              taskId,
+              slotTime,
+              epoch: nextEpoch
+            })
+          : workflowAsyncMQService.enqueueScheduleTrigger({
+              appId: String(app._id),
+              slotTime,
+              publishedVersionId: app.publishedVersionId,
+              epoch: nextEpoch
+            }),
       hasNextJob: (nextEpoch) =>
-        workflowAsyncMQService.hasScheduleJob({
-          appId: String(app._id),
-          slotTime,
-          epoch: nextEpoch
-        })
+        taskId
+          ? workflowAsyncMQService.hasScheduledTaskJob({
+              appId: String(app._id),
+              taskId,
+              slotTime,
+              epoch: nextEpoch
+            })
+          : workflowAsyncMQService.hasScheduleJob({
+              appId: String(app._id),
+              slotTime,
+              epoch: nextEpoch
+            })
     });
 
     if (entry.action === 'skip') {
@@ -838,19 +859,34 @@ export const runScheduledTriggerApp = async ({
               }).catch(() => undefined);
             }
           : undefined,
+        // 停机交接同样保留任务身份：多定时任务接力投递给同一个任务的下一代次。
         enqueueNextEpoch: (nextEpoch) =>
-          workflowAsyncMQService.enqueueScheduleTrigger({
-            appId: String(app._id),
-            slotTime,
-            publishedVersionId: app.publishedVersionId,
-            epoch: nextEpoch
-          }),
+          taskId
+            ? workflowAsyncMQService.enqueueScheduledTask({
+                appId: String(app._id),
+                taskId,
+                slotTime,
+                epoch: nextEpoch
+              })
+            : workflowAsyncMQService.enqueueScheduleTrigger({
+                appId: String(app._id),
+                slotTime,
+                publishedVersionId: app.publishedVersionId,
+                epoch: nextEpoch
+              }),
         hasNextJob: (nextEpoch) =>
-          workflowAsyncMQService.hasScheduleJob({
-            appId: String(app._id),
-            slotTime,
-            epoch: nextEpoch
-          })
+          taskId
+            ? workflowAsyncMQService.hasScheduledTaskJob({
+                appId: String(app._id),
+                taskId,
+                slotTime,
+                epoch: nextEpoch
+              })
+            : workflowAsyncMQService.hasScheduleJob({
+                appId: String(app._id),
+                slotTime,
+                epoch: nextEpoch
+              })
       });
       if (handoffOutcome.status !== 'rejected') {
         return;

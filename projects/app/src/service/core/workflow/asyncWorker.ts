@@ -46,10 +46,15 @@ export const processWorkflowAsyncJob = async (
       enableRecovery: true
     });
   } else if (job.data.kind === 'scheduledTask') {
+    // 多定时任务与旧单定时器共用同一套代次接管 / 结算机制：
+    // 透传 attemptsStarted 与代次，Worker 在执行确认前崩溃时由 stall 重投接管原对话，不再新开一轮。
     await runScheduledTriggerApp({
       appId: job.data.appId,
       taskId: job.data.taskId,
-      slotTime: job.data.slotTime
+      slotTime: job.data.slotTime,
+      epoch: job.data.epoch ?? 1,
+      attemptsStarted: job.attemptsStarted ?? 1,
+      enableRecovery: true
     });
   }
 };

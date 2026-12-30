@@ -10,10 +10,12 @@ import {
 } from '@fastgpt/dal/redis/bullmq/options';
 import {
   buildWorkflowScheduleJobId,
+  buildWorkflowScheduledTaskJobId,
   WORKFLOW_ASYNC_DEFAULT_CONCURRENCY,
   WORKFLOW_ASYNC_SCHEDULE_TRIGGER_JOB_NAME,
   workflowAsyncMQService
 } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
+import { workflowRunStateStore } from '@fastgpt/dal/redis/workflow/runState';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
@@ -120,7 +122,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-import { getScheduleTriggerApp, runScheduledTriggerApp } from '@/service/core/app/utils';
+import {
+  buildScheduledTriggerRunId,
+  getScheduleTriggerApp,
+  runScheduledTriggerApp
+} from '@/service/core/app/utils';
 import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -916,6 +922,101 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(mocks.failChatRound).toHaveBeenCalledTimes(1);
     expect(mocks.releaseGenerationLease).toHaveBeenCalledTimes(1);
     expect(updateNextTimeSpy).not.toHaveBeenCalled();
+  });
+
+  it('processWorkflowAsyncJob keeps scheduled task replays idempotent per task and slot', async () => {
+    const taskRepo = injectRepo(ScheduledTaskRepoToken);
+    const appId = String(defaultAppId);
+    const teamId = String((await findAppById(defaultAppId))!.teamId);
+    const slotTime = DEFAULT_DUE_TIME.getTime();
+
+    // 同一版本下写入两个任务（版本内整体替换，两个任务必须一次写入）。
+    const taskAClientId = createEntityId();
+    const taskBClientId = createEntityId();
+    const makeTask = (id: string, name: string) => ({
+      id,
+      name,
+      enabled: true,
+      rule: { type: 'daily' as const, timezone: 'UTC', time: '08:00' },
+      globalVariables: [],
+      presetText: `preset ${name}`,
+      files: []
+    });
+    await taskRepo.replaceByVersion({
+      appId,
+      teamId,
+      versionId: defaultPublishedVersionId,
+      tasks: [makeTask(taskAClientId, '任务 A'), makeTask(taskBClientId, '任务 B')]
+    });
+    await connectionMongo.connection
+      .collection('app_scheduled_tasks')
+      .updateMany(
+        { versionId: defaultPublishedVersionId },
+        { $set: { isPublished: true, nextRunAt: DEFAULT_DUE_TIME } }
+      );
+    const taskRows = await connectionMongo.connection
+      .collection('app_scheduled_tasks')
+      .find({ clientId: { $in: [taskAClientId, taskBClientId] } })
+      .toArray();
+    const rowIdByClientId = new Map(taskRows.map((row) => [String(row.clientId), String(row._id)]));
+    const taskAId = rowIdByClientId.get(taskAClientId)!;
+    const taskBId = rowIdByClientId.get(taskBClientId)!;
+
+    // 1. 运行标识按 (应用, 任务, 触发时刻) 隔离：同槽两个任务不共享运行状态。
+    const runIdA = buildScheduledTriggerRunId({ appId, taskId: taskAId, slotTime });
+    const runIdB = buildScheduledTriggerRunId({ appId, taskId: taskBId, slotTime });
+    expect(runIdA).not.toBe(runIdB);
+    expect(runIdA).toContain(taskAId);
+    expect(runIdB).toContain(taskBId);
+
+    // 2. 两个任务各自建立运行状态（具备硬崩接管能力），彼此互不干扰。
+    const initRunSpy = vi.spyOn(workflowRunStateStore, 'initRun');
+    await processWorkflowAsyncJob({
+      id: buildWorkflowScheduledTaskJobId({ appId, taskId: taskAId, slotTime }),
+      data: { kind: 'scheduledTask', appId, taskId: taskAId, slotTime }
+    });
+    await processWorkflowAsyncJob({
+      id: buildWorkflowScheduledTaskJobId({ appId, taskId: taskBId, slotTime }),
+      data: { kind: 'scheduledTask', appId, taskId: taskBId, slotTime }
+    });
+    expect(initRunSpy).toHaveBeenCalledWith({ runId: runIdA, epoch: 1 });
+    expect(initRunSpy).toHaveBeenCalledWith({ runId: runIdB, epoch: 1 });
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(2);
+
+    // 3. 模拟 Worker 硬崩：运行状态仍在（对话与用量已建立），随后发生 stall 重投。
+    vi.clearAllMocks();
+    initRunSpy.mockClear();
+    await workflowRunStateStore.initRun({
+      runId: runIdA,
+      epoch: 1,
+      usageId: 'usage-crash-a',
+      chatId: 'chat-crash-a',
+      responseChatItemId: 'resp-crash-a',
+      humanDataId: 'human-crash-a'
+    });
+    const enqueueSpy = vi
+      .spyOn(workflowAsyncMQService, 'enqueueScheduledTask')
+      .mockResolvedValue({ id: 'task-e2' } as Awaited<
+        ReturnType<typeof workflowAsyncMQService.enqueueScheduledTask>
+      >);
+
+    await processWorkflowAsyncJob({
+      id: buildWorkflowScheduledTaskJobId({ appId, taskId: taskAId, slotTime }),
+      attemptsStarted: 2,
+      data: { kind: 'scheduledTask', appId, taskId: taskAId, slotTime }
+    });
+
+    // 交接保留任务身份：接力投递的是同一个任务的下一代次。
+    expect(enqueueSpy).toHaveBeenCalledWith({
+      appId,
+      taskId: taskAId,
+      slotTime,
+      epoch: 2
+    });
+    // 重投不得新开对话、不得重复计费、不得重复触发副作用。
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 
   it('initWorkflowAsyncWorker registers workflowAsync worker with idempotent failed listener', () => {
