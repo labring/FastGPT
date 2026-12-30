@@ -10,6 +10,7 @@ import { McpServerToolListResponseSchema } from '@fastgpt/global/openapi/support
 import { getSafeHttpErrorLog } from '@fastgpt/service/common/api/httpError';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { runWithHttpRequestContext } from '@fastgpt/service/common/http/requestContext';
 import { withHttpRequestProfile } from '@fastgpt/service/common/http/requestProfile';
 import { isProfiling, markProfileError } from '@fastgpt/service/common/profiling';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -23,6 +24,7 @@ import {
 import { callOutLinkMcpTool, getOutLinkMcpTools } from '@/service/support/outLink/mcp/runtime';
 import { getMcpOutLinkPublicError } from '@/service/support/outLink/mcp/response';
 import { getMcpAuthProxyFromHeaders } from '@/service/support/mcp/auth';
+import { extractRequestOrigins } from '@fastgpt/global/common/string/url';
 
 const logger = getLogger(LogCategories.MODULE.MCP.APP);
 
@@ -133,13 +135,13 @@ async function handleMcpRequest(
   }
 }
 
-/** 保留 SDK 的 Streamable HTTP 协议响应。 */
+/** 保留 SDK 的 Streamable HTTP 协议响应，并在入口补齐通用请求来源上下文。 */
 async function handler(
   req: ApiRequestProps<unknown, unknown>,
   res: ApiResponseType<OutLinkMcpStreamableErrorType>
 ) {
-  return withHttpRequestProfile({ headers: req.headers, kind: 'mcp' }, () =>
-    handleMcpRequest(req, res)
+  return runWithHttpRequestContext({ requestOrigins: extractRequestOrigins(req.headers) }, () =>
+    withHttpRequestProfile({ headers: req.headers, kind: 'mcp' }, () => handleMcpRequest(req, res))
   );
 }
 

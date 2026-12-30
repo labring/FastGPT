@@ -102,6 +102,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
         headers[key] = Array.isArray(value) ? value.join(', ') : value;
       }
     }
+    // 透传到 Pro 时不能原样转发 host（需匹配目标上游主机），改为追加至 x-forwarded-host 保留入站来源。
+    const rawInboundHost = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
+    const inboundHost = rawInboundHost?.trim();
+    if (inboundHost) {
+      const existingForwardedHost = headers['x-forwarded-host']?.trim();
+      headers['x-forwarded-host'] = existingForwardedHost
+        ? `${existingForwardedHost}, ${inboundHost}`
+        : inboundHost;
+    }
 
     const pathSegments = Array.isArray(path) ? path : [];
     const isFileRoute =

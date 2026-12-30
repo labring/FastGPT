@@ -1,4 +1,12 @@
 import { ChatIdSchema, ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
+import {
+  normalizeSandboxPreviewBaseUrl,
+  resolveConfiguredSandboxSiteOrigins,
+  resolveSandboxPreviewMode,
+  type SandboxPreviewMode
+} from '@fastgpt/global/core/ai/sandbox/preview';
+import { getCurrentRequestOrigins } from '../../../../common/http/requestContext';
+import { getSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/runtime';
 /**
  * 沙盒业务层：创建并解析 workspace 只读预览 session。
  *
@@ -39,9 +47,42 @@ const SandboxPreviewSessionSchema = z.object({
   sourceType: ChatSourceTypeSchema,
   sourceId: z.string().min(1),
   userId: z.string(),
-  chatId: ChatIdSchema.min(1)
+  chatId: ChatIdSchema.min(1),
+  downloadOnly: z.boolean().optional()
 });
 export type SandboxPreviewSession = z.infer<typeof SandboxPreviewSessionSchema>;
+
+export const getConfiguredSandboxSiteOrigins = (): string[] =>
+  resolveConfiguredSandboxSiteOrigins(getSystemInstanceConfig().site);
+
+export const getCurrentSandboxPreviewMode = (requestOrigins?: readonly string[]) =>
+  resolveSandboxPreviewMode({
+    previewUrl: getAgentSandboxProxyConfig().previewUrl,
+    siteOrigins: getConfiguredSandboxSiteOrigins(),
+    requestOrigins: requestOrigins ?? getCurrentRequestOrigins()
+  });
+
+const sandboxPreviewUnavailableErrorBrand = Symbol.for('fastgpt.SandboxPreviewUnavailableError');
+
+export class SandboxPreviewUnavailableError extends Error {
+  readonly [sandboxPreviewUnavailableErrorBrand] = true;
+  override name = 'SandboxPreviewUnavailableError';
+  constructor(readonly mode: Exclude<SandboxPreviewMode, 'preview'>) {
+    super(
+      mode === 'disabled'
+        ? 'Agent Sandbox preview proxy URL is not configured'
+        : 'Agent Sandbox HTML preview is disabled when site origin is unconfigured or matches preview URL'
+    );
+  }
+}
+
+export const isSandboxPreviewUnavailableError = (
+  error: unknown
+): error is SandboxPreviewUnavailableError =>
+  error instanceof SandboxPreviewUnavailableError ||
+  (error instanceof Error &&
+    sandboxPreviewUnavailableErrorBrand in error &&
+    error[sandboxPreviewUnavailableErrorBrand] === true);
 
 const getSandboxPreviewSessionIndexKey = (sandboxId: string) =>
   asRedisLogicalKey(`${SANDBOX_PREVIEW_SESSION_KEY_PREFIX}:${sandboxId}:active`);
@@ -172,15 +213,11 @@ export function resolveSandboxPreviewPath(filePath: string): {
 }
 
 const getSandboxPreviewProxyBaseUrl = () => {
-  const rawUrl = getAgentSandboxProxyConfig().previewUrl;
-  if (!rawUrl) {
+  const normalized = normalizeSandboxPreviewBaseUrl(getAgentSandboxProxyConfig().previewUrl);
+  if (!normalized) {
     throw new Error('Agent Sandbox preview proxy URL is not configured');
   }
-
-  const url = new URL(rawUrl);
-  url.search = '';
-  url.hash = '';
-  return url.toString().replace(/\/+$/, '');
+  return normalized;
 };
 
 type SandboxPreviewTarget =
@@ -199,11 +236,15 @@ export function buildSandboxPreviewFileUrl(
   return `${getSandboxPreviewProxyBaseUrl()}/preview/${encodeURIComponent(params.sessionId)}/${encodedPath}`;
 }
 
-/** 为一个 workspace 文件创建 session 并返回完整 direct preview URL。 */
+/** 为一个 workspace 文件创建 session 并返回完整 direct preview URL（仅独立跨源 preview 模式可用）。 */
 export async function createSandboxPreviewFileUrl({
   context,
   ...target
-}: { context: SandboxPreviewSession } & SandboxPreviewTarget): Promise<string> {
+}: {
+  context: SandboxPreviewSession;
+} & SandboxPreviewTarget): Promise<string> {
+  const mode = getCurrentSandboxPreviewMode();
+  if (mode !== 'preview') throw new SandboxPreviewUnavailableError(mode);
   return buildSandboxPreviewFileUrl({
     sessionId: await createSandboxPreviewSession(context),
     ...target

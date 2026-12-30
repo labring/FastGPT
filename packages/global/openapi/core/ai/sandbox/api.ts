@@ -85,6 +85,10 @@ export const SandboxVerifyTicketHeaderSchema = SandboxProxyHeaderSchema.extend({
   'x-sandbox-preview-session': z.string().min(1).optional().meta({
     example: 'preview-session-id',
     description: '预览会话 ID；传入后无需 ticket 查询参数'
+  }),
+  'x-proxy-request-host': z.string().min(1).optional().meta({
+    example: 'app.example.com',
+    description: '代理收到的入站请求 Host 候选列表，用于动态判定是否与主站同源并强制降级下载'
   })
 });
 
@@ -105,6 +109,10 @@ export const SandboxVerifyTicketResponseSchema = z.object({
       example: 4194304,
       description: '单个 WebSocket frame 的最大字节数'
     })
+  }),
+  downloadOnly: z.boolean().optional().meta({
+    example: false,
+    description: '仅 Preview Session 校验返回；为 true 时代理必须强制附件下载且禁止内联渲染 HTML'
   })
 });
 export type SandboxVerifyTicketResponse = z.infer<typeof SandboxVerifyTicketResponseSchema>;

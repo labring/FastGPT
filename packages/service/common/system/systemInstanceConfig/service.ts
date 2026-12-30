@@ -1,6 +1,7 @@
 import type { SystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { createHash } from 'node:crypto';
 import { getLicenseStatus, isLicenseActive } from '@fastgpt/global/common/system/license/utils';
+import { getCurrentRequestOrigins } from '../../http/requestContext';
 import type { FrontendConfigContext } from './frontend';
 import { buildSystemFrontendConfig } from './frontend';
 import {
@@ -34,18 +35,20 @@ export class SystemInstanceConfigManager {
     return this.refresh();
   }
 
-  /** 部署专有展示上下文仅更新白名单，不接收任意配置对象。 */
-  setFrontendContext(context: FrontendConfigContext) {
+  /** 部署专有展示上下文仅更新白名单，不接收请求级来源或任意配置对象。 */
+  setFrontendContext(context: Omit<FrontendConfigContext, 'requestOrigins'>) {
     const state = getSystemConfigRuntimeState();
     state.frontendContext = { ...state.frontendContext, ...context };
   }
 
-  /** 公开配置按返回时的时间重算授权状态，授权到期无需等待数据库 revision 改变。 */
-  getClientConfig() {
+  /** 公开配置按返回时的时间与请求来源单点重算授权及预览能力状态，不写回全局静态上下文。 */
+  getClientConfig(options?: { requestOrigins?: readonly string[] }) {
     const snapshot = this.get();
+    const requestOrigins = options?.requestOrigins ?? getCurrentRequestOrigins();
+    const runtimeContext = getSystemConfigRuntimeState().frontendContext;
     const feConfigs = buildSystemFrontendConfig(
       snapshot,
-      getSystemConfigRuntimeState().frontendContext
+      requestOrigins !== undefined ? { ...runtimeContext, requestOrigins } : runtimeContext
     );
     return {
       feConfigs,

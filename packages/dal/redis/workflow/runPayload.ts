@@ -58,6 +58,7 @@ export const WorkflowRunRequestContextSchema = z.object({
   tracestate: z.string().min(1).optional(),
   lang: z.string().min(1).optional(),
   requestOrigin: z.string().optional(),
+  requestOrigins: z.array(z.string()).optional(),
   originIp: z.string().optional(),
   requestId: z.string().optional()
 });

@@ -1,5 +1,5 @@
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import handler from '@/pages/api/common/system/getInitData';
 import { Call } from '@test/utils/request';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
@@ -17,13 +17,18 @@ import { isDatasetMediaParseInlineMode } from '@fastgpt/service/core/dataset/med
 import { appEnv } from '@/env';
 
 const mocks = vi.hoisted(() => ({
-  postHealth: vi.fn()
+  postHealth: vi.fn(),
+  getClientConfig: vi.fn((_options?: { requestOrigins?: readonly string[] }) => ({
+    feConfigs: global.feConfigs,
+    version: global.systemInitBufferId
+  }))
 }));
 
 vi.mock('@fastgpt/service/common/system/systemInstanceConfig/service', () => ({
   systemInstanceConfig: {
     get: () => getSystemInstanceConfig(),
-    getClientConfig: () => ({ feConfigs: global.feConfigs, version: global.systemInitBufferId })
+    getClientConfig: (options?: { requestOrigins?: readonly string[] }) =>
+      mocks.getClientConfig(options)
   }
 }));
 
@@ -78,7 +83,8 @@ const publicConfig = {
   },
   limit: { uploadFileMaxAmount: 7, uploadFileMaxSize: 32 },
   show_compliance_copywriting: true,
-  enable_team_model: true
+  enable_team_model: true,
+  agentSandboxPreviewEnabled: false
 } satisfies NonNullable<GetSystemInitDataResponse['feConfigs']>;
 
 const auth = {
@@ -119,6 +125,10 @@ describe('getInitData anonymous configuration filtering', () => {
     originalSsoHandler = global.getSsoConfiguredHandler;
     global.getSsoConfiguredHandler = () => true;
     vi.clearAllMocks();
+    mocks.getClientConfig.mockImplementation(() => ({
+      feConfigs: global.feConfigs,
+      version: global.systemInitBufferId
+    }));
     setShowRunDetail(false);
     setProUrl(undefined);
     setShowGit(false);
@@ -176,7 +186,7 @@ describe('getInitData anonymous configuration filtering', () => {
 
     expect(code).toBe(200);
     expect(data).toEqual({
-      bufferId: 'unAuth_v13_sso_1_config-1',
+      bufferId: 'unAuth_v14_sso_1_config-1',
       feConfigs: publicConfig
     });
     expect(global.feConfigs).toEqual(originalConfig);
@@ -225,7 +235,7 @@ describe('getInitData anonymous configuration filtering', () => {
     const { code, data } = await Call(handler, {
       auth,
       headers: {},
-      query: { bufferId: 'unAuth_v13_sso_1_config-1' }
+      query: { bufferId: 'unAuth_v14_sso_1_config-1' }
     });
 
     expect(code).toBe(200);
@@ -377,17 +387,17 @@ describe('getInitData anonymous configuration filtering', () => {
   ])('refreshes stale or authenticated cache %s with filtered data', async (bufferId) => {
     const { data } = await Call(handler, { headers: {}, query: { bufferId } });
 
-    expect(data.bufferId).toBe('unAuth_v13_sso_1_config-1');
+    expect(data.bufferId).toBe('unAuth_v14_sso_1_config-1');
     expect(data.feConfigs).toEqual(publicConfig);
   });
 
   it('retains the anonymous cache-hit response only for the current policy version', async () => {
     const { data } = await Call(handler, {
       headers: {},
-      query: { bufferId: 'unAuth_v13_sso_1_config-1' }
+      query: { bufferId: 'unAuth_v14_sso_1_config-1' }
     });
 
-    expect(data).toEqual({ bufferId: 'unAuth_v13_sso_1_config-1' });
+    expect(data).toEqual({ bufferId: 'unAuth_v14_sso_1_config-1' });
   });
 
   it.each([
@@ -403,10 +413,10 @@ describe('getInitData anonymous configuration filtering', () => {
     async (referer) => {
       const { data } = await Call(handler, {
         headers: { referer },
-        query: { bufferId: 'unAuth_v13_sso_1_config-1', includeSubPlans: 'true' }
+        query: { bufferId: 'unAuth_v14_sso_1_config-1', includeSubPlans: 'true' }
       });
       expect(data).toEqual({
-        bufferId: 'unAuth_v13_sso_1_config-1',
+        bufferId: 'unAuth_v14_sso_1_config-1',
         subPlans: serviceEnv.PRO_URL ? getSystemInstanceConfig().commercial.subPlans : undefined
       });
     }
@@ -458,7 +468,7 @@ describe('getInitData anonymous configuration filtering', () => {
       headers: { referer: 'https://app.example.com/login' }
     });
 
-    expect(data.bufferId).toBe('unAuth_v13_sso_1_config-1');
+    expect(data.bufferId).toBe('unAuth_v14_sso_1_config-1');
     expect(data.feConfigs).not.toHaveProperty('payConfig');
   });
 
@@ -508,7 +518,7 @@ describe('getInitData anonymous configuration filtering', () => {
     async (includeSubPlans) => {
       const { data } = await Call(handler, { headers: {}, query: { includeSubPlans } });
       expect(data).toEqual({
-        bufferId: 'unAuth_v13_sso_1_config-1',
+        bufferId: 'unAuth_v14_sso_1_config-1',
         feConfigs: publicConfig,
         subPlans: serviceEnv.PRO_URL ? getSystemInstanceConfig().commercial.subPlans : undefined
       });
@@ -714,7 +724,7 @@ describe('getInitData anonymous configuration filtering', () => {
       query: { includeSubPlans: true }
     });
     expect(first.code).toBe(200);
-    expect(first.data.bufferId).toBe('unAuth_v13_sso_1_config-v2');
+    expect(first.data.bufferId).toBe('unAuth_v14_sso_1_config-v2');
     expect(first.data.feConfigs?.systemTitle).toBe('New Title');
     expect(first.data.subPlans).toEqual({ extraDatasetSize: { price: 9 } });
   });
@@ -787,4 +797,57 @@ describe('getInitData anonymous configuration filtering', () => {
       expect(authenticated.data.feConfigs?.allowMemberEditName).toBe(allowMemberEditName);
     }
   );
+
+  it('exposes request-aware agentSandboxPreviewEnabled via single-point getClientConfig without mutating global.feConfigs', async () => {
+    const actualService = await vi.importActual<
+      typeof import('@fastgpt/service/common/system/systemInstanceConfig/service')
+    >('@fastgpt/service/common/system/systemInstanceConfig/service');
+    mocks.getClientConfig.mockImplementation((options?: { requestOrigins?: readonly string[] }) =>
+      actualService.systemInstanceConfig.getClientConfig(options)
+    );
+    const config = getSystemInstanceConfig();
+    const prev = [
+      config.subservice.agentSandbox.enabled,
+      config.subservice.agentSandbox.proxy.previewUrl,
+      config.site.publicUrl
+    ] as const;
+    onTestFinished(() => {
+      [
+        config.subservice.agentSandbox.enabled,
+        config.subservice.agentSandbox.proxy.previewUrl,
+        config.site.publicUrl
+      ] = prev;
+    });
+    const originalGlobalFeConfigs = structuredClone(global.feConfigs);
+    config.subservice.agentSandbox.enabled = true;
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://sandbox.example.com/sub';
+    config.site.publicUrl = 'https://app.example.com';
+
+    const anonCross = await Call(handler, { headers: { host: 'app.example.com' } });
+    expect(anonCross.data.feConfigs?.agentSandboxPreviewEnabled).toBe(true);
+    expect(anonCross.data.bufferId).toMatch(/^unAuth_v14_sso_1_/);
+
+    const anonSame = await Call(handler, {
+      headers: { host: 'sandbox.example.com' },
+      query: { bufferId: anonCross.data.bufferId }
+    });
+    expect(anonSame.data.feConfigs?.agentSandboxPreviewEnabled).toBe(false);
+    expect(anonSame.data.bufferId).not.toBe(anonCross.data.bufferId);
+    const anonSameHit = await Call(handler, {
+      headers: { host: 'sandbox.example.com' },
+      query: { bufferId: anonSame.data.bufferId }
+    });
+    expect(anonSameHit.data).toEqual({ bufferId: anonSame.data.bufferId });
+
+    const authCross = await Call(handler, { auth, headers: { host: 'app.example.com' } });
+    const authSame = await Call(handler, { auth, headers: { host: 'sandbox.example.com' } });
+    expect(authCross.data.feConfigs?.agentSandboxPreviewEnabled).toBe(true);
+    expect(authSame.data.feConfigs?.agentSandboxPreviewEnabled).toBe(false);
+    expect(authSame.data.bufferId).not.toBe(authCross.data.bufferId);
+
+    config.site.publicUrl = '';
+    const unconfiguredSite = await Call(handler, { headers: { host: 'app.example.com' } });
+    expect(unconfiguredSite.data.feConfigs?.agentSandboxPreviewEnabled).toBe(false);
+    expect(global.feConfigs).toEqual(originalGlobalFeConfigs);
+  });
 });

@@ -30,6 +30,7 @@ import type { LLMAttachedMediaType } from './request/types';
 import { buildMediaAttachmentAnchorPart } from './mediaAttachmentAnchor';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
+import { normalizeSandboxPreviewBaseUrl } from '@fastgpt/global/core/ai/sandbox/preview';
 import {
   getMultipleDataToBase64,
   getServiceAxiosMaxContentLength
@@ -54,18 +55,49 @@ const logger = getLogger(LogCategories.MODULE.AI.LLM);
  * 这里按 env 里的代理前缀识别（与 sandbox 层 buildSandboxPreviewFileUrl 的 `/preview/` 契约一致），
  * 避免把 sandbox 模块及其 dal/redis 依赖拖进 llm 模块。
  */
+const SANDBOX_PREVIEW_SESSION_ID_RE = /^[a-z][a-zA-Z0-9]{23}$/;
+const SANDBOX_ENCODED_UNSAFE_SEGMENT_RE = /%2f|%5c|%00/i;
+const SANDBOX_DECODED_UNSAFE_CHARS_RE = /[/\\\u0000-\u001f\u007f]/;
+
 export const isSandboxPreviewFileUrl = (url: string) => {
-  const base = getSystemInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
-  if (!base) return false;
+  const normalizedBase = normalizeSandboxPreviewBaseUrl(
+    getSystemInstanceConfig().subservice.agentSandbox.proxy.previewUrl
+  );
+  if (!normalizedBase) return false;
 
   try {
-    // 与 sandbox 层 buildSandboxPreviewFileUrl 的 URL 规范化保持一致：host 小写、去掉默认端口，
-    // 并清掉 base 自身可能带的 query/hash，否则生成的预览地址认不出来。
-    const parsedBase = new URL(base);
-    parsedBase.search = '';
-    parsedBase.hash = '';
-    const normalizedBase = parsedBase.toString().replace(/\/+$/, '');
-    return url.startsWith(`${normalizedBase}/preview/`);
+    const parsedBase = new URL(normalizedBase);
+    const parsedTarget = new URL(url);
+    if (
+      parsedTarget.origin !== parsedBase.origin ||
+      parsedTarget.username ||
+      parsedTarget.password ||
+      parsedTarget.search ||
+      parsedTarget.hash ||
+      url.includes('?') ||
+      url.includes('#')
+    ) {
+      return false;
+    }
+    const previewPrefix = `${parsedBase.pathname.replace(/\/+$/, '')}/preview/`;
+    if (!parsedTarget.pathname.startsWith(previewPrefix)) return false;
+
+    const segments = parsedTarget.pathname.slice(previewPrefix.length).split('/');
+    if (segments.length < 2 || !SANDBOX_PREVIEW_SESSION_ID_RE.test(segments[0])) return false;
+
+    for (const seg of segments.slice(1)) {
+      if (!seg || SANDBOX_ENCODED_UNSAFE_SEGMENT_RE.test(seg)) return false;
+      const decoded = decodeURIComponent(seg);
+      if (
+        !decoded ||
+        decoded === '.' ||
+        decoded === '..' ||
+        SANDBOX_DECODED_UNSAFE_CHARS_RE.test(decoded)
+      ) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }

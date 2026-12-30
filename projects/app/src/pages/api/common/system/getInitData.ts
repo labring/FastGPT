@@ -18,6 +18,8 @@ import { getSsoConfigured } from '@fastgpt/service/common/system/sso';
 import { resolveEffectiveTeamMode } from '@fastgpt/global/common/system/config/teamMode';
 import { applyEnvAuthoritativeFeConfigs } from '@/service/common/system/envAuthoritativeFeConfigs';
 import { isDatasetMediaParseInlineMode } from '@fastgpt/service/core/dataset/mediaParse';
+import { extractRequestOrigins } from '@fastgpt/global/common/string/url';
+import { getCurrentRequestOrigins } from '@fastgpt/service/common/http/requestContext';
 
 const logger = getLogger(LogCategories.SYSTEM);
 
@@ -59,7 +61,9 @@ async function handler(
   })();
 
   // 所有异步探测完成后在同一同步帧快照全局状态，确保 feConfigs、subPlans 与 bufferId 来自同一次发布。
-  const clientConfig = systemInstanceConfig.getClientConfig();
+  const clientConfig = systemInstanceConfig.getClientConfig({
+    requestOrigins: getCurrentRequestOrigins() ?? extractRequestOrigins(req.headers)
+  });
   const runtimeSnapshot = {
     feConfigs: clientConfig.feConfigs,
     subPlans: serviceEnv.PRO_URL ? systemInstanceConfig.get().commercial.subPlans : undefined,
@@ -129,7 +133,8 @@ async function handler(
     const chatConfig = {
       show_compliance_copywriting: config.show_compliance_copywriting,
       // 分享插件表单可选择模型，这个开关只控制系统模型标签的展示。
-      enable_team_model: config.enable_team_model
+      enable_team_model: config.enable_team_model,
+      agentSandboxPreviewEnabled: config.agentSandboxPreviewEnabled
     };
 
     // 所有匿名入口共用同一白名单，页面切换无需补取配置。
@@ -166,7 +171,7 @@ async function handler(
     // Pro 环境变化不改变 Mongo revision，必须把能力及不可用状态加入匿名缓存标识。
     const ssoVersion = ssoConfigured === undefined ? 'unavailable' : ssoConfigured ? '1' : '0';
     const unAuthBufferId = runtimeSnapshot.systemInitBufferId
-      ? `unAuth_v13_sso_${ssoVersion}_${runtimeSnapshot.systemInitBufferId}`
+      ? `unAuth_v14_sso_${ssoVersion}_${runtimeSnapshot.systemInitBufferId}`
       : '';
     if (bufferId && unAuthBufferId === bufferId) {
       return {

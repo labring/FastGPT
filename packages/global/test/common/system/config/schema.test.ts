@@ -14,6 +14,10 @@ import {
 } from '@fastgpt/global/common/system/config/schemas/providers';
 import { ResourceConfigSchema } from '@fastgpt/global/common/system/config/schemas/resource';
 import {
+  AgentSandboxProxyConfigSchema,
+  isValidAgentSandboxProxyUrl
+} from '@fastgpt/global/common/system/config/schemas/subservice';
+import {
   getDomainDefaultConfig,
   parseAdminDomainOverrides,
   parseDomainOverrides,
@@ -1025,6 +1029,51 @@ describe('systemInstanceConfigRegistry', () => {
         overrides: { agentSandbox: baseEnabled }
       })
     ).not.toThrow();
+
+    // 启用时 previewUrl 允许留空，且 wsUrl / previewUrl 均支持合法子路径，写侧拒绝凭据/query/hash。
+    for (const previewUrl of ['', 'https://app.example.test/sandbox']) {
+      expect(
+        resolveDomainEffectiveConfig({
+          domain: 'subservice',
+          overrides: {
+            agentSandbox: {
+              ...baseEnabled,
+              proxy: { ...baseEnabled.proxy, wsUrl: 'wss://app.example.test/sandbox', previewUrl }
+            }
+          }
+        }).agentSandbox.proxy
+      ).toMatchObject({ wsUrl: 'wss://app.example.test/sandbox', previewUrl });
+    }
+    expect(
+      AgentSandboxProxyConfigSchema.parse({
+        wsUrl: 'wss://proxy.example.test/ws?legacy=1',
+        previewUrl: 'https://preview.example.test/p?legacy=1',
+        unknownFutureKey: true
+      })
+    ).toEqual({
+      wsUrl: 'wss://proxy.example.test/ws?legacy=1',
+      previewUrl: 'https://preview.example.test/p?legacy=1',
+      secret: ''
+    });
+    for (const overrides of [
+      { agentSandbox: { proxy: { unknownKey: true } } },
+      { agentSandbox: { proxy: { wsUrl: 'https://wrong-proto.example.test' } } },
+      { agentSandbox: { proxy: { previewUrl: 'wss://wrong-proto.example.test' } } }
+    ]) {
+      expect(() => parseAdminDomainOverrides({ domain: 'subservice', overrides })).toThrow(
+        ZodError
+      );
+    }
+    for (const [field, badUrl] of [
+      ['wsUrl', 'wss://u:p@proxy.example.test'],
+      ['wsUrl', 'wss://proxy.example.test/sandbox?x=1'],
+      ['previewUrl', 'https://u:p@preview.example.test'],
+      ['previewUrl', 'https://preview.example.test/sandbox#h']
+    ] as const) {
+      expect(isValidAgentSandboxProxyUrl(field, badUrl), badUrl).toBe(false);
+    }
+    expect(isValidAgentSandboxProxyUrl('previewUrl', '')).toBe(true);
+    expect(isValidAgentSandboxProxyUrl('wsUrl', 'wss://app.example.test/sandbox')).toBe(true);
 
     for (const missingField of [
       'baseUrl',

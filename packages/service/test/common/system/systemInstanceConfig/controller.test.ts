@@ -27,7 +27,11 @@ import { validateFileUrlDomain } from '../../../../common/security/fileUrlValida
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '../../../../common/mongo';
-import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/schema';
+import {
+  getDomainDefaultConfig,
+  type SystemInstanceConfigDomainMap
+} from '@fastgpt/global/common/system/config/schema';
+import type { DeepPartial } from '@fastgpt/global/common/system/config/type';
 import { GetSystemInitDataResponseSchema } from '@fastgpt/global/openapi/common/system/api';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
@@ -313,7 +317,7 @@ describe('systemInstanceConfig controller', () => {
       overrides: { name: 'Before' }
     });
     const before = await getSystemInstanceConfigSnapshot();
-    await clearSystemInstanceConfigCollection({ domain: 'site' });
+    await clearSystemInstanceConfigCollection();
     await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
@@ -360,65 +364,143 @@ describe('systemInstanceConfig controller', () => {
   });
 
   describe('updateDomainConfig', () => {
-    it.each(['wsUrl', 'previewUrl', 'secret'] as const)(
-      'rejects an enabled sandbox with missing %s before writing',
+    const validOpenSandbox = {
+      baseUrl: 'https://sandbox.test',
+      apiKey: 'sandbox-key',
+      image: 'fastgpt/sandbox:latest',
+      volumeManagerUrl: 'http://volume-manager.test',
+      volumeManagerToken: 'vm-token'
+    };
+    const validProxy = {
+      wsUrl: 'wss://proxy.test',
+      previewUrl: 'https://proxy.test',
+      secret: 'proxy_secret_32_characters_minimum'
+    };
+    const saveSubservice = (
+      expectedRevision: number,
+      submittedOverrides: DeepPartial<SystemInstanceConfigDomainMap['subservice']>
+    ) =>
+      updateDomainConfig({
+        domain: 'subservice',
+        expectedRevision,
+        submittedOverrides,
+        actor: { actor: 'admin' }
+      });
+    const expectParseErrorAtPath = async (promise: Promise<unknown>, path: string[]) => {
+      const error = await promise.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ApiRequestInputParseError);
+      if (error instanceof ApiRequestInputParseError) {
+        expect(error.cause.issues).toContainEqual(expect.objectContaining({ path }));
+      }
+    };
+
+    it.each(['wsUrl', 'secret'] as const)(
+      'rejects an enabled sandbox with missing %s before writing and allows empty previewUrl',
       async (missing) => {
-        const proxy = {
-          wsUrl: 'wss://proxy.test',
-          previewUrl: 'https://proxy.test',
-          secret: 'proxy_secret_32_characters_minimum',
-          [missing]: ''
-        };
+        await expectParseErrorAtPath(
+          saveSubservice(0, {
+            agentSandbox: {
+              enabled: true,
+              opensandbox: validOpenSandbox,
+              proxy: { ...validProxy, [missing]: '' }
+            }
+          }),
+          ['subservice', 'agentSandbox', 'proxy', missing]
+        );
+        expect(await findOneSystemInstanceConfigDoc({ domain: 'subservice' })).toBeNull();
+
+        const saved = await saveSubservice(0, {
+          agentSandbox: {
+            enabled: true,
+            opensandbox: validOpenSandbox,
+            proxy: { ...validProxy, previewUrl: '' }
+          }
+        });
+        expect(saved.effectiveConfig.agentSandbox.proxy.previewUrl).toBe('');
+      }
+    );
+
+    it.each([
+      {
+        field: 'wsUrl' as const,
+        legacyUrl: 'wss://legacy.test/ws?legacy=1',
+        nextUrl: 'wss://clean.test/sandbox',
+        badUrl: 'wss://new.test?bad=1'
+      },
+      {
+        field: 'previewUrl' as const,
+        legacyUrl: 'https://legacy.test/p?legacy=1',
+        nextUrl: '',
+        badUrl: 'https://new.test/p?bad=1'
+      }
+    ])(
+      'preserves untouched legacy $field with query across saves while rejecting new query or unknown keys',
+      async ({ field, legacyUrl, nextUrl, badUrl }) => {
+        await seedSystemInstanceConfigDocs({
+          domain: 'subservice',
+          revision: 1,
+          overrides: {
+            agentSandbox: {
+              enabled: true,
+              opensandbox: validOpenSandbox,
+              proxy: { ...validProxy, [field]: legacyUrl, legacyRetiredKey: 'old' }
+            }
+          }
+        });
+        const r2 = await saveSubservice(1, {
+          mcp: { enabled: false },
+          agentSandbox: { common: { cpuCount: 2 } }
+        });
+        expect(r2.effectiveConfig.agentSandbox.proxy[field]).toBe(legacyUrl);
+        const r3 = await saveSubservice(r2.revision, { agentSandbox: { enabled: false } });
+        expect(r3.effectiveConfig.agentSandbox.proxy[field]).toBe(legacyUrl);
+        const r4 = await saveSubservice(r3.revision, {
+          agentSandbox: { proxy: { [field]: `  ${legacyUrl}  ` } }
+        });
+        expect(
+          (await getDomainConfig('subservice')).effectiveConfig.agentSandbox.proxy[field]
+        ).toBe(legacyUrl);
+        await expectParseErrorAtPath(
+          saveSubservice(r4.revision, { agentSandbox: { proxy: { [field]: badUrl } } }),
+          ['subservice', 'agentSandbox', 'proxy', field]
+        );
         await expect(
-          updateDomainConfig({
-            domain: 'subservice',
-            expectedRevision: 0,
-            submittedOverrides: {
-              agentSandbox: {
-                enabled: true,
-                opensandbox: { baseUrl: 'https://sandbox.test' },
-                proxy
+          batchUpdateDomainConfigs({
+            items: [
+              {
+                domain: 'subservice',
+                expectedRevision: r4.revision,
+                overrides: { agentSandbox: { proxy: { unknownKey: true } } }
               }
-            },
+            ],
             actor: { actor: 'admin' }
           })
         ).rejects.toBeInstanceOf(ApiRequestInputParseError);
-        expect(await findOneSystemInstanceConfigDoc({ domain: 'subservice' })).toBeNull();
+        expect(await getDomainConfig('subservice')).toMatchObject({
+          revision: r4.revision,
+          effectiveConfig: { agentSandbox: { proxy: { [field]: legacyUrl } } }
+        });
+        const r5 = await saveSubservice(r4.revision, {
+          agentSandbox: { proxy: { [field]: nextUrl } }
+        });
+        expect(r5.effectiveConfig.agentSandbox.proxy[field]).toBe(nextUrl);
+        await expectParseErrorAtPath(
+          saveSubservice(r5.revision, { agentSandbox: { proxy: { [field]: badUrl } } }),
+          ['subservice', 'agentSandbox', 'proxy', field]
+        );
+        expect((await getDomainConfig('subservice')).revision).toBe(r5.revision);
       }
     );
 
     it('validates the decrypted proxy secret when a partial update omits it', async () => {
-      const secret = 'proxy_secret_32_characters_minimum';
-      await updateDomainConfig({
-        domain: 'subservice',
-        expectedRevision: 0,
-        submittedOverrides: {
-          agentSandbox: {
-            enabled: true,
-            opensandbox: {
-              baseUrl: 'https://sandbox.test',
-              apiKey: 'sandbox-key',
-              image: 'fastgpt/sandbox:latest',
-              volumeManagerUrl: 'http://volume-manager.test',
-              volumeManagerToken: 'vm-token'
-            },
-            proxy: { wsUrl: 'wss://proxy.test', previewUrl: 'https://proxy.test', secret }
-          }
-        },
-        actor: { actor: 'admin' }
+      await saveSubservice(0, {
+        agentSandbox: { enabled: true, opensandbox: validOpenSandbox, proxy: validProxy }
       });
-      await updateDomainConfig({
-        domain: 'subservice',
-        expectedRevision: 1,
-        submittedOverrides: {
-          agentSandbox: { proxy: { wsUrl: 'wss://updated.test' } }
-        },
-        actor: { actor: 'admin' }
-      });
+      await saveSubservice(1, { agentSandbox: { proxy: { wsUrl: 'wss://updated.test' } } });
       expect((await getDomainConfig('subservice')).effectiveConfig.agentSandbox.proxy).toEqual({
         wsUrl: 'wss://updated.test',
         previewUrl: 'https://proxy.test',
-        secret
+        secret: validProxy.secret
       });
       await expect(
         updateDomainConfig({
@@ -792,8 +874,10 @@ describe('systemInstanceConfig controller', () => {
             (call) => typeof call[0] === 'object' && call[0] !== null && 'domain' in call[0]
           );
           expect(instanceConfigCall).toBeDefined();
-          const preference = instanceConfigCall?.[1]?.readPreference;
-          expect(typeof preference === 'string' ? preference : preference?.mode).toBe('primary');
+          const preference = Reflect.get(Object(instanceConfigCall?.[1]), 'readPreference');
+          expect(
+            typeof preference === 'string' ? preference : Reflect.get(Object(preference), 'mode')
+          ).toBe('primary');
         } finally {
           find.mockRestore();
         }
@@ -1051,9 +1135,9 @@ describe('systemInstanceConfig controller', () => {
         ],
         actor: { actor: 'admin' }
       });
-      expect(repaired.effectiveConfig.workflow.maxLoopTimes).toBe(100);
+      expect(repaired.effectiveConfig).toMatchObject({ workflow: { maxLoopTimes: 100 } });
       expect(repaired.overrides).not.toHaveProperty('streamResume');
-      expect(repaired.overrides.tracking).toBeUndefined();
+      expect(Reflect.get(repaired.overrides, 'tracking')).toBeUndefined();
     });
 
     it('rejects external file URLs when security root overrides are corrupted and allows administrator repair', async () => {

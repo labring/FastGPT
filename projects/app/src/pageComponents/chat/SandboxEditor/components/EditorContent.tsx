@@ -18,6 +18,7 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { SandboxEditorInstance } from '../types';
 import type { ChatTargetInputType } from '@fastgpt/global/openapi/core/chat/api';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 type Props = {
   activeFile: OpenedFile | undefined;
@@ -54,6 +55,8 @@ const EditorContent = ({
 }: Props) => {
   const { t } = useTranslation();
   const { toast } = useToast();
+  const agentSandboxPreviewEnabled =
+    useSystemStore((state) => state.feConfigs?.agentSandboxPreviewEnabled) === true;
   const [viewModeByPath, setViewModeByPath] = useState<Record<string, 'source' | 'preview'>>({});
   const [generatingLink, setGeneratingLink] = useState(false);
   const openedFilesRef = useLatest(openedFiles);
@@ -73,7 +76,7 @@ const EditorContent = ({
         filePath: activeFile.path,
         outLinkAuthData
       });
-      window.open(url, '_blank');
+      window.open(url, '_blank', 'noopener,noreferrer');
     } catch (error) {
       toast({
         title: t('chat:sandbox_html_preview_failed'),
@@ -266,7 +269,7 @@ const EditorContent = ({
         </Flex>
         <Flex align="center" gap={2}>
           {/* HTML Preview Icon */}
-          {activeFile?.language === 'html' && (
+          {activeFile?.language === 'html' && agentSandboxPreviewEnabled && (
             <MyTooltip label={t('chat:sandbox_html_preview')}>
               <IconButton
                 size="sm"

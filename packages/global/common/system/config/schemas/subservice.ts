@@ -3,6 +3,7 @@ import { SANDBOX_IMAGE_REFERENCE_RE } from '../../../../core/ai/sandbox/constant
 import { OpenSandboxRuntimeWriteSchema } from '../../../../core/ai/sandbox/type';
 import { SANDBOX_VOLUME_NAME_RE } from '../../../../core/ai/sandbox/volume';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '../../../string/url';
+import { isValidWsServiceBaseUrl } from '../../../../core/ai/sandbox/preview';
 import { nonNegativeInteger, positiveInteger, positiveNumber, textWithDefault } from './primitives';
 
 /** 两类子服务均从此基地址追加固定路由；空值表示尚未配置。 */
@@ -14,13 +15,31 @@ const serviceBaseUrl = z
   })
   .default('');
 
-/** 沙箱容器出网代理地址；留空表示不注入，允许合法 http/https 地址及账密。 */
-const sandboxOutboundProxyUrl = z
+/** 沙盒代理写边界严格校验：非空值须满足协议且不含账密、query 与 hash（`previewUrl` 允许清空 `''`）。 */
+export const isValidAgentSandboxProxyUrl = (
+  field: 'wsUrl' | 'previewUrl',
+  value: string
+): boolean =>
+  !value.trim() ||
+  (field === 'wsUrl' ? isValidWsServiceBaseUrl(value) : isValidServiceBaseUrl(value));
+
+/** 允许合法 http/https 地址（含出网代理账密或存量 v4.18.4 带 query 预览地址），留空表示未配置。 */
+const optionalHttpUrl = z
   .string()
   .trim()
   .refine((value) => value === '' || isValidHttpUrl(value), {
     message: 'Expected a valid http:// or https:// proxy URL'
   })
+  .default('');
+
+const optionalWsUrl = z
+  .string()
+  .trim()
+  .refine(
+    (value) =>
+      value === '' || (/^wss?:\/\//i.test(value) && isValidHttpUrl(value.replace(/^ws/i, 'http'))),
+    { message: 'Expected a valid ws:// or wss:// proxy URL' }
+  )
   .default('');
 
 const McpSubserviceConfigSchema = z.strictObject({
@@ -34,10 +53,10 @@ const CodeSandboxSubserviceConfigSchema = z.strictObject({
   token: textWithDefault()
 });
 
-/** 浏览器代理统一配置；空值允许先保存禁用状态，启用时由共享终审和启动边界检查完整性。 */
-export const AgentSandboxProxyConfigSchema = z.strictObject({
-  wsUrl: z.union([z.url({ protocol: /^wss?$/ }), z.literal('')]).default(''),
-  previewUrl: z.union([z.url({ protocol: /^https?$/ }), z.literal('')]).default(''),
+/** 浏览器代理统一配置；previewUrl 选填（留空关闭外链/HTML 独立页预览），启用时仅校验 wsUrl 与 secret 必填。 */
+export const AgentSandboxProxyConfigSchema = z.object({
+  wsUrl: optionalWsUrl,
+  previewUrl: optionalHttpUrl,
   secret: textWithDefault()
 });
 
@@ -80,8 +99,8 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
       npmRegistry: textWithDefault(),
       pypiIndexUrl: textWithDefault(),
       aptMirror: textWithDefault(),
-      httpProxy: sandboxOutboundProxyUrl,
-      httpsProxy: sandboxOutboundProxyUrl,
+      httpProxy: optionalHttpUrl,
+      httpsProxy: optionalHttpUrl,
       noProxy: textWithDefault()
     })
     .prefault({}),
@@ -114,9 +133,9 @@ export const SubserviceConfigBaseSchema = z.strictObject({
 export const SubserviceConfigSchema = SubserviceConfigBaseSchema.superRefine((subservice, ctx) => {
   const { agentSandbox } = subservice;
 
-  // 启用 Agent Sandbox 依赖完整代理配置与 OpenSandbox 必填运行凭据，必须在保存前拒绝不完整状态。
+  // 启用 Agent Sandbox 依赖 WebSocket 代理与 OpenSandbox 必填运行凭据；previewUrl 选填。
   if (agentSandbox.enabled) {
-    for (const key of ['wsUrl', 'previewUrl', 'secret'] as const) {
+    for (const key of ['wsUrl', 'secret'] as const) {
       if (!agentSandbox.proxy[key].trim()) {
         ctx.addIssue({
           code: 'custom',

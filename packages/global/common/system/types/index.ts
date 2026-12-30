@@ -219,6 +219,10 @@ export const FastGPTFeConfigsSchema = z.looseObject({
     .boolean()
     .optional()
     .meta({ description: '是否开启 Agent 代码沙箱执行环境' }),
+  agentSandboxPreviewEnabled: z
+    .boolean()
+    .optional()
+    .meta({ description: '是否开启 Agent 沙箱独立跨源 HTML 在线预览（仅跨源 previewUrl 启用）' }),
   show_agent_sandbox_free_tip: z
     .boolean()
     .optional()

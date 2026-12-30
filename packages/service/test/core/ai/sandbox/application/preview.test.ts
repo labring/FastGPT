@@ -14,16 +14,20 @@ vi.mock('@fastgpt/dal/redis/adapter', async (importOriginal) => ({
   redisCacheAdapter: redisMock
 }));
 
+import { runWithHttpRequestContext } from '@fastgpt/service/common/http/requestContext';
 import {
   buildSandboxPreviewFileUrl,
   createSandboxPreviewFileUrl,
   createSandboxPreviewSession,
+  getCurrentSandboxPreviewMode,
   isSandboxPreviewSessionInvalidError,
   resolveSandboxPreviewPath,
   resolveSandboxPreviewSession,
   SandboxPreviewSessionInvalidError,
-  SandboxPreviewSessionLimitError
+  SandboxPreviewSessionLimitError,
+  SandboxPreviewUnavailableError
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { isSandboxPreviewFileUrl } from '@fastgpt/service/core/ai/llm/utils';
 import {
   SANDBOX_PREVIEW_SESSION_MAX_PER_SANDBOX,
   SANDBOX_PREVIEW_SESSION_TTL_SECONDS
@@ -47,6 +51,7 @@ describe('sandbox preview application', () => {
   beforeEach(() => {
     // 启用开关、服务地址和代理地址统一从当前实例配置读取。
     global.systemInstanceConfig = resolveSystemInstanceConfig({
+      site: { publicUrl: 'https://app.example.com' },
       subservice: {
         agentSandbox: {
           enabled: true,
@@ -235,5 +240,70 @@ describe('sandbox preview application', () => {
     );
     expect(() => resolveSandboxPreviewPath('dir//file')).toThrow('Invalid sandbox preview path');
     expect(() => resolveSandboxPreviewPath('dir\\file')).toThrow('Invalid sandbox preview path');
+  });
+
+  it('fails fast before writing Redis when preview mode is disabled or download-only', async () => {
+    const createUrl = () =>
+      createSandboxPreviewFileUrl({
+        context: sessionContext,
+        filePath: '/home/sandbox/workspace/dist/index.html'
+      });
+    for (const url of ['', 'https://app.example.com/sandbox']) {
+      getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = url;
+      await expect(createUrl()).rejects.toThrow(SandboxPreviewUnavailableError);
+    }
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
+      'https://agent-preview.example.com/sandbox';
+    await expect(
+      runWithHttpRequestContext(
+        { requestOrigins: ['https://agent-preview.example.com'] },
+        createUrl
+      )
+    ).rejects.toThrow(SandboxPreviewUnavailableError);
+    getTestInstanceConfig().site.publicUrl = '';
+    expect(getCurrentSandboxPreviewMode()).toBe('download');
+    expect(redisMock.evalScript).not.toHaveBeenCalled();
+  });
+
+  it('persists optional downloadOnly flag while keeping legacy sessions compatible', async () => {
+    const downloadContext = { ...sessionContext, downloadOnly: true };
+    const sessionId = await createSandboxPreviewSession(downloadContext);
+    const [scriptOptions] = redisMock.evalScript.mock.calls[0];
+    expect(JSON.parse(String(scriptOptions.args[2]))).toEqual(downloadContext);
+    redisMock.get.mockResolvedValueOnce(scriptOptions.args[2]);
+    await expect(resolveSandboxPreviewSession(sessionId)).resolves.toEqual(downloadContext);
+  });
+
+  it('matches subpath preview URLs in isSandboxPreviewFileUrl and rejects disabled, encoded traversal, or unsafe URLs', () => {
+    const sid = 'a12345678901234567890123';
+    const base = 'https://app.example.com/sandbox';
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = `${base}/`;
+    for (const ok of [
+      `${base}/preview/${sid}/a.png`,
+      `${base}/preview/${sid}/dir/%E6%8A%A5%E5%91%8A%201.png`
+    ]) {
+      expect(isSandboxPreviewFileUrl(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      `https://app.example.com/preview/${sid}/a.png`,
+      `${base}/../preview/${sid}/a.png`,
+      `${base}/preview/short/a.png`,
+      `${base}/preview/${sid}`,
+      `${base}/preview/${sid}/a/..%2fb.png`,
+      `${base}/preview/${sid}/%2e%2e%2fsecret.png`,
+      `${base}/preview/${sid}/%2E%2E/secret.png`,
+      `${base}/preview/${sid}/..%5csecret.png`,
+      `${base}/preview/${sid}/a%00b.png`,
+      `${base}/preview/${sid}/a%0ab.png`,
+      `${base}/preview/${sid}/%E0%A4%A.png`,
+      `https://user:pass@app.example.com/sandbox/preview/${sid}/a.png`,
+      `${base}/preview/${sid}/a.png?query=1`,
+      `${base}/preview/${sid}/a.png#hash`,
+      `${base}/preview/${sid}/a//b.png`
+    ]) {
+      expect(isSandboxPreviewFileUrl(bad), bad).toBe(false);
+    }
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = '';
+    expect(isSandboxPreviewFileUrl(`${base}/preview/${sid}/a.png`)).toBe(false);
   });
 });

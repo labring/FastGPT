@@ -13,10 +13,12 @@ import { callMcpServerTool, getMcpServerTools } from '@/service/support/mcp/util
 import { type toolCallProps } from '@/service/support/mcp/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getMcpAuthProxyFromHeaders } from '@/service/support/mcp/auth';
+import { extractRequestOrigins } from '@fastgpt/global/common/string/url';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { runWithHttpRequestContext } from '@fastgpt/service/common/http/requestContext';
 import { withHttpRequestProfile } from '@fastgpt/service/common/http/requestProfile';
 import { isProfiling, markProfileError } from '@fastgpt/service/common/profiling';
 const logger = getLogger(LogCategories.MODULE.MCP.APP);
@@ -113,7 +115,12 @@ const handlePost = async (req: ApiRequestProps<mcpBody, mcpQuery>, res: ApiRespo
       try {
         logger.debug(`Call tool: ${name} with args: ${JSON.stringify(args)}`);
         const authProxy = getMcpAuthProxyFromHeaders(req.headers);
-        const result = await callMcpServerTool({ key, toolName: name, inputs: args, authProxy });
+        const result = await callMcpServerTool({
+          key,
+          toolName: name,
+          inputs: args,
+          authProxy
+        });
 
         return {
           content: [
@@ -212,10 +219,10 @@ async function handleMcpRequest(
   return;
 }
 
-/** 原生 MCP 保留独立采集与 JSON-RPC 响应，入口仅补齐 i18n，不引入通用 JSON 包装。 */
+/** 原生 MCP 保留独立采集与 JSON-RPC 响应，入口仅补齐 i18n 与请求来源上下文，不引入通用 JSON 包装。 */
 async function handler(req: ApiRequestProps<mcpBody, mcpQuery>, res: ApiResponseType<any>) {
-  return withHttpRequestProfile({ headers: req.headers, kind: 'mcp' }, () =>
-    handleMcpRequest(req, res)
+  return runWithHttpRequestContext({ requestOrigins: extractRequestOrigins(req.headers) }, () =>
+    withHttpRequestProfile({ headers: req.headers, kind: 'mcp' }, () => handleMcpRequest(req, res))
   );
 }
 

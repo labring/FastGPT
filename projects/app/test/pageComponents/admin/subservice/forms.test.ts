@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   patch: vi.fn(),
   post: vi.fn(),
   effectiveConfig: {} as Record<string, unknown>,
+  siteConfig: {
+    publicUrl: 'https://app.example.test',
+    customSharePageDomain: '',
+    customApiDomain: ''
+  },
+  siteLoading: false,
   save: undefined as undefined | (() => Promise<unknown>),
   toc: [] as { id: string }[],
   inputs: new Map<string, (value: unknown) => void>(),
@@ -26,12 +32,13 @@ vi.mock('@/web/common/api/request', () => ({
   POST: mocks.post
 }));
 vi.mock('@/web/common/system/useDomainConfig', () => ({
-  useDomainConfig: () => {
-    const effectiveConfig = mocks.effectiveConfig;
+  useDomainConfig: (domain: 'subservice' | 'site' = 'subservice') => {
+    const effectiveConfig = domain === 'site' ? mocks.siteConfig : mocks.effectiveConfig;
     return {
       effectiveConfig: React.useMemo(
-        () => omitDomainSecrets('subservice', effectiveConfig),
-        [effectiveConfig]
+        () =>
+          domain === 'site' ? effectiveConfig : omitDomainSecrets('subservice', effectiveConfig),
+        [domain, effectiveConfig]
       ),
       isSecretConfigured: (path: string) =>
         isConfiguredSecret(
@@ -42,7 +49,7 @@ vi.mock('@/web/common/system/useDomainConfig', () => ({
               markDomainSecrets('subservice', mocks.effectiveConfig)
             )
         ),
-      isLoading: false,
+      isLoading: domain === 'site' ? mocks.siteLoading : false,
       isUpdating: false,
       patchConfig: mocks.patch
     };
@@ -651,7 +658,7 @@ describe('Agent Sandbox proxy form', () => {
       await mocks.save!();
     });
     expect(mocks.patch).not.toHaveBeenCalled();
-    expect(container.textContent?.match(/admin:required/g)).toHaveLength(8);
+    expect(container.textContent?.match(/admin:required/g)).toHaveLength(7);
     for (const [key, value] of Object.entries({
       wsUrl: 'wss://proxy.test',
       previewUrl: 'https://preview.test',
@@ -705,6 +712,14 @@ describe('Agent Sandbox proxy form', () => {
       await mocks.save!();
     });
     expect(mocks.patch).toHaveBeenCalledTimes(1);
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentSandbox: expect.objectContaining({
+          enabled: false,
+          proxy: { wsUrl: '', previewUrl: 'https://preview.test', secret: undefined }
+        })
+      })
+    );
     expect(container.querySelector('#proxy')).toBeNull();
   });
 
@@ -778,5 +793,122 @@ describe('Agent Sandbox proxy form', () => {
       expect(probeInput?.getAttribute('data-token')).toBe(token);
       expect(probeInput?.getAttribute('data-use-stored-token')).toBe('false');
     }
+  });
+
+  it('allows empty or same-host previewUrl to save with non-blocking preview mode hints', async () => {
+    const setField = (name: string, value: string) =>
+      act(async () => mocks.inputs.get(name)!({ target: { value } }));
+    const save = () =>
+      act(async () => {
+        await mocks.save!();
+      });
+    mocks.effectiveConfig = resolveDomainEffectiveConfig({
+      domain: 'subservice',
+      overrides: {
+        agentSandbox: {
+          enabled: true,
+          proxy: {
+            wsUrl: 'wss://app.example.test/sandbox',
+            previewUrl: '',
+            secret: 'proxy_secret_32_characters_minimum'
+          },
+          opensandbox: {
+            baseUrl: 'https://sandbox.test',
+            apiKey: 'opensandbox-api-key',
+            image: 'fastgpt-agent-sandbox:latest',
+            volumeManagerUrl: 'https://volume.test',
+            volumeManagerToken: 'saved-vm-token'
+          }
+        }
+      }
+    });
+    await act(async () => root.render(React.createElement(AgentSandbox)));
+    expect(container.textContent).toContain('admin:sandbox_proxy_preview_mode_disabled');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await save();
+    expect(mocks.patch).toHaveBeenCalledTimes(1);
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentSandbox: expect.objectContaining({
+          proxy: { wsUrl: 'wss://app.example.test/sandbox', previewUrl: '' }
+        })
+      })
+    );
+
+    await setField('agentSandbox.proxy.previewUrl', 'https://app.example.test/sandbox');
+    expect(container.textContent).toContain('admin:sandbox_proxy_preview_mode_download');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await save();
+    expect(mocks.patch).toHaveBeenCalledTimes(2);
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentSandbox: expect.objectContaining({
+          proxy: {
+            wsUrl: 'wss://app.example.test/sandbox',
+            previewUrl: 'https://app.example.test/sandbox'
+          }
+        })
+      })
+    );
+
+    // 未配置 site.publicUrl 时，即使配置了 customApiDomain 与独立预览域名也提示降级仅下载；加载中不闪现假降级提示。
+    const prevSiteConfig = mocks.siteConfig;
+    mocks.siteConfig = {
+      ...mocks.siteConfig,
+      publicUrl: '',
+      customApiDomain: 'https://api.example.test'
+    };
+    try {
+      mocks.siteLoading = true;
+      await act(async () =>
+        root.render(React.createElement(AgentSandbox, { key: 'site-loading' }))
+      );
+      expect(container.textContent).not.toContain('admin:sandbox_proxy_preview_mode_download');
+      mocks.siteLoading = false;
+      await act(async () => root.render(React.createElement(AgentSandbox, { key: 'site-loaded' })));
+      await setField('agentSandbox.proxy.previewUrl', 'https://preview.example.test/sandbox');
+      expect(container.textContent).toContain('admin:sandbox_proxy_preview_mode_download');
+    } finally {
+      mocks.siteLoading = false;
+      mocks.siteConfig = prevSiteConfig;
+    }
+
+    // 存量带 query 代理地址未改动时允许保存无关字段，显式改为新 query 地址时由表单拦截。
+    const legacy = {
+      wsUrl: 'wss://legacy.example.test/ws?legacy=1',
+      previewUrl: 'https://legacy.example.test/preview?legacy=1'
+    };
+    mocks.effectiveConfig = deepMergeConfig(mocks.effectiveConfig, {
+      agentSandbox: { proxy: legacy }
+    });
+    mocks.patch.mockClear();
+    await act(async () => root.render(React.createElement(AgentSandbox, { key: 'legacy-query' })));
+    await setField('agentSandbox.common.npmRegistry', 'https://npm.test');
+    await save();
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentSandbox: expect.objectContaining({ proxy: legacy }) })
+    );
+    const badLegacyDrafts = [
+      ['wsUrl', 'wss://new.example.test/ws?bad=1'],
+      ['previewUrl', 'https://new.example.test/preview?bad=1']
+    ] as const;
+    for (const [key, badUrl] of badLegacyDrafts) {
+      mocks.patch.mockClear();
+      await setField(`agentSandbox.proxy.${key}`, badUrl);
+      await save();
+      expect(mocks.patch).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('admin:sandbox_proxy_url_invalid');
+      await setField(`agentSandbox.proxy.${key}`, legacy[key]);
+    }
+    for (const [key, badUrl] of badLegacyDrafts) {
+      await setField(`agentSandbox.proxy.${key}`, badUrl);
+    }
+    await clickSwitch('enable_agent_sandbox');
+    await save();
+    expect(mocks.patch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentSandbox: expect.objectContaining({ enabled: false, proxy: legacy })
+      })
+    );
   });
 });

@@ -31,11 +31,16 @@ import {
   SANDBOX_IDE_AGENT_WS_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
+  getConfiguredSandboxSiteOrigins,
+  getCurrentSandboxPreviewMode,
   isSandboxPreviewSessionInvalidError,
   resolveSandboxPreviewSession
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { getAgentSandboxProxyConfig } from '@fastgpt/service/core/ai/sandbox/config';
+import { isVerifiedCrossOriginPreviewHost } from '@fastgpt/global/core/ai/sandbox/preview';
 
 const SANDBOX_PREVIEW_SESSION_HEADER = 'x-sandbox-preview-session';
+const PROXY_REQUEST_HOST_HEADER = 'x-proxy-request-host';
 
 const SandboxPreviewSessionHeaderSchema = z.string().trim().min(1);
 const SandboxRequiredTicketQuerySchema = SandboxVerifyTicketQuerySchema.extend({
@@ -76,10 +81,23 @@ async function handler(
       }
 
       try {
+        const session = await resolveSandboxPreviewSession(parsedPreviewSession.data);
+        const rawHost = req.headers[PROXY_REQUEST_HOST_HEADER];
+        const inboundHost = Array.isArray(rawHost) ? rawHost.join(',') : rawHost;
+        // 三方最严 fail-closed：会话标记、配置漂移或代理入站 Host 未验明跨源均强制仅下载。
+        const downloadOnly =
+          Boolean(session.downloadOnly) ||
+          getCurrentSandboxPreviewMode([]) !== 'preview' ||
+          !isVerifiedCrossOriginPreviewHost({
+            inboundHost,
+            previewUrl: getAgentSandboxProxyConfig().previewUrl,
+            siteOrigins: getConfiguredSandboxSiteOrigins()
+          });
         return {
-          sandboxQuery: await resolveSandboxPreviewSession(parsedPreviewSession.data),
+          sandboxQuery: session,
           ideAgentPort: SANDBOX_IDE_AGENT_HTTP_PORT,
-          forceRefresh
+          forceRefresh,
+          downloadOnly
         };
       } catch (error) {
         // 仅在确认 preview session 无效/过期时附带错误页跳转头并映射为 401，
@@ -114,7 +132,8 @@ async function handler(
           chatId
         }),
         ideAgentPort: SANDBOX_IDE_AGENT_WS_PORT,
-        forceRefresh
+        forceRefresh,
+        downloadOnly: undefined
       };
     } catch {
       throw new ApiHttpError(401, 'Invalid ticket signature');
@@ -139,8 +158,9 @@ async function handler(
     ws_limits: {
       max_message_bytes: SANDBOX_WS_MAX_MESSAGE_BYTES,
       max_frame_bytes: SANDBOX_WS_MAX_FRAME_BYTES
-    }
+    },
+    ...(authContext.downloadOnly !== undefined ? { downloadOnly: authContext.downloadOnly } : {})
   });
 }
 
-export default NextAPI(handler);
+export default NextAPI(handler, { redactQueryParams: ['ticket'] });

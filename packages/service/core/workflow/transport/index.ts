@@ -21,6 +21,7 @@ import type {
   WorkflowStreamTerminalPayload
 } from '@fastgpt/dal/redis/workflow/stream';
 import { isProcessDraining } from '../../../common/db/dalRuntime';
+import { getCurrentRequestOrigins } from '../../../common/http/requestContext';
 import { getLogger, LogCategories } from '../../../common/logger';
 import {
   registerLocalWorkflowDrainer,
@@ -55,8 +56,14 @@ export const sanitizeWorkflowRunInputForTransport = <T extends WorkflowRunInputP
     if (item.sourceType === 'chatObject') authorizedObjectKeys.add(item.objectKey);
   }
   const strip = <V>(value: V) => stripPrivateFileUrlsForTransport(value, authorizedObjectKeys);
+  const currentRequestOrigins = getCurrentRequestOrigins();
+  const requestContext =
+    input.requestContext.requestOrigins === undefined && currentRequestOrigins?.length
+      ? { ...input.requestContext, requestOrigins: [...currentRequestOrigins] }
+      : input.requestContext;
   const base = {
     ...input,
+    requestContext,
     userContent: strip(input.userContent),
     ...(input.query !== undefined ? { query: strip(input.query) } : {}),
     ...(input.extraMessages !== undefined ? { extraMessages: strip(input.extraMessages) } : {}),

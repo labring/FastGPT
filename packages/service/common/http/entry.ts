@@ -1,4 +1,5 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { extractRequestOrigins } from '@fastgpt/global/common/string/url';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
 import { jsonRes } from '../response';
 import type { NodeApiRequest, NodeApiResponse } from '../../types/http';
@@ -10,6 +11,7 @@ import { serviceEnv } from '../../env';
 import { getClientIpFromRequest } from '../security/clientIp';
 import { getZodParseErrorInputSource } from '../zod/requestParseError';
 import { withHttpRequestProfile } from './requestProfile';
+import { runWithHttpRequestContext } from './requestContext';
 import { markProfileError } from '../profiling';
 import { isApiHttpError } from './apiError';
 import type { ApiI18n } from '../i18n/request';
@@ -276,6 +278,11 @@ export const createApiEntry = <
       );
     };
 
-    return (req, res) => requestI18n({ req, res }, () => api(req, res));
+    return (req, res) =>
+      requestI18n({ req, res }, () =>
+        runWithHttpRequestContext({ requestOrigins: extractRequestOrigins(req.headers) }, () =>
+          api(req, res)
+        )
+      );
   };
 };

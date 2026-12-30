@@ -118,6 +118,13 @@ import {
   setLocalFallbackMaxConcurrencyForTest,
   startLocalFallbackWorkflowRun
 } from '@fastgpt/service/core/workflow/transport/index';
+import { runRealtimeWorkerLifecycle } from '@fastgpt/service/core/workflow/transport/workerRunner';
+import {
+  getCurrentRequestOrigins,
+  runWithHttpRequestContext
+} from '@fastgpt/service/common/http/requestContext';
+import { getCurrentSandboxPreviewMode } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { resolveWorkflowRunAuthPolicy } from '@fastgpt/service/support/user/team/utils';
 
 const createMockReqRes = () => {
@@ -1974,5 +1981,86 @@ describe('Cross-process context propagation & error/auth contracts', () => {
         isAnonymousShareLink: true
       })
     ).toMatchObject({ checkMemberActive: 'skip', checkUserCancellation: true });
+  });
+
+  it('captures HTTP requestOrigins across transport boundary and isolates concurrent async workers', async () => {
+    const config = getTestInstanceConfig();
+    const prev = [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl];
+    onTestFinished(() => {
+      [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl] = prev;
+    });
+    config.site.publicUrl = 'https://app.example.com';
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://sandbox.example.com/sub';
+
+    // sanitize 自动捕获当前 HTTP 上下文且不改写 requestOrigin。
+    const captured = runWithHttpRequestContext(
+      { requestOrigins: ['https://app.example.com', 'http://sandbox.example.com'] },
+      () =>
+        sanitizeWorkflowRunInputForTransport(
+          createAppChatInput({
+            requestContext: { lang: 'zh-CN', requestOrigin: 'https://app.example.com' }
+          })
+        )
+    );
+    expect(captured.requestContext).toMatchObject({
+      requestOrigin: 'https://app.example.com',
+      requestOrigins: ['https://app.example.com', 'http://sandbox.example.com']
+    });
+
+    const lb = new LoopbackWorkflowRunTransport();
+    const observed = new Map<string, { origins?: readonly string[]; mode: string }>();
+    let entered = 0;
+    const barrier = Promise.withResolvers<void>();
+    registerWorkflowLoopbackExecutor('appChat', async ({ input, writer, setResult }) =>
+      runRealtimeWorkerLifecycle({
+        input,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        writer,
+        setResult,
+        isLocalExecution: true,
+        execute: async () => {
+          if (input.runId !== 'run-legacy-origin') {
+            if (++entered === 2) barrier.resolve();
+            await barrier.promise;
+          }
+          observed.set(input.runId, {
+            origins: getCurrentRequestOrigins(),
+            mode: getCurrentSandboxPreviewMode()
+          });
+          return { terminalPayload: { status: 'completed' } };
+        }
+      })
+    );
+    const runChat = (input: WorkflowAppChatRunInput) =>
+      runWorkflowViaTransport({
+        input,
+        transport: lb,
+        stream: true,
+        ...createMockReqRes(),
+        canReadModerationRecords: false,
+        writeSseItem: () => true
+      });
+    await Promise.all([
+      runWithHttpRequestContext({ requestOrigins: ['http://app.example.com'] }, () =>
+        runChat(createAppChatInput({ runId: 'run-cross', shouldPersistChatRound: false }))
+      ),
+      runWithHttpRequestContext({ requestOrigins: ['http://sandbox.example.com'] }, () =>
+        runChat(createAppChatInput({ runId: 'run-same', shouldPersistChatRound: false }))
+      )
+    ]);
+    // 滚动升级兜底：旧版仅带 requestOrigin 的载荷按单元素 origins 恢复。
+    await runChat(
+      createAppChatInput({
+        runId: 'run-legacy-origin',
+        shouldPersistChatRound: false,
+        requestContext: { lang: 'zh-CN', requestOrigin: 'https://sandbox.example.com' }
+      })
+    );
+    expect(Object.fromEntries(observed)).toEqual({
+      'run-cross': { origins: ['http://app.example.com'], mode: 'preview' },
+      'run-same': { origins: ['http://sandbox.example.com'], mode: 'download' },
+      'run-legacy-origin': { origins: ['https://sandbox.example.com'], mode: 'download' }
+    });
   });
 });

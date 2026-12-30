@@ -204,6 +204,13 @@ describe('probeUrlConnection', () => {
       await expect(
         probeUrlConnection({ service, url: `${base}/proxy/`, timeoutMs: 1000 })
       ).resolves.toMatchObject({ connected: true, status: 200 });
+      await expect(
+        probeUrlConnection({
+          service,
+          url: `  ${service === 'agentSandboxWsProxy' ? base.replace(/^ws/i, 'WS') : base}/proxy  `,
+          timeoutMs: 1000
+        })
+      ).resolves.toMatchObject({ connected: true, status: 200 });
       for (const [path, status] of [
         ['wrong-proxy', 200],
         ['redirect', 302],

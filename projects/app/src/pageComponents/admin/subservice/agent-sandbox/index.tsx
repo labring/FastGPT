@@ -26,12 +26,17 @@ import ConnectivityTestGroup from '@/pageComponents/admin/settings/ConnectivityT
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import SandboxPvcResizeTestBar from './SandboxPvcResizeTestBar';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
+import {
+  resolveConfiguredSandboxSiteOrigins,
+  resolveSandboxPreviewMode
+} from '@fastgpt/global/core/ai/sandbox/preview';
 import { OpenSandboxRuntimeWriteSchema } from '@fastgpt/global/core/ai/sandbox/type';
 import {
   AgentSandboxProxyConfigSchema,
   AgentSandboxVolumeNamePrefixSchema,
   DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY,
   DEFAULT_SANDBOX_VOLUME_NAME_PREFIX,
+  isValidAgentSandboxProxyUrl,
   SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
   SANDBOX_LIFECYCLE_CONCURRENCY_MIN
 } from '@fastgpt/global/common/system/config/schemas/subservice';
@@ -51,8 +56,15 @@ const DOCKER_UPSTREAM_PROXY_CODE_MATCH = /language-([\w-]+)/.exec('language-toml
 
 const AgentSandboxSubserviceComponent = () => {
   const { t } = useSafeTranslation();
-  const { effectiveConfig, isSecretConfigured, isLoading, isUpdating, patchConfig } =
-    useDomainConfig('subservice');
+  const {
+    effectiveConfig,
+    isSecretConfigured,
+    isLoading: isSubserviceLoading,
+    isUpdating,
+    patchConfig
+  } = useDomainConfig('subservice');
+  const { effectiveConfig: siteConfig, isLoading: isSiteLoading } = useDomainConfig('site');
+  const isLoading = isSubserviceLoading || isSiteLoading;
   const isOpenSandboxApiKeyConfigured = isSecretConfigured('agentSandbox.opensandbox.apiKey');
   const isVolumeManagerTokenConfigured = isSecretConfigured(
     'agentSandbox.opensandbox.volumeManagerToken'
@@ -92,6 +104,20 @@ const AgentSandboxSubserviceComponent = () => {
     control,
     name: 'agentSandbox.opensandbox.runtime'
   });
+  const proxyPreviewUrl = useWatch({ control, name: 'agentSandbox.proxy.previewUrl' });
+  const previewModeTip = useMemo(() => {
+    if (isSiteLoading) return undefined;
+    const trimmed = proxyPreviewUrl?.trim() ?? '';
+    if (trimmed && !isValidServiceBaseUrl(trimmed)) return undefined;
+    const mode = resolveSandboxPreviewMode({
+      previewUrl: trimmed,
+      siteOrigins: resolveConfiguredSandboxSiteOrigins(siteConfig),
+      requestOrigins: [typeof window !== 'undefined' ? window.location.origin : undefined]
+    });
+    if (mode === 'disabled') return t('admin:sandbox_proxy_preview_mode_disabled');
+    if (mode === 'download') return t('admin:sandbox_proxy_preview_mode_download');
+    return t('admin:sandbox_proxy_preview_mode_preview');
+  }, [isSiteLoading, proxyPreviewUrl, siteConfig, t]);
   const isKubernetesRuntime = enabled && openSandboxRuntime === 'kubernetes';
   const savedOpensandbox = effectiveConfig.agentSandbox?.opensandbox;
   const isSavedPvcResizeConfigReady = Boolean(
@@ -134,6 +160,18 @@ url = "http://proxy.corp.local:3128"
     [t]
   );
 
+  const isAllowedProxyUrl = (field: 'wsUrl' | 'previewUrl', value?: unknown) => {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    const savedRaw = effectiveConfig.agentSandbox?.proxy?.[field];
+    const saved = typeof savedRaw === 'string' ? savedRaw.trim() : '';
+    return Boolean(
+      (trimmed &&
+        trimmed === saved &&
+        AgentSandboxProxyConfigSchema.shape[field].safeParse(trimmed).success) ||
+      isValidAgentSandboxProxyUrl(field, trimmed)
+    );
+  };
+
   const onSave = handleSubmit(async (formData) => {
     const isEnabled = formData.agentSandbox.enabled;
     const isKubernetesActive =
@@ -159,14 +197,10 @@ url = "http://proxy.corp.local:3128"
       },
       proxy: !isEnabled
         ? {
-            wsUrl: AgentSandboxProxyConfigSchema.shape.wsUrl.safeParse(
-              formData.agentSandbox.proxy.wsUrl
-            ).success
+            wsUrl: isAllowedProxyUrl('wsUrl', formData.agentSandbox.proxy.wsUrl)
               ? formData.agentSandbox.proxy.wsUrl
               : (effectiveConfig.agentSandbox?.proxy.wsUrl ?? ''),
-            previewUrl: AgentSandboxProxyConfigSchema.shape.previewUrl.safeParse(
-              formData.agentSandbox.proxy.previewUrl
-            ).success
+            previewUrl: isAllowedProxyUrl('previewUrl', formData.agentSandbox.proxy.previewUrl)
               ? formData.agentSandbox.proxy.previewUrl
               : (effectiveConfig.agentSandbox?.proxy.previewUrl ?? ''),
             secret:
@@ -545,7 +579,7 @@ url = "http://proxy.corp.local:3128"
                       : t('admin:sandbox_proxy_secret')
                 }
                 tooltip={isSecret ? t('admin:sandbox_proxy_secret_tip') : undefined}
-                isRequired
+                isRequired={key !== 'previewUrl'}
               >
                 <Controller
                   name={`agentSandbox.proxy.${key}`}
@@ -562,12 +596,8 @@ url = "http://proxy.corp.local:3128"
                         if (!value) return t('admin:required');
                         return value.length >= 32 || t('admin:sandbox_proxy_secret_invalid');
                       }
-                      if (!value) return t('admin:required');
-                      return (
-                        AgentSandboxProxyConfigSchema.shape[
-                          key === 'wsUrl' ? 'wsUrl' : 'previewUrl'
-                        ].safeParse(value).success || t('admin:sandbox_proxy_url_invalid')
-                      );
+                      if (key === 'wsUrl' && !value?.trim()) return t('admin:required');
+                      return isAllowedProxyUrl(key, value) || t('admin:sandbox_proxy_url_invalid');
                     }
                   }}
                   render={({ field }) =>
@@ -599,6 +629,19 @@ url = "http://proxy.corp.local:3128"
                     )
                   }
                 />
+                {key === 'previewUrl' && previewModeTip && (
+                  <Box
+                    mt={2}
+                    px={3}
+                    py={2}
+                    borderRadius="md"
+                    fontSize="xs"
+                    bg="blue.50"
+                    color="blue.700"
+                  >
+                    {previewModeTip}
+                  </Box>
+                )}
               </AdminFormItem>
             );
           })}

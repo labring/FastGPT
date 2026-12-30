@@ -42,12 +42,13 @@ export const probeUrlConnection = async ({
   });
 
   try {
+    const trimmedUrl = url.trim();
     const isWebSocketProxy = service === 'agentSandboxWsProxy';
-    if (isWebSocketProxy && !/^wss?:/.test(url)) {
+    if (isWebSocketProxy && !/^wss?:\/\//i.test(trimmedUrl)) {
       return { connected: false, responseTimeMs: responseTimeMs(), errorCode: 'protocol' };
     }
     // 代理的 WS 与 HTTP 健康检查共用监听端口；仅检查服务可达，不创建 Ticket 或沙箱。
-    const probeBaseUrl = isWebSocketProxy ? url.replace(/^ws/, 'http') : url;
+    const probeBaseUrl = isWebSocketProxy ? trimmedUrl.replace(/^ws/i, 'http') : trimmedUrl;
     const parsedUrl = new URL(probeBaseUrl);
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
       return {

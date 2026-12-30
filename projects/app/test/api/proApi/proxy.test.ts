@@ -524,6 +524,28 @@ describe('proApi response forwarding', () => {
     expect(jsonResponses).toEqual([]);
   });
 
+  it('preserves inbound Host in x-forwarded-host while stripping raw host header', async () => {
+    const observed: Array<{ host: string | null; xForwardedHost: string | null }> = [];
+    fetchUpstream.mockImplementation(async (input) => {
+      if (!(input instanceof Request)) throw new Error('Expected a Request');
+      observed.push({
+        host: input.headers.get('host'),
+        xForwardedHost: input.headers.get('x-forwarded-host')
+      });
+      return new Response('ok', { status: 200 });
+    });
+
+    await sendRequest({ headers: { host: 'sandbox.example.com' } });
+    await sendRequest({
+      headers: { host: 'sandbox.example.com', 'x-forwarded-host': 'edge.example.com' }
+    });
+
+    expect(observed).toEqual([
+      { host: null, xForwardedHost: 'sandbox.example.com' },
+      { host: null, xForwardedHost: 'edge.example.com, sandbox.example.com' }
+    ]);
+  });
+
   it('returns one JSON error when upstream fails before response streaming starts', async () => {
     fetchUpstream.mockRejectedValue(new Error('Upstream unavailable'));
 

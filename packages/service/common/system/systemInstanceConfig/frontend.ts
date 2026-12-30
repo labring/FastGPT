@@ -9,6 +9,10 @@ import {
   hasPayChannel
 } from '@fastgpt/global/common/system/config/frontendProjection';
 import { isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
+import {
+  resolveConfiguredSandboxSiteOrigins,
+  resolveSandboxPreviewMode
+} from '@fastgpt/global/core/ai/sandbox/preview';
 import { storageSizeGiToBytes } from '@fastgpt/global/core/ai/sandbox/constants';
 import { serviceEnv } from '../../../env';
 import { resolveFeatureConfigForEdition } from '@fastgpt/global/common/system/config/feature';
@@ -21,7 +25,19 @@ export type FrontendConfigContext = {
   showGit?: boolean;
   chineseRedirectUrl?: string;
   wecomLoginAutoRedirect?: boolean;
+  requestOrigins?: readonly string[];
 };
+
+const isAgentSandboxPreviewEnabled = (
+  instanceConfig: SystemInstanceConfig,
+  requestOrigins?: readonly string[]
+): boolean =>
+  instanceConfig?.subservice?.agentSandbox?.enabled === true &&
+  resolveSandboxPreviewMode({
+    previewUrl: instanceConfig?.subservice?.agentSandbox?.proxy?.previewUrl,
+    siteOrigins: resolveConfiguredSandboxSiteOrigins(instanceConfig?.site),
+    requestOrigins
+  }) === 'preview';
 
 /** 只选择客户端允许的字段；显式接收候选快照，构建过程中不读取已发布 global。 */
 export const buildSystemFrontendConfig = (
@@ -158,6 +174,10 @@ export const buildSystemFrontendConfig = (
     disableMarketplace: context.disableMarketplace ?? false,
     show_agent_sandbox_free_tip: serviceEnv.AGENT_SANDBOX_SHOW_FREE_TIP,
     show_agent_sandbox: instanceConfig?.subservice?.agentSandbox?.enabled === true,
+    agentSandboxPreviewEnabled: isAgentSandboxPreviewEnabled(
+      instanceConfig,
+      context.requestOrigins
+    ),
     showCustomPdfParse: instanceConfig?.providers?.documentParse?.provider !== 'none',
     customPdfParsePrice: instanceConfig?.providers?.documentParse?.customPdf?.price,
     show_outlink_brand: serviceEnv.SHOW_OUTLINK_BRAND,

@@ -976,7 +976,7 @@ describe('loadRequestMessages function tests', () => {
       expect(mockAxiosGet).not.toHaveBeenCalled();
     });
 
-    it.each([ChatFileTypeEnum.unknown, ChatFileTypeEnum.file])(
+    it.each([ChatFileTypeEnum.unknown, ChatFileTypeEnum.file] as const)(
       '待分类类型 %s 按传入名称识别媒体，不被下载接口后缀覆盖',
       async (fileType) => {
         getTestInstanceConfig().feature.multipleDataToBase64 = false;
@@ -1934,7 +1934,7 @@ describe('loadRequestMessages function tests', () => {
             {
               type: 'image_url',
               image_url: {
-                url: 'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png'
+                url: 'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png'
               }
             }
           ]
@@ -1949,7 +1949,7 @@ describe('loadRequestMessages function tests', () => {
       ]);
       // 沙箱预览代理可能在内网，取图时按配置 origin 走受限通道。
       expect(mockGetImageBase64).toHaveBeenCalledWith(
-        'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png',
+        'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png',
         {
           trustedOrigin: 'https://sandbox-preview.example.com',
           timeoutMs: expect.any(Number),
@@ -1978,7 +1978,7 @@ describe('loadRequestMessages function tests', () => {
             {
               type: 'image_url',
               image_url: {
-                url: 'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png'
+                url: 'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png'
               }
             }
           ]
@@ -1989,7 +1989,7 @@ describe('loadRequestMessages function tests', () => {
 
       expect(result).toHaveLength(3);
       expect(mockGetImageBase64).toHaveBeenCalledWith(
-        'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png',
+        'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png',
         {
           trustedOrigin: 'https://Sandbox-Preview.Example.com:443/?v=1#x',
           timeoutMs: expect.any(Number),
@@ -2013,7 +2013,7 @@ describe('loadRequestMessages function tests', () => {
             {
               type: 'image_url',
               image_url: {
-                url: 'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png'
+                url: 'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png'
               }
             }
           ]
@@ -2633,9 +2633,11 @@ describe('sandbox preview url helpers', () => {
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
       'https://sandbox-preview.example.com/';
 
-    expect(isSandboxPreviewFileUrl('https://sandbox-preview.example.com/preview/s/a/b.png')).toBe(
-      true
-    );
+    expect(
+      isSandboxPreviewFileUrl(
+        'https://sandbox-preview.example.com/preview/a12345678901234567890123/a/b.png'
+      )
+    ).toBe(true);
     expect(isSandboxPreviewFileUrl('https://sandbox-preview.example.com/other/a.png')).toBe(false);
     expect(isSandboxPreviewFileUrl('https://example.com/a.png')).toBe(false);
   });
@@ -2643,18 +2645,22 @@ describe('sandbox preview url helpers', () => {
   it('should treat every url as non-preview when the env is unset', () => {
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = '';
 
-    expect(isSandboxPreviewFileUrl('https://sandbox-preview.example.com/preview/s/a/b.png')).toBe(
-      false
-    );
+    expect(
+      isSandboxPreviewFileUrl(
+        'https://sandbox-preview.example.com/preview/a12345678901234567890123/a/b.png'
+      )
+    ).toBe(false);
   });
 
   it('should mask sandbox preview urls in image placeholders', () => {
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
       'https://sandbox-preview.example.com';
 
-    expect(maskImagePlaceholderUrl('https://sandbox-preview.example.com/preview/s/a/b.png')).toBe(
-      'sandbox preview file'
-    );
+    expect(
+      maskImagePlaceholderUrl(
+        'https://sandbox-preview.example.com/preview/a12345678901234567890123/a/b.png'
+      )
+    ).toBe('sandbox preview file');
     expect(maskImagePlaceholderUrl('https://example.com/a.png')).toBe('https://example.com/a.png');
   });
 
