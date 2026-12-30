@@ -240,7 +240,7 @@ describe('sandbox HTTP request lifecycle', () => {
     }
   });
 
-  it('受控请求按任务独立使用白名单，变量与前一个任务不影响下一次请求', async () => {
+  it('启动时解析逗号分隔的内网来源，直连请求按域名和端口复检', async () => {
     process.env.CHECK_INTERNAL_IP = 'true';
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['10.20.30.40']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
@@ -249,17 +249,27 @@ describe('sandbox HTTP request lifecycle', () => {
     const transport = vi.spyOn(http, 'request').mockImplementation(() => {
       throw sent;
     });
-    const request = (internalIpAllowlist?: string[]) =>
-      runSandboxHttpRequest({
-        payload: {
-          url: 'http://one.apps.example.org:8080/data',
-          headers: { host: 'other.example.org' }
-        },
-        limits: defaultLimits,
-        state: { requestCount: 0, internalIpAllowlist }
-      });
-    await expect(request(['http://*.apps.example.org:8080'])).rejects.toBe(sent);
-    await expect(request()).rejects.toThrow('Request to private network not allowed');
+    vi.stubEnv(
+      'INTERNAL_IP_ALLOWLIST',
+      ' https://api.example.org, , http://*.apps.example.org:8080,'
+    );
+    vi.resetModules();
+    try {
+      const { runSandboxHttpRequest: run } = await import('../../src/utils/sandbox-http');
+      const request = (url: string) =>
+        run({
+          payload: { url, headers: { host: 'other.example.org' } },
+          limits: defaultLimits,
+          state: { requestCount: 0 }
+        });
+      await expect(request('http://one.apps.example.org:8080/data')).rejects.toBe(sent);
+      await expect(request('http://one.apps.example.org/data')).rejects.toThrow(
+        'Request to private network not allowed'
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledWith(
       expect.objectContaining({

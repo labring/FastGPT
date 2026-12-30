@@ -45,20 +45,18 @@ describe('CodeSandbox runtime configuration', () => {
     getTestInstanceConfig().subservice.codeSandbox = previous;
   });
 
-  it('每次执行按主站实时配置下发规则，关闭开关不携带历史名单', async () => {
+  it('主站开启内网白名单后 JS 和 Python 仍仅发送执行参数', async () => {
     const security = getTestInstanceConfig().security;
     const { checkInternalIp, internalIpAllowlist } = security;
     const client = new CodeSandbox();
-    const input = { code: 'main', variables: {}, codeType: 'js' };
+    const input = { code: 'main', variables: {}, queueId: 'test' };
     bodies.length = 0;
     try {
       security.checkInternalIp = true;
       security.internalIpAllowlist = ['https://*.apps.example.org'];
-      await client.runCode(input);
-      security.checkInternalIp = false;
-      await client.runCode(input);
-      expect(bodies[0]).toMatchObject({ internalIpAllowlist: security.internalIpAllowlist });
-      expect(bodies[1]).toEqual({ code: 'main', variables: {} });
+      await client.runCode({ ...input, codeType: 'js' });
+      await client.runCode({ ...input, codeType: 'py' });
+      expect(bodies).toEqual([input, input]);
     } finally {
       Object.assign(security, { checkInternalIp, internalIpAllowlist });
     }

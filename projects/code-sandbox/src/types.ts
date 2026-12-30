@@ -3,7 +3,6 @@ export type ExecuteOptions = {
   code: string;
   variables: Record<string, any>;
   queueId?: string;
-  internalIpAllowlist?: string[];
 };
 
 /** 执行结果 */

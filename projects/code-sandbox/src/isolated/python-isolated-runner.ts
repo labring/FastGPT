@@ -135,18 +135,17 @@ export class PythonIsolatedRunner {
       if (!this.ready) {
         return { success: false, message: 'Python isolated runner is not ready' };
       }
-      return await this.executeOneShot({
-        code,
-        variables: variables || {},
-        internalIpAllowlist: options.internalIpAllowlist
-      });
+      return await this.executeOneShot({ code, variables: variables || {} });
     } finally {
       this.semaphore.release();
       void this.replenishWarmChildren();
     }
   }
 
-  private async executeOneShot(task: ExecuteOptions): Promise<ExecuteResult> {
+  private async executeOneShot(task: {
+    code: string;
+    variables: Record<string, any>;
+  }): Promise<ExecuteResult> {
     const child = this.takeIdleChild() ?? this.createChild();
     this.running.add(child);
     return this.executeWithChild(child, task);
@@ -383,7 +382,10 @@ export class PythonIsolatedRunner {
     });
   }
 
-  private executeWithChild(child: RunningChild, task: ExecuteOptions): Promise<ExecuteResult> {
+  private executeWithChild(
+    child: RunningChild,
+    task: { code: string; variables: Record<string, any> }
+  ): Promise<ExecuteResult> {
     return new Promise<ExecuteResult>((resolve) => {
       const timeoutMs = env.SANDBOX_MAX_TIMEOUT;
       const proc = child.proc;
@@ -393,10 +395,7 @@ export class PythonIsolatedRunner {
       let outputBytes = 0;
       let rssTimer: ReturnType<typeof setInterval> | undefined;
       let tmpUsageTimer: ReturnType<typeof setInterval> | undefined;
-      const httpState: SandboxHttpState = {
-        requestCount: 0,
-        internalIpAllowlist: task.internalIpAllowlist
-      };
+      const httpState: SandboxHttpState = { requestCount: 0 };
       const httpLimits = {
         maxRequests: env.SANDBOX_REQUEST_MAX_COUNT,
         timeoutMs: env.SANDBOX_REQUEST_TIMEOUT,

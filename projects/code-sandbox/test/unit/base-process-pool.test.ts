@@ -23,7 +23,7 @@ class ResponseTestPool extends BaseProcessPool {
 
   /** 直接驱动行协议，避免为日志测试启动真实沙箱进程。 */
   run(worker: PoolWorker) {
-    return this.sendTask(worker, { code: 'test', variables: {}, timeoutMs: 1000 });
+    return this.sendTask(worker, { code: 'test', variables: {}, timeoutMs: 1000 }, 1000);
   }
 }
 
