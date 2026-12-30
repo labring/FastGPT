@@ -77,6 +77,56 @@ describe('resolveVersionScheduledTasks inheritance order', () => {
     ]);
   });
 
+  it('(b) treats an existing source version without task rows as an explicitly cleared list', async () => {
+    // 来源版本存在但没有任务行 = 该版本已清空任务：不得回退到发布版把任务复活。
+    const clearedVersionId = await createAppVersionDoc({
+      appId,
+      tmbId: createEntityId(),
+      time: new Date('2026-01-05T00:00:00.000Z'),
+      versionName: 'cleared'
+    }).then((version) => String(version._id));
+    const publishedVersion = await createAppVersionDoc({
+      appId,
+      tmbId: createEntityId(),
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      isPublish: true,
+      versionName: 'published'
+    });
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId: String(publishedVersion._id),
+      tasks: [makeTask({ name: '发布版任务' })]
+    });
+
+    const resolved = await withTx((tx) =>
+      resolveVersionScheduledTasks({ appId, sourceVersionId: clearedVersionId, tx })
+    );
+    expect(resolved).toEqual([]);
+  });
+
+  it('(c) falls back to the candidate versions when the source version no longer exists', async () => {
+    const publishedVersion = await createAppVersionDoc({
+      appId,
+      tmbId: createEntityId(),
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      isPublish: true,
+      versionName: 'published'
+    });
+    const tasks = [makeTask({ name: '发布版任务' })];
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId: String(publishedVersion._id),
+      tasks
+    });
+
+    const resolved = await withTx((tx) =>
+      resolveVersionScheduledTasks({ appId, sourceVersionId: createEntityId(), tx })
+    );
+    expect(resolved.map((task) => task.id)).toEqual(tasks.map((task) => task.id));
+  });
+
   it('(c) clones from the latest version record with rows when body and source are absent', async () => {
     // 旧版本记录带任务行；更新的草稿记录无任务行 → 回退到有行的旧版本。
     const oldVersion = await createAppVersionDoc({

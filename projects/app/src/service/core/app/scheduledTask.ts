@@ -147,8 +147,10 @@ export const getScheduledTaskClientItems = async ({
 /**
  * 保存/发布时决定新版本记录的定时任务内容（继承顺序）：
  * (a) 请求体显式携带 `scheduledTasks`（含空数组）→ 使用请求体；
- * (b) 携带 `sourceVersionId` 且该版本有行 → 克隆该版本；
- * (c) 否则克隆应用最新「有行」的版本记录（草稿优先，其次最新发布版本）；
+ * (b) 携带 `sourceVersionId` 且该版本存在 → 克隆该版本；该版本没有任务行即「明确空清单」，
+ *     不再回退到发布版复活已清空的任务；
+ * (c) 缺少来源（没有 sourceVersionId，或来源版本已不存在）→ 克隆应用最新「有行」的版本记录
+ *     （草稿优先，其次最新发布版本）；
  * (d) 都没有 → 空列表。
  */
 export const resolveVersionScheduledTasks = async ({
@@ -168,9 +170,18 @@ export const resolveVersionScheduledTasks = async ({
     return scheduledTasks;
   }
 
+  const appVersionRepo = injectRepo(AppVersionRepoToken);
+
   if (sourceVersionId) {
-    const sourceRows = await taskRepo.listByAppId({ appId, versionId: sourceVersionId, tx });
-    if (sourceRows.length > 0) {
+    // 来源版本存在时，它自己的任务清单就是权威：没有任务行表示该版本已清空任务，
+    // 此时不能回退到发布版把已清空的任务复活。
+    const sourceVersion = await appVersionRepo.findByIdAndAppId({
+      id: sourceVersionId,
+      appId,
+      tx
+    });
+    if (sourceVersion) {
+      const sourceRows = await taskRepo.listByAppId({ appId, versionId: sourceVersionId, tx });
       return sourceRows.map(scheduledTaskRecordToClientItem);
     }
   }
@@ -178,7 +189,6 @@ export const resolveVersionScheduledTasks = async ({
   // 直接查候选版本（最新版本优先，其次最新发布版本）的任务行：
   // 候选版本只有两个，逐个直查即可判定「该版本有行」，
   // 不再先捞取应用全部有行的版本 ID 再回查，避免随版本数增长的全表扫描。
-  const appVersionRepo = injectRepo(AppVersionRepoToken);
   const latestVersion = await appVersionRepo.findLatestByAppId({ appId, tx });
   if (latestVersion) {
     const rows = await taskRepo.listByAppId({

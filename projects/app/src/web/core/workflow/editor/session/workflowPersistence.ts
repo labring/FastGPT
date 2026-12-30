@@ -2,6 +2,7 @@ import type { UseToastOptions } from '@chakra-ui/react';
 import type { MutableRefObject } from 'react';
 import type { TFunction } from 'next-i18next';
 import type { StoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import { serializeRuntime } from '../codec';
@@ -20,6 +21,8 @@ export type WorkflowSaveRequest = {
   contentRevision: number;
   requestToken: number;
   data: StoreWorkflow;
+  /** 本次保存请求发起时的工作副本定时任务快照；回执据此判断请求发出后是否又被编辑。 */
+  scheduledTasks?: ScheduledTaskClientItemType[];
   localDraft?: WorkflowLocalDraft;
   /** 本次保存请求快照对应的来源版本 ID；undefined 表示无明确单一云端来源（如旧本地草稿）。 */
   sourceVersionId?: string;

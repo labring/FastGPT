@@ -49,10 +49,10 @@ const Header = () => {
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
   const parentId = useContextSelector(AppContext, (v) => v.appDetail.parentId);
-  const scheduledTasks = useContextSelector(AppContext, (v) => v.appDetail.scheduledTasks);
-  const setAppDetail = useContextSelector(AppContext, (v) => v.setAppDetail);
-  const savedScheduledTasks = useContextSelector(AppContext, (v) => v.savedScheduledTasks);
-  const setSavedScheduledTasks = useContextSelector(AppContext, (v) => v.setSavedScheduledTasks);
+  const switchVersionScheduledTasks = useContextSelector(
+    AppContext,
+    (v) => v.switchVersionScheduledTasks
+  );
   const {
     isOpen: isOpenBackConfirm,
     onOpen: onOpenBackConfirm,
@@ -68,16 +68,15 @@ const Header = () => {
     (appVersion: Parameters<typeof switchCloudVersion>[0]) => {
       const switched = switchCloudVersion(appVersion);
       if (switched) {
-        const versionTasks = JSON.stringify(appVersion.scheduledTasks ?? []);
-        setAppDetail((state) => ({ ...state, scheduledTasks: appVersion.scheduledTasks ?? [] }));
-        setSavedScheduledTasks(versionTasks);
+        // 切到任意版本都显示该版本的任务配置，并把它作为该版本的已保存基线。
+        switchVersionScheduledTasks(appVersion.scheduledTasks ?? []);
       }
       return switched;
     },
-    [setAppDetail, setSavedScheduledTasks, switchCloudVersion]
+    [switchCloudVersion, switchVersionScheduledTasks]
   );
   const {
-    isSaved: workflowIsSaved,
+    isSaved,
     leaveSaveSign,
     createSaveRequest,
     markSaved,
@@ -85,10 +84,7 @@ const Header = () => {
     serializeWorkflowAndCheck: flowData2StoreDataAndCheck,
     checkWorkflowForPublish
   } = useWorkflowPersistence();
-  // The workflow runtime does not observe scheduled tasks: a task-only change is unsaved work too.
-  const tasksDirty =
-    savedScheduledTasks !== null && savedScheduledTasks !== JSON.stringify(scheduledTasks ?? []);
-  const isSaved = workflowIsSaved && !tasksDirty;
+  // 定时任务不在 Runtime 快照里，会话的 isSaved 已合入仅任务改动的脏状态。
   const leaveSaveSignRef = leaveSaveSign;
 
   const activePanel = useWorkflowModalValue((v) => v.activePanel);
@@ -112,8 +108,8 @@ const Header = () => {
       const saved = await onSaveApp(
         {
           ...request.data,
-          // 定时任务的工作副本独立于工作流 Runtime，显式保存时随载荷整体提交。
-          scheduledTasks: scheduledTasks ?? [],
+          // 定时任务的工作副本独立于工作流 Runtime，随保存请求的快照整体提交。
+          scheduledTasks: request.scheduledTasks ?? [],
           isPublish,
           versionName
         },
@@ -125,7 +121,7 @@ const Header = () => {
     },
     {
       manual: true,
-      refreshDeps: [appId, onSaveApp, createSaveRequest, markSaved, scheduledTasks]
+      refreshDeps: [appId, onSaveApp, createSaveRequest, markSaved]
     }
   );
 

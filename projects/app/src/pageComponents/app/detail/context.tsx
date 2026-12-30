@@ -10,6 +10,7 @@ import React, {
   useState
 } from 'react';
 import { useMemoizedFn } from 'ahooks';
+import { isEqual } from 'lodash-es';
 import { createContext, useContextSelector } from 'use-context-selector';
 import { defaultApp } from '@/web/core/app/constants';
 import { delAppById, getAppDetailById, putAppById } from '@/web/core/app/api';
@@ -22,6 +23,7 @@ import {
   type AppDetailType
 } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import { type PostPublishAppProps } from '@/global/core/app/api';
 import { type UpdateAppBodyType } from '@fastgpt/global/openapi/core/app/common/api';
 import { postPublishApp, getAppLatestVersion } from '@/web/core/app/api/version';
@@ -54,9 +56,17 @@ type AppContextType = {
   appDetail: AppDetailType;
   openPublishedVersion: boolean;
   setAppDetail: Dispatch<SetStateAction<AppDetailType>>;
-  /** 最近一次从服务端加载或保存成功的定时任务列表（JSON 快照）；用于判断仅任务改动时的未保存状态。 */
-  savedScheduledTasks: string | null;
-  setSavedScheduledTasks: Dispatch<SetStateAction<string | null>>;
+  /** 最近一次从服务端加载或保存成功的定时任务列表（已保存基线）；null 表示尚未载入。 */
+  savedScheduledTasks: ScheduledTaskClientItemType[] | null;
+  setSavedScheduledTasks: Dispatch<SetStateAction<ScheduledTaskClientItemType[] | null>>;
+  /** 仅定时任务改动时的未保存状态：工作副本与已保存基线不一致。 */
+  scheduledTasksDirty: boolean;
+  /** 同步读取当前定时任务工作副本；避免编辑器订阅任务列表导致整页重渲染。 */
+  getScheduledTasks: () => ScheduledTaskClientItemType[];
+  /** 写入定时任务工作副本（编辑器弹窗内的新建/编辑/删除/启停）。 */
+  setScheduledTasks: (tasks: ScheduledTaskClientItemType[]) => void;
+  /** 切换云端版本：工作副本与已保存基线一起切到该版本的任务。 */
+  switchVersionScheduledTasks: (tasks: ScheduledTaskClientItemType[]) => void;
   /** 切换编辑快照（云端版本、本地草稿或历史回放）时同步推进文档世代与来源版本 ID，阻断飞行中旧保存回执污染。 */
   setDocumentSourceVersion?: (versionId: string | undefined) => void;
   loadingApp: boolean;
@@ -109,6 +119,28 @@ type QueuedSaveApp = SaveAppParams & {
 const isBackgroundSave = (data: PostPublishAppProps) =>
   data.autoSave === true && data.isPublish !== true;
 
+/**
+ * 决定保存回执能否回填定时任务：
+ * - 载荷未带任务 → 不动任务（表单/对话应用把任务存在应用表单里，旧客户端也不带该字段）；
+ * - 工作流编辑器保存：请求发出后用户又改了任务 → 保留新编辑，迟到回执不覆盖；
+ * - 其余保存（无请求快照）→ 按回执回填并推进已保存基线。
+ */
+export const resolveAppliedScheduledTasks = ({
+  payload,
+  request,
+  currentTasks
+}: {
+  payload?: ScheduledTaskClientItemType[];
+  request?: WorkflowSaveRequest;
+  currentTasks: ScheduledTaskClientItemType[];
+}): ScheduledTaskClientItemType[] | undefined => {
+  if (payload === undefined) return undefined;
+  if (!request || request.scheduledTasks === undefined) return payload;
+  // 请求快照与当前工作副本不一致，说明用户在请求发出后又编辑了任务。
+  if (!isEqual(request.scheduledTasks, currentTasks)) return undefined;
+  return payload;
+};
+
 export type AppSaveHandler = (
   data: PostPublishAppProps,
   request?: WorkflowSaveRequest
@@ -130,7 +162,19 @@ export const AppContext = createContext<AppContextType>({
     throw new Error('Function not implemented.');
   },
   savedScheduledTasks: null,
-  setSavedScheduledTasks: function (_value: SetStateAction<string | null>): void {
+  setSavedScheduledTasks: function (
+    _value: SetStateAction<ScheduledTaskClientItemType[] | null>
+  ): void {
+    throw new Error('Function not implemented.');
+  },
+  scheduledTasksDirty: false,
+  getScheduledTasks: function (): ScheduledTaskClientItemType[] {
+    return [];
+  },
+  setScheduledTasks: function (_tasks: ScheduledTaskClientItemType[]): void {
+    throw new Error('Function not implemented.');
+  },
+  switchVersionScheduledTasks: function (_tasks: ScheduledTaskClientItemType[]): void {
     throw new Error('Function not implemented.');
   },
   onOpenInfoEdit: function (): void {
@@ -235,7 +279,28 @@ const AppContextProvider = ({
   );
 
   const [appDetail, setAppDetail] = useState<AppDetailType>(defaultApp);
-  const [savedScheduledTasks, setSavedScheduledTasks] = useState<string | null>(null);
+  const [savedScheduledTasks, setSavedScheduledTasks] = useState<
+    ScheduledTaskClientItemType[] | null
+  >(null);
+  /** 定时任务工作副本的读取入口：ref 在提交后同步，订阅方不必因任务编辑而整页重渲染。 */
+  const appDetailRef = useRef(appDetail);
+  useBrowserLayoutEffect(() => {
+    appDetailRef.current = appDetail;
+  }, [appDetail]);
+  const getScheduledTasks = useCallback(() => appDetailRef.current.scheduledTasks ?? [], []);
+  const setScheduledTasks = useCallback((tasks: ScheduledTaskClientItemType[]) => {
+    setAppDetail((state) => ({ ...state, scheduledTasks: tasks }));
+  }, []);
+  const switchVersionScheduledTasks = useCallback((tasks: ScheduledTaskClientItemType[]) => {
+    setAppDetail((state) => ({ ...state, scheduledTasks: tasks }));
+    setSavedScheduledTasks(tasks);
+  }, []);
+  /** 仅任务改动也算未保存：工作副本与已保存基线不一致即为脏。 */
+  const scheduledTasksDirty = useMemo(
+    () =>
+      savedScheduledTasks !== null && !isEqual(savedScheduledTasks, appDetail.scheduledTasks ?? []),
+    [appDetail.scheduledTasks, savedScheduledTasks]
+  );
 
   const setDocumentSourceVersion = useCallback((nextVersionId: string | undefined) => {
     const scope = saveScopeRef.current;
@@ -267,7 +332,7 @@ const AppContextProvider = ({
           saveScopeRef.current.sourceVersionId = res.versionId;
         }
         setAppDetail(res);
-        setSavedScheduledTasks(JSON.stringify(res.scheduledTasks ?? []));
+        setSavedScheduledTasks(res.scheduledTasks ?? []);
         const { version, ...query } = router.query;
         if (openPublishedVersion && version === 'published' && query.appId === res._id) {
           void router.replace(
@@ -385,6 +450,12 @@ const AppContextProvider = ({
       }
 
       if (isLatestSave() && isCurrentDocument()) {
+        // 定时任务是应用级工作副本：请求发出后用户又改了任务时，迟到回执不得覆盖新编辑。
+        const appliedTasks = resolveAppliedScheduledTasks({
+          payload: data.scheduledTasks,
+          request,
+          currentTasks: appDetail.scheduledTasks ?? []
+        });
         // 配置会回灌 Runtime，等到更新执行时再次核对应用和请求快照。
         setAppDetail((state) => {
           if (state._id !== scope.appId || !isLatestSave() || !isCurrentDocument()) return state;
@@ -402,16 +473,17 @@ const AppContextProvider = ({
             nodes: data.nodes,
             edges: data.edges,
             ...(state.chatConfig === chatConfigSnapshot ? { chatConfig: data.chatConfig } : {}),
-            ...(data.scheduledTasks !== undefined && {
-              scheduledTasks: data.scheduledTasks
+            ...(appliedTasks !== undefined && {
+              scheduledTasks: appliedTasks
             }),
             ...(data.referenceSnapshots !== undefined && {
               referenceSnapshots: data.referenceSnapshots
             })
           };
         });
-        if (data.scheduledTasks !== undefined) {
-          setSavedScheduledTasks(JSON.stringify(data.scheduledTasks));
+        // 只有仍是当前文档的最新保存时，才推进已保存基线（避免旧回执把新编辑标成已保存）。
+        if (appliedTasks !== undefined && isLatestSave() && isCurrentDocument()) {
+          setSavedScheduledTasks(appliedTasks);
         }
       } else if (savedVersionId && isCurrentDocument()) {
         setAppDetail((state) =>
@@ -542,6 +614,10 @@ const AppContextProvider = ({
       setAppDetail,
       savedScheduledTasks,
       setSavedScheduledTasks,
+      scheduledTasksDirty,
+      getScheduledTasks,
+      setScheduledTasks,
+      switchVersionScheduledTasks,
       setDocumentSourceVersion,
       loadingApp,
       updateAppDetail,
@@ -555,6 +631,10 @@ const AppContextProvider = ({
     [
       appDetail,
       savedScheduledTasks,
+      scheduledTasksDirty,
+      getScheduledTasks,
+      setScheduledTasks,
+      switchVersionScheduledTasks,
       appId,
       appLatestVersion,
       currentTab,
