@@ -1,25 +1,15 @@
 // @vitest-environment jsdom
-import React, { act, type ReactNode } from 'react';
+import React, { act, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ReactDOMServer from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  subRoute: '',
   siteFavicon: undefined as string | undefined
 }));
 
 vi.mock('next/head', () => ({
   default: ({ children }: { children: ReactNode }) => children
-}));
-
-vi.mock('@fastgpt/web/common/system/utils', () => ({
-  getWebReqUrl: (url = '') => {
-    if (!url) return '/';
-    if (!mocks.subRoute) return url;
-    if (!url.startsWith('/') || url.startsWith(mocks.subRoute)) return url;
-    return `${mocks.subRoute}${url}`;
-  }
 }));
 
 vi.mock('@/web/common/system/useSystemStore', () => ({
@@ -35,13 +25,14 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
 
 import NextHead from '@/components/common/NextHead';
 
-const renderHead = (props: { title?: string; icon?: string; desc?: string; robots?: string }) =>
-  ReactDOMServer.renderToStaticMarkup(React.createElement(NextHead, props));
+type NextHeadProps = { title?: string; icon?: string; desc?: string; robots?: string };
+
+const renderHead = (props: NextHeadProps, Component: ComponentType<NextHeadProps> = NextHead) =>
+  ReactDOMServer.renderToStaticMarkup(React.createElement(Component, props));
 
 describe('NextHead', () => {
   beforeEach(() => {
     Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
-    mocks.subRoute = '';
     mocks.siteFavicon = undefined;
     document.head.innerHTML = '';
     document.body.innerHTML = '';
@@ -49,6 +40,7 @@ describe('NextHead', () => {
 
   afterEach(() => {
     Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    vi.unstubAllEnvs();
     document.head.innerHTML = '';
     document.body.innerHTML = '';
   });
@@ -61,7 +53,7 @@ describe('NextHead', () => {
     expect(renderHead({ title: 'Dataset Detail' })).toContain('href="/favicon.ico"');
   });
 
-  it('preserves admin-configured site favicon when icon is omitted, a built-in key, or unsafe', () => {
+  it('falls back through site favicon to /favicon.ico when icon or site favicon is unparseable, built-in, or unsafe', () => {
     mocks.siteFavicon = 'https://brand.example.com/custom-favicon.png';
 
     expect(renderHead({ title: 'Dataset Detail' })).toContain(
@@ -73,6 +65,16 @@ describe('NextHead', () => {
     expect(renderHead({ title: 'External KB', icon: 'core/dataset/commonDatasetColor' })).toContain(
       'href="https://brand.example.com/custom-favicon.png"'
     );
+    // 非法端口、缺 host 或含空白的 HTTP(S) 头像地址均应继续回退站点 Favicon
+    expect(
+      renderHead({ title: 'Bad Port Share', icon: 'https://cdn.example.com:abc/bot.png' })
+    ).toContain('href="https://brand.example.com/custom-favicon.png"');
+    expect(renderHead({ title: 'Missing Host Share', icon: 'https://' })).toContain(
+      'href="https://brand.example.com/custom-favicon.png"'
+    );
+    expect(
+      renderHead({ title: 'Whitespace Share', icon: 'https://cdn.example.com/bot avatar.png' })
+    ).toContain('href="https://brand.example.com/custom-favicon.png"');
     expect(renderHead({ title: 'Unsafe 1', icon: '//evil.example.com/a.ico' })).toContain(
       'href="https://brand.example.com/custom-favicon.png"'
     );
@@ -87,23 +89,59 @@ describe('NextHead', () => {
     expect(
       renderHead({ title: 'Shared Bot', icon: 'https://cdn.example.com/bot-avatar.png' })
     ).toContain('href="https://cdn.example.com/bot-avatar.png"');
+
+    // 站点 Favicon 本身不可解析或含空白时，工作台与分享页继续回退到默认 /favicon.ico
+    mocks.siteFavicon = 'https://brand.example.com:abc/site.ico';
+    expect(renderHead({ title: 'Workbench Bad Site Icon' })).toContain('href="/favicon.ico"');
+    expect(
+      renderHead({ title: 'Share Bad Both', icon: 'https://cdn.example.com:abc/bot.png' })
+    ).toContain('href="/favicon.ico"');
+
+    mocks.siteFavicon = 'https://brand.example.com/site icon.ico';
+    expect(renderHead({ title: 'Workbench Whitespace Site Icon' })).toContain(
+      'href="/favicon.ico"'
+    );
   });
 
-  it('applies NEXT_PUBLIC_BASE_URL prefix to relative favicons and default /favicon.ico without altering HTTP(S) URLs', () => {
-    mocks.subRoute = '/fastgpt';
+  it('applies NEXT_PUBLIC_BASE_URL prefix via real getWebReqUrl for relative favicons and default fallback', async () => {
+    vi.stubEnv('NEXT_PUBLIC_BASE_URL', '/fastgpt/');
+    vi.resetModules();
+    const { default: SubPathNextHead } = await import('@/components/common/NextHead');
 
-    expect(renderHead({ title: 'Default' })).toContain('href="/fastgpt/favicon.ico"');
+    expect(renderHead({ title: 'Default' }, SubPathNextHead)).toContain(
+      'href="/fastgpt/favicon.ico"'
+    );
+
+    // 站点 Favicon 端口非法时，在子路径部署下应回退到 /fastgpt/favicon.ico
+    mocks.siteFavicon = 'https://brand.example.com:abc/site.ico';
+    expect(renderHead({ title: 'Bad Site Port Under SubPath' }, SubPathNextHead)).toContain(
+      'href="/fastgpt/favicon.ico"'
+    );
 
     mocks.siteFavicon = '/api/system/img/site-icon.png';
-    expect(renderHead({ title: 'Site Relative' })).toContain(
+    expect(renderHead({ title: 'Site Relative' }, SubPathNextHead)).toContain(
+      'href="/fastgpt/api/system/img/site-icon.png"'
+    );
+    expect(
+      renderHead(
+        { title: 'Bad Share Port Under SubPath', icon: 'https://cdn.example.com:abc/bot.png' },
+        SubPathNextHead
+      )
+    ).toContain('href="/fastgpt/api/system/img/site-icon.png"');
+
+    mocks.siteFavicon = '/fastgpt/api/system/img/site-icon.png';
+    expect(renderHead({ title: 'Already Prefixed' }, SubPathNextHead)).toContain(
       'href="/fastgpt/api/system/img/site-icon.png"'
     );
 
-    expect(renderHead({ title: 'Share Relative', icon: '/api/system/img/bot.png' })).toContain(
-      'href="/fastgpt/api/system/img/bot.png"'
-    );
     expect(
-      renderHead({ title: 'Share External', icon: 'https://cdn.example.com/bot.png' })
+      renderHead({ title: 'Share Relative', icon: '/api/system/img/bot.png' }, SubPathNextHead)
+    ).toContain('href="/fastgpt/api/system/img/bot.png"');
+    expect(
+      renderHead(
+        { title: 'Share External', icon: 'https://cdn.example.com/bot.png' },
+        SubPathNextHead
+      )
     ).toContain('href="https://cdn.example.com/bot.png"');
   });
 

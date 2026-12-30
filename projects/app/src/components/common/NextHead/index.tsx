@@ -1,3 +1,4 @@
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/schema';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -12,14 +13,14 @@ type NextHeadProps = {
   robots?: string;
 };
 
-const HTTP_URL_REGEX = /^https?:\/\/\S+$/i;
+const WHITESPACE_REGEX = /\s/;
 const DEFAULT_FAVICON_PATH = '/favicon.ico';
 const FALLBACK_FAVICON_ATTR = 'data-fastgpt-favicon';
 
 const normalizeFaviconCandidate = (value?: string): string | undefined => {
   const trimmed = value?.trim();
   if (!trimmed || trimmed === '/') return undefined;
-  if (HTTP_URL_REGEX.test(trimmed)) return trimmed;
+  if (!WHITESPACE_REGEX.test(trimmed) && isValidHttpUrl(trimmed)) return trimmed;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     return getWebReqUrl(trimmed);
   }
