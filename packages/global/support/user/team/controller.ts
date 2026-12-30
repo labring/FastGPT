@@ -1,8 +1,15 @@
 import type { UpdateTeamMemberInviteBodyType } from '../../../openapi/support/user/team/member/api';
 import type { PointReminder } from '../../wallet/sub/type';
 import type { TeamMetaType } from '../type';
-import type { TeamMemberRoleEnum } from './constant';
-import type { TeamMemberSchema, ThirdPartyAccountType } from './type';
+import { type TeamMemberRoleEnum, TeamMemberStatusEnum } from './constant';
+import type { TeamMemberSchema, TeamTmbItemType, ThirdPartyAccountType } from './type';
+
+// 非活跃成员在团队列表中仍可能保留原管理权限，不能据此展示通知账号。
+export const canManageTeamNotifications = ({
+  status,
+  permission
+}: Pick<TeamTmbItemType, 'status' | 'permission'>) =>
+  status === TeamMemberStatusEnum.active && permission.hasManagePer;
 
 export type AuthTeamRoleProps = {
   teamId: string;

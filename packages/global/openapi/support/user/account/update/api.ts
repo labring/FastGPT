@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BoolSchema } from '../../../../../common/zod';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import {
   AccountContactUsernameSchema,
@@ -41,33 +42,46 @@ export const UpdateUserAccountResponseSchema = z.object({}).meta({
 export type UpdateUserAccountResponse = z.infer<typeof UpdateUserAccountResponseSchema>;
 
 /* ============================================================================
- * API: 更新账号联系方式
+ * API: 更新个人通知联系方式
  * Route: PUT /api/proApi/support/user/account/updateContact
  * Method: PUT
- * Description: 使用验证码更新当前用户的登录联系方式。
+ * Description: 使用验证码绑定或更换个人通知联系方式，传入 null 仅解绑个人通知，不影响登录和团队通知。
  * Tags: ['用户账号', 'Write']
  * ============================================================================ */
 
-export const UpdateContactBodySchema = z
-  .object({
+const returnChanges = BoolSchema.optional().meta({
+  example: true,
+  description: '设为 true 时返回更新结果，省略或传 false 时返回 null'
+});
+
+export const UpdateContactBodySchema = z.union([
+  z.object({
+    returnChanges,
     contact: AccountContactUsernameSchema.meta({
       example: 'user@example.com',
-      description: '新的登录联系方式，支持邮箱或手机号'
+      description: '新的个人通知联系方式，支持邮箱或手机号'
     }),
     verifyCode: ShortAuthStringSchema.meta({
       example: '123456',
       description: '发送到新联系方式的验证码'
     })
+  }),
+  z.object({
+    returnChanges,
+    contact: z.null().meta({ description: '解绑个人通知联系方式', example: null })
   })
-  .meta({
-    example: {
-      contact: 'user@example.com',
-      verifyCode: '123456'
-    }
-  });
+]);
 export type UpdateContactBodyType = z.infer<typeof UpdateContactBodySchema>;
 
-export const UpdateContactResponseSchema = z.undefined().meta({
-  description: '联系方式更新成功'
-});
+export const UpdateContactResponseSchema = z
+  .object({
+    contact: z
+      .string()
+      .meta({ example: 'user@example.com', description: '个人通知账号，空串表示已解绑' }),
+    notificationAccount: z
+      .string()
+      .optional()
+      .meta({ example: 'user@example.com', description: '同步补填的当前团队通知账号' })
+  })
+  .nullish();
 export type UpdateContactResponseType = z.infer<typeof UpdateContactResponseSchema>;

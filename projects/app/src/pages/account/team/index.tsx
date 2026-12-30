@@ -1,7 +1,9 @@
 'use client';
 import { getStandardPlanConfigLevel } from '@fastgpt/global/support/wallet/sub/utils';
+import { canManageTeamNotifications } from '@fastgpt/global/support/user/team/controller';
+import NotificationBinding from '@/components/support/user/inform/NotificationBinding';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Flex, useDisclosure } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import TeamSelector from '@/pageComponents/account/TeamSelector';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -16,6 +18,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { accountPageRootStyles, accountTitleTextStyles } from '@/pageComponents/account/styles';
 
+const UpdateContact = dynamic(() => import('@/components/support/user/inform/UpdateContactModal'));
 const MemberTable = dynamic(() => import('@/pageComponents/account/team/MemberTable'));
 const PermissionManage = dynamic(
   () => import('@/pageComponents/account/team/PermissionManage/index')
@@ -41,7 +44,8 @@ const Team = () => {
   const { userInfo, teamPlanStatus } = useUserStore();
   const standardPlan = teamPlanStatus?.standard;
   const level = standardPlan?.currentSubLevel;
-  const { subPlans } = useSystemStore();
+  const { subPlans, feConfigs } = useSystemStore();
+  const notificationModal = useDisclosure();
   const planContent = useMemo(() => {
     const plan =
       level !== undefined ? subPlans?.standard?.[getStandardPlanConfigLevel(level)] : undefined;
@@ -61,7 +65,10 @@ const Team = () => {
         size={'sm'}
         scrollPositionKey={'account-team-tabs'}
         list={[
-          { label: t('account_team:member'), value: TeamTabEnum.member },
+          {
+            label: t('account_team:total_team_members', { amount: teamSize }),
+            value: TeamTabEnum.member
+          },
           { label: t('account_team:org'), value: TeamTabEnum.org },
           { label: t('account_team:group'), value: TeamTabEnum.group },
           { label: t('account_team:permission'), value: TeamTabEnum.permission },
@@ -97,6 +104,7 @@ const Team = () => {
       router,
       t,
       teamTab,
+      teamSize,
       toast,
       userInfo?.team.permission.hasManagePer,
       userInfo?.username
@@ -111,22 +119,23 @@ const Team = () => {
           w={'100%'}
           h={'64px'}
           flexShrink={0}
-          px={6}
+          px={[4, 6]}
+          gap={2}
           borderBottom={'1px solid'}
           borderColor={'myGray.200'}
           bg={'white'}
           align={'center'}
           justify={'space-between'}
         >
-          <Flex align={'center'}>
-            <Box as={'h1'} display={['none', 'block']} {...accountTitleTextStyles}>
+          <Flex align={'center'} minW={0}>
+            <Box as={'h1'} flexShrink={0} display={['none', 'block']} {...accountTitleTextStyles}>
               {t('account:team')}
             </Box>
-            <Flex align={'center'} ml={[0, 6]}>
-              <TeamSelector height={'34px'} />
+            <Flex align={'center'} ml={[0, 6]} minW={0}>
+              <TeamSelector height={'34px'} maxW="100%" />
             </Flex>
             {Boolean(userInfo?.team?.permission.isOwner) && (
-              <Flex align={'center'} justify={'center'} ml={2} p={'0.44rem'}>
+              <Flex align={'center'} justify={'center'} ml={[0, 2]} flexShrink={0} p={'0.44rem'}>
                 <MyIcon
                   name="edit"
                   w="18px"
@@ -139,8 +148,7 @@ const Team = () => {
                     setEditTeamData({
                       id: userInfo.team.teamId,
                       name: userInfo.team.teamName,
-                      avatar: userInfo.team.teamAvatar ?? undefined,
-                      notificationAccount: userInfo.team.notificationAccount ?? undefined
+                      avatar: userInfo.team.teamAvatar ?? undefined
                     });
                   }}
                 />
@@ -148,18 +156,14 @@ const Team = () => {
             )}
           </Flex>
 
-          <Box
-            float={'right'}
-            color={'myGray.900'}
-            h={'1.25rem'}
-            px={'0.5rem'}
-            py={'0.125rem'}
-            fontSize={'0.75rem'}
-            borderRadius={'1.25rem'}
-            bg={'myGray.150'}
-          >
-            {t('account_team:total_team_members', { amount: teamSize })}
-          </Box>
+          {feConfigs.isPlus && userInfo && canManageTeamNotifications(userInfo.team) && (
+            <>
+              <NotificationBinding mode="notification_account" onOpen={notificationModal.onOpen} />
+              {notificationModal.isOpen && (
+                <UpdateContact mode="notification_account" onClose={notificationModal.onClose} />
+              )}
+            </>
+          )}
         </Flex>
 
         {/* table */}

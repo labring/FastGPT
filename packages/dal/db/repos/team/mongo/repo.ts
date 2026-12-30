@@ -1054,16 +1054,19 @@ export class MongoTeamRepository
       return false;
     }
 
-    // 匹配旧 `MongoTeam.findOne({ ownerId })`（默认按自然顺序取第一条团队）后仅当 `!team.notificationAccount` 时写入。
+    // 沿用首个自有团队的选择规则，只补填未设置的账号。空串表示团队已主动解绑。
     const team = await this.model
       .findOne({ ownerId: ownerOid }, { _id: 1, notificationAccount: 1 }, txOpts)
       .lean();
-    if (team === null || team.notificationAccount) {
+    if (
+      team === null ||
+      (team.notificationAccount !== undefined && team.notificationAccount !== null)
+    ) {
       return false;
     }
 
     const res = await this.model.updateOne(
-      { _id: team._id },
+      { _id: team._id, ownerId: ownerOid, notificationAccount: null },
       { $set: { notificationAccount } },
       txOpts
     );

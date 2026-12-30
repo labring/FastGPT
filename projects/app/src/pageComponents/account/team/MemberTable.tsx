@@ -238,10 +238,14 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
         align={['stretch', 'center']}
         flexDirection={['column', 'row']}
         pb={'1rem'}
+        wrap="wrap"
+        gap={3}
       >
-        <Box w={['100%', 'auto']}>{Tabs}</Box>
+        <Box w={['100%', 'auto']} minW={0} maxW="100%">
+          {Tabs}
+        </Box>
         <Flex
-          mt={[3, 0]}
+          wrap="wrap"
           w={['100%', 'auto']}
           flexDirection={['column', 'row']}
           alignItems={['stretch', 'center']}

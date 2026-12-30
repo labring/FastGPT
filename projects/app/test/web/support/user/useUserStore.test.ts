@@ -15,7 +15,12 @@ const i18nMocks = vi.hoisted(() => ({
   setLangToStorage: vi.fn(),
   getLangMapping: vi.fn((lang: string) => lang)
 }));
-const userMocks = vi.hoisted(() => ({ getTokenLogin: vi.fn(), putUserInfo: vi.fn() }));
+const userMocks = vi.hoisted(() => ({
+  getTokenLogin: vi.fn(),
+  putUserInfo: vi.fn(),
+  updateContact: vi.fn(),
+  updateNotificationAccount: vi.fn()
+}));
 vi.mock('@/web/support/user/api', () => userMocks);
 const planMocks = vi.hoisted(() => ({ getTeamPlanStatus: vi.fn() }));
 vi.mock('@/web/support/user/team/api', () => ({
@@ -78,6 +83,7 @@ describe('useUserStore', () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
+    userMocks.getTokenLogin.mockReset();
     planMocks.getTeamPlanStatus.mockResolvedValue(null);
     localStorageMock.clear();
     vi.stubGlobal('localStorage', localStorageMock);
@@ -119,6 +125,86 @@ describe('useUserStore', () => {
       expect(useUserStore.getState().userInfo?._id).toBe(user._id);
     }
   );
+
+  it.each(['contact', 'notification_account'] as const)(
+    'preserves the %s unbind when an earlier avatar update fails without reloading the session',
+    async (mode) => {
+      const user = buildUser('en');
+      user.contact = 'personal@example.com';
+      user.team.notificationAccount = 'team@example.com';
+      const { setUserInfo, saveNotificationBinding, updateUserInfo } = useUserStore.getState();
+      setUserInfo(user);
+      const pending = Promise.withResolvers<void>();
+      userMocks.putUserInfo.mockReturnValueOnce(pending.promise);
+      const avatarSave = updateUserInfo({ avatar: 'pending.png' });
+      const personal = mode === 'contact';
+      const write = personal ? userMocks.updateContact : userMocks.updateNotificationAccount;
+      write.mockResolvedValueOnce(personal ? { contact: '' } : { notificationAccount: '' });
+      await saveNotificationBinding(mode, { contact: null });
+      expect(useUserStore.getState().userInfo?.avatar).toBe('pending.png');
+      const error = new Error('avatar failed');
+      pending.reject(error);
+      await expect(avatarSave).rejects.toBe(error);
+      expect(useUserStore.getState().userInfo).toMatchObject({
+        avatar: user.avatar,
+        contact: personal ? '' : user.contact,
+        team: { notificationAccount: personal ? user.team.notificationAccount : '' }
+      });
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
+      expect(planMocks.getTeamPlanStatus).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['contact', 'notification_account'] as const)(
+    'applies the %s result including server backfills',
+    async (mode) => {
+      const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+      setUserInfo(buildUser('en'));
+      const write =
+        mode === 'contact' ? userMocks.updateContact : userMocks.updateNotificationAccount;
+      const account = 'bound@example.com';
+      write.mockResolvedValueOnce({ contact: account, notificationAccount: account });
+      await saveNotificationBinding(mode, { contact: account, verifyCode: '123456' });
+      expect(useUserStore.getState().userInfo).toMatchObject({
+        contact: account,
+        team: { notificationAccount: account }
+      });
+      expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the current binding on a failed write and ignores replies after switching teams', async () => {
+    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+    const user = buildUser('en');
+    user.team.notificationAccount = 'old@example.com';
+    setUserInfo(user);
+    const error = new Error('write failed');
+    userMocks.updateNotificationAccount.mockRejectedValueOnce(error);
+    await expect(saveNotificationBinding('notification_account', { contact: null })).rejects.toBe(
+      error
+    );
+    expect(useUserStore.getState().userInfo).toEqual(user);
+    userMocks.updateNotificationAccount.mockResolvedValueOnce({ notificationAccount: '' });
+    const pending = saveNotificationBinding('notification_account', { contact: null });
+    const other = buildUser('en');
+    other.team.tmbId = 'other-member';
+    other.team.teamId = 'other-team';
+    setUserInfo(other);
+    await pending;
+    expect(useUserStore.getState().userInfo).toEqual(other);
+  });
+
+  it('updates only the requested field on a legacy empty response', async () => {
+    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+    setUserInfo(buildUser('en'));
+    const contact = 'legacy@example.com';
+    userMocks.updateContact.mockResolvedValueOnce(undefined);
+    await saveNotificationBinding('contact', { contact, verifyCode: '123456' });
+    expect(useUserStore.getState().userInfo?.contact).toBe(contact);
+    expect(useUserStore.getState().userInfo?.team.notificationAccount).toBeUndefined();
+    expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
+  });
 
   const startTimezoneEdit = (timezone: string) => {
     const pending = Promise.withResolvers<void>();

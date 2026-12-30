@@ -1,10 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Box, Flex, Input, Button } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { updateContact, updateNotificationAccount } from '@/web/support/user/api';
 import { useSendCode } from '@/web/support/user/hooks/useSendCode';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -17,54 +16,75 @@ type FormType = {
 
 const UpdateContactModal = ({
   onClose,
-  onSuccess,
   mode
 }: {
   onClose: () => void;
-  onSuccess?: (val: string) => void;
   mode: 'contact' | 'notification_account';
 }) => {
   const { t } = useTranslation();
-  const { initUserInfo } = useUserStore();
+  const { userInfo, saveNotificationBinding } = useUserStore();
   const { feConfigs } = useSystemStore();
+  const isTeam = mode === 'notification_account';
+  const boundAccount = isTeam ? userInfo?.team.notificationAccount : userInfo?.contact;
+  const canBind = !!feConfigs.bind_notification_method?.length;
 
-  const { register, handleSubmit, watch } = useForm<FormType>({
+  const { register, handleSubmit, control } = useForm<FormType>({
     defaultValues: {
       contact: '',
       verifyCode: ''
     }
   });
 
-  const account = watch('contact');
-  const verifyCode = watch('verifyCode');
+  const [account, verifyCode] = useWatch({ control, name: ['contact', 'verifyCode'] });
 
-  const { runAsync: onSubmit, loading: isLoading } = useRequest(
-    async (data: FormType) => {
-      if (mode === 'contact') {
-        await updateContact(data);
-      } else {
-        await updateNotificationAccount({
-          account: data.contact,
-          verifyCode: data.verifyCode
-        });
-      }
-      return data.contact;
-    },
+  const [confirmingUnbind, setConfirmingUnbind] = useState(false);
+  const { run: save, loading: isLoading } = useRequest(
+    (data: FormType | null) => saveNotificationBinding(mode, data ?? { contact: null }),
     {
-      onSuccess(data) {
-        initUserInfo();
-        onClose();
-        onSuccess?.(data);
-      },
-      successToast: t('common:support.user.info.bind_notification_success'),
-      errorToast: t('common:support.user.info.bind_notification_error')
+      onSuccess: onClose,
+      successToast: confirmingUnbind
+        ? t('account_info:notification_unbound_success')
+        : t('common:support.user.info.bind_notification_success'),
+      errorToast: confirmingUnbind
+        ? t('common:Error')
+        : t('common:support.user.info.bind_notification_error')
     }
   );
-
   const { SendCodeBox } = useSendCode({
     type: VerificationCodeTypeEnum.bindNotification,
     purpose: 'bindNotification'
   });
+
+  if (confirmingUnbind && boundAccount) {
+    const cancelUnbind = () => setConfirmingUnbind(false);
+    return (
+      <MyModal
+        isOpen
+        isCentered
+        onClose={isLoading ? undefined : cancelUnbind}
+        title={
+          isTeam ? t('account_info:unbind_team_title') : t('account_info:unbind_personal_title')
+        }
+        borderRadius="10px"
+        footer={
+          <>
+            <Button variant="whiteBase" isDisabled={isLoading} onClick={cancelUnbind}>
+              {t('common:Cancel')}
+            </Button>
+            <Button variant="dangerFill" isLoading={isLoading} onClick={() => save(null)}>
+              {t('account_info:notification_unbind')}
+            </Button>
+          </>
+        }
+      >
+        <Box overflowWrap="anywhere">
+          {isTeam
+            ? t('account_info:unbind_team_hint', { account: boundAccount })
+            : t('account_info:unbind_personal_hint', { account: boundAccount })}
+        </Box>
+      </MyModal>
+    );
+  }
 
   const placeholder = feConfigs?.bind_notification_method
     ?.map((item) => {
@@ -77,116 +97,92 @@ const UpdateContactModal = ({
     })
     .join('/');
 
+  const accountLabel = boundAccount
+    ? t('account_info:new_notification_contact')
+    : isTeam
+      ? t('common:user.Account')
+      : t('common:contact_way');
+
   return (
     <MyModal
       isOpen
       isCentered
-      onClose={onClose}
+      onClose={isLoading ? undefined : onClose}
       title={
-        mode === 'notification_account'
-          ? t('common:support.user.info.notification_receiving_hint')
-          : t('common:contact_way')
+        isTeam ? t('account_team:team_notifications') : t('account_info:personal_notifications')
       }
       borderRadius="10px"
-      bodyStyles={{ pt: 0 }}
       footer={
         <>
-          <Button
-            variant="whiteBase"
-            h="32px"
-            minH="32px"
-            px="14px"
-            fontSize="mini"
-            lineHeight="16px"
-            letterSpacing="0.5px"
-            borderRadius="6px"
-            onClick={onClose}
-          >
-            {t('common:Cancel')}
+          <Button variant="whiteBase" isDisabled={isLoading} onClick={onClose}>
+            {canBind ? t('common:Cancel') : t('common:Close')}
           </Button>
-          <Button
-            variant="primary"
-            h="32px"
-            minH="32px"
-            px="14px"
-            fontSize="mini"
-            lineHeight="16px"
-            letterSpacing="0.5px"
-            borderRadius="6px"
-            isLoading={isLoading}
-            isDisabled={!account || !verifyCode}
-            _disabled={{
-              bg: 'primary.3 !important',
-              color: 'white !important',
-              opacity: 1
-            }}
-            onClick={handleSubmit((data) => onSubmit(data))}
-          >
-            {t('common:Confirm')}
-          </Button>
+          {canBind && (
+            <Button
+              variant="primary"
+              isLoading={isLoading}
+              isDisabled={!account || !verifyCode}
+              onClick={handleSubmit((data) => save(data))}
+            >
+              {t('common:Confirm')}
+            </Button>
+          )}
         </>
       }
     >
-      <Box mt="8px" color="#667085" fontSize="mini" lineHeight="16px" letterSpacing="0.048px">
-        {t('common:support.user.info.bind_notification_hint')}
-      </Box>
-      <Flex direction="column" gap="16px" mt="24px">
-        <Flex direction="column" gap="8px">
-          <Box
-            color="#24282C"
-            fontSize="mini"
-            fontWeight={500}
-            lineHeight="16px"
-            letterSpacing="0.5px"
-          >
-            {mode === 'notification_account' ? t('common:user.Account') : t('common:contact_way')}
+      {boundAccount ? (
+        <Flex align="center" gap={3} px={3} py={2.5} bg="myGray.50" borderRadius="md">
+          <Box flex={1} minW={0}>
+            <Box fontSize="xs" color="myGray.500" mb={0.5}>
+              {t('account_info:current_notification_contact')}
+            </Box>
+            <Box overflowWrap="anywhere" fontWeight={500}>
+              {boundAccount}
+            </Box>
           </Box>
-          <Input
-            size="sm"
-            px="12px"
-            fontSize="mini"
-            lineHeight="16px"
-            letterSpacing="0.048px"
-            borderColor="#E8EBF0"
-            borderRadius="6px"
-            bg="white"
-            _placeholder={{ color: '#667085', fontSize: 'mini' }}
-            {...register('contact', { required: true })}
-            placeholder={placeholder}
-          />
-        </Flex>
-        <Flex direction="column" gap="8px" position="relative">
-          <Box
-            color="#24282C"
-            fontSize="mini"
-            fontWeight={500}
-            lineHeight="16px"
-            letterSpacing="0.5px"
+          <Button
+            variant="link"
+            color="red.600"
+            px={0}
+            isDisabled={isLoading}
+            onClick={() => setConfirmingUnbind(true)}
           >
-            {t('common:support.user.info.verification_code')}
-          </Box>
-          <Input
-            size="sm"
-            px="12px"
-            pr="84px"
-            fontSize="mini"
-            lineHeight="16px"
-            letterSpacing="0.048px"
-            borderColor="#E8EBF0"
-            borderRadius="6px"
-            bg="white"
-            _placeholder={{ color: '#667085', fontSize: 'mini' }}
-            {...register('verifyCode', { required: true })}
-            placeholder={t('common:support.user.info.code_required')}
-          />
-          <SendCodeBox
-            username={account}
-            top="40px"
-            transform="translateY(-50%)"
-            lineHeight="18px"
-          />
+            {t('account_info:notification_unbind')}
+          </Button>
         </Flex>
-      </Flex>
+      ) : (
+        <Box color="myGray.500" fontSize="sm">
+          {t('common:support.user.info.bind_notification_hint')}
+        </Box>
+      )}
+      {canBind && (
+        <Flex direction="column" gap={4} mt={5}>
+          <Box>
+            <Box as="label" htmlFor="notification-contact" display="block" mb={2} fontWeight={500}>
+              {accountLabel}
+            </Box>
+            <Input
+              id="notification-contact"
+              {...register('contact', { required: true })}
+              placeholder={placeholder}
+            />
+          </Box>
+          <Box>
+            <Box as="label" htmlFor="notification-code" display="block" mb={2} fontWeight={500}>
+              {t('common:support.user.info.verification_code')}
+            </Box>
+            <Box position="relative">
+              <Input
+                id="notification-code"
+                pr="100px"
+                {...register('verifyCode', { required: true })}
+                placeholder={t('common:support.user.captcha_placeholder')}
+              />
+              <SendCodeBox username={account} top="50%" transform="translateY(-50%)" />
+            </Box>
+          </Box>
+        </Flex>
+      )}
     </MyModal>
   );
 };

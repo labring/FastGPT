@@ -16,6 +16,7 @@ describe('shouldPromptContactBinding', () => {
   it.each([
     ['non-plus', { isPlus: false }],
     ['without binding methods', { bindNotificationMethod: [] }],
+    ['explicitly unbound', { contact: '' }],
     ['already bound', { contact: 'user@example.com' }]
   ])('does not prompt for %s', (_caseName, overrides) => {
     expect(shouldPromptContactBinding({ ...baseParams, ...overrides })).toBe(false);
