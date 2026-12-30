@@ -29,7 +29,10 @@ import {
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import {
+  getChatUsageOrigin,
+  pushChatItemUsage
+} from '@fastgpt/service/support/wallet/usage/controller';
 import { buildDatasetSearchUsageItems } from './search';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -321,21 +324,31 @@ export const searchDatasetForInvoke = ({
         });
         await checkTeamAIPoints(session.teamId);
       },
-      onUsage: async ({ items }) => {
+      onUsage: async ({ items, datasetId }) => {
         if (items.length === 0) return;
 
         try {
           const toolName = await resolveToolName();
-          const { list, totalPoints } = buildDatasetSearchUsageItems(items);
+          const { list, totalPoints } = buildDatasetSearchUsageItems(items, {
+            datasetId,
+            toolId: session.toolId
+          });
 
-          const usageId = session.usageId?.trim() ?? '';
+          const evaluation = session.evaluation;
+          const usageId = evaluation?.usageId ?? session.usageId?.trim() ?? '';
           if (usageId !== '') {
             await pushChatItemUsage({
+              ...(evaluation ? { evaluation } : {}),
+              ...(session.parentCharge ? { parentCharge: session.parentCharge } : {}),
               teamId: session.teamId,
               usageId,
               nodeUsages: list.map((item) => ({
+                itemType: item.itemType,
+                toolId: session.toolId,
+                datasetId,
                 moduleName: toolName,
                 modelId: item.modelId,
+                totalTokens: item.totalTokens,
                 inputTokens: item.inputTokens,
                 outputTokens: item.outputTokens,
                 cacheReadTokens: item.cacheReadTokens,
@@ -354,7 +367,7 @@ export const searchDatasetForInvoke = ({
             teamId: session.teamId,
             tmbId: session.tmbId,
             appName: toolName,
-            source: UsageSourceEnum.plugin,
+            ...getChatUsageOrigin({ appId: session.appId, source: UsageSourceEnum.plugin }),
             list,
             totalPoints
           });

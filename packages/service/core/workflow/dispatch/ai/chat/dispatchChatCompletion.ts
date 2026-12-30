@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
 import { hasLegacyQuoteInputs } from '@fastgpt/global/core/workflow/template/system/aiChat';
@@ -6,6 +7,7 @@ import { GPTMessages2Chats } from '@fastgpt/global/core/chat/adapt';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../../../support/wallet/usage/utils';
 import { createLLMResponse } from '../../../../ai/llm/request';
 import { prepareLastUserMessageMediaForRequest } from '../../../../ai/llm/utils';
@@ -239,17 +241,14 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       cacheCreationTokens: usage.cacheCreationTokens
     });
     const points = usage.usedUserOpenAIKey ? 0 : totalPoints;
-    props.usagePush([
-      {
+    props.usagePush(
+      modelCallCharges(usage, points).map((call) => ({
+        itemType: UsageItemTypeEnum.chat,
         moduleName: name,
-        totalPoints: points,
         modelId: modelConstantsData.modelId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cacheReadTokens: usage.cacheReadTokens,
-        cacheCreationTokens: usage.cacheCreationTokens
-      }
-    ]);
+        ...call
+      }))
+    );
 
     // 流式请求保留原始正文，推理已在分片解析时过滤。新旧节点均按本轮策略写入答案和历史。
     const answerText =

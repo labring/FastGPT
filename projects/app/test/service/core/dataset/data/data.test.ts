@@ -1578,12 +1578,15 @@ describe('Dataset data service', () => {
       const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
       await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
 
+      const recordUsage = vi.fn();
       await rebuildDatasetDataIndexes({
         dataId: String(data._id),
+        recordUsage,
         model: visionEmbeddingModel,
         diffSynonym: true
       });
 
+      expect(recordUsage).not.toHaveBeenCalled();
       const updated = await findDatasetDataDocById(data._id);
       expect(updated?.synonymVersion).toBe(2);
       expect(updated?.updateTime).toEqual(oldUpdateTime);
@@ -1595,12 +1598,19 @@ describe('Dataset data service', () => {
       const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
       await updateOneDatasetDataDoc({ _id: data._id }, { $set: { updateTime: oldUpdateTime } });
 
+      const recordUsage = vi.fn();
+      mockGetVectors.mockImplementationOnce(async ({ inputs }) => ({
+        ...createMockVectorsResponse(inputs.map((input) => input.input)),
+        tokens: 0
+      }));
       await rebuildDatasetDataIndexes({
         dataId: String(data._id),
+        recordUsage,
         model: visionEmbeddingModel,
         diffSynonym: true
       });
 
+      expect(recordUsage).toHaveBeenCalledExactlyOnceWith(0, expect.anything());
       const updated = await findDatasetDataDocById(data._id);
       expect(updated?.updateTime?.getTime()).toBeGreaterThan(oldUpdateTime.getTime());
       expect(mockPushCollectionUpdateJob).toHaveBeenCalledExactlyOnceWith({

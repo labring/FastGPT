@@ -418,6 +418,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
   it('starts a new billing round with the new vector model when the previous round is not yet closed', async () => {
     const { root, dataset, collection } = await createDatasetContext();
     const { usageId: previousUsageId } = await createTrainingUsage({
+      datasetId: String(dataset._id),
       teamId: root.teamId,
       tmbId: root.tmbId,
       appName: collection.name,
@@ -498,6 +499,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }))
     });
     const { usageId } = await createTrainingUsage({
+      datasetId: String(dataset._id),
       teamId: root.teamId,
       tmbId,
       appName: large.name,

@@ -1,3 +1,6 @@
+import { PendingUsageSchema, toolCharge, workflowSummary } from '../utils/usage';
+import { chargeLabels, UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { summarizeUsage } from '@fastgpt/global/support/wallet/usage/tools';
 import z from 'zod';
 import { isUnrecoverableWorkflowPersistenceError } from '../../../chat/nodeResponseStorage';
 import type {
@@ -50,6 +53,7 @@ import { getUserChatInfo } from '../../../../support/user/team/utils';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 
 export const ChildWorkflowCheckpointStateSchema = z.object({
+  pendingUsage: PendingUsageSchema,
   childVariables: z.record(z.string(), z.any()).optional(),
   clearedVariableKeys: z.array(z.string()).optional(),
   childMemories: z.record(z.string(), z.any()).optional()
@@ -144,6 +148,7 @@ export type ExecuteChildWorkflowParams = Omit<
   restoredCheckpointState?: ChildWorkflowCheckpointState;
   stream: boolean;
   workflowStreamResponse?: WorkflowResponseType;
+  workflowToolCharge?: { waivePoints: boolean };
   runtimeControlOverrides?: Partial<WorkflowRuntimeControl>;
   nodeResponseScopeOverrides?: Omit<WorkflowNodeResponseScopeOptions, 'workflowRuntimeSummary'>;
   prepareExecution?: (params: ExecuteChildWorkflowPrepareParams) => {
@@ -175,6 +180,7 @@ export const executeChildWorkflow = async ({
   stream,
   workflowStreamResponse,
   runtimeControlOverrides,
+  workflowToolCharge,
   nodeResponseScopeOverrides,
   prepareExecution,
   getCheckpointExtraState,
@@ -259,7 +265,30 @@ export const executeChildWorkflow = async ({
       const effectiveQuery = prepared?.query ?? childQuery;
 
       const derivedParentContext = getWorkflowContext();
+      const { sourceId, name } = childRunningAppInfo;
+      const summary = workflowSummary({
+        usageId: workflowProps.usageId,
+        scopePath: parentCheckpointContext?.scopePath,
+        call: { kind: workflowToolCharge ? 'tool' : 'app', targetId: sourceId },
+        pending: isResumingChild ? restoredState?.pendingUsage : undefined
+      });
+      // 本层汇总和回调共用已加载的调用目标。嵌套回调始终归到最外层汇总行。
+      const charge = {
+        summaryId: summary.summaryId,
+        ...(workflowToolCharge
+          ? toolCharge(sourceId, name)
+          : {
+              itemType: UsageItemTypeEnum.appCall as const,
+              appId: sourceId,
+              moduleName: name || chargeLabels.appCall
+            })
+      };
+      const parentCharge = derivedParentContext.parentCharge;
       const childContext = derivedParentContext.getChildContext({
+        parentCharge: {
+          ...(parentCharge ?? charge),
+          waivePoints: parentCharge?.waivePoints || workflowToolCharge?.waivePoints
+        },
         workflowStreamResponse,
         memoryContext: childMemoryContext,
         checkpointContext: childCheckpointContext,
@@ -297,7 +326,12 @@ export const executeChildWorkflow = async ({
         isStopping,
         storeVariables: isSuspended ? childrenVariableState.toStoreRecord() : undefined,
         childMemoryContext,
-        extraState: isSuspended ? getCheckpointExtraState?.(result) : undefined
+        extraState: isSuspended
+          ? {
+              ...getCheckpointExtraState?.(result),
+              ...summary.checkpoint()
+            }
+          : undefined
       });
 
       const runtimeSummary = getWorkflowRuntimeSummary({
@@ -306,6 +340,7 @@ export const executeChildWorkflow = async ({
 
       return {
         ...result,
+        childCharge: { ...charge, ...summarizeUsage(result.flowUsages) },
         childRunningAppInfo,
         runtimeSummary,
         isSuspended,
@@ -354,6 +389,7 @@ export const runChildAppWorkflow = async ({
     tmbId: workflowProps.runningUserInfo.tmbId,
     type: 'agent'
   });
+  const targetAppId = String(appData._id);
   const isChatAgent = appData.type === AppTypeEnum.chatAgent;
 
   const parentContext = getWorkflowContext();
@@ -383,7 +419,7 @@ export const runChildAppWorkflow = async ({
     ...workflowProps,
     childRunningAppInfo: {
       sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(appData._id),
+      sourceId: targetAppId,
       teamId: String(appData.teamId),
       tmbId: String(appData.tmbId),
       name: appData.name,
@@ -404,7 +440,7 @@ export const runChildAppWorkflow = async ({
     runtimeControlOverrides: {
       callStack: pushWorkflowCallFrame(parentContext.runtimeControl, {
         kind: 'workflow',
-        appId: String(appData._id)
+        appId: targetAppId
       })
     }
   });
@@ -415,12 +451,9 @@ export const runChildAppWorkflow = async ({
     isChatAgent && typeof workflowResult.toolResponse === 'string'
       ? workflowResult.toolResponse
       : chatValue2RuntimePrompt(workflowResult.assistantResponses).text;
-  const { runtimeSummary } = workflowResult;
-  const totalPoints = workflowResult.flowUsages.reduce(
-    (sum, item) => sum + safePoints(item.totalPoints),
-    0
-  );
-  workflowProps.usagePush?.([{ moduleName: appData.name, totalPoints }]);
+  const { runtimeSummary, childCharge, flowUsages } = workflowResult;
+  const totalPoints = flowUsages.reduce((sum, item) => sum + safePoints(item.totalPoints), 0);
+  if (flowUsages.length) workflowProps.usagePush?.([{ ...childCharge, totalPoints }]);
   workflowProps.nodeSummary?.mergeNodeSummary({
     llmInputTokens: runtimeSummary.llmInputTokens,
     llmOutputTokens: runtimeSummary.llmOutputTokens,

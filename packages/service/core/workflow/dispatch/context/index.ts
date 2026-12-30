@@ -1,3 +1,4 @@
+import type { InvokeSessionType } from '../../../../support/invoke/type';
 import { workflowScheduleMessages } from '../schedule/messages';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { MCPClient } from '../../../app/mcp';
@@ -178,6 +179,8 @@ type WorkflowContextData = {
   /** 当前叶子节点的确定性外部 HTTP 幂等键（严禁跨 `getChildContext` 自动继承到子流程或 Agent 子工具）。 */
   nodeIdempotencyKey?: string;
   resourceContext?: WorkflowResourceContext;
+  evaluationUsage?: InvokeSessionType['evaluation'];
+  parentCharge?: InvokeSessionType['parentCharge'];
   sandboxContext?: WorkflowSandboxContext;
 };
 

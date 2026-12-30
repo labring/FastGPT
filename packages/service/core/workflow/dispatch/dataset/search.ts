@@ -181,6 +181,7 @@ export const dispatchDatasetSearch = async (
       return emptyResult;
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
+    const usageDatasetId = resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined;
     const nativeDatasets = filterNativeSearchDatasets(resolvedDatasets);
     const externalDatasets = filterExternalSearchDatasets(resolvedDatasets);
     const nativeDatasetIds = nativeDatasets.map((dataset) => String(dataset._id));
@@ -209,6 +210,7 @@ export const dispatchDatasetSearch = async (
     const effectiveRerankCandidateNum = resolvedModels.effectiveRerankCandidateNum;
     const extensionModelData = resolvedModels.extensionModel;
     searchUsageCollector = createDatasetSearchUsageCollector({
+      datasetId: usageDatasetId,
       embeddingModel: vectorModel,
       rerankModel: rerankModelData,
       extensionModel: extensionModelData,

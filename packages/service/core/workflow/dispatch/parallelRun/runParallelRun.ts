@@ -21,7 +21,7 @@ import {
   type ParallelTaskResult,
   type ParallelFullResultItem
 } from './service';
-import { pushSubWorkflowUsage } from '../utils';
+import { iterationCharge, pushSubWorkflowUsage } from '../utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
@@ -54,7 +54,6 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
     nodeResponseSink
   } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node } = props;
-  const { name } = node;
   const {
     loopInputArray = [],
     childrenNodeIdList = [],
@@ -123,7 +122,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           });
           const taskCheckpointContext = createWorkflowCheckpointContext();
           const currentWorkflowContext = getWorkflowContext();
+          const charge = iterationCharge({ name: props.node.name, iteration: index });
           const taskContext = currentWorkflowContext.getChildContext({
+            parentCharge: currentWorkflowContext.parentCharge ?? charge,
             workflowStreamResponse: taskStateSnapshot.workflowStreamResponse,
             memoryContext: taskMemoryContext,
             variableContext: taskStateSnapshot.variableContext,
@@ -154,10 +155,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
 
           // Push usage per attempt (resources were consumed regardless of success)
           const attemptPoints = pushSubWorkflowUsage({
+            charge,
             usagePush: props.usagePush,
-            response,
-            name,
-            iteration: index
+            response
           });
           const attemptSummaryPoints = Math.max(
             response.workflowRuntimeSummary.totalPoints ?? 0,

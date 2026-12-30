@@ -35,6 +35,7 @@ import { rawText2Chunks, readDatasetSourceRawText } from '@fastgpt/service/core/
 import { getDatasetImageIndexCapability } from '@fastgpt/service/core/dataset/utils';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';
 import type { pushLLMTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import type { AdminLlmParagraphResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { postCreateParagraphTitle } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { getDatasetIultmzhFileParseConfig } from '@fastgpt/service/thirdProvider/sangfor/parseConfig';
 
@@ -53,7 +54,7 @@ const requestLLMPargraph = async ({
   teamId: string;
   billId: string;
   paragraphChunkAIMode?: ParagraphChunkAIModeEnum;
-}) => {
+}): Promise<AdminLlmParagraphResponse> => {
   if (
     !isProVersion() ||
     !paragraphChunkAIMode ||
@@ -338,17 +339,24 @@ export const prepareDatasetCollectionParse = async ({
   }
 
   // 3. LLM Pargraph
-  const { resultText, totalInputTokens, totalOutputTokens, cacheReadTokens, cacheCreationTokens } =
-    await requestLLMPargraph({
-      rawText,
-      modelId: agentModelData?.modelId ?? dataset.agentModelId,
-      teamId,
-      billId: usageId,
-      paragraphChunkAIMode: importedTable ? undefined : collection.paragraphChunkAIMode
-    });
+  const {
+    resultText,
+    calls,
+    totalInputTokens,
+    totalOutputTokens,
+    cacheReadTokens,
+    cacheCreationTokens
+  } = await requestLLMPargraph({
+    rawText,
+    modelId: agentModelData?.modelId ?? dataset.agentModelId,
+    teamId,
+    billId: usageId,
+    paragraphChunkAIMode: importedTable ? undefined : collection.paragraphChunkAIMode
+  });
   // 跳过 AI 分段时没有用量，不要求文本模型存在；实际消耗不能在缺少计费元数据时静默漏记。
   let paragraphUsage: Parameters<typeof pushLLMTrainingUsage>[0] | undefined;
   if (
+    calls?.length ||
     totalInputTokens > 0 ||
     totalOutputTokens > 0 ||
     (cacheReadTokens ?? 0) > 0 ||
@@ -356,6 +364,7 @@ export const prepareDatasetCollectionParse = async ({
   ) {
     if (!agentModelData) throw new Error('AI paragraph model metadata unavailable for billing');
     paragraphUsage = {
+      calls,
       teamId,
       model: agentModelData,
       inputTokens: totalInputTokens,

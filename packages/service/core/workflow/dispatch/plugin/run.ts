@@ -32,6 +32,7 @@ import { getWorkflowFileInputsFromValue } from '../context/variables';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { executeChildWorkflow } from '../child/runApp';
 import { getWorkflowContext, isInsideToolCall, pushWorkflowCallFrame } from '../context';
+import type { WorkflowStepMemoContext } from '../../memo/context';
 import { buildStepMemoKey, COMMERCIAL_PLUGIN_OWN_FEE_MEMO_NODE_ID } from '../../memo/policy';
 import { createSystemToolResourceContext } from '../context/resource';
 import { loadChildWorkflowWithResource } from '../../resource/service';
@@ -142,6 +143,7 @@ export type RunPluginWorkflowParams = Omit<
   queryFiles?: UserChatItemFileItemType[];
   forbidStream?: boolean;
   isToolCall?: boolean;
+  isCommercial?: boolean;
   memoryScopeSegment?: string;
   shouldStoreChildNodeResponses?: boolean;
   mergeMemoryToParent?: boolean;
@@ -160,6 +162,7 @@ export const runPluginWorkflow = async ({
   queryFiles = [],
   forbidStream = false,
   isToolCall,
+  isCommercial,
   memoryScopeSegment,
   shouldStoreChildNodeResponses = true,
   mergeMemoryToParent = false,
@@ -199,6 +202,7 @@ export const runPluginWorkflow = async ({
 
   const workflowResult = await executeChildWorkflow({
     ...workflowProps,
+    workflowToolCharge: { waivePoints: !!isCommercial && !workflowTool.hasTokenFee },
     query: undefined,
     childRunningAppInfo: {
       sourceType: ChatSourceTypeEnum.app,
@@ -293,14 +297,8 @@ export const runPluginWorkflow = async ({
     parentContext.memoryContext.merge(workflowResult[DispatchNodeResponseKeyEnum.memories]);
   }
 
-  const childrenPoints = workflowResult.flowUsages.reduce(
-    (sum, item) => sum + safePoints(item.totalPoints),
-    0
-  );
-
   return {
     ...workflowResult,
-    childrenPoints,
     outputFilterMap,
     workflowToolVariables: { ...workflowToolVariables, ...maskedPasswords }
   };
@@ -312,24 +310,26 @@ export const runPluginWorkflow = async ({
  * - 审核阻断与暂停态不视作执行失败。
  */
 export const settlePluginWorkflowResult = async ({
+  childCharge,
   workflowTool,
   isCommercial,
   runtimeSummary,
   flowUsages,
-  childrenPoints,
   outputFilterMap,
   isSuspended,
   isToolModerationBlocked,
+  stepMemoContext,
   treatMissingOutputAsError = false
 }: {
   workflowTool: AppToolRuntimeType;
   isCommercial: boolean;
+  childCharge: Awaited<ReturnType<typeof runPluginWorkflow>>['childCharge'];
   runtimeSummary: WorkflowRuntimeSummaryType;
   flowUsages: ChatNodeUsageType[];
-  childrenPoints: number;
   outputFilterMap: Record<string, boolean>;
   isSuspended: boolean;
   isToolModerationBlocked: boolean;
+  stepMemoContext?: WorkflowStepMemoContext;
   treatMissingOutputAsError?: boolean;
 }) => {
   const pluginOutput =
@@ -350,6 +350,7 @@ export const settlePluginWorkflowResult = async ({
 
   const hasBillingError =
     !isToolModerationBlocked && !isSuspended && (errorText !== undefined || !pluginOutput);
+  const childrenPoints = flowUsages.reduce((sum, item) => sum + safePoints(item.totalPoints), 0);
   const usagePoints = isCommercial
     ? isSuspended
       ? workflowTool.hasTokenFee
@@ -365,9 +366,21 @@ export const settlePluginWorkflowResult = async ({
     isCommercial && !isSuspended
       ? getAppToolOwnUsage({ plugin: workflowTool, error: hasBillingError })
       : 0;
-  const childUsagePoints = Math.max(0, usagePoints - ownUsagePoints);
+  const ownFeeAlreadyBilled = Boolean(
+    ownUsagePoints > 0 &&
+    stepMemoContext?.lookupMemo({
+      memoKey: buildStepMemoKey({
+        scopePath: stepMemoContext.scopePath,
+        nodeId: COMMERCIAL_PLUGIN_OWN_FEE_MEMO_NODE_ID,
+        activationIdx: 0
+      })
+    }).status === 'hit'
+  );
+  const billablePoints = ownFeeAlreadyBilled
+    ? Math.max(0, usagePoints - ownUsagePoints)
+    : usagePoints;
   // 跨代备忘重放时子节点 flowUsages 为空、积分已还原到 runtimeSummary.totalPoints；
-  // 区分计费增量（usagePoints/childUsagePoints）与统计汇总（summaryChildPoints），避免漏计已备忘子节点积分。
+  // 区分计费增量（billablePoints）与统计汇总（summaryChildPoints），避免漏计已备忘子节点积分。
   const totalChildPoints = Math.max(runtimeSummary.totalPoints ?? 0, childrenPoints);
   const summaryChildPoints = isCommercial
     ? !hasBillingError && workflowTool.hasTokenFee
@@ -389,9 +402,11 @@ export const settlePluginWorkflowResult = async ({
     pluginOutputError,
     filteredPluginOutput,
     errorText,
-    usagePoints,
+    usages:
+      flowUsages.length || billablePoints > 0
+        ? [{ ...childCharge, totalPoints: billablePoints }]
+        : [],
     ownUsagePoints,
-    childUsagePoints,
     summaryChildPoints
   };
 };
@@ -468,17 +483,18 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
     const shouldStoreChildNodeResponses = !workflowTool.associatedPluginId;
     const {
       flowUsages,
+      childCharge,
       assistantResponses,
       runTimes,
       system_memories,
       workflowSuspendResult,
       runtimeSummary,
       isSuspended,
-      childrenPoints,
       outputFilterMap,
       workflowToolVariables,
       [DispatchNodeResponseKeyEnum.customFeedbacks]: customFeedbacks
     } = await runPluginWorkflow({
+      isCommercial: source === AppToolSourceEnum.commercial,
       ...props,
       workflowTool,
       workflowToolResourceContext: loaded.resourceContext,
@@ -498,33 +514,20 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       pluginOutput,
       filteredPluginOutput,
       errorText,
+      usages,
       ownUsagePoints,
-      childUsagePoints,
       summaryChildPoints
     } = await settlePluginWorkflowResult({
+      stepMemoContext: getWorkflowContext().stepMemoContext,
+      childCharge,
       workflowTool,
       isCommercial: source === AppToolSourceEnum.commercial,
       runtimeSummary,
       flowUsages,
-      childrenPoints,
       outputFilterMap,
       isSuspended,
       isToolModerationBlocked
     });
-    const pluginMemoContext = getWorkflowContext().stepMemoContext;
-    const ownFeeAlreadyBilled = Boolean(
-      source === AppToolSourceEnum.commercial &&
-      !isSuspended &&
-      ownUsagePoints > 0 &&
-      pluginMemoContext?.lookupMemo({
-        memoKey: buildStepMemoKey({
-          scopePath: pluginMemoContext.scopePath,
-          nodeId: COMMERCIAL_PLUGIN_OWN_FEE_MEMO_NODE_ID,
-          activationIdx: 0
-        })
-      }).status === 'hit'
-    );
-    const billableUsagePoints = (ownFeeAlreadyBilled ? 0 : ownUsagePoints) + childUsagePoints;
     props.nodeSummary.mergeNodeSummary({
       ...(shouldStoreChildNodeResponses
         ? {
@@ -541,15 +544,7 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
         ? { hasToolResultModerated: true }
         : {})
     });
-    // Child run not push usage（跨代已计固定费且无新子用量时跳过零额冗余写单）
-    if (!ownFeeAlreadyBilled || billableUsagePoints > 0) {
-      props.usagePush([
-        {
-          moduleName: workflowTool.name,
-          totalPoints: billableUsagePoints
-        }
-      ]);
-    }
+    if (usages.length) props.usagePush(usages);
     const toolResponse = isToolModerationBlocked
       ? MODERATION_BLOCKED_REPLACE_TEXT
       : filteredPluginOutput;

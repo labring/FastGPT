@@ -1,3 +1,5 @@
+import { modelCallCharges, expandUsageCalls } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { isProVersion } from '../../../../../../../common/system/constants';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -170,6 +172,8 @@ ${chunkSummaries}
 
     const usage: ChatNodeUsageType = {
       totalPoints: response.usage.usedUserOpenAIKey ? 0 : totalPoints,
+      itemType: UsageItemTypeEnum.chunkSelection,
+      calls: modelCallCharges(response.usage, response.usage.usedUserOpenAIKey ? 0 : totalPoints),
       moduleName: i18nT('account_usage:dataset_chunk_selection'),
       modelId: model.modelId,
       inputTokens: response.usage.inputTokens,
@@ -281,6 +285,7 @@ export const dispatchAgentDatasetSearch = async ({
       };
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
+    const usageDatasetId = resolvedDatasetIds.length === 1 ? resolvedDatasetIds[0] : undefined;
     const nativeDatasets = filterNativeSearchDatasets(resolvedDatasets);
     const externalDatasets = filterExternalSearchDatasets(resolvedDatasets);
     const nativeDatasetIds = nativeDatasets.map((dataset) => String(dataset._id));
@@ -310,6 +315,7 @@ export const dispatchAgentDatasetSearch = async ({
     const effectiveRerankCandidateNum = resolvedModels.effectiveRerankCandidateNum;
     const extensionModelData = resolvedModels.extensionModel;
     searchUsageCollector = createDatasetSearchUsageCollector({
+      datasetId: usageDatasetId,
       embeddingModel: vectorModel,
       rerankModel: rerankModelData,
       extensionModel: extensionModelData,
@@ -453,7 +459,7 @@ export const dispatchAgentDatasetSearch = async ({
       }
       // 将 AI 分块选择记录为知识库搜索子调用，requestId 跟随 child nodeResponse 展示。
       if (pickResults.usage) {
-        usages.push(pickResults.usage);
+        usages.push(...expandUsageCalls({ ...pickResults.usage, datasetId: usageDatasetId }));
         childrenResponsePoints += pickResults.usage.totalPoints;
         childrenResponses.push(
           createChunkSelectionChildNodeResponse({

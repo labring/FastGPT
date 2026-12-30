@@ -1,3 +1,5 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
 /* Abandoned */
 
@@ -55,14 +57,7 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   if (isStopping()) {
     return {};
   }
-  const {
-    extensionQueries,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    embeddingTokens
-  } = await queryExtension({
+  const result = await queryExtension({
     chatBg: systemPrompt,
     query: userChatInput,
     histories: chatHistories,
@@ -74,6 +69,15 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   if (isStopping()) {
     return {};
   }
+  const {
+    extensionQueries,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    embeddingTokens,
+    embeddingCalled
+  } = result;
   extensionQueries.unshift(userChatInput);
 
   const { totalPoints: llmPoints, modelId: llmModelId } = formatModelChars2Points({
@@ -91,22 +95,23 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
 
   const totalPoints = llmPoints + embeddingPoints;
   usagePush([
-    {
+    ...modelCallCharges(result, llmPoints).map((call) => ({
+      itemType: UsageItemTypeEnum.queryExtension,
       moduleName: node.name,
-      totalPoints: llmPoints,
       modelId: llmModelId,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    },
-    {
-      moduleName: `${node.name} - Embedding`,
-      totalPoints: embeddingPoints,
-      modelId: embeddingModelId,
-      inputTokens: embeddingTokens,
-      outputTokens: 0
-    }
+      ...call
+    })),
+    ...(embeddingCalled || embeddingTokens > 0
+      ? [
+          {
+            itemType: UsageItemTypeEnum.queryExtensionEmbedding,
+            moduleName: `${node.name} - Embedding`,
+            totalPoints: embeddingPoints,
+            modelId: embeddingModelId,
+            inputTokens: embeddingTokens
+          }
+        ]
+      : [])
   ]);
 
   const set = new Set<string>();
