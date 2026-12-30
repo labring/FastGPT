@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { XLSX_CONTENT_TYPE } from '@fastgpt/global/common/file/constants';
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
+import { UpdateContactResponseSchema } from '@fastgpt/global/openapi/support/user/account/update/api';
 import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
 import {
   AuditListBodySchema,
@@ -22,6 +23,7 @@ import {
   TeamChangeOwnerBodySchema,
   TeamChangeOwnerResponseSchema,
   UpdateNotificationAccountBodySchema,
+  UpdateNotificationAccountResponseSchema,
   UserSyncBodySchema,
   UserSyncResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/api';
@@ -64,6 +66,53 @@ const secondObjectId = '68ad85a7463006c963799a06';
 const thirdObjectId = '68ad85a7463006c963799a07';
 
 describe('support user OpenAPI contracts', () => {
+  it.each([
+    {
+      path: '/proApi/support/user/account/updateContact',
+      response: UpdateContactResponseSchema,
+      field: 'contact',
+      example: 'user@example.com'
+    },
+    {
+      path: '/proApi/support/user/team/updateNotificationAccount',
+      response: UpdateNotificationAccountResponseSchema,
+      field: 'notificationAccount',
+      example: 'team@example.com'
+    }
+  ])('documents the empty and opt-in responses for $path', ({ path, response, field, example }) => {
+    // jsonRes 将未请求更新结果时的 undefined 序列化为 null。
+    expect(response.parse(undefined)).toBeUndefined();
+    expect(response.parse(null)).toBeNull();
+    expect(response.parse({ [field]: '' })).toEqual({ [field]: '' });
+    expect(response.safeParse({}).success).toBe(false);
+    const put = openAPIDocument.paths?.[path]?.put;
+    for (const branch of [0, 1]) {
+      expect(put?.requestBody).toHaveProperty(
+        [
+          'content',
+          'application/json',
+          'schema',
+          'anyOf',
+          branch,
+          'properties',
+          'returnChanges',
+          'example'
+        ],
+        true
+      );
+    }
+    expect(put?.responses?.[200]?.content?.['application/json']?.schema).toMatchObject({
+      anyOf: [
+        {
+          type: 'object',
+          required: [field],
+          properties: { contact: { example }, notificationAccount: { example } }
+        },
+        { type: 'null' }
+      ]
+    });
+  });
+
   it('registers all requested Pro user routes', () => {
     expect(openAPIDocument.paths?.['/proApi/support/user/team/audit/list']?.post).toBeDefined();
     expect(
@@ -80,13 +129,6 @@ describe('support user OpenAPI contracts', () => {
     expect(openAPIDocument.paths?.['/proApi/support/user/team/sync']?.post).toBeDefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/team/list']?.get).toBeDefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/team/switch']?.put).toBeDefined();
-    expect(
-      openAPIDocument.paths?.['/proApi/support/user/team/updateNotificationAccount']?.put
-    ).toBeDefined();
-    expect(
-      openAPIDocument.paths?.['/proApi/support/user/team/updateNotificationAccount']?.put
-        ?.responses?.[200]?.content
-    ).toBeUndefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/team/changeOwner']?.put).toBeDefined();
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/collaborator/delete']?.delete?.tags

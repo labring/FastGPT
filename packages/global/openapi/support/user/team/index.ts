@@ -16,6 +16,7 @@ import {
   TeamChangeOwnerBodySchema,
   TeamChangeOwnerResponseSchema,
   UpdateNotificationAccountBodySchema,
+  UpdateNotificationAccountResponseSchema,
   UpdateTeamBodySchema,
   UserSyncBodySchema,
   UserSyncResponseSchema
@@ -153,7 +154,8 @@ export const TeamPath: OpenAPIPath = {
   '/proApi/support/user/team/updateNotificationAccount': {
     put: {
       summary: '更新团队通知账号',
-      description: '使用验证码更新当前团队的通知账号',
+      description:
+        '团队管理员和所有者可使用验证码绑定或更换团队通知账号，传入 null 仅解绑当前团队通知，不影响个人通知',
       tags: [DevApiTagsMap.teamManage],
       requestBody: {
         content: {
@@ -164,7 +166,12 @@ export const TeamPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '团队通知账号更新成功'
+          description: '团队通知账号更新成功，returnChanges 为 true 时返回更新结果',
+          content: {
+            'application/json': {
+              schema: UpdateNotificationAccountResponseSchema
+            }
+          }
         }
       }
     }

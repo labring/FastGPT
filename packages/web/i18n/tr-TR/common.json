@@ -1223,8 +1223,6 @@
   "support.user.info.bind_notification_error": "Bildirim hesabı bağlanamadı",
   "support.user.info.bind_notification_hint": "Hesap ve plan güncellemeleri gibi önemli bilgileri zamanında alabilmen için lütfen iletişim bilgini bağla",
   "support.user.info.bind_notification_success": "Bildirim hesabı bağlandı",
-  "support.user.info.code_required": "Doğrulama kodu boş olamaz",
-  "support.user.info.notification_receiving_hint": "Bildirim alma",
   "support.user.info.verification_code": "Doğrulama kodu",
   "support.user.inform.System message": "Sistem mesajı",
   "support.user.login.Email": "E-posta",

@@ -429,6 +429,7 @@ export type TeamRepository = {
     params: { id: string; notificationAccount: string } & DbWriteOptions
   ) => Promise<TeamOwnerDTO | null>;
 
+  /** @ob-pending [setNotificationAccountIfEmptyByOwner.notificationAccount] 仅补填缺省或 null，保留主动解绑的空串 */
   setNotificationAccountIfEmptyByOwner: (
     params: { ownerId: string; notificationAccount: string } & DbWriteOptions
   ) => Promise<boolean>;

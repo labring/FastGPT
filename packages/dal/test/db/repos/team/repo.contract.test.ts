@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { Types } from 'mongoose';
+import { type Model, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -16,7 +16,12 @@ import {
   TeamInformTargetReadSchema,
   type TeamRepository
 } from '@fastgpt/dal/db/repos/team/repo.type';
-import { closeDbRuntime, configureDbRuntime, DbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  DbRuntime,
+  getDbRuntime
+} from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import {
@@ -28,7 +33,11 @@ import {
   createOceanBaseExplainCapture,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import { TeamCollectionName, teamMongoCollection } from '../../../../db/repos/team/mongo/schema';
+import {
+  TeamCollectionName,
+  teamMongoCollection,
+  type TeamMongoDoc
+} from '../../../../db/repos/team/mongo/schema';
 import { OceanBaseTeamRepository } from '../../../../db/repos/team/oceanbase/repo';
 import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
 import {
@@ -62,6 +71,50 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  describe.skipIf(backend.dialect !== 'mongo')('notification account backfill', () => {
+    const notificationAccount = 'owner@example.com';
+
+    it.each([
+      { initial: null, expected: notificationAccount, changed: true },
+      { initial: '', expected: '', changed: false }
+    ])('handles a stored value of $initial', async ({ initial, expected, changed }) => {
+      const ownerId = createEntityId();
+      const id = createEntityId();
+      await ctx.insertRawRow({
+        table: TeamCollectionName,
+        row: {
+          _id: new Types.ObjectId(id),
+          ownerId: new Types.ObjectId(ownerId),
+          name: 'Team',
+          notificationAccount: initial
+        }
+      });
+      expect(
+        await repo.setNotificationAccountIfEmptyByOwner({ ownerId, notificationAccount })
+      ).toBe(changed);
+      expect((await repo.findInformTargetById({ id }))?.notificationAccount).toBe(expected);
+    });
+
+    it('preserves an unbind between reading and updating the team', async () => {
+      const ownerId = createEntityId();
+      const team = await repo.create({ data: { name: 'Team', ownerId } });
+      const { collection } = getDbRuntime().bindMongoModel<TeamMongoDoc, Model<TeamMongoDoc>>(
+        teamMongoCollection
+      );
+      const updateOne = collection.updateOne.bind(collection);
+      // 只控制写入顺序，解绑和补填都在真实 Mongo 上执行。
+      vi.spyOn(collection, 'updateOne').mockImplementationOnce(async (filter, update, options) => {
+        await repo.updateNotificationAccountById({ id: team._id, notificationAccount: '' });
+        return updateOne(filter, update, options);
+      });
+
+      expect(
+        await repo.setNotificationAccountIfEmptyByOwner({ ownerId, notificationAccount })
+      ).toBe(false);
+      expect((await repo.findInformTargetById({ id: team._id }))?.notificationAccount).toBe('');
+    });
   });
 
   it('handles create, full reads, narrow projections, missing/dirty tolerance, and meta.wecom.corpId sparse uniqueness', async () => {
@@ -812,6 +865,12 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     // setNotificationAccountIfEmptyByOwner & updateNotificationAccountById
     expect(
       await repo.setNotificationAccountIfEmptyByOwner({
+        ownerId: 'invalid',
+        notificationAccount: 'ignored@example.com'
+      })
+    ).toBe(false);
+    expect(
+      await repo.setNotificationAccountIfEmptyByOwner({
         ownerId,
         notificationAccount: 'first@example.com'
       })
@@ -1223,6 +1282,13 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
       await expect(repo.findById({ id: team._id, tx: foreignDialectTx.session })).rejects.toThrow(
         /dialect mismatch/i
       );
+      await expect(
+        repo.setNotificationAccountIfEmptyByOwner({
+          ownerId: 'invalid',
+          notificationAccount: 'ignored@example.com',
+          tx: foreignDialectTx.session
+        })
+      ).rejects.toThrow(/dialect mismatch/i);
       await expect(
         repo.listIdsByOwner({ ownerId: 'invalid', tx: foreignDialectTx.session })
       ).rejects.toThrow(/dialect mismatch/i);

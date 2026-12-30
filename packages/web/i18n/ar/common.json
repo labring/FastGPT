@@ -1213,8 +1213,6 @@
   "support.user.info.bind_notification_error": "خطأ في ربط حساب الإشعارات",
   "support.user.info.bind_notification_hint": "يرجى ربط معلومات الاتصال الخاصة بك لضمان استلام المعلومات المهمة، مثل تحديثات الحساب والباقة، في الوقت المناسب.",
   "support.user.info.bind_notification_success": "تم ربط حساب الإشعارات بنجاح",
-  "support.user.info.code_required": "لا يمكن أن يكون رمز التحقق فارغًا",
-  "support.user.info.notification_receiving_hint": "استلام الإشعارات",
   "support.user.info.verification_code": "رمز التحقق",
   "support.user.inform.System message": "رسالة النظام",
   "support.user.login.Email": "البريد الإلكتروني",
