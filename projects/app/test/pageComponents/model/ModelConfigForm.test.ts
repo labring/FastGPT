@@ -5,8 +5,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDocumentDataType } from '@fastgpt/global/core/ai/model/schema';
 
+const feConfigs = vi.hoisted(() => ({ isProService: true, isPlus: true }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ feConfigs: { isPlus: true } })
+  useSystemStore: () => ({ feConfigs })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key })
@@ -91,6 +92,7 @@ afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
   save.mockClear();
+  feConfigs.isProService = true;
 });
 afterAll(() => {
   dom.window.close();
@@ -336,11 +338,22 @@ describe('ModelConfigForm comprehensive price', () => {
   });
 
   it.each([
-    { plannedDeprecationAt: null, expected: '' },
-    { plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'), expected: '2099-03-31' }
+    { isProService: true, plannedDeprecationAt: null, expected: '' },
+    {
+      isProService: true,
+      plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
+      expected: '2099-03-31'
+    },
+    { isProService: false, plannedDeprecationAt: null, expected: undefined },
+    {
+      isProService: false,
+      plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
+      expected: undefined
+    }
   ])(
-    'omits an untouched schedule and sends null only on clear ($expected)',
-    async ({ plannedDeprecationAt, expected }) => {
+    'omits an untouched schedule and sends null only on clear (Pro $isProService, date $plannedDeprecationAt)',
+    async ({ isProService, plannedDeprecationAt, expected }) => {
+      feConfigs.isProService = isProService;
       await render({
         type: ModelTypeEnum.embedding,
         isEditing: true,
@@ -348,7 +361,10 @@ describe('ModelConfigForm comprehensive price', () => {
         plannedDeprecationAt
       });
       expect(container.querySelector<HTMLInputElement>('input[type=date]')?.value).toBe(expected);
-      if (!expected) expect(container.textContent).toContain('common:model.upcoming_deprecation');
+      if (!plannedDeprecationAt)
+        expect(container.textContent).toContain('common:model.upcoming_deprecation');
+      if (!isProService && plannedDeprecationAt)
+        expect(container.textContent).toContain('2099-03-31');
       await fillAndBlur(container.querySelector<HTMLInputElement>('input[name=name]')!, 'New name');
       await act(async () => container.querySelector('form')!.requestSubmit());
       await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
@@ -361,7 +377,9 @@ describe('ModelConfigForm comprehensive price', () => {
         (button) => button.textContent === 'common:Clear'
       );
       await act(async () => clear!.click());
-      expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
+      expect(container.textContent).not.toContain('common:model.upcoming_deprecation');
+      if (isProService)
+        expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
       await act(async () => container.querySelector('form')!.requestSubmit());
       await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
       expect(save.mock.calls[1][0].plannedDeprecationAt).toBeNull();
@@ -385,20 +403,24 @@ describe('ModelConfigForm comprehensive price', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
-  it('hides and strips the deprecation date and warning flag for team models', async () => {
-    await render({
-      type: ModelTypeEnum.embedding,
-      channelType: 'team',
-      plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
-      isUpcomingDeprecation: true
-    });
-    expect(container.querySelector('input[name="plannedDeprecationAt"]')).toBeNull();
-    expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
-    await act(async () => container.querySelector('form')!.requestSubmit());
-    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
-    expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
-    expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
-  });
+  it.each(['team', 'system'] as const)(
+    'strips inherited dates when creating a %s model without scheduling',
+    async (channelType) => {
+      feConfigs.isProService = channelType === 'team';
+      await render({
+        type: ModelTypeEnum.embedding,
+        channelType,
+        plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
+        isUpcomingDeprecation: true
+      });
+      expect(container.querySelector('input[name="plannedDeprecationAt"]')).toBeNull();
+      expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
+      await act(async () => container.querySelector('form')!.requestSubmit());
+      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+      expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
+      expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
+    }
+  );
 
   it.each([
     [ModelTypeEnum.llm, 'auto'],

@@ -1,9 +1,12 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelTypeEnum, ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { processError } from '@fastgpt/service/common/response';
+import { serviceEnv } from '@fastgpt/service/env';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -61,6 +64,7 @@ import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runt
 import getModelTemplatesApi from '@/pages/api/core/ai/model/templates';
 import updateModelApi from '@/pages/api/core/ai/model/update';
 import updateModelOrderApi from '@/pages/api/core/ai/model/updateOrder';
+import updateWithJsonApi from '@/pages/api/core/ai/model/updateWithJson';
 
 const buildLlmDocument = () => ({
   type: ModelTypeEnum.llm,
@@ -134,6 +138,46 @@ describe('admin settings model create/update api', () => {
     // 丢弃 fixture 目录，配置鉴权从数据库目录快照读取模型。
     publishSystemModelHandle(undefined);
     clearTeamModelCatalogCache();
+  });
+
+  it('blocks deprecation schedules on community create, edit and JSON import while allowing ordinary changes', async ({
+    onTestFinished
+  }) => {
+    const originalProUrl = serviceEnv.PRO_URL;
+    onTestFinished(() => {
+      Object.assign(serviceEnv, { PRO_URL: originalProUrl });
+    });
+    Object.assign(serviceEnv, { PRO_URL: undefined });
+    const modelData = buildLlmDocument();
+    const scheduled = { ...modelData, plannedDeprecationAt: '2099-03-31T00:00:00+08:00' };
+    const denied = { httpStatus: 403, statusText: SystemErrEnum.commercialFeature };
+
+    const create = await callApi({ handler: createModelApi, body: { modelData: scheduled } });
+    expect(processError({ error: create.error })).toMatchObject(denied);
+    expect(await countAIModelDocs({ model: modelData.model })).toBe(0);
+
+    const created = await callApi({ handler: createModelApi, body: { modelData } });
+    expect(created.code).toBe(200);
+    const { modelId } = created.data;
+    const before = await findAIModelDocById(modelId);
+    const update = await callApi({
+      handler: updateModelApi,
+      body: { modelId, modelData: { ...scheduled, name: 'Scheduled' } }
+    });
+    expect(processError({ error: update.error })).toMatchObject(denied);
+    const imported = await callApi({
+      handler: updateWithJsonApi,
+      body: { config: JSON.stringify([{ ...scheduled, modelId, name: 'Imported' }]) }
+    });
+    expect(processError({ error: imported.error })).toMatchObject(denied);
+    expect(await findAIModelDocById(modelId)).toEqual(before);
+
+    const renamed = await callApi({
+      handler: updateModelApi,
+      body: { modelId, modelData: { ...modelData, name: 'Renamed' } }
+    });
+    expect(renamed.code).toBe(200);
+    expect(await findAIModelDocById(modelId)).toMatchObject({ name: 'Renamed', isActive: true });
   });
 
   it.each([{}, { unitPrice: 0.2 }, null, { type: 'unknown', unitPrice: 0.2 }])(

@@ -3,6 +3,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { FastGPTProUrl } from '@fastgpt/service/common/system/constants';
 import { buildSameOriginUrl } from '@fastgpt/service/common/security/network';
+import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
 import {
   resolveDeprecatedProAccountRoute,
@@ -79,6 +81,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void>
       throw new Error('url is empty');
     }
     if (!FastGPTProUrl) {
+      if (requestPath.startsWith('/api/admin/system/inform/modelDeprecation/')) {
+        throw new UserError(SystemErrEnum.commercialFeature);
+      }
       throw new Error(`未配置商业版链接: ${path}`);
     }
     if (abortGuard.isClientAborted() || res.writableEnded || res.destroyed) {

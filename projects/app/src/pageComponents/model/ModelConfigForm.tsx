@@ -195,9 +195,11 @@ const SwitchField = ({
 /** 原生日期控件只读写日历日期，避免浏览器本地时区前移或后移下架日。 */
 const DeprecationDateField = ({
   control,
+  canSchedule,
   hasLegacyWarning
 }: {
   control: Control<AIModelDocumentDataType>;
+  canSchedule: boolean;
   hasLegacyWarning: boolean;
 }) => {
   const { t } = useSafeTranslation();
@@ -212,6 +214,23 @@ const DeprecationDateField = ({
   const legacyWarning = hasLegacyWarning && !isDirty;
   const label = t('config_model:model_deprecation.planned_date');
   const cutoffHintId = React.useId();
+  const clear = (date || legacyWarning) && (
+    <Button type="button" variant="link" size="sm" onClick={() => onChange(null)}>
+      {t('common:Clear')}
+    </Button>
+  );
+
+  // 社区版没有定时执行方，已有预警和历史排期仅允许清除。
+  if (!canSchedule) {
+    return clear ? (
+      <Field label={date ? label : t('common:model.upcoming_deprecation')}>
+        <Flex alignItems="center" gap={2}>
+          {date}
+          {clear}
+        </Flex>
+      </Field>
+    ) : null;
+  }
 
   return (
     <Field label={label} tip={t('config_model:model_deprecation.date_tip')}>
@@ -229,11 +248,7 @@ const DeprecationDateField = ({
             onChange(event.target.value ? getDeprecationDayStart(event.target.value) : null)
           }
         />
-        {(date || legacyWarning) && (
-          <Button type="button" variant="link" size="sm" onClick={() => onChange(null)}>
-            {t('common:Clear')}
-          </Button>
-        )}
+        {clear}
       </Flex>
       {date === tomorrow && (
         <Box id={cutoffHintId} role="status" fontSize="xs" color="myGray.600" mt={1}>
@@ -532,6 +547,7 @@ const ModelConfigForm = ({
   const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
   const isTeamModel = channelType === 'team' || modelData.scope === ModelScopeEnum.team;
+  const canSchedule = !!feConfigs?.isProService;
   const hasLegacyWarning =
     !modelData.plannedDeprecationAt && modelData.isUpcomingDeprecation === true;
   const initialModelData = normalizeModelPricingForRead({
@@ -729,6 +745,7 @@ const ModelConfigForm = ({
       if (isEditing && !dirtyFields.isActive) delete data.isActive;
       if (
         isTeamModel ||
+        (!canSchedule && data.plannedDeprecationAt) ||
         (isEditing ? !dirtyFields.plannedDeprecationAt : !data.plannedDeprecationAt)
       ) {
         delete data.plannedDeprecationAt;
@@ -1156,7 +1173,13 @@ const ModelConfigForm = ({
                   field={'testMode'}
                   register={register}
                 />
-                <DeprecationDateField control={control} hasLegacyWarning={hasLegacyWarning} />
+                {(canSchedule || isEditing) && (
+                  <DeprecationDateField
+                    control={control}
+                    canSchedule={canSchedule}
+                    hasLegacyWarning={hasLegacyWarning}
+                  />
+                )}
               </>
             )}
           </Grid>

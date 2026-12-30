@@ -8,6 +8,7 @@ import type DndDrag from '@fastgpt/web/components/common/DndDrag';
 
 type DndProps = React.ComponentProps<typeof DndDrag<ModelConfigListItem>>;
 const mocks = vi.hoisted(() => ({
+  feConfigs: { isPlus: true, isProService: true },
   save: vi.fn(),
   deleteModel: vi.fn(),
   refresh: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { username: 'root' } })
 }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ feConfigs: { isPlus: true } })
+  useSystemStore: () => ({ feConfigs: mocks.feConfigs })
 }));
 vi.mock('@/web/core/ai/model/api', () => ({
   putUpdateModelOrder: mocks.save,
@@ -275,6 +276,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.feConfigs.isProService = true;
   mocks.dnd = undefined;
   mocks.activeDragRubric = undefined;
   mocks.addModelDisabled = undefined;
@@ -308,6 +310,14 @@ afterAll(() => {
 });
 
 describe('ModelConfigTable sorting', () => {
+  it('hides notification history without a Pro service and keeps system model management available', async () => {
+    mocks.feConfigs.isProService = false;
+    await act(async () => button('cancel_sort').click());
+    expect(host.textContent).not.toContain('config_model:model_deprecation.history_title');
+    expect(host.textContent).toContain('config_model:create_model');
+    expect(button('custom_sort').disabled).toBe(false);
+  });
+
   it('shows dates only for active warnings and opens notification history directly', async () => {
     await act(async () => button('cancel_sort').click());
     const plannedDeprecationAt = new Date('2099-03-30T16:00:00Z');
@@ -329,6 +339,10 @@ describe('ModelConfigTable sorting', () => {
     );
     await act(async () => history!.click());
     expect(host.querySelector('[role=dialog]')?.textContent).toBe('notice-history');
+
+    mocks.feConfigs.isProService = false;
+    await act(async () => mocks.setMockModels?.([...models]));
+    expect(host.querySelector('[role=dialog]')).toBeNull();
   });
 
   it('submits the complete dragged model order', async () => {

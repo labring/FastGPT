@@ -183,6 +183,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
   const { feConfigs } = useSystemStore();
   const isTeam = channelType === 'team';
   const showBilling = !isTeam && !!feConfigs?.isPlus;
+  const showDeprecationHistory = feConfigs?.isProService && feConfigs.isPlus;
   const tableColumnCount = 2 + (showBilling ? 1 : 0) + (isTeam ? 1 : 0) + 1 + 1 + 1;
 
   const {
@@ -467,7 +468,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                 : !isTeam && isRoot
                   ? [
                       'repeat(2, minmax(0, 1fr))',
-                      `repeat(${feConfigs?.isPlus ? 5 : 4}, minmax(0, 1fr))`
+                      `repeat(${showDeprecationHistory ? 5 : 4}, minmax(0, 1fr))`
                     ]
                   : ['repeat(2, minmax(0, 1fr))', 'repeat(2, minmax(0, 1fr))']
             }
@@ -516,7 +517,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                 </Button>
                 {!isTeam && isRoot && (
                   <>
-                    {feConfigs?.isPlus && (
+                    {showDeprecationHistory && (
                       <Button
                         size={'sm'}
                         w={'100%'}
@@ -1018,7 +1019,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
           onSuccess={refreshModels}
         />
       )}
-      {isOpenDeprecationHistory && (
+      {showDeprecationHistory && isOpenDeprecationHistory && (
         <ModelDeprecationHistoryModal models={modelItems} onClose={onCloseDeprecationHistory} />
       )}
       <BatchDeleteConfirmModal isLoading={deletingModels} />
