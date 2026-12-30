@@ -27,6 +27,7 @@
     "./redis/caches/verificationSendCooldown": "./redis/caches/verificationSendCooldown.ts",
     "./redis/caches/sandboxArchiveRun": "./redis/caches/sandboxArchiveRun.ts",
     "./redis/caches/vectorCount": "./redis/caches/vectorCount.ts",
+    "./redis/workflow/debugVariables": "./redis/workflow/debugVariables.ts",
     "./redis/workflow/runState": "./redis/workflow/runState.ts",
     "./redis/workflow/runPayload": "./redis/workflow/runPayload.ts",
     "./redis/workflow/stream": "./redis/workflow/stream.ts",

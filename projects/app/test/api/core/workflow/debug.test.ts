@@ -15,6 +15,9 @@ import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
 import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
+import { UNRESOLVED_MASKED_SECRET_ERROR } from '@fastgpt/service/common/secret/utils';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -29,7 +32,52 @@ const mocks = vi.hoisted(() => ({
   getWorkflowFinalResponseData: vi.fn(),
   prepareAppWorkflowResources: vi.fn(),
   prepareWorkflowFileQuery: vi.fn(),
-  fetchOpenAPISchemaByUrl: vi.fn()
+  fetchOpenAPISchemaByUrl: vi.fn(),
+  debugPasswordStore: new Map<string, Record<string, { secret: string }>>(),
+  debugPasswordGetError: undefined as Error | undefined
+}));
+
+const debugVarKey = (scope: { tmbId: string; appId: string; sessionId: string }) =>
+  `${scope.tmbId}:${scope.appId}:${scope.sessionId}`;
+
+vi.mock('@fastgpt/dal/redis/workflow/debugVariables', () => ({
+  workflowDebugVariablesCache: {
+    save: vi.fn(
+      async (params: {
+        tmbId: string;
+        appId: string;
+        sessionId: string;
+        variables: Record<string, { secret: string }>;
+      }) => {
+        mocks.debugPasswordStore.set(debugVarKey(params), params.variables);
+      }
+    ),
+    get: vi.fn(async (scope: { tmbId: string; appId: string; sessionId: string }) => {
+      if (mocks.debugPasswordGetError) throw mocks.debugPasswordGetError;
+      return mocks.debugPasswordStore.get(debugVarKey(scope)) ?? null;
+    }),
+    delete: vi.fn(async (scope: { tmbId: string; appId: string; sessionId: string }) =>
+      mocks.debugPasswordStore.delete(debugVarKey(scope))
+    )
+  }
+}));
+
+vi.mock('@/web/core/workflow/editor/session/workflowSession', () => ({
+  useWorkflowRuntime: () => undefined,
+  useWorkflowOverlayActions: () => vi.fn()
+}));
+
+vi.mock('@/pageComponents/app/detail/context', async () => {
+  const { createContext } = await import('use-context-selector');
+  return { AppContext: createContext({}) };
+});
+
+vi.mock('@/web/core/workflow/api', () => ({
+  postWorkflowDebug: vi.fn()
+}));
+
+vi.mock('@/components/core/chat/ChatContainer/context/workflowRuntimeContext', () => ({
+  WorkflowRuntimeContextProvider: ({ children }: { children: unknown }) => children
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -88,6 +136,7 @@ vi.mock('@fastgpt/service/core/app/httpTool/schema', () => ({
 }));
 
 import handler from '@/pages/api/core/workflow/debug';
+import { createNextWorkflowDebugData } from '@/pageComponents/app/detail/WorkflowComponents/debug/workflowDebugSession';
 
 const appId = '68ad85a7463006c963799a05';
 const app = {
@@ -104,8 +153,11 @@ const callDebug = (body: Record<string, unknown>, headers: Record<string, string
 describe('workflow debug API chatId', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.debugPasswordStore.clear();
+    mocks.debugPasswordGetError = undefined;
     mocks.authCert.mockResolvedValue({ tmbId: 'member-id' });
     mocks.authApp.mockResolvedValue({ app });
+    mocks.createChatUsageRecord.mockResolvedValue('generated-usage-id');
     mocks.getAppDraftWorkflow.mockResolvedValue({
       nodes: [],
       edges: [],
@@ -640,6 +692,291 @@ describe('workflow debug API chatId', () => {
         edges: []
       })
     ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('preserves runtime password variables across multi-step canvas debugging, honors explicit clear, and fails closed when session cache is unavailable', async () => {
+    const runStepWithRealVariableState = async (
+      params: {
+        variables: Record<string, unknown>;
+        chatConfig?: {
+          variables?: Array<{
+            key: string;
+            label: string;
+            description: string;
+            type: VariableInputEnum;
+            defaultValue?: unknown;
+          }>;
+        };
+      },
+      onState?: (state: WorkflowVariableState) => Promise<void>
+    ) => {
+      const state = await WorkflowVariableState.create({
+        timezone: 'UTC',
+        runningAppInfo: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          name: app.name,
+          teamId: app.teamId,
+          tmbId: app.tmbId
+        },
+        uid: 'member-id',
+        chatId: 'debug-chat-1',
+        variablesConfig: params.chatConfig?.variables,
+        inputVariables: params.variables
+      });
+      if (onState) {
+        await onState(state);
+      }
+      return {
+        readPwd: state.get('pwd'),
+        newVariables: state.toStoreRecord()
+      };
+    };
+
+    const runTwoSteps = async ({
+      defaultValue,
+      step1Input,
+      mutateInStep1
+    }: {
+      defaultValue?: { secret: string };
+      step1Input: Record<string, unknown>;
+      mutateInStep1?: (state: WorkflowVariableState) => Promise<void>;
+    }) => {
+      mocks.debugPasswordStore.clear();
+      const draftChatConfig = {
+        variables: [
+          {
+            key: 'pwd',
+            label: 'Password',
+            description: '',
+            type: VariableInputEnum.password,
+            ...(defaultValue !== undefined ? { defaultValue } : {})
+          }
+        ]
+      };
+      mocks.getAppDraftWorkflow.mockResolvedValue({
+        nodes: [],
+        edges: [],
+        chatConfig: draftChatConfig,
+        resources: []
+      });
+      const stepReads: unknown[] = [];
+      let isFirstStep = true;
+      mocks.dispatchWorkFlow.mockImplementation(
+        async (params: Parameters<typeof runStepWithRealVariableState>[0]) => {
+          const result = await runStepWithRealVariableState(
+            params,
+            isFirstStep ? mutateInStep1 : undefined
+          );
+          isFirstStep = false;
+          stepReads.push(result.readPwd);
+          return {
+            debugResponse: {
+              memoryEdges: [],
+              memoryNodes: [],
+              entryNodeIds: ['node-2'],
+              nodeResponses: {}
+            },
+            newVariables: result.newVariables,
+            flatNodeResponses: []
+          };
+        }
+      );
+
+      const step1UsageId = `usage-${Math.random().toString(36).slice(2)}`;
+      mocks.createChatUsageRecord.mockResolvedValueOnce(step1UsageId);
+      const step1Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: step1Input
+        })
+      );
+      expect(step1Res.usageId).toBe(step1UsageId);
+
+      // 使用真实的画布状态转移函数把脱敏后的 newVariables 原样传入下一步
+      const nextDebugData = createNextWorkflowDebugData({
+        debugData: {
+          runtimeNodes: [],
+          runtimeEdges: [],
+          entryNodeIds: ['node-1'],
+          variables: step1Input,
+          chatId: 'debug-chat-1'
+        },
+        response: step1Res
+      });
+      const step2Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: nextDebugData.runtimeNodes,
+          edges: nextDebugData.runtimeEdges,
+          variables: nextDebugData.variables,
+          usageId: nextDebugData.usageId,
+          chatId: nextDebugData.chatId
+        })
+      );
+
+      return { step1Res, step2Res, stepReads };
+    };
+
+    const cipherA = encryptSecret('A');
+
+    // Case 1: 无默认值，第一步手填 B -> 第二步读到 B
+    const case1 = await runTwoSteps({
+      step1Input: { pwd: 'B' }
+    });
+    expect(case1.stepReads).toEqual(['B', 'B']);
+    expect(case1.step1Res.newVariables.pwd).toEqual({ secret: SecretMaskedValue });
+    expect(case1.step2Res.newVariables.pwd).toEqual({ secret: SecretMaskedValue });
+    expect(JSON.stringify(case1.step1Res)).not.toContain('B');
+    expect(JSON.stringify(case1.step2Res)).not.toContain('B');
+
+    // Case 2: 默认 A，第一步手填 B -> 第二步读到 B
+    const case2 = await runTwoSteps({
+      defaultValue: { secret: cipherA },
+      step1Input: { pwd: 'B' }
+    });
+    expect(case2.stepReads).toEqual(['B', 'B']);
+    expect(JSON.stringify(case2.step1Res)).not.toContain(cipherA);
+    expect(JSON.stringify(case2.step2Res)).not.toContain(cipherA);
+
+    // Case 3: 默认 A，第一步保留默认并在节点内更新为 B -> 第二步读到 B
+    const case3 = await runTwoSteps({
+      defaultValue: { secret: cipherA },
+      step1Input: { pwd: { secret: SecretMaskedValue } },
+      mutateInStep1: async (state) => {
+        await state.set('pwd', 'B');
+      }
+    });
+    expect(case3.stepReads).toEqual(['B', 'B']);
+    expect(case3.step1Res.newVariables.pwd).toEqual({ secret: SecretMaskedValue });
+    expect(case3.step2Res.newVariables.pwd).toEqual({ secret: SecretMaskedValue });
+
+    // Case 4: 默认 A，第一步未修改（传脱敏占位）-> 第二步仍读到 A
+    const case4 = await runTwoSteps({
+      defaultValue: { secret: cipherA },
+      step1Input: { pwd: { secret: SecretMaskedValue } }
+    });
+    expect(case4.stepReads).toEqual(['A', 'A']);
+
+    // Case 5: 默认 A，第一步显式清空 { value: '' } -> 第二步仍为空串，不回退到 A
+    const case5 = await runTwoSteps({
+      defaultValue: { secret: cipherA },
+      step1Input: { pwd: { value: '' } }
+    });
+    expect(case5.stepReads).toEqual(['', '']);
+
+    // Case 5b: 第一步手填 B -> 第二步显式清空 { value: '' } -> 第二步与第三步均为 ''
+    const clearMidReads: unknown[] = [];
+    mocks.dispatchWorkFlow.mockImplementation(
+      async (params: Parameters<typeof runStepWithRealVariableState>[0]) => {
+        const result = await runStepWithRealVariableState(params);
+        clearMidReads.push(result.readPwd);
+        return {
+          debugResponse: {
+            memoryEdges: [],
+            memoryNodes: [],
+            entryNodeIds: ['node-2'],
+            nodeResponses: {}
+          },
+          newVariables: result.newVariables,
+          flatNodeResponses: []
+        };
+      }
+    );
+    mocks.debugPasswordStore.clear();
+    mocks.createChatUsageRecord.mockResolvedValueOnce('usage-clear-mid');
+    const clearStep1 = WorkflowDebugResponseSchema.parse(
+      await callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: 'B' }
+      })
+    );
+    const clearStep2 = WorkflowDebugResponseSchema.parse(
+      await callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: { value: '' } },
+        usageId: clearStep1.usageId
+      })
+    );
+    const clearStep3Data = createNextWorkflowDebugData({
+      debugData: {
+        runtimeNodes: [],
+        runtimeEdges: [],
+        entryNodeIds: ['node-2'],
+        variables: { pwd: { value: '' } },
+        chatId: 'debug-chat-1'
+      },
+      response: clearStep2
+    });
+    await callDebug({
+      appId,
+      nodes: clearStep3Data.runtimeNodes,
+      edges: clearStep3Data.runtimeEdges,
+      variables: clearStep3Data.variables,
+      usageId: clearStep3Data.usageId,
+      chatId: clearStep3Data.chatId
+    });
+    expect(clearMidReads).toEqual(['B', '', '']);
+
+    // Case 6: 第二步前缓存不可用（过期/清空、Redis 读取异常、跨用户、跨应用）-> 明确报错提示重填，绝不静默替换
+    const step2SessionId = case4.step1Res.usageId;
+    mocks.dispatchWorkFlow.mockClear();
+
+    // 6a. 跨用户
+    mocks.authCert.mockResolvedValueOnce({ tmbId: 'other-member' });
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: { secret: SecretMaskedValue } },
+        usageId: step2SessionId
+      })
+    ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+
+    // 6b. 跨应用
+    const otherAppId = '68ad85a7463006c963799a99';
+    mocks.authApp.mockResolvedValueOnce({ app: { ...app, _id: otherAppId } });
+    await expect(
+      callDebug({
+        appId: otherAppId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: { secret: SecretMaskedValue } },
+        usageId: step2SessionId
+      })
+    ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+
+    // 6c. 缓存已过期/缺失
+    mocks.debugPasswordStore.clear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: { secret: SecretMaskedValue } },
+        usageId: step2SessionId
+      })
+    ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+
+    // 6d. Redis 读取异常
+    mocks.debugPasswordGetError = new Error('redis down');
+    await expect(
+      callDebug({
+        appId,
+        nodes: [],
+        edges: [],
+        variables: { pwd: { secret: SecretMaskedValue } },
+        usageId: step2SessionId
+      })
+    ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

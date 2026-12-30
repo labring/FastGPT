@@ -4,7 +4,10 @@ import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { str2OpenApiSchema } from '@fastgpt/global/core/app/jsonschema';
+import {
+  getOpenApiServerPathFromDocument,
+  str2OpenApiSchema
+} from '@fastgpt/global/core/app/jsonschema';
 import { parseOpenAPISchemaString } from '@fastgpt/global/common/string/swagger';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -54,32 +57,15 @@ const hasMaskedEntry = (headerSecret?: StoreSecretValueType | null): boolean =>
 const hasConfiguredHeaderSecret = (headerSecret?: unknown): boolean =>
   isPlainRecord(headerSecret) && Object.values(headerSecret).some(isSecretValueConfigured);
 
-/** 同步提取 OpenAPI Schema 中的 serverPath（与 str2OpenApiSchema 保持一致），供保存/回填时推导有效基础地址。 */
+/** 同步提取 OpenAPI Schema 中的 serverPath（复用 global 规则），供保存/回填时推导有效基础地址。 */
 export const extractOpenApiServerPath = (apiSchemaStr?: string): string => {
   const trimmed = apiSchemaStr?.trim();
   if (!trimmed) return '';
   try {
-    const data = parseOpenAPISchemaString(trimmed);
-    if (!isPlainRecord(data)) return '';
-    if (Array.isArray(data.servers) && data.servers.length > 0) {
-      const firstServer = data.servers[0];
-      if (isPlainRecord(firstServer) && typeof firstServer.url === 'string') {
-        return firstServer.url.trim();
-      }
-    }
-    const host = typeof data.host === 'string' ? data.host.trim() : '';
-    const basePath = typeof data.basePath === 'string' ? data.basePath.trim() : '';
-    if (host || basePath) {
-      const firstScheme =
-        Array.isArray(data.schemes) && typeof data.schemes[0] === 'string'
-          ? data.schemes[0].trim()
-          : 'https';
-      return `${firstScheme || 'https'}://${host}${basePath}`;
-    }
+    return getOpenApiServerPathFromDocument(parseOpenAPISchemaString(trimmed));
   } catch {
     return '';
   }
-  return '';
 };
 
 /**
@@ -94,18 +80,26 @@ export const assertHttpToolSetParentCredentialTargetsAuthorized = ({
   targetBaseUrl,
   targetApiSchemaStr,
   targetApiSchemaUrl,
+  savedEffectiveBaseUrl,
+  targetEffectiveBaseUrl,
   toolList
 }: {
   savedToolSet?: SavedHttpToolSetSecretConfig;
   targetBaseUrl?: string;
   targetApiSchemaStr?: string;
   targetApiSchemaUrl?: string;
+  savedEffectiveBaseUrl?: string;
+  targetEffectiveBaseUrl?: string;
   toolList: readonly { path?: string; headerSecret?: unknown }[];
 }): void => {
   const effectiveSavedBaseUrl =
-    savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
+    savedEffectiveBaseUrl !== undefined
+      ? savedEffectiveBaseUrl
+      : savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
   const effectiveTargetBaseUrl =
-    targetBaseUrl?.trim() || extractOpenApiServerPath(targetApiSchemaStr);
+    targetEffectiveBaseUrl !== undefined
+      ? targetEffectiveBaseUrl
+      : targetBaseUrl?.trim() || extractOpenApiServerPath(targetApiSchemaStr);
   const savedApiSchemaUrl = savedToolSet?.apiSchemaUrl?.trim() ?? '';
   const nextApiSchemaUrl = targetApiSchemaUrl?.trim() ?? '';
   const inheritingToolsWithPath = toolList.filter(
@@ -240,14 +234,9 @@ export const resolveSavedHttpToolSetBaseUrl = async (
   const savedApiSchemaUrl = savedToolSet.apiSchemaUrl?.trim();
   if (savedApiSchemaUrl) {
     const bundledSchema = await fetchOpenAPISchemaByUrl(savedApiSchemaUrl).catch(() => undefined);
-    if (bundledSchema) {
-      const serialized = JSON.stringify(bundledSchema);
-      const parsed = serialized
-        ? await str2OpenApiSchema(serialized).catch(() => undefined)
-        : undefined;
-      if (parsed?.serverPath?.trim()) {
-        return parsed.serverPath.trim();
-      }
+    const serverPath = getOpenApiServerPathFromDocument(bundledSchema);
+    if (serverPath) {
+      return serverPath;
     }
   }
   return '';
@@ -681,9 +670,12 @@ export const resolveHttpToolUpdateSecrets = async <
   const needsSavedToolSet =
     hasMaskedEntry(headerSecret) || toolList.some((tool) => hasMaskedEntry(tool.headerSecret));
   const savedToolSet = needsSavedToolSet ? await loadSavedToolSet() : undefined;
-  const savedBaseUrl =
-    savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
-  const targetBaseUrl = baseUrl?.trim() || extractOpenApiServerPath(apiSchemaStr);
+  const savedBaseUrl = needsSavedToolSet
+    ? savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr)
+    : '';
+  const targetBaseUrl = needsSavedToolSet
+    ? baseUrl?.trim() || extractOpenApiServerPath(apiSchemaStr)
+    : '';
   const savedToolList = savedToolSet?.toolList ?? [];
 
   const { resolved: hydratedParentSecret, usedStoredSecret: parentUsedStored } =
@@ -742,6 +734,8 @@ export const resolveHttpToolUpdateSecrets = async <
       savedToolSet,
       targetBaseUrl: baseUrl,
       targetApiSchemaStr: apiSchemaStr,
+      savedEffectiveBaseUrl: savedBaseUrl,
+      targetEffectiveBaseUrl: targetBaseUrl,
       toolList: formattedToolList
     });
   }

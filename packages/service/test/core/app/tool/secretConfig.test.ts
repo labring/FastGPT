@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as swaggerUtils from '@fastgpt/global/common/string/swagger';
 import {
   formatChatConfigSecrets,
   formatToolInputSecrets,
@@ -1664,5 +1665,84 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       variableConfig
     });
     expect(explicitClear.apiKey).toEqual({ value: '' });
+  });
+
+  it('parses old and new OpenAPI schemas only once each when updating or hydrating httpToolSet with empty baseUrl', async () => {
+    const parentCipher = encryptSecret('parent-schema-secret');
+    const makeSchema = (title: string) =>
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title, version: '1.0.0' },
+        servers: [{ url: 'https://api.example.com/v1' }],
+        paths: {
+          '/items': {
+            get: {
+              operationId: 'listItems',
+              responses: { '200': { description: 'OK' } }
+            }
+          }
+        }
+      });
+    const oldSchema = makeSchema('Old Title');
+    const newSchema = makeSchema('New Title');
+    const parseSpy = vi.spyOn(swaggerUtils, 'parseOpenAPISchemaString');
+
+    try {
+      // 1. resolveHttpToolUpdateSecrets：旧/新 Schema 各解析一次（共 2 次，而非 4 次）
+      parseSpy.mockClear();
+      await resolveHttpToolUpdateSecrets({
+        baseUrl: '',
+        apiSchemaStr: newSchema,
+        headerSecret: { Authorization: { secret: SecretMaskedValue } },
+        toolList: [{ name: 'listItems', method: 'GET', path: '/items' }],
+        loadSavedToolSet: async () => ({
+          baseUrl: '',
+          apiSchemaStr: oldSchema,
+          headerSecret: { Authorization: { secret: parentCipher } },
+          toolList: [{ name: 'listItems', method: 'GET', path: '/items' }]
+        })
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(parseSpy).toHaveBeenNthCalledWith(1, oldSchema);
+      expect(parseSpy).toHaveBeenNthCalledWith(2, newSchema);
+
+      // 2. hydrateClientWorkflowSecrets（内联 httpToolSet）：同样旧/新 Schema 各解析一次（共 2 次）
+      parseSpy.mockClear();
+      hydrateClientWorkflowSecrets({
+        nodes: [
+          {
+            nodeId: 'inline-http-1',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            toolConfig: {
+              httpToolSet: {
+                baseUrl: '',
+                apiSchemaStr: newSchema,
+                headerSecret: { Authorization: { secret: SecretMaskedValue } },
+                toolList: [{ name: 'listItems', method: 'GET', path: '/items' }]
+              }
+            }
+          }
+        ],
+        previousNodes: [
+          {
+            nodeId: 'inline-http-1',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            toolConfig: {
+              httpToolSet: {
+                baseUrl: '',
+                apiSchemaStr: oldSchema,
+                headerSecret: { Authorization: { secret: parentCipher } },
+                toolList: [{ name: 'listItems', method: 'GET', path: '/items' }]
+              }
+            }
+          }
+        ]
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(parseSpy).toHaveBeenNthCalledWith(1, oldSchema);
+      expect(parseSpy).toHaveBeenNthCalledWith(2, newSchema);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

@@ -12,6 +12,7 @@ import {
 import { ENTRY_POINT_VARIABLE_KEY } from '@fastgpt/global/core/app/constants';
 import { encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
+import { getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { decryptSecretValue } from '@fastgpt/service/common/secret/utils';
 
 const mockGetChatFilePreviewUrl = vi.fn(async (key: string) => `http://preview.local/${key}`);
@@ -449,21 +450,24 @@ describe('WorkflowVariableState', () => {
         {
           key: 'pwd',
           label: 'API Password',
+          description: '',
           type: VariableInputEnum.password,
           valueType: WorkflowIOValueTypeEnum.string
-        } as any,
+        },
         {
           key: 'emptyPwd',
           label: 'Empty Password',
+          description: '',
           type: VariableInputEnum.password,
           valueType: WorkflowIOValueTypeEnum.string
-        } as any,
+        },
         {
           key: 'topic',
           label: 'Topic',
+          description: '',
           type: VariableInputEnum.input,
           valueType: WorkflowIOValueTypeEnum.string
-        } as any
+        }
       ],
       inputVariables: {
         pwd: { secret: encryptSecret('top-secret') },
@@ -481,9 +485,9 @@ describe('WorkflowVariableState', () => {
       emptyPwd: undefined,
       topic: 'hello'
     });
-    expect(JSON.stringify(state.toClientRecord())).not.toContain(
-      (store.pwd as { secret: string }).secret
-    );
+    const cipher = getSecretCipherValue(store.pwd);
+    expect(cipher).toBeTruthy();
+    expect(JSON.stringify(state.toClientRecord())).not.toContain(cipher);
   });
 
   it('should convert key files to runtime urls and keep store value clean', async () => {

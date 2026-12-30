@@ -36,11 +36,11 @@ import {
   maskWorkflowNodesSecretsForDetail
 } from '@fastgpt/service/core/app/tool/secretConfig';
 import { resolveInlineHttpToolSetBaseUrls } from '@fastgpt/service/core/app/tool/toolSetSecrets';
+import { maskChatPasswordVariables } from '@fastgpt/service/core/chat/utils';
 import {
-  maskChatPasswordVariables,
-  mergeChatRequestVariables
-} from '@fastgpt/service/core/chat/utils';
-import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+  persistWorkflowDebugPasswordVariables,
+  resolveWorkflowDebugRequestVariables
+} from '@fastgpt/service/core/workflow/debug/passwordVariables';
 import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
 
 async function handler(req: NextApiRequest, res: NextApiResponse): Promise<WorkflowDebugResponse> {
@@ -75,10 +75,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     }
     return draftWorkflowPromise;
   };
+  const isContinuation = Boolean(usageId);
+  const pluginInputs = getWorkflowToolInputsFromStoreNodes(nodes);
   const needsDraftForSecrets =
     containsMaskedSecretValue(nodes) ||
     containsMaskedSecretValue(chatConfig) ||
-    containsMaskedSecretValue(variables);
+    (!isContinuation && containsMaskedSecretValue(variables));
   const draftWorkflow =
     chatConfig === undefined || needsDraftForSecrets ? await loadDraftWorkflow() : undefined;
   const workflowChatConfig = chatConfig ?? draftWorkflow?.chatConfig;
@@ -96,20 +98,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
     previousChatConfig: draftWorkflow?.chatConfig,
     resolvedHttpToolSetBaseUrls
   });
-  const draftPasswordDefaults = draftWorkflow
-    ? Object.fromEntries(
-        (draftWorkflow.chatConfig?.variables ?? [])
-          .filter(
-            (item) => item.type === VariableInputEnum.password && item.defaultValue !== undefined
-          )
-          .map((item) => [item.key, item.defaultValue])
-      )
-    : undefined;
-  const sanitizedVariables = mergeChatRequestVariables({
-    storedVariables: draftPasswordDefaults,
+  const sanitizedVariables = await resolveWorkflowDebugRequestVariables({
+    tmbId,
+    appId: String(app._id),
+    sessionId: usageId,
     incomingVariables: variables,
     variableConfig: workflowChatConfig?.variables,
-    pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes)
+    pluginInputs
   });
   await assertNodesTeamSecretAccess({
     nodes,
@@ -214,6 +209,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       resourceContext
     });
   if (debugResponse?.scheduleError) throw new UserError(debugResponse.scheduleError);
+  await persistWorkflowDebugPasswordVariables({
+    tmbId,
+    appId: String(app._id),
+    sessionId: newUsageId,
+    newVariables,
+    variableConfig: workflowChatConfig?.variables,
+    pluginInputs,
+    isContinuation
+  });
   const nodeResponses = composeDebugNodeResponseMap({
     detailTree: getWorkflowFinalResponseData({
       flatNodeResponses,
@@ -262,7 +266,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const safeNewVariables =
     maskChatPasswordVariables({
       variables: newVariables,
-      variableConfig: workflowChatConfig?.variables
+      variableConfig: workflowChatConfig?.variables,
+      pluginInputs
     }) ?? newVariables;
 
   return WorkflowDebugResponseSchema.parse({

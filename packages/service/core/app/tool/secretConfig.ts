@@ -771,17 +771,25 @@ const hydrateToolConfigHeaderSecrets = ({
       previousHeaderSecret: prevHeaderSecret
     });
 
+    const savedHttpToolSet =
+      Array.isArray(current.toolList) || key === 'httpToolSet'
+        ? parseSavedHttpToolSetSecretConfig(previous)
+        : undefined;
+    const prevBaseUrl =
+      savedHttpToolSet || (usedStoredSecret && key === 'httpToolSet')
+        ? savedHttpToolSet?.baseUrl.trim() ||
+          extractOpenApiServerPath(savedHttpToolSet?.apiSchemaStr)
+        : undefined;
+    const nextBaseUrl =
+      savedHttpToolSet || (usedStoredSecret && key === 'httpToolSet')
+        ? (typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '') ||
+          extractOpenApiServerPath(
+            typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined
+          )
+        : undefined;
+
     if (Array.isArray(current.toolList)) {
-      const savedHttpToolSet = parseSavedHttpToolSetSecretConfig(previous);
       const prevToolList = savedHttpToolSet?.toolList ?? [];
-      const prevBaseUrl =
-        savedHttpToolSet?.baseUrl.trim() ||
-        extractOpenApiServerPath(savedHttpToolSet?.apiSchemaStr);
-      const nextBaseUrl =
-        (typeof current.baseUrl === 'string' ? current.baseUrl.trim() : '') ||
-        extractOpenApiServerPath(
-          typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined
-        );
 
       const recordTools = current.toolList.map((tool) => (isPlainRecord(tool) ? tool : undefined));
       const matchedTools = matchSavedHttpToolList({
@@ -862,12 +870,14 @@ const hydrateToolConfigHeaderSecrets = ({
       }
       if (key === 'httpToolSet') {
         assertHttpToolSetParentCredentialTargetsAuthorized({
-          savedToolSet: parseSavedHttpToolSetSecretConfig(previous),
+          savedToolSet: savedHttpToolSet,
           targetBaseUrl: typeof current.baseUrl === 'string' ? current.baseUrl : undefined,
           targetApiSchemaStr:
             typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined,
           targetApiSchemaUrl:
             typeof current.apiSchemaUrl === 'string' ? current.apiSchemaUrl : undefined,
+          savedEffectiveBaseUrl: prevBaseUrl,
+          targetEffectiveBaseUrl: nextBaseUrl,
           toolList: Array.isArray(current.toolList)
             ? current.toolList.filter(isPlainRecord).map((tool) => ({
                 path: typeof tool.path === 'string' ? tool.path : undefined,
