@@ -609,239 +609,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -888,9 +655,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ScoreItem> score;
 
     private Double legacyScore;
@@ -903,9 +667,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -936,7 +697,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -952,7 +713,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -1025,15 +786,6 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表（兼容历史数值评分）
      */
     @JsonIgnore
@@ -1094,302 +846,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Metadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Metadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
     }
 
     @JsonAnySetter
@@ -1475,26 +931,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("collectionId")
     private String collectionId;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("sourceId")
     private String sourceId;
 
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSource externalSource;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
-
-    @JsonProperty("q")
-    private String q;
-
-    @JsonProperty("metadata")
-    private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Metadata metadata;
 
     private List<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ScoreItem> score;
 
@@ -1505,7 +949,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2() {}
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -1529,20 +973,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
       return collectionId;
-    }
-
-    /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
     }
 
     /**
@@ -1562,35 +997,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
-    }
-
-    /**
-     * 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
-     */
-    @JsonProperty("q")
-    public String q() {
-      return q;
-    }
-
-    /**
-     * 音视频片段时间轴元数据
-     */
-    @JsonProperty("metadata")
-    public ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2Metadata metadata() {
-      return metadata;
     }
 
     /**
@@ -2022,239 +1433,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -2301,9 +1479,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ScoreItem> score;
 
     private Double legacyScore;
@@ -2316,9 +1491,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -2349,7 +1521,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -2365,7 +1537,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -2438,15 +1610,6 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表（兼容历史数值评分）
      */
     @JsonIgnore
@@ -2507,302 +1670,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Metadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Metadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
     }
 
     @JsonAnySetter
@@ -2888,26 +1755,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("collectionId")
     private String collectionId;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("sourceId")
     private String sourceId;
 
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSource externalSource;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
-
-    @JsonProperty("q")
-    private String q;
-
-    @JsonProperty("metadata")
-    private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Metadata metadata;
 
     private List<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ScoreItem> score;
 
@@ -2918,7 +1773,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2() {}
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -2942,20 +1797,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
       return collectionId;
-    }
-
-    /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
     }
 
     /**
@@ -2975,35 +1821,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
-    }
-
-    /**
-     * 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
-     */
-    @JsonProperty("q")
-    public String q() {
-      return q;
-    }
-
-    /**
-     * 音视频片段时间轴元数据
-     */
-    @JsonProperty("metadata")
-    public ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2Metadata metadata() {
-      return metadata;
     }
 
     /**
@@ -9899,239 +8721,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -10178,9 +8767,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ScoreItem> score;
 
     private Double legacyScore;
@@ -10193,9 +8779,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -10226,7 +8809,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -10242,7 +8825,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -10315,15 +8898,6 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表（兼容历史数值评分）
      */
     @JsonIgnore
@@ -10384,302 +8958,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Metadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Metadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
     }
 
     @JsonAnySetter
@@ -10765,26 +9043,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("collectionId")
     private String collectionId;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("sourceId")
     private String sourceId;
 
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSource externalSource;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
-
-    @JsonProperty("q")
-    private String q;
-
-    @JsonProperty("metadata")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Metadata metadata;
 
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ScoreItem> score;
 
@@ -10795,7 +9061,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2() {}
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -10819,20 +9085,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
       return collectionId;
-    }
-
-    /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
     }
 
     /**
@@ -10852,35 +9109,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
-    }
-
-    /**
-     * 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
-     */
-    @JsonProperty("q")
-    public String q() {
-      return q;
-    }
-
-    /**
-     * 音视频片段时间轴元数据
-     */
-    @JsonProperty("metadata")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2Metadata metadata() {
-      return metadata;
     }
 
     /**
@@ -11075,239 +9308,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -11354,9 +9354,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ScoreItem> score;
 
     private Double legacyScore;
@@ -11369,9 +9366,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -11402,7 +9396,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -11418,7 +9412,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -11491,15 +9485,6 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表（兼容历史数值评分）
      */
     @JsonIgnore
@@ -11560,302 +9545,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Metadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Metadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
     }
 
     @JsonAnySetter
@@ -11941,26 +9630,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("collectionId")
     private String collectionId;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("sourceId")
     private String sourceId;
 
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSource externalSource;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
-
-    @JsonProperty("q")
-    private String q;
-
-    @JsonProperty("metadata")
-    private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Metadata metadata;
 
     private List<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ScoreItem> score;
 
@@ -11971,7 +9648,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2() {}
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -11995,20 +9672,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
       return collectionId;
-    }
-
-    /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
     }
 
     /**
@@ -12028,35 +9696,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
-    }
-
-    /**
-     * 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
-     */
-    @JsonProperty("q")
-    public String q() {
-      return q;
-    }
-
-    /**
-     * 音视频片段时间轴元数据
-     */
-    @JsonProperty("metadata")
-    public ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2Metadata metadata() {
-      return metadata;
     }
 
     /**
@@ -13517,239 +11161,6 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -13796,9 +11207,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ScoreItem> score;
 
     private Double legacyScore;
@@ -13811,9 +11219,6 @@ public final class ChatRecordsListByAnchorRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -13844,7 +11249,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -13860,7 +11265,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -13933,15 +11338,6 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表（兼容历史数值评分）
      */
     @JsonIgnore
@@ -14002,302 +11398,6 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Metadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Metadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
     }
 
     @JsonAnySetter
@@ -14383,26 +11483,14 @@ public final class ChatRecordsListByAnchorRes {
     @JsonProperty("collectionId")
     private String collectionId;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("sourceId")
     private String sourceId;
 
     @JsonProperty("sourceName")
     private String sourceName;
 
-    @JsonProperty("externalSource")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSource externalSource;
-
     @JsonProperty("retrievalRank")
     private Double retrievalRank;
-
-    @JsonProperty("q")
-    private String q;
-
-    @JsonProperty("metadata")
-    private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Metadata metadata;
 
     private List<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ScoreItem> score;
 
@@ -14413,7 +11501,7 @@ public final class ChatRecordsListByAnchorRes {
     private ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2() {}
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -14437,20 +11525,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
       return collectionId;
-    }
-
-    /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
     }
 
     /**
@@ -14470,35 +11549,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2ExternalSource externalSource() {
-      return externalSource;
-    }
-
-    /**
      * 检索排名
      */
     @JsonProperty("retrievalRank")
     public Double retrievalRank() {
       return retrievalRank;
-    }
-
-    /**
-     * 历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）
-     */
-    @JsonProperty("q")
-    public String q() {
-      return q;
-    }
-
-    /**
-     * 音视频片段时间轴元数据
-     */
-    @JsonProperty("metadata")
-    public ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2Metadata metadata() {
-      return metadata;
     }
 
     /**

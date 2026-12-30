@@ -238,9 +238,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -273,15 +270,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -1627,9 +1615,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -1662,15 +1647,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -3226,9 +3202,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -3261,15 +3234,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -4615,9 +4579,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -4650,15 +4611,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -6214,9 +6166,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private Variant3VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -6249,15 +6198,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -7603,9 +7543,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private Variant3VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -7638,15 +7575,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -9190,9 +9118,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private Variant4VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -9225,15 +9150,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")
@@ -10579,9 +10495,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     private String name;
 
-    @JsonProperty("type")
-    private String type;
-
     @JsonProperty("vectorModel")
     private Variant4VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
@@ -10614,15 +10527,6 @@ public final class ChatInitRes {
     @JsonProperty("name")
     public String name() {
       return name;
-    }
-
-    /**
-     * 可选知识库类型快照
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset".
-     */
-    @JsonProperty("type")
-    public String type() {
-      return type;
     }
 
     @JsonProperty("vectorModel")

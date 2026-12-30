@@ -576,12 +576,6 @@ public final class DatasetsListRes {
     @JsonProperty("folderAccessMode")
     private String folderAccessMode;
 
-    @JsonProperty("externalDatasetPluginName")
-    private String externalDatasetPluginName;
-
-    @JsonProperty("externalDatasetPluginAvatar")
-    private String externalDatasetPluginAvatar;
-
     @JsonProperty("sourceMember")
     private DatasetsListResListItemSourceMember sourceMember;
 
@@ -647,7 +641,7 @@ public final class DatasetsListRes {
 
     /**
      * 数据集类型
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
+     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -709,22 +703,6 @@ public final class DatasetsListRes {
     @JsonProperty("folderAccessMode")
     public String folderAccessMode() {
       return folderAccessMode;
-    }
-
-    /**
-     * 外部知识库关联插件展示名称（如 Dify 知识库）
-     */
-    @JsonProperty("externalDatasetPluginName")
-    public String externalDatasetPluginName() {
-      return externalDatasetPluginName;
-    }
-
-    /**
-     * 外部知识库关联插件图标
-     */
-    @JsonProperty("externalDatasetPluginAvatar")
-    public String externalDatasetPluginAvatar() {
-      return externalDatasetPluginAvatar;
     }
 
     /**

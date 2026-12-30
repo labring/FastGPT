@@ -369,7 +369,7 @@ public final class DatasetsCollectionsDetailRes {
 
   /**
    * 集合类型
-   * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video", "unknown".
+   * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown".
    */
   @JsonProperty("type")
   public String type() {
@@ -790,39 +790,6 @@ public final class DatasetsCollectionsDetailRes {
       } catch (Exception ignored) {
         return Optional.empty();
       }
-    }
-  }
-
-  /**
-   * 文档权限切换中，仅公开方向
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class DatasetsCollectionsDetailResDatasetCollectionPermissionTask {
-    @JsonProperty("enable")
-    private Boolean enable;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private DatasetsCollectionsDetailResDatasetCollectionPermissionTask() {}
-
-    /**
-     * 正在开启文档权限，false 表示正在清理
-     */
-    @JsonProperty("enable")
-    public Boolean enable() {
-      return enable;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
     }
   }
 
@@ -1433,83 +1400,6 @@ public final class DatasetsCollectionsDetailRes {
   }
 
   /**
-   * 第三方只读知识库插件配置
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class DatasetsCollectionsDetailResDatasetExternalDatasetConfig {
-    @JsonProperty("pluginId")
-    private String pluginId;
-
-    @JsonProperty("source")
-    private String source;
-
-    @JsonProperty("remoteDatasetId")
-    private String remoteDatasetId;
-
-    @JsonProperty("remoteDatasetName")
-    private String remoteDatasetName;
-
-    @JsonProperty("secrets")
-    private Map<String, Object> secrets;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private DatasetsCollectionsDetailResDatasetExternalDatasetConfig() {}
-
-    /**
-     * 第三方知识库插件 ID
-     */
-    @JsonProperty("pluginId")
-    public String pluginId() {
-      return pluginId;
-    }
-
-    /**
-     * 插件来源，默认 system
-     */
-    @JsonProperty("source")
-    public String source() {
-      return source;
-    }
-
-    /**
-     * 远端平台知识库 ID（支持 listDatasets 的插件）
-     */
-    @JsonProperty("remoteDatasetId")
-    public String remoteDatasetId() {
-      return remoteDatasetId;
-    }
-
-    /**
-     * 远端平台知识库名称（仅展示）
-     */
-    @JsonProperty("remoteDatasetName")
-    public String remoteDatasetName() {
-      return remoteDatasetName;
-    }
-
-    /**
-     * 插件实例配置（密文字段入库加密、接口返回脱敏）
-     */
-    @JsonProperty("secrets")
-    public Map<String, Object> secrets() {
-      return secrets;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * API 服务器配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -1755,9 +1645,6 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("inheritPermission")
     private Boolean inheritPermission;
 
-    @JsonProperty("collectionPermissionTask")
-    private DatasetsCollectionsDetailResDatasetCollectionPermissionTask collectionPermissionTask;
-
     @JsonProperty("collectionPermissionEnabled")
     private Boolean collectionPermissionEnabled;
 
@@ -1782,12 +1669,6 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("vlmModelId")
     private String vlmModelId;
 
-    @JsonProperty("audioModelId")
-    private String audioModelId;
-
-    @JsonProperty("videoModelId")
-    private String videoModelId;
-
     @Deprecated
     @JsonProperty("vectorModel")
     private String vectorModel;
@@ -1811,9 +1692,6 @@ public final class DatasetsCollectionsDetailRes {
 
     @JsonProperty("apiDatasetServer")
     private DatasetsCollectionsDetailResDatasetApiDatasetServer apiDatasetServer;
-
-    @JsonProperty("externalDatasetConfig")
-    private DatasetsCollectionsDetailResDatasetExternalDatasetConfig externalDatasetConfig;
 
     @JsonProperty("deleteTime")
     private String deleteTime;
@@ -1927,14 +1805,6 @@ public final class DatasetsCollectionsDetailRes {
     }
 
     /**
-     * 文档权限切换中，仅公开方向
-     */
-    @JsonProperty("collectionPermissionTask")
-    public DatasetsCollectionsDetailResDatasetCollectionPermissionTask collectionPermissionTask() {
-      return collectionPermissionTask;
-    }
-
-    /**
      * collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
      */
     @JsonProperty("collectionPermissionEnabled")
@@ -1968,7 +1838,7 @@ public final class DatasetsCollectionsDetailRes {
 
     /**
      * 数据集类型
-     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
+     * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
      */
     @JsonProperty("type")
     public String type() {
@@ -1997,22 +1867,6 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("vlmModelId")
     public String vlmModelId() {
       return vlmModelId;
-    }
-
-    /**
-     * 音频理解模型 ID
-     */
-    @JsonProperty("audioModelId")
-    public String audioModelId() {
-      return audioModelId;
-    }
-
-    /**
-     * 视频理解模型 ID
-     */
-    @JsonProperty("videoModelId")
-    public String videoModelId() {
-      return videoModelId;
     }
 
     /**
@@ -2075,14 +1929,6 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("apiDatasetServer")
     public DatasetsCollectionsDetailResDatasetApiDatasetServer apiDatasetServer() {
       return apiDatasetServer;
-    }
-
-    /**
-     * 第三方只读知识库插件配置
-     */
-    @JsonProperty("externalDatasetConfig")
-    public DatasetsCollectionsDetailResDatasetExternalDatasetConfig externalDatasetConfig() {
-      return externalDatasetConfig;
     }
 
     /**

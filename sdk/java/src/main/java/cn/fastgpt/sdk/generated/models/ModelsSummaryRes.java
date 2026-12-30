@@ -123,15 +123,6 @@ public final class ModelsSummaryRes {
     @JsonProperty("type")
     private String type;
 
-    @JsonProperty("vision")
-    private Boolean vision;
-
-    @JsonProperty("audio")
-    private Boolean audio;
-
-    @JsonProperty("video")
-    private Boolean video;
-
     @JsonProperty("name")
     private String name;
 
@@ -168,30 +159,6 @@ public final class ModelsSummaryRes {
     @JsonProperty("type")
     public String type() {
       return type;
-    }
-
-    /**
-     * 语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段
-     */
-    @JsonProperty("vision")
-    public Boolean vision() {
-      return vision;
-    }
-
-    /**
-     * 语言模型是否开启音频识别能力；非语言模型或旧版响应不包含此字段
-     */
-    @JsonProperty("audio")
-    public Boolean audio() {
-      return audio;
-    }
-
-    /**
-     * 语言模型是否开启视频识别能力；非语言模型或旧版响应不包含此字段
-     */
-    @JsonProperty("video")
-    public Boolean video() {
-      return video;
     }
 
     /**

@@ -115,239 +115,6 @@ public final class DatasetsSearchRes {
   }
 
   /**
-   * DatasetsSearchResListItemExternalSourcePluginName Variant1 variant.
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class DatasetsSearchResListItemExternalSourcePluginNameVariant1 {
-    @JsonProperty("en")
-    private String en;
-
-    @JsonProperty("zh-CN")
-    private String zhCn;
-
-    @JsonProperty("zh-Hant")
-    private String zhHant;
-
-    @JsonProperty("ko-KR")
-    private String koKr;
-
-    @JsonProperty("tr-TR")
-    private String trTr;
-
-    @JsonProperty("ar")
-    private String ar;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private DatasetsSearchResListItemExternalSourcePluginNameVariant1() {}
-
-    @JsonProperty("en")
-    public String en() {
-      return en;
-    }
-
-    @JsonProperty("zh-CN")
-    public String zhCn() {
-      return zhCn;
-    }
-
-    @JsonProperty("zh-Hant")
-    public String zhHant() {
-      return zhHant;
-    }
-
-    @JsonProperty("ko-KR")
-    public String koKr() {
-      return koKr;
-    }
-
-    @JsonProperty("tr-TR")
-    public String trTr() {
-      return trTr;
-    }
-
-    @JsonProperty("ar")
-    public String ar() {
-      return ar;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 插件显示名称
-   */
-  public static final class DatasetsSearchResListItemExternalSourcePluginName {
-    private final JsonNode rawJson;
-
-    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public DatasetsSearchResListItemExternalSourcePluginName(JsonNode rawJson) {
-      this.rawJson = rawJson;
-    }
-
-    public static DatasetsSearchResListItemExternalSourcePluginName fromJson(JsonNode rawJson) {
-      return new DatasetsSearchResListItemExternalSourcePluginName(rawJson);
-    }
-
-    @JsonValue
-    public JsonNode rawJson() {
-      return rawJson;
-    }
-
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
-    }
-
-    public Optional<DatasetsSearchResListItemExternalSourcePluginNameVariant1> asVariant1() {
-      if (!isVariant1()) {
-        return Optional.empty();
-      }
-      try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, DatasetsSearchResListItemExternalSourcePluginNameVariant1.class));
-      } catch (Exception ignored) {
-        return Optional.empty();
-      }
-    }
-
-    public boolean isText() {
-      return rawJson != null && rawJson.isTextual();
-    }
-
-    public Optional<String> asText() {
-      return isText() ? Optional.of(rawJson.asText()) : Optional.empty();
-    }
-
-    public String text() {
-      return isText() ? rawJson.asText() : null;
-    }
-  }
-
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class DatasetsSearchResListItemExternalSourceCapabilities {
-    @JsonProperty("getChunks")
-    private Boolean getChunks;
-
-    @JsonProperty("getDocument")
-    private Boolean getDocument;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private DatasetsSearchResListItemExternalSourceCapabilities() {}
-
-    /**
-     * 允许回源读取引用分块
-     */
-    @JsonProperty("getChunks")
-    public Boolean getChunks() {
-      return getChunks;
-    }
-
-    /**
-     * 允许预览文档
-     */
-    @JsonProperty("getDocument")
-    public Boolean getDocument() {
-      return getDocument;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
-   * 第三方知识库的文档、分块和可用回源能力
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class DatasetsSearchResListItemExternalSource {
-    @JsonProperty("documentId")
-    private String documentId;
-
-    @JsonProperty("chunkId")
-    private String chunkId;
-
-    @JsonProperty("sourceUrl")
-    private String sourceUrl;
-
-    @JsonProperty("pluginName")
-    private DatasetsSearchResListItemExternalSourcePluginName pluginName;
-
-    @JsonProperty("capabilities")
-    private DatasetsSearchResListItemExternalSourceCapabilities capabilities;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private DatasetsSearchResListItemExternalSource() {}
-
-    /**
-     * 远端文档 ID
-     */
-    @JsonProperty("documentId")
-    public String documentId() {
-      return documentId;
-    }
-
-    /**
-     * 远端分块 ID
-     */
-    @JsonProperty("chunkId")
-    public String chunkId() {
-      return chunkId;
-    }
-
-    /**
-     * 浏览器可直接打开的第三方 HTTP(S) 链接
-     */
-    @JsonProperty("sourceUrl")
-    public String sourceUrl() {
-      return sourceUrl;
-    }
-
-    /**
-     * 插件显示名称
-     */
-    @JsonProperty("pluginName")
-    public DatasetsSearchResListItemExternalSourcePluginName pluginName() {
-      return pluginName;
-    }
-
-    @JsonProperty("capabilities")
-    public DatasetsSearchResListItemExternalSourceCapabilities capabilities() {
-      return capabilities;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
-  }
-
-  /**
    * 搜索数据响应项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
@@ -394,9 +161,6 @@ public final class DatasetsSearchRes {
     @JsonProperty("imageDescMap")
     private Map<String, String> imageDescMap;
 
-    @JsonProperty("collectionType")
-    private String collectionType;
-
     @JsonProperty("score")
     private List<DatasetsSearchResListItemScoreItem> score;
 
@@ -408,9 +172,6 @@ public final class DatasetsSearchRes {
 
     @JsonProperty("synonymMappings")
     private Map<String, String> synonymMappings;
-
-    @JsonProperty("externalSource")
-    private DatasetsSearchResListItemExternalSource externalSource;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
@@ -441,7 +202,7 @@ public final class DatasetsSearchRes {
     }
 
     /**
-     * 数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）
+     * 数据 ID
      */
     @JsonProperty("id")
     public String id() {
@@ -457,7 +218,7 @@ public final class DatasetsSearchRes {
     }
 
     /**
-     * 集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）
+     * 集合 ID
      */
     @JsonProperty("collectionId")
     public String collectionId() {
@@ -530,15 +291,6 @@ public final class DatasetsSearchRes {
     }
 
     /**
-     * 集合类型
-     * Allowed values: "folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video".
-     */
-    @JsonProperty("collectionType")
-    public String collectionType() {
-      return collectionType;
-    }
-
-    /**
      * 评分列表
      */
     @JsonProperty("score")
@@ -568,14 +320,6 @@ public final class DatasetsSearchRes {
     @JsonProperty("synonymMappings")
     public Map<String, String> synonymMappings() {
       return synonymMappings;
-    }
-
-    /**
-     * 第三方知识库的文档、分块和可用回源能力
-     */
-    @JsonProperty("externalSource")
-    public DatasetsSearchResListItemExternalSource externalSource() {
-      return externalSource;
     }
 
     @JsonAnySetter

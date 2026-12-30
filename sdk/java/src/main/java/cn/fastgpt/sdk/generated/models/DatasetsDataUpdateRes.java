@@ -32,9 +32,6 @@ public final class DatasetsDataUpdateRes {
   @JsonProperty("a")
   private String a;
 
-  @JsonProperty("metadata")
-  private Map<String, Object> metadata;
-
   private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
   private DatasetsDataUpdateRes() {}
@@ -53,14 +50,6 @@ public final class DatasetsDataUpdateRes {
   @JsonProperty("a")
   public String a() {
     return a;
-  }
-
-  /**
-   * 更新后的自定义元数据（如音视频章节标题）
-   */
-  @JsonProperty("metadata")
-  public Map<String, Object> metadata() {
-    return metadata;
   }
 
   @JsonAnySetter

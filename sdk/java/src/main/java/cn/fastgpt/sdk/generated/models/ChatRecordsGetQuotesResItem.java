@@ -38,9 +38,6 @@ public final class ChatRecordsGetQuotesResItem {
   @JsonProperty("imagePreivewUrl")
   private String imagePreivewUrl;
 
-  @JsonProperty("metadata")
-  private ChatRecordsGetQuotesResItemMetadata metadata;
-
   @JsonProperty("history")
   private List<ChatRecordsGetQuotesResItemHistoryItem> history;
 
@@ -90,14 +87,6 @@ public final class ChatRecordsGetQuotesResItem {
   }
 
   /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonProperty("metadata")
-  public ChatRecordsGetQuotesResItemMetadata metadata() {
-    return metadata;
-  }
-
-  /**
    * 历史版本
    */
   @JsonProperty("history")
@@ -139,61 +128,6 @@ public final class ChatRecordsGetQuotesResItem {
   @JsonAnyGetter
   public Map<String, Object> additionalProperties() {
     return Collections.unmodifiableMap(additionalProperties);
-  }
-
-  /**
-   * 音视频片段时间轴元数据
-   */
-  @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsGetQuotesResItemMetadata {
-    @JsonProperty("startSeconds")
-    private Double startSeconds;
-
-    @JsonProperty("endSeconds")
-    private Double endSeconds;
-
-    @JsonProperty("title")
-    private String title;
-
-    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
-
-    private ChatRecordsGetQuotesResItemMetadata() {}
-
-    /**
-     * 媒体片段起始秒数
-     */
-    @JsonProperty("startSeconds")
-    public Double startSeconds() {
-      return startSeconds;
-    }
-
-    /**
-     * 媒体片段结束秒数
-     */
-    @JsonProperty("endSeconds")
-    public Double endSeconds() {
-      return endSeconds;
-    }
-
-    /**
-     * 章节标题
-     */
-    @JsonProperty("title")
-    public String title() {
-      return title;
-    }
-
-    @JsonAnySetter
-    void putAdditionalProperty(String key, Object value) {
-      if (key != null) {
-        this.additionalProperties.put(key, value);
-      }
-    }
-
-    @JsonAnyGetter
-    public Map<String, Object> additionalProperties() {
-      return Collections.unmodifiableMap(additionalProperties);
-    }
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)

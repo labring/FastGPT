@@ -24,7 +24,6 @@
     "../plugin/quick-start",
     "../plugin/system-tool-development",
     "../plugin/moderation",
-    "../plugin/external-dataset",
     "../plugin/model-presets",
     "../plugin/debugging-and-publishing",
     "../plugin/package-reference",

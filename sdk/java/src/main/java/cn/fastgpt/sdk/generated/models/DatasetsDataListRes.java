@@ -99,9 +99,6 @@ public final class DatasetsDataListRes {
     @JsonProperty("updated")
     private Boolean updated;
 
-    @JsonProperty("metadata")
-    private Map<String, Object> metadata;
-
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private DatasetsDataListResListItem() {}
@@ -209,14 +206,6 @@ public final class DatasetsDataListRes {
     @JsonProperty("updated")
     public Boolean updated() {
       return updated;
-    }
-
-    /**
-     * 自定义元数据
-     */
-    @JsonProperty("metadata")
-    public Map<String, Object> metadata() {
-      return metadata;
     }
 
     @JsonAnySetter
