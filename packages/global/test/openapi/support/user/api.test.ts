@@ -85,8 +85,8 @@ describe('support user OpenAPI contracts', () => {
     ).toBeDefined();
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/updateNotificationAccount']?.put
-        ?.responses?.[200]?.content
-    ).toBeUndefined();
+        ?.responses?.[200]?.content?.['application/json']?.schema
+    ).toBeDefined();
     expect(openAPIDocument.paths?.['/proApi/support/user/team/changeOwner']?.put).toBeDefined();
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/collaborator/delete']?.delete?.tags

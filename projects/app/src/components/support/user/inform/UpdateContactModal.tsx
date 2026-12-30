@@ -4,7 +4,6 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
 import { useForm, useWatch } from 'react-hook-form';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSendCode } from '@/web/support/user/hooks/useSendCode';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -23,7 +22,6 @@ const UpdateContactModal = ({
   mode: 'contact' | 'notification_account';
 }) => {
   const { t } = useTranslation();
-  const { toast } = useToast();
   const { userInfo, saveNotificationBinding } = useUserStore();
   const { feConfigs } = useSystemStore();
   const isTeam = mode === 'notification_account';
@@ -43,17 +41,10 @@ const UpdateContactModal = ({
   const { run: save, loading: isLoading } = useRequest(
     (data: FormType | null) => saveNotificationBinding(mode, data ?? { contact: null }),
     {
-      onSuccess: ({ refreshed }, [data]) => {
-        onClose();
-        toast({
-          status: refreshed ? 'success' : 'warning',
-          title: !refreshed
-            ? t('account_info:notification_saved_refresh_failed')
-            : data
-              ? t('common:support.user.info.bind_notification_success')
-              : t('account_info:notification_unbound_success')
-        });
-      },
+      onSuccess: onClose,
+      successToast: confirmingUnbind
+        ? t('account_info:notification_unbound_success')
+        : t('common:support.user.info.bind_notification_success'),
       errorToast: confirmingUnbind
         ? t('common:Error')
         : t('common:support.user.info.bind_notification_error')

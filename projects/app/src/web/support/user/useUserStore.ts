@@ -32,7 +32,7 @@ type State = {
   saveNotificationBinding: (
     mode: 'contact' | 'notification_account',
     data: UpdateContactBodyType
-  ) => Promise<{ refreshed: boolean }>;
+  ) => Promise<void>;
   updateUserInfo: (user: UserUpdateParams) => Promise<void>;
 
   teamPlanStatus: ClientTeamPlanStatusType | null;
@@ -46,7 +46,13 @@ export const useUserStore = create<State>()(
     persist(
       immer((set, get) => {
         // 仅在资料保存期间保留首个请求前的快照和按提交顺序排列的修改。
-        let edits: { base: UserType; changes: Set<UserUpdateParams>; pending: number } | undefined;
+        let edits:
+          | {
+              base: Pick<UserType, keyof UserUpdateParams>;
+              changes: Set<UserUpdateParams>;
+              pending: number;
+            }
+          | undefined;
         return {
           systemMsgReadId: '',
           setSysMsgReadId(id: string) {
@@ -96,33 +102,33 @@ export const useUserStore = create<State>()(
           },
           async saveNotificationBinding(mode, data) {
             const memberId = get().userInfo?.team.tmbId;
-            if (mode === 'contact') {
-              await updateContact(data);
-            } else {
-              await updateNotificationAccount(
-                data.contact === null
-                  ? { account: null }
-                  : { account: data.contact, verifyCode: data.verifyCode }
-              );
-            }
+            const changes =
+              mode === 'contact'
+                ? await updateContact(data)
+                : await updateNotificationAccount(
+                    data.contact === null
+                      ? { account: null }
+                      : { account: data.contact, verifyCode: data.verifyCode }
+                  );
 
-            // 写入已成功，验证码可能已消费。只重试会话读取，切换身份或失去权限后不回填。
-            const sameMember = () => !!memberId && get().userInfo?.team.tmbId === memberId;
-            for (let attempt = 0; attempt < 2 && sameMember(); attempt++) {
-              if (await get().initUserInfo()) return { refreshed: true };
-            }
+            // 旧版服务返回空响应，仅同步本次提交的字段，不推断另一端是否补填。
+            const account = data.contact ?? '';
+            const contact = changes?.contact ?? (mode === 'contact' ? account : undefined);
+            const notificationAccount =
+              changes?.notificationAccount ??
+              (mode === 'notification_account' ? account : undefined);
             const current = get().userInfo;
-            if (current && sameMember()) {
-              const account = data.contact ?? '';
-              if (mode === 'contact') {
-                set({ userInfo: { ...current, contact: account } });
-              } else if (canManageTeamNotifications(current.team)) {
-                set({
-                  userInfo: { ...current, team: { ...current.team, notificationAccount: account } }
-                });
+            if (!memberId || current?.team.tmbId !== memberId) return;
+            set({
+              userInfo: {
+                ...current,
+                ...(contact !== undefined && { contact }),
+                ...(notificationAccount !== undefined &&
+                  canManageTeamNotifications(current.team) && {
+                    team: { ...current.team, notificationAccount }
+                  })
               }
-            }
-            return { refreshed: false };
+            });
           },
           async updateUserInfo(user: UserUpdateParams) {
             const current = get().userInfo;
@@ -131,7 +137,11 @@ export const useUserStore = create<State>()(
               return;
             }
             const batch = (edits ??= {
-              base: current,
+              base: {
+                avatar: current.avatar,
+                timezone: current.timezone,
+                language: current.language
+              },
               changes: new Set<UserUpdateParams>(),
               pending: 0
             });
@@ -145,11 +155,9 @@ export const useUserStore = create<State>()(
               // 身份清空或重载后丢弃旧回滚。否则只撤销失败的请求，保留后续修改。
               if (edits === batch) {
                 batch.changes.delete(change);
-                const userInfo = [...batch.changes].reduce<UserType>(
-                  (info, patch) => ({ ...info, ...patch }),
-                  batch.base
-                );
-                set({ userInfo });
+                set((state) => {
+                  if (state.userInfo) Object.assign(state.userInfo, batch.base, ...batch.changes);
+                });
               }
               throw error;
             } finally {

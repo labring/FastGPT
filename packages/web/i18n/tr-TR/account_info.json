@@ -106,7 +106,6 @@
   "current_notification_contact": "Bağlı iletişim adresi",
   "new_notification_contact": "Yeni iletişim adresi",
   "notification_bind": "Bağla",
-  "notification_saved_refresh_failed": "Bildirim ayarları kaydedildi. Son bilgileri eşitlemek için sayfayı yenileyin.",
   "notification_unbind": "Bağlantıyı kaldır",
   "notification_unbound": "Bağlı değil",
   "notification_unbound_success": "Bildirim hesabı bağlantısı kaldırıldı",

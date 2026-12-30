@@ -47,7 +47,7 @@ export const UpdateUserAccountPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '联系方式更新成功',
+          description: '联系方式更新成功，returnChanges 为 true 时返回更新结果',
           content: {
             'application/json': {
               schema: UpdateContactResponseSchema

@@ -106,7 +106,6 @@
   "current_notification_contact": "Currently linked",
   "new_notification_contact": "New contact",
   "notification_bind": "Link",
-  "notification_saved_refresh_failed": "Notification settings saved. Refresh the page to sync the latest details.",
   "notification_unbind": "Unlink",
   "notification_unbound": "Not linked",
   "notification_unbound_success": "Notification contact unlinked",

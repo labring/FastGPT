@@ -1,7 +1,7 @@
 import { browserSession } from '@fastgpt/web/common/auth/session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@/web/support/user/api';
-import { GET, POST } from '@/web/common/api/request';
+import { GET, POST, PUT } from '@/web/common/api/request';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
@@ -171,6 +171,10 @@ describe('user api', () => {
       verifyCode: '123456'
     };
     await api.updateNotificationAccount(data);
+    expect(PUT).toHaveBeenCalledWith({
+      url: '/proApi/support/user/team/updateNotificationAccount',
+      data: { ...data, returnChanges: true }
+    });
   });
 
   it('should update contact', async () => {
@@ -179,6 +183,10 @@ describe('user api', () => {
       verifyCode: '123456'
     };
     await api.updateContact(data);
+    expect(PUT).toHaveBeenCalledWith({
+      url: '/proApi/support/user/account/updateContact',
+      data: { ...data, returnChanges: true }
+    });
   });
 
   it('should login and normalize verificationRequired channel or login success payload', async () => {

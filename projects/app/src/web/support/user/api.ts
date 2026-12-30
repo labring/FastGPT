@@ -13,6 +13,7 @@ import {
 import {
   SearchMemberStatusReadSchema,
   type UpdateNotificationAccountBodyType,
+  type UpdateNotificationAccountResponseType,
   type SearchMembersOrgsGroupsResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
 import { TeamMemberRoleReadSchema } from '@fastgpt/global/support/user/team/type';
@@ -37,7 +38,10 @@ import type {
   SendAuthCodeResponseType
 } from '@fastgpt/global/openapi/support/user/inform/api';
 import type { UpdatePasswordByCodeBodyType } from '@fastgpt/global/openapi/support/user/account/password/api';
-import type { UpdateContactBodyType } from '@fastgpt/global/openapi/support/user/account/update/api';
+import type {
+  UpdateContactBodyType,
+  UpdateContactResponseType
+} from '@fastgpt/global/openapi/support/user/account/update/api';
 import {
   AccountContactChannelReadSchema,
   type CaptchaVerificationPurpose
@@ -250,9 +254,15 @@ export const getCheckPswExpired = () =>
 
 /* ===== notification account ===== */
 export const updateNotificationAccount = (data: UpdateNotificationAccountBodyType) =>
-  PUT({ url: '/proApi/support/user/team/updateNotificationAccount', data });
+  PUT<UpdateNotificationAccountResponseType>({
+    url: '/proApi/support/user/team/updateNotificationAccount',
+    data: { ...data, returnChanges: true }
+  });
 export const updateContact = (data: UpdateContactBodyType) => {
-  return PUT({ url: '/proApi/support/user/account/updateContact', data });
+  return PUT<UpdateContactResponseType>({
+    url: '/proApi/support/user/account/updateContact',
+    data: { ...data, returnChanges: true }
+  });
 };
 
 /* ===== user info ===== */

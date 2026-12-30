@@ -127,56 +127,83 @@ describe('useUserStore', () => {
   );
 
   it.each(['contact', 'notification_account'] as const)(
-    'keeps the saved %s unbind if session reads fail without repeating the write',
+    'preserves the %s unbind when an earlier avatar update fails without reloading the session',
     async (mode) => {
       const user = buildUser('en');
       user.contact = 'personal@example.com';
       user.team.notificationAccount = 'team@example.com';
-      const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+      const { setUserInfo, saveNotificationBinding, updateUserInfo } = useUserStore.getState();
       setUserInfo(user);
-      userMocks.getTokenLogin.mockRejectedValue(new Error('offline'));
-
-      await expect(saveNotificationBinding(mode, { contact: null })).resolves.toEqual({
-        refreshed: false
-      });
-      expect(userMocks.getTokenLogin).toHaveBeenCalledTimes(2);
-      expect(userMocks.updateContact).toHaveBeenCalledTimes(mode === 'contact' ? 1 : 0);
-      expect(userMocks.updateNotificationAccount).toHaveBeenCalledTimes(mode === 'contact' ? 0 : 1);
+      const pending = Promise.withResolvers<void>();
+      userMocks.putUserInfo.mockReturnValueOnce(pending.promise);
+      const avatarSave = updateUserInfo({ avatar: 'pending.png' });
+      const personal = mode === 'contact';
+      const write = personal ? userMocks.updateContact : userMocks.updateNotificationAccount;
+      write.mockResolvedValueOnce(personal ? { contact: '' } : { notificationAccount: '' });
+      await saveNotificationBinding(mode, { contact: null });
+      expect(useUserStore.getState().userInfo?.avatar).toBe('pending.png');
+      const error = new Error('avatar failed');
+      pending.reject(error);
+      await expect(avatarSave).rejects.toBe(error);
       expect(useUserStore.getState().userInfo).toMatchObject({
-        contact: mode === 'contact' ? '' : user.contact,
-        team: { notificationAccount: mode === 'contact' ? user.team.notificationAccount : '' }
+        avatar: user.avatar,
+        contact: personal ? '' : user.contact,
+        team: { notificationAccount: personal ? user.team.notificationAccount : '' }
       });
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
+      expect(planMocks.getTeamPlanStatus).not.toHaveBeenCalled();
     }
   );
 
-  it('retries only the read and keeps the server profile when changing a team notification address', async () => {
-    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
-    setUserInfo(buildUser('en'));
-    const account = 'team@example.com';
-    const refreshed = buildUser('en');
-    refreshed.contact = account;
-    refreshed.team.notificationAccount = account;
-    userMocks.getTokenLogin
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce(refreshed);
+  it.each(['contact', 'notification_account'] as const)(
+    'applies the %s result including server backfills',
+    async (mode) => {
+      const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+      setUserInfo(buildUser('en'));
+      const write =
+        mode === 'contact' ? userMocks.updateContact : userMocks.updateNotificationAccount;
+      const account = 'bound@example.com';
+      write.mockResolvedValueOnce({ contact: account, notificationAccount: account });
+      await saveNotificationBinding(mode, { contact: account, verifyCode: '123456' });
+      expect(useUserStore.getState().userInfo).toMatchObject({
+        contact: account,
+        team: { notificationAccount: account }
+      });
+      expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
+    }
+  );
 
-    await expect(
-      saveNotificationBinding('notification_account', { contact: account, verifyCode: '123456' })
-    ).resolves.toEqual({ refreshed: true });
-    expect(userMocks.updateNotificationAccount).toHaveBeenCalledExactlyOnceWith({
-      account,
-      verifyCode: '123456'
-    });
-    expect(useUserStore.getState().userInfo).toEqual(refreshed);
+  it('keeps the current binding on a failed write and ignores replies after switching teams', async () => {
+    const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
+    const user = buildUser('en');
+    user.team.notificationAccount = 'old@example.com';
+    setUserInfo(user);
+    const error = new Error('write failed');
+    userMocks.updateNotificationAccount.mockRejectedValueOnce(error);
+    await expect(saveNotificationBinding('notification_account', { contact: null })).rejects.toBe(
+      error
+    );
+    expect(useUserStore.getState().userInfo).toEqual(user);
+    userMocks.updateNotificationAccount.mockResolvedValueOnce({ notificationAccount: '' });
+    const pending = saveNotificationBinding('notification_account', { contact: null });
+    const other = buildUser('en');
+    other.team.tmbId = 'other-member';
+    other.team.teamId = 'other-team';
+    setUserInfo(other);
+    await pending;
+    expect(useUserStore.getState().userInfo).toEqual(other);
   });
 
-  it('does not retry or restore a rejected identity after saving notifications', async () => {
+  it('updates only the requested field on a legacy empty response', async () => {
     const { setUserInfo, saveNotificationBinding } = useUserStore.getState();
     setUserInfo(buildUser('en'));
-    userMocks.getTokenLogin.mockRejectedValueOnce(ERROR_RESPONSE[TeamErrEnum.unAuthTeam]);
-    await saveNotificationBinding('contact', { contact: null });
-    expect(userMocks.getTokenLogin).toHaveBeenCalledTimes(1);
-    expect(useUserStore.getState().userInfo).toBeNull();
+    const contact = 'legacy@example.com';
+    userMocks.updateContact.mockResolvedValueOnce(undefined);
+    await saveNotificationBinding('contact', { contact, verifyCode: '123456' });
+    expect(useUserStore.getState().userInfo?.contact).toBe(contact);
+    expect(useUserStore.getState().userInfo?.team.notificationAccount).toBeUndefined();
+    expect(userMocks.getTokenLogin).not.toHaveBeenCalled();
   });
 
   const startTimezoneEdit = (timezone: string) => {

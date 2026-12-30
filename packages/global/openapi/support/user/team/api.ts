@@ -427,8 +427,13 @@ export type SwitchTeamResponseType = z.infer<typeof SwitchTeamResponseSchema>;
  * Tags: ['团队管理', 'Write']
  * ============================================================================ */
 
+const returnChanges = z.boolean().optional().meta({
+  description: '设为 true 时返回更新结果，省略时保持原有空响应'
+});
+
 export const UpdateNotificationAccountBodySchema = z.union([
   z.object({
+    returnChanges,
     account: AccountContactUsernameSchema.meta({
       example: 'team@example.com',
       description: '团队通知账号，支持邮箱或手机号'
@@ -439,10 +444,21 @@ export const UpdateNotificationAccountBodySchema = z.union([
     })
   }),
   z.object({
+    returnChanges,
     account: z.null().meta({ description: '解绑团队通知账号', example: null })
   })
 ]);
 export type UpdateNotificationAccountBodyType = z.infer<typeof UpdateNotificationAccountBodySchema>;
+
+export const UpdateNotificationAccountResponseSchema = z
+  .object({
+    notificationAccount: z.string().meta({ description: '当前团队通知账号，空串表示已解绑' }),
+    contact: z.string().optional().meta({ description: '同步补填的所有者本人通知账号' })
+  })
+  .optional();
+export type UpdateNotificationAccountResponseType = z.infer<
+  typeof UpdateNotificationAccountResponseSchema
+>;
 
 /* ============================================================================
  * API: 转让团队所有权

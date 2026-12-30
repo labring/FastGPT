@@ -16,6 +16,7 @@ import {
   TeamChangeOwnerBodySchema,
   TeamChangeOwnerResponseSchema,
   UpdateNotificationAccountBodySchema,
+  UpdateNotificationAccountResponseSchema,
   UpdateTeamBodySchema,
   UserSyncBodySchema,
   UserSyncResponseSchema
@@ -165,7 +166,12 @@ export const TeamPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '团队通知账号更新成功'
+          description: '团队通知账号更新成功，returnChanges 为 true 时返回更新结果',
+          content: {
+            'application/json': {
+              schema: UpdateNotificationAccountResponseSchema
+            }
+          }
         }
       }
     }
