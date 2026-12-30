@@ -32,6 +32,7 @@ import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
+import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
@@ -825,6 +826,37 @@ describe('App Delete Data Cleanup Verification', () => {
       // 5. 验证应用本身被删除
       const deletedApp = await findOneAppDoc({ _id: appId });
       expect(deletedApp).toBeNull();
+    });
+
+    it('removes the scheduled task rows when the app is permanently deleted', async () => {
+      const version = await createAppVersionDoc({
+        appId,
+        tmbId: rootUser.tmbId,
+        isPublish: true,
+        versionName: 'scheduled-task-delete'
+      });
+      await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+        appId,
+        teamId,
+        versionId: String(version._id),
+        tasks: [
+          {
+            id: 'delete-cascade-task',
+            name: '每日巡检',
+            enabled: true,
+            rule: { type: 'daily', timezone: 'UTC', time: '08:00' },
+            globalVariables: [],
+            presetText: '',
+            files: []
+          }
+        ]
+      });
+      expect(await injectRepo(ScheduledTaskRepoToken).countByAppId({ appId })).toBe(1);
+
+      await updateOneAppDoc({ filter: { _id: appId }, update: { deleteTime: new Date() } });
+      await appDeleteProcessor({ data: { teamId, appId } });
+
+      expect(await injectRepo(ScheduledTaskRepoToken).countByAppId({ appId })).toBe(0);
     });
 
     it('should handle deletion of nested apps and their data', async () => {

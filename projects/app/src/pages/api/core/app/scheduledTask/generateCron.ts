@@ -101,45 +101,44 @@ async function handler(
     }
   });
 
+  // 用量计费（按模型实际 token 计算积分）：必须在解析表达式之前登记一次——
+  // 表达式无法解析时这次调用同样产生了真实 token 消耗；登记失败必须向调用方传播，
+  // 不能吞掉后返回成功。
+  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = response.usage;
+  const { totalPoints } = formatModelChars2Points({
+    model: modelData,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens
+  });
+  await submitNewUsage({
+    teamId,
+    tmbId,
+    appName: 'Cron 辅助生成',
+    totalPoints,
+    source: UsageSourceEnum.optimize_prompt,
+    list: [
+      {
+        moduleName: 'Cron 辅助生成',
+        amount: totalPoints,
+        modelId: modelData.modelId,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens
+      }
+    ]
+  });
+
   const cron = normalizeCronOutput(response.answerText);
   if (!cron) {
     logger.warn('AI cron generation returned an unparseable expression', {
       modelId: modelData.modelId,
-      output: response.answerText.slice(0, 200)
+      inputTokens,
+      outputTokens
     });
     throw new UserConfigError('Cron 辅助生成失败，请换个描述再试');
-  }
-
-  // 用量计费（按模型实际 token 计算积分）
-  try {
-    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = response.usage;
-    const { totalPoints } = formatModelChars2Points({
-      model: modelData,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
-    await submitNewUsage({
-      teamId,
-      tmbId,
-      appName: 'Cron 辅助生成',
-      totalPoints,
-      source: UsageSourceEnum.optimize_prompt,
-      list: [
-        {
-          moduleName: 'Cron 辅助生成',
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
-    });
-  } catch (error) {
-    logger.warn('Cron generation usage billing failed', { error });
   }
 
   return GenerateCronPromptResponseSchema.parse({ cron });
