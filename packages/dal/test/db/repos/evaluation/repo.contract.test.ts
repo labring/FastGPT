@@ -3,7 +3,11 @@ import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -146,6 +150,55 @@ describe('EvaluationRepository dual-engine live contract (MongoDB + optional Oce
       afterAll(async () => {
         await backend.teardown();
       });
+
+      it.skipIf(backend.dialect === 'oceanbase')(
+        'batches 501 evaluation names across chunks in listNamesByIds, skips invalid ids, guards empty input, and rejects foreign tx with DbConfigurationError',
+        async () => {
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const appId = createEntityId();
+          const usageId = createEntityId();
+          const createTime = new Date('2026-06-01T00:00:00.000Z');
+
+          const createdIds: string[] = [];
+          for (let start = 0; start < 501; start += 100) {
+            const count = Math.min(100, 501 - start);
+            const batch = await Promise.all(
+              Array.from({ length: count }, (_, offset) =>
+                repo.create({
+                  teamId,
+                  tmbId,
+                  appId,
+                  usageId,
+                  evalModel: 'gpt-4o-mini',
+                  name: `eval-${start + offset}`,
+                  createTime
+                })
+              )
+            );
+            createdIds.push(...batch.map((item) => item._id));
+          }
+
+          const rows = await repo.listNamesByIds!({
+            ids: [...createdIds, 'bad-eval-id'],
+            useReadReplica: true
+          });
+          expect(rows).toHaveLength(501);
+          expect(new Set(rows.map((r) => r._id)).size).toBe(501);
+          expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+
+          expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
+
+          const foreignTx = createManagedDbSession({
+            dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+            datasource: 'main',
+            nativeTx: {}
+          }).session;
+          await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toBeInstanceOf(
+            DbConfigurationError
+          );
+        }
+      );
 
       it('supports CRUD, strict write validation, narrow projections, pagination, state transitions & batch scans', async () => {
         const teamId1 = createEntityId();
@@ -1086,7 +1139,7 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat & ex
     }
   });
 
-  it('batches 501 evaluation names with narrow {_id, name} projection, skips invalid ids, guards empty & foreign tx, and uses _id_', async () => {
+  it('uses narrow {_id, name} projection, skips dirty numeric name, issues 0 queries on empty input, and uses _id_', async () => {
     const harness = await createMongoTestHarness({
       collections: [evaluationMongoCollection]
     });
@@ -1099,42 +1152,46 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat & ex
       const usageOid = new Types.ObjectId(createEntityId());
       const createTime = new Date('2026-06-01T00:00:00.000Z');
 
-      const docs = Array.from({ length: 501 }, (_, idx) => ({
-        _id: new Types.ObjectId(),
-        teamId: teamOid,
-        tmbId: tmbOid,
-        appId: appOid,
-        usageId: usageOid,
-        evalModel: 'gpt-4o-mini',
-        name: `eval-${idx}`,
-        createTime
-      }));
-      await model.collection.insertMany(docs);
+      const validId = new Types.ObjectId();
+      const dirtyNameId = new Types.ObjectId();
+      await model.collection.insertMany([
+        {
+          _id: validId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          usageId: usageOid,
+          evalModel: 'gpt-4o-mini',
+          name: 'eval-valid',
+          createTime
+        },
+        {
+          _id: dirtyNameId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          usageId: usageOid,
+          evalModel: 'gpt-4o-mini',
+          name: 12345,
+          createTime
+        }
+      ]);
 
       const rows = await repo.listNamesByIds!({
-        ids: [...docs.map((d) => d._id.toHexString()), 'bad-eval-id'],
+        ids: [validId.toHexString(), dirtyNameId.toHexString()],
         useReadReplica: true
       });
-      expect(rows).toHaveLength(501);
-      expect(new Set(rows.map((r) => r._id)).size).toBe(501);
-      expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+      expect(rows).toEqual([{ _id: validId.toHexString(), name: 'eval-valid' }]);
 
       const findSpy = vi.spyOn(model, 'find');
       expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
       expect(findSpy).not.toHaveBeenCalled();
       findSpy.mockRestore();
 
-      const foreignTx = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      }).session;
-      await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toThrow();
-
       const plan = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.listNamesByIds!({ ids: [docs[0]!._id.toHexString()] })
+        run: () => repo.listNamesByIds!({ ids: [validId.toHexString()] })
       });
       expect(plan.projection).toEqual({ _id: 1, name: 1 });
       expect(plan.explain.hasCollscan).toBe(false);

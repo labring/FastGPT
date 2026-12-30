@@ -282,6 +282,12 @@ export type OutLinkRepository = {
   findByShareIdAndType: (
     params: { shareId: string; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkDTO | null>;
+  /**
+   * 按 `shareId` 列表与渠道类型批量返回 `{ shareId, name }`（Type 2 可选能力，仅 MongoDB 实现；未实现时调用方应降级）。
+   * - 无序返回，自动去重并忽略空串；仅匹配指定 `type`，排除其他渠道同名记录；
+   * - 缺失或 `null` 名称归一为 `""`，非字符串脏名称行在读侧校验时跳过（不抛错）；
+   * - 空输入返回 `[]` 且不发起查询，但仍校验 `tx`（外方言或错误数据源事务抛 `DbConfigurationError`）。
+   */
   listNamesByShareIdsAndType?: (
     params: { shareIds: readonly string[]; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkShareNameDTO[]>;

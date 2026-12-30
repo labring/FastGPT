@@ -305,10 +305,8 @@ export type FindQueueOpsEventsPageInput = {
   level?: OpsEventLevel;
   operation?: OpsQueueEventOperation;
   category?: OpsQueueErrorCategory;
-  teamId?: string;
   resourceId?: string;
   keyword?: string;
-  matchedUserIds?: readonly string[];
   offset: number;
   pageSize: number;
 };
@@ -345,16 +343,29 @@ export type OpsEventRepository = {
   ): Promise<OpsEventByDomainDTO<D>[]>;
 
   /* ---- Queue 域可选扩展（Type 2，仅 MongoDB 实现，OceanBase 待独立适配 PR 补齐） ---- */
+  /**
+   * 单条写入 `queue` 域运维异常事件（`createdAt` 缺省填当前时间，`expireAt` 缺省按 7 天 TTL 推导）。
+   * 主键冲突统一归类为 `DbUniqueConflictError`（`table: 'ops_events'` 并保留原 `cause`）；
+   * 外方言或错误数据源事务统一拒绝并抛 `DbConfigurationError`；未实现时写入侧应告警一次并跳过。
+   */
   createQueueEvent?: (
     params: { data: CreateQueueOpsEventWriteInput } & DbWriteOptions
   ) => Promise<QueueOpsEventDTO>;
+  /**
+   * 统计 `queue` 域自 `since` 起的异常事件总数（默认读从库，命中 `fg_ops_evt_dom_ct_id` 索引）。
+   * 仅计入 `domain = 'queue'` 且 `createdAt >= since` 的记录，不含 `sandbox` 域；
+   * 传递外方言或错误数据源事务时抛 `DbConfigurationError`。
+   */
   countRecentQueueEvents?: (params: { since: Date } & DbReadOptions) => Promise<number>;
+  /**
+   * 按 `queue` 域与有界时间范围分页检索异常事件（固定按 `createdAt: -1, _id: -1` 排序，默认读从库）。
+   * `summaryByCategory` 应用除 `category` 外其余全部筛选条件（按 `count DESC, category ASC` 排序），
+   * 未知枚举值在读侧统一归并至 `unknown`；无匹配时返回 `{ total: 0, list: [], summaryByCategory: [] }`；
+   * 传递外方言或错误数据源事务时抛 `DbConfigurationError`；调用方在能力缺失时应显式返回 501。
+   */
   findQueueEventsPage?: (params: FindQueueOpsEventsPageInput & DbReadOptions) => Promise<{
     total: number;
     list: QueueOpsEventDTO[];
     summaryByCategory: QueueOpsEventCategoryCountDTO[];
   }>;
-  listRecentQueueEventsByResource?: (
-    params: { resourceId: string; limit?: number } & DbReadOptions
-  ) => Promise<QueueOpsEventDTO[]>;
 };

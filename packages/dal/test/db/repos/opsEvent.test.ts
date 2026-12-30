@@ -13,8 +13,9 @@ import {
   GetAgentSandboxOpsEventsResponseSchema,
   GetAgentSandboxOpsOverviewResponseSchema
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import * as entityIdModule from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -47,6 +48,8 @@ import {
   type OpsEventsDatabase
 } from '../../../db/repos/opsEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from './contractHelpers';
+
+const createEntityId = () => entityIdModule.createEntityId();
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -2002,12 +2005,11 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           expect(repo.createQueueEvent).toBeUndefined();
           expect(repo.countRecentQueueEvents).toBeUndefined();
           expect(repo.findQueueEventsPage).toBeUndefined();
-          expect(repo.listRecentQueueEventsByResource).toBeUndefined();
         });
       }
 
       it.skipIf(backend.dialect === 'oceanbase')(
-        'supports optional queue event methods (createQueueEvent, countRecentQueueEvents, findQueueEventsPage, listRecentQueueEventsByResource) with rolling-upgrade unknown enums and strict isolation from sandbox',
+        'supports optional queue event methods (createQueueEvent, countRecentQueueEvents, findQueueEventsPage) with rolling-upgrade unknown enums, unique conflict classification, foreign tx guard, and strict isolation from sandbox',
         async () => {
           const dbNow = await getDbServerNow();
           const since = new Date(dbNow.getTime() - 3600_000);
@@ -2106,14 +2108,109 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             { category: 'worker_disconnected', count: 1 }
           ]);
 
-          const recentByQueue = await repo.listRecentQueueEventsByResource!({
-            resourceId: 'collectionUpdate',
-            limit: 10
+          // 唯一冲突归类对齐：sandbox 与 queue 同域重复主键均须抛出 DbUniqueConflictError 并保留原始 cause 与首条记录。
+          const dupSandboxId = entityIdModule.createEntityId();
+          const dupQueueId = entityIdModule.createEntityId();
+          const idSpy = vi.spyOn(entityIdModule, 'createEntityId');
+          try {
+            idSpy.mockReturnValue(dupSandboxId);
+            await seedSandbox({
+              createdAt: new Date(dbNow.getTime() - 2_000),
+              expireAt: futureExpireAt,
+              resourceId: 'sbx-dup',
+              message: 'first sandbox event'
+            });
+            const sandboxDupError = await seedSandbox({
+              createdAt: new Date(dbNow.getTime() - 2_000),
+              expireAt: futureExpireAt,
+              resourceId: 'sbx-dup',
+              message: 'second sandbox event'
+            }).catch((err: unknown) => err);
+            expect(sandboxDupError).toBeInstanceOf(DbUniqueConflictError);
+            expect((sandboxDupError as DbUniqueConflictError).table).toBe(OpsEventCollectionName);
+            expect((sandboxDupError as DbUniqueConflictError).cause).toBeDefined();
+
+            idSpy.mockReturnValue(dupQueueId);
+            await repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                createdAt: new Date(dbNow.getTime() - 2_000),
+                expireAt: futureExpireAt,
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'dupQueue',
+                message: 'first queue event'
+              }
+            });
+            const queueDupError = await repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                createdAt: new Date(dbNow.getTime() - 2_000),
+                expireAt: futureExpireAt,
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'dupQueue',
+                message: 'second queue event'
+              }
+            }).catch((err: unknown) => err);
+            expect(queueDupError).toBeInstanceOf(DbUniqueConflictError);
+            expect((queueDupError as DbUniqueConflictError).table).toBe(OpsEventCollectionName);
+            expect((queueDupError as DbUniqueConflictError).cause).toBeDefined();
+          } finally {
+            idSpy.mockRestore();
+          }
+
+          const dupSandboxRows = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            resourceId: 'sbx-dup',
+            offset: 0,
+            pageSize: 10
           });
-          expect(recentByQueue.map((item) => item.message)).toEqual([
-            'rolling upgrade future queue event',
-            'Collection update failed: mongo write timeout'
-          ]);
+          expect(dupSandboxRows.list.map((item) => item.message)).toEqual(['first sandbox event']);
+          const dupQueueRows = await repo.findQueueEventsPage!({
+            since,
+            resourceId: 'dupQueue',
+            offset: 0,
+            pageSize: 10
+          });
+          expect(dupQueueRows.list.map((item) => item.message)).toEqual(['first queue event']);
+
+          // 外方言事务拒绝：全部 3 个保留的可选 queue 方法均抛 DbConfigurationError。
+          const foreignTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'log',
+            nativeTx: {}
+          }).session;
+          await expect(
+            repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'foreignTxQueue',
+                message: 'must reject foreign tx'
+              },
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.countRecentQueueEvents!({ since, tx: foreignTx })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.findQueueEventsPage!({
+              since,
+              offset: 0,
+              pageSize: 10,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
         }
       );
     });
@@ -2395,6 +2492,17 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
       expect(aggInspected.hasCollscan).toBe(false);
       expect(aggInspected.hasSort).toBe(false);
       expect(aggInspected.usesIndex('fg_ops_evt_dom_res_ct_id')).toBe(true);
+
+      // 4. 捕获并解释 countRecentQueueEvents 自身的 COUNT_SCAN 执行计划（命中 fg_ops_evt_dom_ct_id）
+      const countPlan = await captureAndExplainMongoQuery({
+        model: boundModel,
+        method: 'countDocuments',
+        run: async () => {
+          expect(await repo.countRecentQueueEvents!({ since })).toBe(59);
+        }
+      });
+      expect(countPlan.explain.hasCollscan).toBe(false);
+      expect(countPlan.explain.usesIndex('fg_ops_evt_dom_ct_id')).toBe(true);
     } finally {
       await harness.close();
     }

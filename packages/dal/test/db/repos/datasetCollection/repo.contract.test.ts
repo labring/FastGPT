@@ -132,6 +132,65 @@ describe.each(backends)('DatasetCollectionRepository contract ($name)', (backend
     await ctx.clearAll();
   });
 
+  it.skipIf(backend.dialect === 'oceanbase')(
+    'batches 1001 ids across chunks in listNamesByIds, excludes soft-deleted docs, skips invalid ids, and rejects foreign tx with DbConfigurationError',
+    async () => {
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const tmbId = createEntityId();
+
+      const created: string[] = [];
+      for (let start = 0; start < 1001; start += 250) {
+        const size = Math.min(250, 1001 - start);
+        const rows = await repo.createMany({
+          items: Array.from({ length: size }, (_, offset) => ({
+            teamId,
+            tmbId,
+            datasetId,
+            name: `col-${start + offset}`,
+            nameSortKey: `col-${start + offset}`,
+            type: DatasetCollectionTypeEnum.file
+          }))
+        });
+        created.push(...rows.map((r) => r._id));
+      }
+
+      const [deletedCol] = await repo.createMany({
+        items: [
+          {
+            teamId,
+            tmbId,
+            datasetId,
+            name: 'col-deleted',
+            nameSortKey: 'col-deleted',
+            type: DatasetCollectionTypeEnum.file
+          }
+        ]
+      });
+      await repo.markForDeletion({ teamId, datasetId, collectionIds: [deletedCol!._id] });
+
+      const rows = await repo.listNamesByIds!({
+        ids: [...created, deletedCol!._id, 'not-an-id'],
+        useReadReplica: true
+      });
+      expect(rows).toHaveLength(1001);
+      expect(new Set(rows.map((r) => r._id)).size).toBe(1001);
+      expect(rows.some((r) => r._id === deletedCol!._id)).toBe(false);
+      expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+
+      expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
+
+      const foreignTx = createManagedDbSession({
+        dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toBeInstanceOf(
+        DbConfigurationError
+      );
+    }
+  );
+
   it('分批恢复文档继承仅影响指定 ID，空页不更新整库', async () => {
     const scope = { teamId: createEntityId(), datasetId: createEntityId() };
     const tmbId = createEntityId();
@@ -6437,8 +6496,8 @@ describe.each(obBackends)(
   }
 );
 
-describe('DatasetCollectionRepository.listNamesByIds (Mongo narrow batch lookup)', () => {
-  it('batches 1001 ids across chunks with narrow {_id, name} projection, excludes soft-deleted docs, guards empty & foreign tx, and uses _id_', async () => {
+describe('DatasetCollectionRepository.listNamesByIds (Mongo physical: narrow projection, dirty name, 0-query, _id_ explain)', () => {
+  it('uses narrow {_id, name} projection, skips dirty numeric name, issues 0 queries on empty input, and uses _id_', async () => {
     const harness = await createMongoTestHarness({
       collections: [datasetCollectionMongoCollection]
     });
@@ -6449,52 +6508,43 @@ describe('DatasetCollectionRepository.listNamesByIds (Mongo narrow batch lookup)
       const datasetOid = new Types.ObjectId(createEntityId());
       const tmbOid = new Types.ObjectId(createEntityId());
 
-      const docs = Array.from({ length: 1001 }, (_, idx) => ({
-        _id: new Types.ObjectId(),
-        teamId: teamOid,
-        tmbId: tmbOid,
-        datasetId: datasetOid,
-        name: `col-${idx}`,
-        type: 'file',
-        rawTextLength: 100
-      }));
-      const deletedId = new Types.ObjectId();
+      const validId = new Types.ObjectId();
+      const dirtyNameId = new Types.ObjectId();
       await model.collection.insertMany([
-        ...docs,
         {
-          _id: deletedId,
+          _id: validId,
           teamId: teamOid,
           tmbId: tmbOid,
           datasetId: datasetOid,
-          name: 'col-deleted',
+          name: 'col-valid',
           type: 'file',
-          deleteTime: new Date()
+          rawTextLength: 100
+        },
+        {
+          _id: dirtyNameId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          name: 12345,
+          type: 'file'
         }
       ]);
 
-      const ids = [...docs.map((d) => d._id.toHexString()), deletedId.toHexString(), 'not-an-id'];
-      const rows = await repo.listNamesByIds!({ ids, useReadReplica: true });
-      expect(rows).toHaveLength(1001);
-      expect(new Set(rows.map((r) => r._id)).size).toBe(1001);
-      expect(rows.some((r) => r._id === deletedId.toHexString())).toBe(false);
-      expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+      const rows = await repo.listNamesByIds!({
+        ids: [validId.toHexString(), dirtyNameId.toHexString()],
+        useReadReplica: true
+      });
+      expect(rows).toEqual([{ _id: validId.toHexString(), name: 'col-valid' }]);
 
       const findSpy = vi.spyOn(model, 'find');
       expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
       expect(findSpy).not.toHaveBeenCalled();
       findSpy.mockRestore();
 
-      const foreignTx = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      }).session;
-      await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toThrow();
-
       const plan = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.listNamesByIds!({ ids: [docs[0]!._id.toHexString()] })
+        run: () => repo.listNamesByIds!({ ids: [validId.toHexString()] })
       });
       expect(plan.projection).toEqual({ _id: 1, name: 1 });
       expect(plan.explain.hasCollscan).toBe(false);

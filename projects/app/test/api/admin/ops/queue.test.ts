@@ -20,6 +20,10 @@ const mocks = vi.hoisted(() => ({
   listSchedulers: vi.fn(),
   opsEventCountRecent: vi.fn(),
   opsEventFindPage: vi.fn(),
+  opsEventCapabilities: {
+    countRecentQueueEvents: true,
+    findQueueEventsPage: true
+  },
   datasetListNamesByIds: vi.fn(),
   collectionListNamesByIds: vi.fn(),
   outLinkListNamesByShareIdsAndType: vi.fn(),
@@ -52,8 +56,12 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       switch (token.name) {
         case 'OpsEventRepository':
           return {
-            countRecentQueueEvents: mocks.opsEventCountRecent,
-            findQueueEventsPage: mocks.opsEventFindPage
+            ...(mocks.opsEventCapabilities.countRecentQueueEvents
+              ? { countRecentQueueEvents: mocks.opsEventCountRecent }
+              : {}),
+            ...(mocks.opsEventCapabilities.findQueueEventsPage
+              ? { findQueueEventsPage: mocks.opsEventFindPage }
+              : {})
           };
         case 'DatasetRepository':
           return { listNamesByIds: mocks.datasetListNamesByIds };
@@ -451,5 +459,39 @@ describe('Admin Ops Queue API routes', () => {
     await expect(enrichAdminOpsQueueSchedulers([])).resolves.toEqual([]);
     await expect(enrichAdminOpsQueueEvents([])).resolves.toEqual([]);
     expect(mocks.getTeamNameMap).not.toHaveBeenCalled();
+  });
+
+  it('returns overview count 0 and events 501 when optional queue repo methods are absent (distinct from 500 on repo error)', async () => {
+    mocks.opsEventCapabilities.countRecentQueueEvents = false;
+    mocks.opsEventCapabilities.findQueueEventsPage = false;
+
+    try {
+      const overviewRes = await Call(overviewHandler, { method: 'GET', query: {} });
+      expect(overviewRes.code).toBe(200);
+      expect(
+        (overviewRes.data as { attention: { recentEvents24hCount: number } }).attention
+          .recentEvents24hCount
+      ).toBe(0);
+
+      const eventsRes = await Call(eventsHandler, {
+        method: 'GET',
+        query: { range: '24h', pageNum: 1, pageSize: 20 }
+      });
+      expect(eventsRes.error).toBeInstanceOf(ApiHttpError);
+      expect((eventsRes.error as ApiHttpError).statusCode).toBe(501);
+      expect(mocks.opsEventFindPage).not.toHaveBeenCalled();
+    } finally {
+      mocks.opsEventCapabilities.countRecentQueueEvents = true;
+      mocks.opsEventCapabilities.findQueueEventsPage = true;
+    }
+
+    mocks.opsEventFindPage.mockRejectedValueOnce(new Error('mongo connection reset'));
+    const failedEventsRes = await Call(eventsHandler, {
+      method: 'GET',
+      query: { range: '24h', pageNum: 1, pageSize: 20 }
+    });
+    expect(failedEventsRes.code).toBe(500);
+    expect(failedEventsRes.error).not.toBeInstanceOf(ApiHttpError);
+    expect((failedEventsRes.error as Error).message).toContain('mongo connection reset');
   });
 });

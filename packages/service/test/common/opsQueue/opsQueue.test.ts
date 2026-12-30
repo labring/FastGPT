@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
   opsEventCreate: vi.fn<NonNullable<OpsEventRepository['createQueueEvent']>>(),
   opsEventCountRecent: vi.fn<NonNullable<OpsEventRepository['countRecentQueueEvents']>>(),
   opsEventFindPage: vi.fn<NonNullable<OpsEventRepository['findQueueEventsPage']>>(),
+  opsEventCapabilities: {
+    createQueueEvent: true,
+    countRecentQueueEvents: true,
+    findQueueEventsPage: true
+  },
   loggerWarn: vi.fn(),
   getTraceLogContext: vi.fn()
 }));
@@ -27,9 +32,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     injectRepo: <TRepo extends object>(token: RepoToken<TRepo>) => {
       if (token.name === 'OpsEventRepository') {
         return {
-          createQueueEvent: mocks.opsEventCreate,
-          countRecentQueueEvents: mocks.opsEventCountRecent,
-          findQueueEventsPage: mocks.opsEventFindPage
+          ...(mocks.opsEventCapabilities.createQueueEvent
+            ? { createQueueEvent: mocks.opsEventCreate }
+            : {}),
+          ...(mocks.opsEventCapabilities.countRecentQueueEvents
+            ? { countRecentQueueEvents: mocks.opsEventCountRecent }
+            : {}),
+          ...(mocks.opsEventCapabilities.findQueueEventsPage
+            ? { findQueueEventsPage: mocks.opsEventFindPage }
+            : {})
         };
       }
       throw new Error(`Unexpected repo token in test: ${token.name}`);
@@ -997,6 +1008,56 @@ describe('opsQueue service', () => {
     expect(serialized).not.toContain('secret-binding-key-999');
     expect(serialized).not.toContain('secret-ctx-token');
     expect(serialized).not.toContain('private user chat');
+  });
+
+  it('degrades gracefully when optional queue methods are missing on the current dialect repo', async () => {
+    mocks.opsEventCapabilities.createQueueEvent = false;
+    mocks.opsEventCapabilities.countRecentQueueEvents = false;
+    mocks.opsEventCapabilities.findQueueEventsPage = false;
+
+    try {
+      const overview = await getAdminOpsQueueOverviewData({
+        isProService: false,
+        inspector: makeAllQueueInspector()
+      });
+      expect(overview.attention.recentEvents24hCount).toBe(0);
+
+      await expect(
+        listAdminOpsQueueEventsData({
+          isProService: false,
+          range: '24h',
+          offset: 0,
+          pageSize: 20
+        })
+      ).rejects.toMatchObject({ statusCode: 501 });
+
+      const observer = createQueueOpsObserver({ now: () => 1_700_000_000_000 });
+      expect(() =>
+        observer.onJobFailed?.({
+          queueName: 'collectionUpdate',
+          job: makeJob({ id: 'job-missing-1', data: { collectionId: ID_1 } }),
+          error: new Error('boom 1')
+        })
+      ).not.toThrow();
+      expect(() =>
+        observer.onJobFailed?.({
+          queueName: 'datasetVectorIndex',
+          job: makeJob({ id: 'job-missing-2', data: { collectionId: ID_2 } }),
+          error: new Error('boom 2')
+        })
+      ).not.toThrow();
+      await flushAsync();
+
+      expect(mocks.opsEventCreate).not.toHaveBeenCalled();
+      const missingRepoWarnings = mocks.loggerWarn.mock.calls.filter(([msg]) =>
+        String(msg).includes('createQueueEvent is not implemented')
+      );
+      expect(missingRepoWarnings).toHaveLength(1);
+    } finally {
+      mocks.opsEventCapabilities.createQueueEvent = true;
+      mocks.opsEventCapabilities.countRecentQueueEvents = true;
+      mocks.opsEventCapabilities.findQueueEventsPage = true;
+    }
   });
 
   it('validates all OpsQueueNameValues have metadata coverage', () => {
