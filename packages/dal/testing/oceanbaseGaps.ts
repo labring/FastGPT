@@ -106,6 +106,8 @@ export type OceanBaseDomainGap = {
 
 export type OceanBaseGapScopeReport = {
   scope: OceanBaseMigrationScope;
+  gapIds: string[];
+  unresolved: { domain: string; reason: string }[];
   totalRepos: number;
   coveredTableRepos: number;
   coveredViewRepos: number;
@@ -128,6 +130,9 @@ export type OceanBaseGapScopeReport = {
 };
 
 export type OceanBaseGapReport = {
+  requestedScopes: readonly OceanBaseMigrationScope[];
+  skippedScopes: { scope: OceanBaseMigrationScope; reason: 'missing-repos' | 'empty-repos' }[];
+  complete: boolean;
   hasGaps: boolean;
   scopes: OceanBaseGapScopeReport[];
 };
@@ -459,52 +464,60 @@ export const diffOceanBaseSchemaSnapshots = ({
 
 const extractContractMembers = ({
   repoTypePath,
-  interfaceNames
+  repoPath,
+  interfaceNames,
+  unresolved
 }: {
   repoTypePath: string;
+  repoPath: string;
   interfaceNames: readonly string[];
+  unresolved: Set<string>;
 }): Map<string, { optional: boolean }> => {
   const members = new Map<string, { optional: boolean }>();
-  if (interfaceNames.length === 0 || !fs.existsSync(repoTypePath)) {
-    return members;
-  }
-  const sf = parseTsSourceFile(repoTypePath);
+  // 支持本域契约和 Token 文件中的能力绑定。遇外部类型或不支持的组合只报告待核对，不猜测其成员。
   const localTypes = new Map<string, ts.TypeAliasDeclaration | ts.InterfaceDeclaration>();
-  for (const stmt of sf.statements) {
-    if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
-      localTypes.set(stmt.name.text, stmt);
+  for (const file of [repoPath, repoTypePath]) {
+    if (!fs.existsSync(file)) {
+      unresolved.add(path.basename(file));
+      continue;
+    }
+    for (const stmt of parseTsSourceFile(file).statements) {
+      if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
+        localTypes.set(stmt.name.text, stmt);
+      }
     }
   }
 
+  const collectMembers = (elements: readonly ts.TypeElement[]) => {
+    for (const member of elements) {
+      const name = getPropertyNameText(member.name);
+      if (name !== undefined && (ts.isPropertySignature(member) || ts.isMethodSignature(member))) {
+        members.set(name, { optional: member.questionToken !== undefined });
+      } else {
+        unresolved.add('contract:unsupported-member');
+      }
+    }
+  };
   const visitedTypes = new Set<string>();
   const collectTypeNode = (node: ts.TypeNode): void => {
     if (ts.isTypeLiteralNode(node)) {
-      for (const member of node.members) {
-        if (ts.isPropertySignature(member) || ts.isMethodSignature(member)) {
-          const name = getPropertyNameText(member.name);
-          if (name !== undefined) {
-            members.set(name, { optional: member.questionToken !== undefined });
-          }
-        }
-      }
+      collectMembers(node.members);
     } else if (ts.isIntersectionTypeNode(node)) {
-      for (const part of node.types) {
-        collectTypeNode(part);
-      }
+      node.types.forEach(collectTypeNode);
     } else if (ts.isParenthesizedTypeNode(node)) {
       collectTypeNode(node.type);
     } else if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
       collectNamedType(node.typeName.text);
+    } else {
+      unresolved.add('contract:unsupported-type');
     }
   };
-
-  const collectNamedType = (typeName: string): void => {
-    if (visitedTypes.has(typeName)) {
-      return;
-    }
-    visitedTypes.add(typeName);
-    const decl = localTypes.get(typeName);
-    if (decl === undefined) {
+  const collectNamedType = (name: string): void => {
+    if (visitedTypes.has(name)) return;
+    visitedTypes.add(name);
+    const decl = localTypes.get(name);
+    if (!decl) {
+      unresolved.add(`contract:${name}`);
       return;
     }
     if (ts.isTypeAliasDeclaration(decl)) {
@@ -512,28 +525,12 @@ const extractContractMembers = ({
       return;
     }
     for (const clause of decl.heritageClauses ?? []) {
-      if (clause.token !== ts.SyntaxKind.ExtendsKeyword) {
-        continue;
-      }
-      for (const expr of clause.types) {
-        if (ts.isIdentifier(expr.expression)) {
-          collectNamedType(expr.expression.text);
-        }
-      }
+      for (const base of clause.types) collectNamedType(base.expression.getText());
     }
-    for (const member of decl.members) {
-      if (ts.isPropertySignature(member) || ts.isMethodSignature(member)) {
-        const name = getPropertyNameText(member.name);
-        if (name !== undefined) {
-          members.set(name, { optional: member.questionToken !== undefined });
-        }
-      }
-    }
+    collectMembers(decl.members);
   };
 
-  for (const name of interfaceNames) {
-    collectNamedType(name);
-  }
+  interfaceNames.forEach(collectNamedType);
   return members;
 };
 
@@ -1553,6 +1550,16 @@ export const inspectOceanBaseScopeGaps = ({
   const pendingTableRepos: string[] = [];
   const pendingViewRepos: string[] = [];
   const domainsWithGaps: OceanBaseDomainGap[] = [];
+  const unresolved: OceanBaseGapScopeReport['unresolved'] = [];
+  const gapIds = new Set<string>();
+  const addGap = (domain: string, [type, member]: [string, string]) => {
+    gapIds.add([scope, domain, type, member].map(encodeURIComponent).join(':'));
+  };
+  const addPending = (domain: string, annotation: OceanBasePendingAnnotation) => {
+    // 显式键不随行号、文件位置和说明变化。兼容旧自由文本标记，按文件与说明合并。
+    const key = /^\[([\w.-]+)\]/.exec(annotation.summary)?.[1];
+    addGap(domain, ['pending', key ?? JSON.stringify([annotation.file, annotation.summary])]);
+  };
 
   for (const domain of allDomains) {
     if (legacyMongoOnlyRepos.has(domain)) {
@@ -1568,7 +1575,8 @@ export const inspectOceanBaseScopeGaps = ({
     const obTablePath = path.join(domainDir, 'oceanbase/table.ts');
     const obRepoPath = path.join(domainDir, 'oceanbase/repo.ts');
 
-    const { interfaceNames, hasOceanBaseProvider } = extractTokenMetadata(repoPath);
+    const { interfaceNames, hasOceanBaseProvider, unsupportedToken } =
+      extractTokenMetadata(repoPath);
     const hasObImpl = isView
       ? fs.existsSync(obRepoPath) && hasOceanBaseProvider
       : fs.existsSync(obTablePath) && fs.existsSync(obRepoPath) && hasOceanBaseProvider;
@@ -1589,8 +1597,11 @@ export const inspectOceanBaseScopeGaps = ({
     const obTransitionalFallbackMethods: string[] = [];
     const obOrphanPublicMethods: string[] = [];
 
+    const unknown = new Set<string>();
+    if (unsupportedToken || !interfaceNames.length) unknown.add('contract:token');
     if (hasObImpl) {
-      const primaryContractMembers = extractContractMembers({ repoTypePath, interfaceNames });
+      const contract = { repoPath, repoTypePath, interfaceNames, unresolved: unknown };
+      const primaryContractMembers = extractContractMembers(contract);
       const mongoInfo = extractClassPublicInfo({
         repoImplPath: mongoRepoPath,
         interfaceNames,
@@ -1602,28 +1613,32 @@ export const inspectOceanBaseScopeGaps = ({
         fallbackBaseClassName: 'OceanBaseRepositoryBase'
       });
 
-      if (obInfo !== undefined) {
-        const allObContractNames = Array.from(
-          new Set([...interfaceNames, ...obInfo.implementedNames])
+      if (!mongoInfo) unknown.add('mongo/repo.ts');
+      if (!obInfo) unknown.add('oceanbase/repo.ts');
+      if (obInfo && mongoInfo) {
+        const extraContracts = obInfo.implementedNames.filter(
+          (name) => !interfaceNames.includes(name)
         );
-        const allDeclaredObContractMembers = extractContractMembers({
-          repoTypePath,
-          interfaceNames: allObContractNames
-        });
+        const allDeclaredObContractMembers = extraContracts.length
+          ? extractContractMembers({
+              ...contract,
+              interfaceNames: [...interfaceNames, ...extraContracts]
+            })
+          : primaryContractMembers;
         for (const [memberName, meta] of primaryContractMembers) {
           if (!meta.optional) {
             continue;
           }
-          const inMongo = mongoInfo?.publicMembers.has(memberName) ?? false;
+          const inMongo = mongoInfo.publicMembers.has(memberName);
           const inOb = obInfo.publicMembers.has(memberName);
           if (inMongo && !inOb) {
             missingObOptionalMethods.push(memberName);
-          } else if (!inMongo && inOb) {
+          } else if (!inMongo && inOb && unknown.size === 0) {
             obTransitionalFallbackMethods.push(memberName);
           }
         }
         for (const memberName of obInfo.publicMembers) {
-          if (!allDeclaredObContractMembers.has(memberName)) {
+          if (unknown.size === 0 && !allDeclaredObContractMembers.has(memberName)) {
             obOrphanPublicMethods.push(memberName);
           }
         }
@@ -1666,17 +1681,24 @@ export const inspectOceanBaseScopeGaps = ({
     missingTtlCollections.sort();
     mongoOnlyTestFiles.sort();
 
-    const hasDomainGap =
-      !hasObImpl ||
-      missingObOptionalMethods.length > 0 ||
-      obTransitionalFallbackMethods.length > 0 ||
-      obOrphanPublicMethods.length > 0 ||
-      obPendingAnnotations.length > 0 ||
-      missingTtlCollections.length > 0 ||
-      mongoOnlyTestFiles.length > 0 ||
-      skippedObContractTests.length > 0;
+    const initialGapCount = gapIds.size;
+    if (!hasObImpl) addGap(domain, ['implementation', isView ? 'view' : 'table']);
+    for (const name of missingObOptionalMethods) addGap(domain, ['method', name]);
+    for (const name of obTransitionalFallbackMethods) addGap(domain, ['fallback', name]);
+    for (const name of obOrphanPublicMethods) addGap(domain, ['orphan', name]);
+    for (const table of missingTtlCollections) {
+      if (table.startsWith('<unresolved')) unknown.add(table);
+      else addGap(domain, ['ttl', table]);
+    }
+    for (const annotation of obPendingAnnotations) addPending(domain, annotation);
+    for (const file of mongoOnlyTestFiles) addGap(domain, ['mongo-test', file]);
+    for (const { file, title } of skippedObContractTests) {
+      addGap(domain, ['skipped-test', JSON.stringify([file, title])]);
+    }
+    for (const reason of unknown) unresolved.push({ domain, reason });
 
-    if (hasDomainGap) {
+    // 保留旧版 TTL 占位项供展示，但不把无法解析的表名作为可认领的任务。
+    if (gapIds.size > initialGapCount || missingTtlCollections.length > 0) {
       domainsWithGaps.push({
         domain,
         kind: isView ? 'view' : 'table',
@@ -1719,6 +1741,8 @@ export const inspectOceanBaseScopeGaps = ({
     }
   }
 
+  for (const annotation of sharedObPendingAnnotations) addPending('_shared', annotation);
+
   const summary = {
     domainsWithGaps: domainsWithGaps.length,
     pendingRepos: pendingTableRepos.length + pendingViewRepos.length,
@@ -1750,6 +1774,8 @@ export const inspectOceanBaseScopeGaps = ({
 
   return {
     scope,
+    gapIds: [...gapIds].sort(),
+    unresolved,
     totalRepos: allDomains.length,
     coveredTableRepos,
     coveredViewRepos,
@@ -1770,41 +1796,39 @@ export const inspectWorkspaceOceanBaseGaps = ({
   scopes: readonly OceanBaseMigrationScope[];
 }): OceanBaseGapReport => {
   const reports: OceanBaseGapScopeReport[] = [];
-
-  for (const scope of scopes) {
-    if (scope === 'core') {
-      reports.push(
-        inspectOceanBaseScopeGaps({
-          scope: 'core',
-          repoRoot,
-          reposRoot: path.join(repoRoot, 'packages/dal/db/repos'),
-          testsRoot: path.join(repoRoot, 'packages/dal/test/db/repos'),
-          ttlRegistryPath: path.join(repoRoot, 'packages/dal/db/oceanbase/ttl/registry.ts'),
-          legacyMongoOnlyRepos: CORE_LEGACY_MONGO_ONLY_REPOS,
-          cqrsReadViewRepos: CORE_CQRS_READ_VIEW_REPOS
-        })
-      );
+  const skippedScopes: OceanBaseGapReport['skippedScopes'] = [];
+  const requestedScopes = [...new Set(scopes)];
+  for (const scope of requestedScopes) {
+    const core = scope === 'core';
+    const dbRoot = path.join(repoRoot, core ? 'packages/dal/db' : 'pro/admin/src/dal/db');
+    const reposRoot = path.join(dbRoot, 'repos');
+    if (!fs.existsSync(reposRoot)) {
+      skippedScopes.push({ scope, reason: 'missing-repos' });
       continue;
     }
-
-    const proReposRoot = path.join(repoRoot, 'pro/admin/src/dal/db/repos');
-    if (!fs.existsSync(proReposRoot)) {
-      continue;
-    }
-    reports.push(
-      inspectOceanBaseScopeGaps({
-        scope: 'pro',
+    const report = inspectOceanBaseScopeGaps({
+      scope,
+      repoRoot,
+      reposRoot,
+      testsRoot: path.join(
         repoRoot,
-        reposRoot: proReposRoot,
-        testsRoot: path.join(repoRoot, 'pro/admin/test/dal/db/repos'),
-        ttlRegistryPath: path.join(repoRoot, 'pro/admin/src/dal/db/oceanbase/ttl/registry.ts'),
-        legacyMongoOnlyRepos: new Set<string>(),
-        cqrsReadViewRepos: PRO_CQRS_READ_VIEW_REPOS
-      })
-    );
+        core ? 'packages/dal/test/db/repos' : 'pro/admin/test/dal/db/repos'
+      ),
+      ttlRegistryPath: path.join(dbRoot, 'oceanbase/ttl/registry.ts'),
+      legacyMongoOnlyRepos: core ? CORE_LEGACY_MONGO_ONLY_REPOS : new Set<string>(),
+      cqrsReadViewRepos: core ? CORE_CQRS_READ_VIEW_REPOS : PRO_CQRS_READ_VIEW_REPOS
+    });
+    if (!report.totalRepos) skippedScopes.push({ scope, reason: 'empty-repos' });
+    else reports.push(report);
   }
 
   return {
+    requestedScopes,
+    skippedScopes,
+    complete:
+      reports.length > 0 &&
+      skippedScopes.length === 0 &&
+      reports.every((r) => r.unresolved.length === 0),
     hasGaps: reports.some((r) => r.domains.length > 0 || r.sharedObPendingAnnotations.length > 0),
     scopes: reports
   };
@@ -1814,6 +1838,10 @@ export const inspectWorkspaceOceanBaseGaps = ({
 export const formatOceanBaseGapReport = (report: OceanBaseGapReport): string => {
   const lines: string[] = ['OceanBase Adaptation Gap Report (Static AST Inspection)'];
 
+  lines.push(`Requested: ${report.requestedScopes.join(', ')} | complete=${report.complete}`);
+  for (const skipped of report.skippedScopes) {
+    lines.push(`  [skipped] ${skipped.scope}: ${skipped.reason}`);
+  }
   for (const scopeReport of report.scopes) {
     const s = scopeReport.summary;
     lines.push('');
@@ -1824,7 +1852,14 @@ export const formatOceanBaseGapReport = (report: OceanBaseGapReport): string => 
       `  totals: missingMethods=${s.missingObOptionalMethods} fallbackToRetire=${s.obTransitionalFallbackMethods} orphanObMethods=${s.obOrphanPublicMethods} pendingAnnotations=${s.obPendingAnnotations} missingTtl=${s.missingTtlCollections} mongoOnlyTests=${s.mongoOnlyTestFiles} skippedObTests=${s.skippedObContractTests}`
     );
 
-    if (scopeReport.domains.length === 0 && scopeReport.sharedObPendingAnnotations.length === 0) {
+    for (const { domain, reason } of scopeReport.unresolved) {
+      lines.push(`  [unresolved] ${domain}: ${reason}`);
+    }
+    if (
+      !scopeReport.unresolved.length &&
+      !scopeReport.domains.length &&
+      !scopeReport.sharedObPendingAnnotations.length
+    ) {
       lines.push('  (no detected OceanBase gaps)');
       continue;
     }

@@ -62,7 +62,7 @@ Environment:
   OCEANBASE_LOG_DB_URI     Optional separate OceanBase log mysql:// URI
 
 Options:
-  --gaps                   Offline static AST scan of OceanBase adaptation gaps (no DB connection required)
+  --gaps                   Offline AST scan (no DB required). Check complete and scopes before closing tasks
   --scope <core|pro|all>   Scope to inspect (default: core; with --gaps defaults to all)
   --json                   Output machine-readable JSON (use \`pnpm --silent\` or \`node\` directly for clean stdout)
   -h, --help               Show this help message

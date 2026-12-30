@@ -10,8 +10,15 @@ description: 仅在用户显式调用 `$oceanbase-adapt` 或 OceanBase 适配流
 ## Stage 0：缺口发现与合批领单
 
 1. 拉取最新 `upstream/main`（含最新 `packages/dal/db/oceanbase/base.ts`）并核对 `pro` 指针，禁止在旧基线上适配。
-2. 流水线或人工运行 `pnpm --silent db:ob:inspect -- --gaps`（或 `--json`）定位缺口（自动化流水线可在 `hasGaps: true` 时主动触发本 Skill 并传入目标域），并结合带 `needs-oceanbase-adapt` 标签的已合入 PR 确认来源范围。
+2. 运行 `pnpm --silent db:ob:inspect -- --gaps --scope all --json`。流水线可在 `hasGaps: true` 时触发本 Skill 并传入目标域。结合已合入 PR 的「OceanBase 适配待办」与实际差异确认来源，`needs-oceanbase-adapt` 只辅助检索。
 3. **按业务域或强耦合事务合批**：同域多个已合入 PR 合并适配，跨无关域拆独立 PR；确认所有来源普通 PR 均已合入目标基线后新建工作分支。
+
+### 扫描结果与销项协议
+
+- 退出码 0 表示命令执行成功。`hasGaps` 表示检出的缺口，不能代替完整性检查。比对 `requestedScopes`、实际 `scopes[].scope` 和带原因的 `skippedScopes`。缺 Pro 时默认扫描保留主仓结果，显式只查 Pro 仍报错。
+- `complete` 仅表示请求范围均已扫描且没有已知解析缺口，不能证明双库行为一致。任一范围缺失、`scopes[].unresolved` 非空或旧输出缺少完整性字段时，只盘点已知项，禁止自动销项或据此删除方法。外部契约、动态索引等无法静态确认时按原因复核。
+- 按 `scopes[].gapIds` 去重，格式为 `scope:domain:type:member`，各段按 `encodeURIComponent` 编码。记录来源 PR、主仓 SHA 与 Pro 指针作为证据。行号不参与身份。旧无键注释按文件与说明识别，改写时人工关联旧项。
+- 销项须同时满足配套 PR 全部合入、合入内容与双库验证通过的版本一致、在目标主干及其锁定 Pro 上完整复扫且目标 ID 消失。核对来源差异，防止改名、删注释或移除测试造成假销项。其他域仍有待办不阻塞本项。
 
 ## Stage 1：差异拆解与方案核对
 
@@ -29,7 +36,7 @@ description: 仅在用户显式调用 `$oceanbase-adapt` 或 OceanBase 适配流
 
 1. 收紧 `repo.type.ts`：将来源 PR 留下的临时 `?:` 恢复必选，删除 `@ob-pending` 注释，删除已退役的过渡回退方法与 `oceanbase/repo.ts` 残留死方法。
 2. 清理上层 Service/API 过渡期方言能力探测（如 `supportsDialect` / `typeof repo.fn === 'function'`）与临时 `{ dialect: 'mongo' }` / `*_TX_REPOS`（须确认同事务全部仓储均已适配）。
-3. **跨仓无死锁顺序（§1.3）**：契约在主仓且调用方/视图在 Pro 时，先合 Pro 兼容准备 PR（补视图/Mock，保留 `if (repo.fn)` 判空）→ 再合主仓 OB 适配 PR（改必选、清主仓降级、同步 Pro 指针）→ 后续再清 Pro 冗余判空。
+3. 跨仓配套按 [OceanBase §1.3](../../../code/oceanbase.md) 准备兼容提交和联动验证。
 
 ## Stage 4：双引擎对拍与实库硬验
 
@@ -41,4 +48,4 @@ description: 仅在用户显式调用 `$oceanbase-adapt` 或 OceanBase 适配流
 
 1. 按 `$create-pr` 提独立 OB 适配 PR：关联全部来源 PR（`Refs #xxxx`），在「边界情况」按 [oceanbase.md §5.4](../../../code/oceanbase.md#54-oceanbase-dal-的-pr-验收口径) 写明 **OceanBase QA 验收口径**，验证段如实记录同提交双库与 SeekDB 实测证据。
 2. 走 `$pr-review`（OceanBase 专项一审，高风险/新表/DDL/复杂并发按 §5.2 触发隔离实库二审）收敛至 `pass`。
-3. 合入（含联动 Pro PR）后关闭关联排期单、移除来源 PR/Issue 的 `needs-oceanbase-adapt` 追踪态并确认 `db:ob:inspect -- --gaps` 对应项已清零。
+3. 按上方「扫描结果与销项协议」逐项确认，再关闭对应排期单。来源 PR 或 Issue 的全部待办均已完成时才移除其追踪标签。

@@ -67,8 +67,6 @@ const { coreOceanBaseDdlMigrations } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'packages/dal/db/oceanbase/migrations/registry.ts')).href
 );
 
-const PRO_DAL_REPOS_PATH = path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos');
-
 const exitCode = await runOceanBaseMigrationInspectCli({
   argv: process.argv.slice(2),
   env: process.env,
@@ -85,13 +83,11 @@ const exitCode = await runOceanBaseMigrationInspectCli({
     return proMod.proOceanBaseDdlMigrations;
   },
   inspectGaps: async ({ scopes, requestedScope }) => {
-    if (requestedScope === 'pro' && !fs.existsSync(PRO_DAL_REPOS_PATH)) {
-      return undefined;
-    }
     const { inspectWorkspaceOceanBaseGaps, formatOceanBaseGapReport } = await import(
       pathToFileURL(path.join(REPO_ROOT, 'packages/dal/testing/oceanbaseGaps.ts')).href
     );
     const report = inspectWorkspaceOceanBaseGaps({ repoRoot: REPO_ROOT, scopes });
+    if (requestedScope === 'pro' && !report.scopes.length) return undefined;
     return {
       report,
       formattedText: formatOceanBaseGapReport(report)

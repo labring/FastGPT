@@ -21,11 +21,14 @@
 | **Type 0** 零结构变化 | 仅调用既有仓储方法，不改契约、Schema 或仓储行为 | 正常开发，无需适配 OceanBase | 否 |
 | **Type 1** 新增仓储 / 视图 | 新增物理集合或 CQRS 只读视图 | 仅建 `repo.type.ts`、`mongo/*`、`repo.ts`（仅注册 `mongo`），禁建 `oceanbase/`。物理表登记 `coreMongoCollections`/`proMongoCollections`（开源同步 `packages/dal/package.json` `exports`；含 Mongo TTL 时仅 Type 1 新表可暂缓登记 OB TTL，Pro 新增带 TTL 的纯 Mongo 表须同步在 `pro/admin/test/dal/db/oceanbase-ttl.test.ts` 按 `proOceanBaseDdls` 过滤）；CQRS 视图登记 `CQRS_READ_VIEW_REPOS`（严禁进 `mongoCollections`）。**红线**：纯 OB 无 `fallbackMongo`，所有非事务读写与级联删除/注销入口必须用 `Token.supportsDialect(tx?.dialect ?? getDbRuntime().dialect)` 门控，且禁止与已切 OB 仓储混入同一 `tx` | 是 |
 | **Type 2** 已有仓储加新方法 | 在已有双库仓储 `repo.type.ts` 新增方法 | 方法临时标为可选 `method?: (...)`，仅实现 `mongo/repo.ts`。调用方必须显式做能力探测（安全降级或 fail-closed 报错），严禁裸调在 OB 模式下崩溃 | 是 |
-| **Type 3** 已有方法扩展字段/参数/语义/索引 | 向已有双库仓储 Schema 或必选方法增加可选字段、可选入参、读投影或非 TTL 索引 | 仅允许向后兼容扩展，并在 `repo.type.ts`（或共享 `_shared/*.ts`）对应字段/方法 JSDoc 写极简一行 `/** @ob-pending <未适配项说明> */`（供 `pnpm db:ob:inspect -- --gaps` 检出，不写 PR 号/域名）。已适配双库的存量表新增或变更 TTL 受 `oceanbase-ttl-policies` 1:1 门禁约束且影响 OB 数据回收，不得在普通 PR 仅改 Mongo。**安全红线**：**严禁用 Type 3 承载权限/身份判定、CAS 并发栅栏、计费/配额限流或必生效筛选/分页参数**——凡 OB 忽略会导致越权、扣费错算或并发覆盖的改动，必须升级为 Type 2 独立可选方法强制显式门控 | 是 |
+| **Type 3** 已有方法扩展字段/参数/语义/索引 | 向已有双库仓储 Schema 或必选方法增加可选字段、可选入参、读投影或非 TTL 索引 | 仅允许向后兼容扩展，并在 `repo.type.ts`（或共享 `_shared/*.ts`）对应字段/方法 JSDoc 写极简一行 `/** @ob-pending [方法.字段] <未适配项说明> */`（供 `pnpm db:ob:inspect -- --gaps` 检出，不写 PR 号/域名）。存量双库表 TTL 变更按下方专门流程处理。**安全红线**：**严禁用 Type 3 承载权限/身份判定、CAS 并发栅栏、计费/配额限流或必生效筛选/分页参数**——凡 OB 忽略会导致越权、扣费错算或并发覆盖的改动，必须升级为 Type 2 独立可选方法强制显式门控 | 是 |
 | **Type 4** 契约删减 / 方法替换 | 删除旧方法或用新可选方法替换旧方法 | 需为 OB 保留过渡回退的旧方法在 `repo.type.ts` 降级为可选（Mongo 删实现、OB 暂留）；彻底删除的方法无需顺手改 OB，由 `pnpm db:ob:inspect -- --gaps` 检出 OB 死方法并在适配 PR 统一清理 | 是 |
 
 - **测试写法红线**：双库仓储的新增/变更测试统一写在 `repo.contract.test.ts` 的 `describe.each(createContractBackends(...))` 中。未适配 OceanBase 时须使用显式 `describe.skipIf(backend.dialect !== 'mongo')` 或 `(backend.dialect === 'mongo' ? it : it.skip)`，**禁止**写 `if (ctx.dialect !== 'mongo') return;` 制造虚假通过，也禁止为双库仓储另建 `*.mongo.test.ts`。纯 Mongo 物理特性（BSON 脏形态、`ClientSession`、Mongo `explain`）独立成块。
 - **收尾与 PR 提醒（AI / Agent / 人工）**：只要改动命中 **Type 1–4**，完成开发后必须在最终回复末尾输出简明「OceanBase 适配提醒」（列出涉及域、Type 1–4 未适配项、OB 当前运行期行为与建议优先级 `P0` 主链路/安全/计费、`P1` 新特性安全降级、`P2` 边缘能力），并在提交 PR 时于正文「明确不考虑（Out of Scope）」写明 `OceanBase 适配待办` 及建议打上 `needs-oceanbase-adapt` 标签以便合批排期（不逐 PR 自动建碎片 Issue）。`Type 0` 不提醒。无法在不碰 OB 前提下保持编译或已有功能可用时，先拆兼容前置步骤并说明合入顺序。
+
+- **Type 3 声明**。每个待办使用域内唯一、稳定的英文键，如 `/** @ob-pending [list.includeOwner] 补齐所有者投影 */`。共享文件的键加域名前缀。重写说明时保留键，同键多处引用合并为一个待办。审核时按实际差异逐项核对标记和 PR 正文的 `OceanBase 适配待办`，缺项、键冲突或说明不符列为 `必须修复`，不以扫描无结果放行。仅改注释不能证明已适配。
+- **存量双库表 TTL**。新增、变更或移除 TTL 时，先核对过期时间字段、保留期和清理范围。可拆分的兼容准备按各自方言单独提交，保持现行策略。若单改任一端都会破坏 1:1 校验，暂停该项并提交维护者明确裁决，写明两端生效顺序、存量数据影响和回滚边界。未经单独授权不得混改、跳过守卫或以待办标记豁免。未适配的新表沿用 Type 1。
 
 ### OceanBase 流水线 PR
 

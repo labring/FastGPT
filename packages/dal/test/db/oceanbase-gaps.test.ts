@@ -13,6 +13,7 @@ import {
   formatOceanBaseGapReport,
   inspectOceanBaseDdlMigrationParity,
   inspectOceanBaseScopeGaps,
+  inspectWorkspaceOceanBaseGaps,
   type OceanBaseLiveSchemaSnapshot
 } from '../../testing/oceanbaseGaps';
 import { runFormalInspectCliSubprocess } from './oceanbaseInspectCliHelper';
@@ -653,7 +654,19 @@ it.runIf(backend.dialect !== 'oceanbase')('pending OB via runIf !== ob', () => {
         missingTtlCollections: ['<unresolved:dynamicTtl>']
       });
 
-      const formatted = formatOceanBaseGapReport({ hasGaps: true, scopes: [report] });
+      expect(report.unresolved).toContainEqual({
+        domain: 'dynamicTtl',
+        reason: '<unresolved:dynamicTtl>'
+      });
+      expect(report.gapIds).toContain('core:driftedDomain:method:newMongoOnlyMethod');
+      expect(report.gapIds).not.toContain('core:dynamicTtl:ttl:%3Cunresolved%3AdynamicTtl%3E');
+      const formatted = formatOceanBaseGapReport({
+        hasGaps: true,
+        scopes: [report],
+        requestedScopes: ['core'],
+        skippedScopes: [],
+        complete: false
+      });
       expect(formatted).toContain('[_shared / top-level tests]');
       expect(formatted).toContain('repos/_shared/commonSchema.ts:3');
       expect(formatted).toContain('[Type 1] missing oceanbase implementation');
@@ -982,6 +995,69 @@ export const col = defineMongoCollection({
     }
   });
 
+  it('distinguishes missing scopes and unresolved contracts from a clean scan', () => {
+    const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-ob-protocol-'));
+    const root = path.join(repoRoot, 'packages/dal/db/repos/sample');
+    const write = (relPath: string, content: string) =>
+      writeFixtureFile({ root, relPath, content });
+    const scan = () => inspectWorkspaceOceanBaseGaps({ repoRoot, scopes: ['core'] });
+    try {
+      write('repo.ts', "defineRepoToken<Repo>('Repo', {mongo: makeMongo, oceanbase: makeOb});");
+      write('mongo/repo.ts', 'class MongoRepo implements Repo { save() {} }');
+      write('mongo/schema.ts', 'export const schema = {};');
+      write('oceanbase/repo.ts', 'class ObRepo implements Repo { save() {} }');
+      write('oceanbase/table.ts', 'export const ddl = "";');
+      write('repo.type.ts', 'export type Repo = { save(): void };');
+      expect(scan()).toMatchObject({ complete: true, hasGaps: false, requestedScopes: ['core'] });
+      const partial = inspectWorkspaceOceanBaseGaps({ repoRoot, scopes: ['core', 'pro'] });
+      expect(partial).toMatchObject({
+        complete: false,
+        skippedScopes: [{ scope: 'pro', reason: 'missing-repos' }],
+        scopes: [{ scope: 'core' }]
+      });
+      expect(formatOceanBaseGapReport(partial)).toContain('pro: missing-repos');
+
+      write(
+        'repo.type.ts',
+        "import type { Shared } from '../_shared/types'; export type Repo = Shared & { local?: () => void };"
+      );
+      const unresolved = scan();
+      expect(unresolved.complete).toBe(false);
+      expect(unresolved.scopes[0]?.unresolved).toContainEqual({
+        domain: 'sample',
+        reason: 'contract:Shared'
+      });
+      expect(unresolved.scopes[0]?.gapIds).toEqual([]);
+      expect(formatOceanBaseGapReport(unresolved)).toContain('contract:Shared');
+
+      write('oceanbase/repo.ts', 'class ObRepo implements Repo {}');
+      const marked = '/** @ob-pending [save.limit] support limit */';
+      write('repo.type.ts', marked + '\nexport type Repo = { save?(): void };');
+      const ids = scan().scopes[0]?.gapIds;
+      expect(ids).toEqual(['core:sample:method:save', 'core:sample:pending:save.limit']);
+      write(
+        'repo.type.ts',
+        '\n' +
+          marked.replace('support limit', 'changed description') +
+          '\nexport type Repo = { save?(): void };'
+      );
+      expect(scan().scopes[0]?.gapIds).toEqual(ids);
+      write(
+        'repo.ts',
+        "defineRepoToken<Repo>('Repo', {mongo: makeMongo, oceanbase: makeOb}); defineRepoToken<Other & Extra>('Other', providers);"
+      );
+      expect(scan().scopes[0]?.unresolved).toContainEqual({
+        domain: 'sample',
+        reason: 'contract:token'
+      });
+      write('repo.ts', "defineRepoToken<Repo>('Repo', {mongo: makeMongo, oceanbase: makeOb});");
+      write('mongo/repo.ts', 'export const mongo = makeRepo();');
+      expect(scan().complete).toBe(false);
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
   it('supports offline --gaps inspection in runOceanBaseMigrationInspectCli and formal pnpm db:ob:inspect subprocess without OCEANBASE_DB_URI', async () => {
     let out = '';
     let err = '';
@@ -1005,10 +1081,15 @@ export const col = defineMongoCollection({
     const parsed = z
       .object({
         hasGaps: z.boolean(),
+        complete: z.boolean(),
+        requestedScopes: z.array(z.string()),
+        skippedScopes: z.array(z.object({ scope: z.string(), reason: z.string() })),
         scopes: z.array(
           z.object({
             scope: z.string(),
-            totalRepos: z.number()
+            totalRepos: z.number(),
+            gapIds: z.array(z.string()),
+            unresolved: z.array(z.object({ domain: z.string(), reason: z.string() }))
           })
         )
       })

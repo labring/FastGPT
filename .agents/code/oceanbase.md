@@ -43,7 +43,7 @@
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
 3. **单 PR 改动面严格收敛与增量清债授权**
    - 限于目标域的 OceanBase 实现、表与索引、Token 挂载、DDL/迁移/TTL 注册、双库测试及必要的方言收尾。**增量适配流水线 PR 显式授权同步清债**：收紧来源普通 PR 留下的 `repo.type.ts` 过渡 `?:` 为必选、删除已退役的过渡回退方法与 `oceanbase/repo.ts` 残留死方法、移除 `@ob-pending`、解锁 `skipIf` / 合并历史 `*.mongo.test.ts`、并清理同一事务全部适配后上层 Service/API 的过渡期能力探测与临时方言指定（不视为夹带业务改造）。
-   - **主仓与 Pro 无死锁合入序**：契约在主仓而调用方或跨表视图在 Pro 时，① 若 Pro 跨表视图（如 `adminTeamSearch`/`adminUserSearch`）或单测 Mock 需提前兼容，先合 Pro 兼容准备 PR（补 Mock，**保留** `if (repo.fn)` 判空以防 Pro CI `TS2722`）；② 再合主仓 OB 适配 PR（收紧 `?:` 为必选、清主仓降级并同步 Pro 指针）；③ Pro 侧冗余判空在后续清理。
+   - **跨仓合入顺序**。先在 Pro 分支准备兼容改动（补齐 Mock，保留过渡判空），主仓引用该提交，按同一对提交验证。配套 PR 两端均就绪后先合主仓，紧接着合 Pro 并确保主仓指针可从 Pro 主干到达。任一端未就绪均不启动合入。只有可独立发布、与本次配套变更无依赖的前置 PR 才能单独合入。
    - 所有 PR 均不得夹带无关业务改造或改动无关契约。MongoDB 变更范围见 §0.1。
 4. **方法与契约对齐，零预测性方法**
    - 契约纯净度及类型按 [DAL §2](./dal.md#2-仓储契约repotypets) 核对，不得泄露 `Kysely`、`mysql2`、SQL 或物理列名。

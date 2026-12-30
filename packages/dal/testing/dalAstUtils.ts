@@ -83,13 +83,14 @@ export const getPropertyNameText = (name: ts.PropertyName | undefined): string |
  */
 export const extractTokenMetadata = (
   repoFilePath: string
-): { interfaceNames: string[]; hasOceanBaseProvider: boolean } => {
+): { interfaceNames: string[]; hasOceanBaseProvider: boolean; unsupportedToken: boolean } => {
   if (!fs.existsSync(repoFilePath)) {
-    return { interfaceNames: [], hasOceanBaseProvider: false };
+    return { interfaceNames: [], hasOceanBaseProvider: false, unsupportedToken: true };
   }
   const sf = parseTsSourceFile(repoFilePath);
   const interfaceNames: string[] = [];
   let hasOceanBaseProvider = false;
+  let unsupportedToken = false;
 
   const visit = (node: ts.Node): void => {
     if (
@@ -106,11 +107,17 @@ export const extractTokenMetadata = (
         if (!interfaceNames.includes(typeArg.typeName.text)) {
           interfaceNames.push(typeArg.typeName.text);
         }
+      } else {
+        unsupportedToken = true;
       }
       const providersArg =
         node.arguments.length >= 2 ? unwrapTypeAssertions(node.arguments[1]) : undefined;
       if (providersArg !== undefined && ts.isObjectLiteralExpression(providersArg)) {
         for (const prop of providersArg.properties) {
+          if (ts.isSpreadAssignment(prop) || getPropertyNameText(prop.name) === undefined) {
+            unsupportedToken = true;
+            continue;
+          }
           if (getPropertyNameText(prop.name) !== 'oceanbase') {
             continue;
           }
@@ -123,11 +130,13 @@ export const extractTokenMetadata = (
             }
           }
         }
+      } else {
+        unsupportedToken = true;
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
 
-  return { interfaceNames, hasOceanBaseProvider };
+  return { interfaceNames, hasOceanBaseProvider, unsupportedToken };
 };
