@@ -103,15 +103,17 @@ export const renderTsType = ({
     }
     case 'union': {
       // 响应解码会给带 q 的引用补全 updateTime。保留 v0.1.0 消费方的 'q' in quote 收窄。
-      let variants = schema.variants;
-      if (
-        direction === 'output' &&
-        isQuoteItemUnion(schema) &&
-        isLegacyFullQuoteCompatObject(schema.variants[0].properties)
-      ) {
-        const [full, brief] = schema.variants;
-        variants = [full, { ...brief, properties: brief.properties.filter((p) => p.name !== 'q') }];
-      }
+      const variants = (() => {
+        if (
+          direction === 'output' &&
+          isQuoteItemUnion(schema) &&
+          isLegacyFullQuoteCompatObject(schema.variants[0].properties)
+        ) {
+          const [full, brief] = schema.variants;
+          return [full, { ...brief, properties: brief.properties.filter((p) => p.name !== 'q') }];
+        }
+        return schema.variants;
+      })();
       if (indent === '' && variants.every((v) => v.kind === 'object')) {
         return `\n${variants
           .map(
