@@ -47,6 +47,13 @@ export const EvaluationAuthReadSchema = EvaluationReadSchema.pick({
 });
 export type EvaluationAuthDTO = z.infer<typeof EvaluationAuthReadSchema>;
 
+/** 批量回表评测任务名称使用的窄读取 DTO。 */
+export const EvaluationNameReadSchema = EvaluationReadSchema.pick({
+  _id: true,
+  name: true
+});
+export type EvaluationNameDTO = z.infer<typeof EvaluationNameReadSchema>;
+
 /** 列表分页接口使用的 Evaluation 窄读取 DTO（省略 `teamId` 与 `usageId`）。 */
 export const EvaluationListItemReadSchema = EvaluationReadSchema.pick({
   _id: true,
@@ -101,6 +108,9 @@ export type SetEvaluationErrorWriteInput = z.input<typeof SetEvaluationErrorWrit
 export type EvaluationRepository = {
   create: (params: CreateEvaluationWriteInput & DbWriteOptions) => Promise<EvaluationDTO>;
   findById: (params: { id: string } & DbReadOptions) => Promise<EvaluationDTO | null>;
+  listNamesByIds?: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<EvaluationNameDTO[]>;
   findAuthByIdAndTeamId: (
     params: {
       id: string;

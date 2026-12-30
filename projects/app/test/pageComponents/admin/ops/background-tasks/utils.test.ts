@@ -8,12 +8,10 @@ import {
   formatQueueWaitMs,
   formatShortDateTime,
   getDistributionSegments,
-  getQueueDeliveryLabelKey,
   getQueueDomainLabelKey,
   getQueueErrorCategoryLabelKey,
   getQueueEventLevelLabelKey,
   getQueueEventOperationLabelKey,
-  getQueueJobStateLabelKey,
   getQueueLagLevel,
   getQueueNameLabelKey,
   getQueueRefTypeLabelKey,
@@ -121,9 +119,6 @@ describe('background-tasks ops utils', () => {
     expect(getQueueNameLabelKey('datasetTraining')).toBe('admin:ops_queue_name_datasetTraining');
     expect(getQueueNameLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
 
-    expect(getQueueJobStateLabelKey('failed')).toBe('admin:ops_queue_state_failed');
-    expect(getQueueJobStateLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
-
     expect(getQueueEventLevelLabelKey('error')).toBe('admin:ops_queue_event_level_error');
     expect(getQueueEventLevelLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
 
@@ -134,11 +129,6 @@ describe('background-tasks ops utils', () => {
 
     expect(getQueueRefTypeLabelKey('collection')).toBe('admin:ops_queue_ref_collection');
     expect(getQueueRefTypeLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
-
-    expect(getQueueDeliveryLabelKey('at_least_once')).toBe(
-      'admin:ops_queue_delivery_at_least_once'
-    );
-    expect(getQueueDeliveryLabelKey(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
 
     expect(getQueueErrorCategoryLabelKey('job_final_failed')).toBe(
       'admin:ops_queue_event_cat_job_final_failed'
@@ -176,7 +166,6 @@ describe('background-tasks ops utils', () => {
       filterQueueSummaries({
         queues: sampleQueues,
         statusFilter: 'failed',
-        domainFilter: 'all',
         keyword: ''
       }).map((q) => q.queueName)
     ).toEqual(['workflowRealtime']);
@@ -185,7 +174,6 @@ describe('background-tasks ops utils', () => {
       filterQueueSummaries({
         queues: sampleQueues,
         statusFilter: 'waiting',
-        domainFilter: 'all',
         keyword: ''
       }).map((q) => q.queueName)
     ).toEqual(['datasetTraining', UNKNOWN_ENUM_VALUE]);
@@ -194,16 +182,14 @@ describe('background-tasks ops utils', () => {
       filterQueueSummaries({
         queues: sampleQueues,
         statusFilter: 'active',
-        domainFilter: 'dataset',
         keyword: ''
       }).map((q) => q.queueName)
-    ).toEqual(['datasetTraining']);
+    ).toEqual(['datasetTraining', 'workflowRealtime']);
 
     expect(
       filterQueueSummaries({
         queues: sampleQueues,
         statusFilter: 'delayed',
-        domainFilter: 'all',
         keyword: ''
       }).map((q) => q.queueName)
     ).toEqual(['workflowRealtime']);
@@ -212,7 +198,6 @@ describe('background-tasks ops utils', () => {
       filterQueueSummaries({
         queues: sampleQueues,
         statusFilter: 'all',
-        domainFilter: 'all',
         keyword: '微信',
         getDisplayName: (name) => (name === 'wechatPoll' ? '微信消息轮询' : name)
       }).map((q) => q.queueName)

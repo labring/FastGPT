@@ -4,7 +4,7 @@ import type { OpsEventRepository } from '@fastgpt/dal/db/repos/opsEvent/repo.typ
 import type { BullMQOpsInspector } from '@fastgpt/dal/redis/bullmq/ops/inspector';
 import type { RawBullMQQueueSnapshot } from '@fastgpt/dal/redis/bullmq/ops/types';
 import { UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
-import type { Job } from '@fastgpt/dal/redis/bullmq/types';
+import type { BullMQRuntimeObserver } from '@fastgpt/dal/redis/bullmq/types';
 import {
   OPS_QUEUE_METADATA_MAP,
   OpsQueueNameValues,
@@ -51,10 +51,7 @@ vi.mock('@fastgpt/service/common/tracing/client', () => ({
   getTraceLogContext: mocks.getTraceLogContext
 }));
 
-import {
-  createQueueOpsObserver,
-  resetQueueOpsEventDedupeForTest
-} from '@fastgpt/service/common/opsQueue/events';
+import { createQueueOpsObserver } from '@fastgpt/service/common/opsQueue/events';
 import {
   projectQueueJobData,
   sanitizeQueueErrorText,
@@ -99,15 +96,19 @@ const makeSnapshot = (
   ...overrides
 });
 
-const makeJob = (overrides: Partial<Job>): Job =>
-  ({
-    id: 'job-1',
-    name: 'task',
-    data: {},
-    attemptsMade: 1,
-    opts: { attempts: 3 },
-    ...overrides
-  }) as Job;
+type ObservedFailedJob = Parameters<NonNullable<BullMQRuntimeObserver['onJobFailed']>>[0]['job'];
+
+const makeJob = (overrides: Partial<NonNullable<ObservedFailedJob>> = {}): ObservedFailedJob =>
+  Object.assign(
+    {
+      id: 'job-1',
+      name: 'task',
+      data: {},
+      attemptsMade: 1,
+      opts: { attempts: 3 }
+    },
+    overrides
+  ) as NonNullable<ObservedFailedJob>;
 
 describe('opsQueue redactor', () => {
   it('projects allowlisted fields across queue domains and normalizes valid entity IDs', () => {
@@ -390,8 +391,21 @@ describe('opsQueue redactor', () => {
 describe('opsQueue events observer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    resetQueueOpsEventDedupeForTest();
-    mocks.opsEventCreate.mockResolvedValue({} as Awaited<ReturnType<OpsEventRepository['create']>>);
+    const createdEvent: Awaited<ReturnType<OpsEventRepository['create']>> = {
+      _id: ID_1,
+      schemaVersion: 1,
+      domain: 'queue',
+      createdAt: new Date(0),
+      expireAt: new Date(0),
+      level: 'error',
+      operation: 'job_failed',
+      category: 'job_final_failed',
+      resourceType: 'queue',
+      resourceId: 'datasetTraining',
+      message: 'mocked',
+      detail: {}
+    };
+    mocks.opsEventCreate.mockResolvedValue(createdEvent);
     mocks.getTraceLogContext.mockReturnValue(undefined);
   });
 
@@ -555,6 +569,33 @@ describe('opsQueue events observer', () => {
       })
     });
 
+    // 超 maxStalledCount 但任务仍保留（attemptsMade=0/3，普通 Error，BullMQ 已写入 finishedOn）
+    observer.onJobFailed?.({
+      queueName: 'datasetTraining',
+      job: makeJob({
+        id: 'train-stalled-limit',
+        attemptsMade: 0,
+        stalledCounter: 4,
+        finishedOn: 1_767_081_600_000,
+        opts: { attempts: 3 },
+        data: { collectionId: ID_3 }
+      }),
+      error: new Error('job stalled more than allowable limit')
+    });
+    await flushAsync();
+    expect(mocks.opsEventCreate).toHaveBeenCalledTimes(6);
+    expect(mocks.opsEventCreate).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        resourceId: 'datasetTraining',
+        category: 'job_final_failed',
+        sourceId: ID_3,
+        detail: expect.objectContaining({
+          attemptsMade: 0,
+          maxAttempts: 3
+        })
+      })
+    });
+
     // wechatReply job_failed 与 job_stalled 均须脱敏 jobId 中的 bindingKey
     observer.onJobFailed?.({
       queueName: 'wechatReply',
@@ -571,10 +612,109 @@ describe('opsQueue events observer', () => {
       jobId: 'wechat-reply:wx-s1:binding-key-secret-xyz:msg-2'
     });
     await flushAsync();
-    const wechatCallsJson = JSON.stringify(mocks.opsEventCreate.mock.calls.slice(5));
+    const wechatCallsJson = JSON.stringify(mocks.opsEventCreate.mock.calls.slice(6));
     expect(wechatCallsJson).not.toContain('binding-key-secret-xyz');
     expect(wechatCallsJson).toContain('wechat-reply:wx-s1:[REDACTED]:msg-1');
     expect(wechatCallsJson).toContain('wechat-reply:wx-s1:[REDACTED]:msg-2');
+  });
+
+  it('isolates dedupe state per observer instance and supports scoped shared-queue registration', async () => {
+    const first = createQueueOpsObserver({ now: () => 200_000 });
+    const second = createQueueOpsObserver({ now: () => 200_000 });
+    const failArgs = {
+      queueName: 'datasetVectorIndex' as const,
+      job: makeJob({
+        id: 'vec-1',
+        attemptsMade: 1,
+        opts: { attempts: 1, removeOnFail: true },
+        data: { datasetId: ID_1, teamId: ID_2 }
+      }),
+      error: new Error('index build failed')
+    };
+
+    first.onJobFailed?.(failArgs);
+    second.onJobFailed?.(failArgs);
+    await flushAsync();
+    expect(mocks.opsEventCreate).toHaveBeenCalledTimes(2);
+
+    vi.clearAllMocks();
+    const scoped = createQueueOpsObserver({
+      now: () => 200_000,
+      allowedQueues: new Set(['datasetVectorIndex', 'teamDelete'])
+    });
+    scoped.onJobFailed?.(failArgs);
+    scoped.onJobFailed?.({
+      queueName: 'teamDelete',
+      job: makeJob({
+        id: 'team-del-1',
+        attemptsMade: 1,
+        opts: { attempts: 1 },
+        data: { teamId: ID_2 }
+      }),
+      error: new Error('team delete failed')
+    });
+    scoped.onJobFailed?.({
+      queueName: 'sendInform',
+      job: makeJob({
+        id: 'inform-1',
+        attemptsMade: 1,
+        opts: { attempts: 1 },
+        data: { channel: 'external' }
+      }),
+      error: new Error('must not be recorded by scoped observer')
+    });
+    await flushAsync();
+    expect(mocks.opsEventCreate).toHaveBeenCalledTimes(2);
+    expect(mocks.opsEventCreate.mock.calls.map(([arg]) => arg.data.resourceId)).toEqual([
+      'datasetVectorIndex',
+      'teamDelete'
+    ]);
+  });
+
+  it('registers scoped observer for shared workers independently without narrowing full app observer', async () => {
+    vi.resetModules();
+    const { bullMQ } = await import('@fastgpt/dal/redis/bullmq');
+    const setObserverSpy = vi.spyOn(bullMQ, 'setObserver');
+    const eventsModule = await import('@fastgpt/service/common/opsQueue/events');
+
+    eventsModule.ensureSharedQueueOpsObserver(['datasetVectorIndex']);
+    eventsModule.ensureSharedQueueOpsObserver(['teamDelete']);
+    expect(setObserverSpy).toHaveBeenCalledTimes(1);
+    const scopedObserver = setObserverSpy.mock.calls[0]?.[0];
+    scopedObserver?.onJobFailed?.({
+      queueName: 'datasetVectorIndex',
+      job: makeJob({ id: 'vec-shared', attemptsMade: 1, opts: { attempts: 1 } }),
+      error: new Error('shared vec failure')
+    });
+    scopedObserver?.onJobFailed?.({
+      queueName: 'teamDelete',
+      job: makeJob({ id: 'team-shared', attemptsMade: 1, opts: { attempts: 1 } }),
+      error: new Error('shared team failure')
+    });
+    scopedObserver?.onJobFailed?.({
+      queueName: 'sendInform',
+      job: makeJob({ id: 'inform-exclusive', attemptsMade: 1, opts: { attempts: 1 } }),
+      error: new Error('exclusive failure')
+    });
+    await flushAsync();
+    expect(mocks.opsEventCreate.mock.calls.map(([arg]) => arg.data.resourceId)).toEqual([
+      'datasetVectorIndex',
+      'teamDelete'
+    ]);
+
+    vi.clearAllMocks();
+    eventsModule.registerQueueOpsObserver();
+    eventsModule.ensureSharedQueueOpsObserver(['datasetVectorIndex']);
+    expect(setObserverSpy).toHaveBeenCalledTimes(1);
+    const fullObserver = setObserverSpy.mock.calls[0]?.[0];
+    fullObserver?.onJobFailed?.({
+      queueName: 'datasetTraining',
+      job: makeJob({ id: 'train-full', attemptsMade: 1, opts: { attempts: 1 } }),
+      error: new Error('full failure')
+    });
+    await flushAsync();
+    expect(mocks.opsEventCreate).toHaveBeenCalledTimes(1);
+    setObserverSpy.mockRestore();
   });
 
   it('deduplicates within 60s window and emits again after window expires', async () => {

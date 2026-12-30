@@ -26,13 +26,6 @@ export const OpsQueueNameReadSchema = fallbackEnum(OpsQueueNameValues).meta({
 });
 export type OpsQueueNameRead = z.infer<typeof OpsQueueNameReadSchema>;
 
-export const OpsQueueDomainWriteSchema = strictEnum(OpsQueueDomainValues, {
-  reason: '后台任务业务域筛选强校验，拒绝非法业务域值'
-}).meta({
-  description: '队列所属业务域',
-  example: 'dataset'
-});
-
 export const OpsQueueDomainReadSchema = fallbackEnum(OpsQueueDomainValues).meta({
   description: '队列所属业务域（跨版本未知域降级为 unknown）',
   example: 'dataset'

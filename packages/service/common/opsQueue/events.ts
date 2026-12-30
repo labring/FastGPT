@@ -28,31 +28,41 @@ const logger = getLogger(LogCategories.INFRA.QUEUE);
 
 const DEDUP_WINDOW_MS = 60_000;
 const DEDUP_MAX_KEYS = 1_000;
-const dedupMap = new Map<string, number>();
 
-const shouldEmitEvent = (key: string, nowMs = Date.now()): boolean => {
-  const lastMs = dedupMap.get(key);
-  if (lastMs !== undefined && nowMs - lastMs < DEDUP_WINDOW_MS) {
-    return false;
-  }
+type QueueOpsObserverRegistrationState =
+  | { mode: 'none' }
+  | { mode: 'scoped'; queues: Set<OpsQueueName> }
+  | { mode: 'all' };
 
-  if (lastMs === undefined && dedupMap.size >= DEDUP_MAX_KEYS) {
-    for (const [existingKey, existingMs] of dedupMap) {
-      if (nowMs - existingMs >= DEDUP_WINDOW_MS) {
-        dedupMap.delete(existingKey);
+let registrationState: QueueOpsObserverRegistrationState = { mode: 'none' };
+
+const createDedupeGuard = () => {
+  const dedupMap = new Map<string, number>();
+
+  return (key: string, nowMs = Date.now()): boolean => {
+    const lastMs = dedupMap.get(key);
+    if (lastMs !== undefined && nowMs - lastMs < DEDUP_WINDOW_MS) {
+      return false;
+    }
+
+    if (lastMs === undefined && dedupMap.size >= DEDUP_MAX_KEYS) {
+      for (const [existingKey, existingMs] of dedupMap) {
+        if (nowMs - existingMs >= DEDUP_WINDOW_MS) {
+          dedupMap.delete(existingKey);
+        }
+      }
+      if (dedupMap.size >= DEDUP_MAX_KEYS) {
+        const oldestKey = dedupMap.keys().next().value;
+        if (oldestKey !== undefined) {
+          dedupMap.delete(oldestKey);
+        }
       }
     }
-    if (dedupMap.size >= DEDUP_MAX_KEYS) {
-      const oldestKey = dedupMap.keys().next().value;
-      if (oldestKey !== undefined) {
-        dedupMap.delete(oldestKey);
-      }
-    }
-  }
 
-  dedupMap.delete(key);
-  dedupMap.set(key, nowMs);
-  return true;
+    dedupMap.delete(key);
+    dedupMap.set(key, nowMs);
+    return true;
+  };
 };
 
 const extractStructuredErrorCode = (error: unknown): string | undefined => {
@@ -100,61 +110,70 @@ const persistQueueOpsEvent = (data: CreateOpsEventWriteInput): void => {
   }
 };
 
-const recordQueueEvent = (params: {
-  queueName: OpsQueueName;
-  level: OpsEventLevel;
-  operation: OpsQueueEventOperation;
-  category: OpsQueueErrorCategory;
-  message: string;
-  dedupKey: string;
-  traceId?: string;
-  sourceType?: OpsQueueRefType;
-  sourceId?: string;
-  teamId?: string;
-  userId?: string;
-  detail?: Extract<CreateOpsEventWriteInput, { domain: 'queue' }>['detail'];
-  nowMs?: number;
-}): void => {
-  if (!shouldEmitEvent(params.dedupKey, params.nowMs)) {
-    return;
-  }
-
-  const sanitizedMessage = sanitizeQueueErrorText(params.message) || 'Unknown queue error';
-  const traceId = params.traceId?.trim() || getTraceLogContext()?.traceId?.trim() || undefined;
-
-  const data: CreateOpsEventWriteInput = {
-    domain: 'queue',
-    level: params.level,
-    operation: params.operation,
-    category: params.category,
-    resourceType: 'queue',
-    resourceId: params.queueName,
-    message: sanitizedMessage,
-    ...(params.sourceType !== undefined ? { sourceType: params.sourceType } : {}),
-    ...(params.sourceId !== undefined ? { sourceId: params.sourceId } : {}),
-    ...(params.teamId !== undefined ? { teamId: params.teamId } : {}),
-    ...(params.userId !== undefined ? { userId: params.userId } : {}),
-    ...(traceId !== undefined ? { traceId } : {}),
-    ...(params.detail ? { detail: params.detail } : {})
-  };
-
-  persistQueueOpsEvent(data);
-};
-
-/** 构造可复用的 BullMQ 异常观测器（便于单测直接验证事件过滤、脱敏与去重语义）。 */
-export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQRuntimeObserver => {
+/** 构造可复用的 BullMQ 异常观测器（去重窗口按实例隔离，可选按队列白名单限定观测范围）。 */
+export const createQueueOpsObserver = (options?: {
+  now?: () => number;
+  allowedQueues?: ReadonlySet<OpsQueueName>;
+}): BullMQRuntimeObserver => {
   const getNow = options?.now ?? (() => Date.now());
+  const allowedQueues = options?.allowedQueues;
+  const shouldEmitEvent = createDedupeGuard();
+
+  const isObservedQueue = (queueName: string): queueName is OpsQueueName =>
+    isOpsQueueName(queueName) && (!allowedQueues || allowedQueues.has(queueName));
+
+  const emit = (params: {
+    queueName: OpsQueueName;
+    level: OpsEventLevel;
+    operation: OpsQueueEventOperation;
+    category: OpsQueueErrorCategory;
+    message: string;
+    dedupKey: string;
+    traceId?: string;
+    sourceType?: OpsQueueRefType;
+    sourceId?: string;
+    teamId?: string;
+    userId?: string;
+    detail?: Extract<CreateOpsEventWriteInput, { domain: 'queue' }>['detail'];
+    nowMs?: number;
+  }): void => {
+    if (!shouldEmitEvent(params.dedupKey, params.nowMs)) {
+      return;
+    }
+
+    const sanitizedMessage = sanitizeQueueErrorText(params.message) || 'Unknown queue error';
+    const traceId = params.traceId?.trim() || getTraceLogContext()?.traceId?.trim() || undefined;
+
+    persistQueueOpsEvent({
+      domain: 'queue',
+      level: params.level,
+      operation: params.operation,
+      category: params.category,
+      resourceType: 'queue',
+      resourceId: params.queueName,
+      message: sanitizedMessage,
+      ...(params.sourceType !== undefined ? { sourceType: params.sourceType } : {}),
+      ...(params.sourceId !== undefined ? { sourceId: params.sourceId } : {}),
+      ...(params.teamId !== undefined ? { teamId: params.teamId } : {}),
+      ...(params.userId !== undefined ? { userId: params.userId } : {}),
+      ...(traceId !== undefined ? { traceId } : {}),
+      ...(params.detail ? { detail: params.detail } : {})
+    });
+  };
 
   return {
     onJobFailed: ({ queueName, job, error }) => {
-      if (!isOpsQueueName(queueName)) return;
+      if (!isObservedQueue(queueName)) return;
 
       const maxAttempts = Math.max(1, job?.opts?.attempts ?? 1);
       const attemptsMade = job?.attemptsMade ?? 0;
       const removeOnFail = isJobRemovedOnFail({ queueName, job });
       const isUnrecoverable = error instanceof UnrecoverableError;
-      // job 为 undefined（如超 maxStalledCount 后 Redis 键已删）视为不可恢复终态失败，绝不静默丢弃。
-      const isFinalAttempt = !job || attemptsMade >= maxAttempts || isUnrecoverable;
+      // BullMQ v5 在耗尽 retries、UnrecoverableError 及超出 maxStalledCount（未递增 attemptsMade）
+      // 等终态路径都会写入 finishedOn；job === undefined（如键已删）同样视为不可恢复终态失败。
+      const hasFinishedTimestamp = typeof job?.finishedOn === 'number' && job.finishedOn > 0;
+      const isFinalAttempt =
+        !job || hasFinishedTimestamp || attemptsMade >= maxAttempts || isUnrecoverable;
 
       // 仅记录最终失败或失败即从 Redis 清除的任务，避免普通队列中间退避重试刷屏。
       if (!isFinalAttempt && !removeOnFail) {
@@ -182,7 +201,7 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
           ? (projected.primarySource?.id ?? safeJobId ?? 'global')
           : (safeJobId ?? projected.targetSummary ?? errorCode ?? 'global');
 
-      recordQueueEvent({
+      emit({
         queueName,
         level: 'error',
         operation: 'job_failed',
@@ -209,9 +228,9 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
     },
 
     onJobStalled: ({ queueName, jobId }) => {
-      if (!isOpsQueueName(queueName)) return;
+      if (!isObservedQueue(queueName)) return;
       const safeJobId = sanitizeQueueJobId(queueName, jobId);
-      recordQueueEvent({
+      emit({
         queueName,
         level: 'warn',
         operation: 'job_stalled',
@@ -226,9 +245,9 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
     },
 
     onWorkerError: ({ queueName, error }) => {
-      if (!isOpsQueueName(queueName)) return;
+      if (!isObservedQueue(queueName)) return;
       const errorCode = extractStructuredErrorCode(error);
-      recordQueueEvent({
+      emit({
         queueName,
         level: 'error',
         operation: 'worker_error',
@@ -241,8 +260,8 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
     },
 
     onWorkerClosed: ({ queueName, willRestart }) => {
-      if (!isOpsQueueName(queueName)) return;
-      recordQueueEvent({
+      if (!isObservedQueue(queueName)) return;
+      emit({
         queueName,
         level: 'warn',
         operation: 'worker_closed',
@@ -256,9 +275,9 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
     },
 
     onWorkerRestartFailed: ({ queueName, error }) => {
-      if (!isOpsQueueName(queueName)) return;
+      if (!isObservedQueue(queueName)) return;
       const errorCode = extractStructuredErrorCode(error);
-      recordQueueEvent({
+      emit({
         queueName,
         level: 'error',
         operation: 'worker_restart_failed',
@@ -272,12 +291,30 @@ export const createQueueOpsObserver = (options?: { now?: () => number }): BullMQ
   };
 };
 
-/** 向进程级 BullMQ Binding 挂载后台任务异常观测器（启动 Workers 前调用，幂等覆盖）。 */
+/** 向进程级 BullMQ Binding 挂载全量后台任务异常观测器（主应用启动 Workers 前调用，幂等覆盖）。 */
 export const registerQueueOpsObserver = (): void => {
+  registrationState = { mode: 'all' };
   bullMQ.setObserver(createQueueOpsObserver());
 };
 
-/** 重置 60s 进程内去重窗口（仅供单测调用）。 */
-export const resetQueueOpsEventDedupeForTest = (): void => {
-  dedupMap.clear();
+/**
+ * 为跨进程共享队列（如 `datasetVectorIndex` / `teamDelete`）按需补挂定向观测器：
+ * - 若进程已注册全量观测器（主应用），保持原全量观测不收窄；
+ * - 若尚未注册全量观测器（如独立消费共享队列的 Pro 进程），仅并入所传入的共享队列，不扩大至专属队列。
+ */
+export const ensureSharedQueueOpsObserver = (queueNames: readonly OpsQueueName[]): void => {
+  if (queueNames.length === 0 || registrationState.mode === 'all') {
+    return;
+  }
+
+  if (registrationState.mode === 'scoped') {
+    for (const queueName of queueNames) {
+      registrationState.queues.add(queueName);
+    }
+    return;
+  }
+
+  const scopedQueues = new Set<OpsQueueName>(queueNames);
+  registrationState = { mode: 'scoped', queues: scopedQueues };
+  bullMQ.setObserver(createQueueOpsObserver({ allowedQueues: scopedQueues }));
 };

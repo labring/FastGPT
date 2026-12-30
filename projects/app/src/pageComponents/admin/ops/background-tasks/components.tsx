@@ -6,7 +6,10 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { EllipsisText } from '../agent-sandbox/components';
 import { FAST_TRANSITION, FOCUS_VISIBLE_SX, getQueueEventLevelLabelKey } from './utils';
+
+export { EllipsisText };
 
 /** 浅冷灰画布上统一的纯白细线容器表面规范（外圆角 12px，8% 极细中性边线 + 轻阴影）。 */
 export const SURFACE_CARD_PROPS = {
@@ -18,43 +21,6 @@ export const SURFACE_CARD_PROPS = {
 } as const;
 
 export const FILTER_WRAP_PROPS = { flex: ['1 1 140px', '0 0 auto'], minW: 0 };
-
-type EllipsisTextProps = Omit<BoxProps, 'children'> & {
-  text: string;
-  tooltip?: string;
-  showOnlyWhenOverflow?: boolean;
-  tooltipDisabled?: boolean;
-  type?: 'button' | 'submit' | 'reset';
-};
-
-/** 单行省略文本组件：默认仅在实际截断时显示完整内容 Tooltip。 */
-export const EllipsisText = ({
-  text,
-  tooltip,
-  showOnlyWhenOverflow = true,
-  tooltipDisabled = false,
-  ...boxProps
-}: EllipsisTextProps) => {
-  const label = tooltip ?? text;
-  return (
-    <MyTooltip
-      label={label}
-      showOnlyWhenOverflow={showOnlyWhenOverflow}
-      shouldWrapChildren={showOnlyWhenOverflow ? undefined : false}
-      isDisabled={tooltipDisabled || !label}
-    >
-      <Box
-        minW={0}
-        overflow={'hidden'}
-        textOverflow={'ellipsis'}
-        whiteSpace={'nowrap'}
-        {...boxProps}
-      >
-        {text}
-      </Box>
-    </MyTooltip>
-  );
-};
 
 type CopyIconButtonProps = Omit<BoxProps, 'onClick'> & {
   value: string;

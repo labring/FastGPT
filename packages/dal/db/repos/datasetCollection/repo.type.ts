@@ -391,6 +391,13 @@ export const DatasetCollectionNameReadSchema = z.object({
   name: optionalNullToUndefined(z.string())
 });
 
+/** 批量回表集合名称使用的窄 Read Schema。 */
+export const DatasetCollectionIdNameReadSchema = DatasetCollectionReadSchema.pick({
+  _id: true,
+  name: true
+});
+export type DatasetCollectionIdNameDTO = z.infer<typeof DatasetCollectionIdNameReadSchema>;
+
 /** 目录层级校验与移动深度检查窄 Read Schema。 */
 export const DatasetCollectionParentLinkReadSchema = DatasetCollectionReadSchema.pick({
   _id: true,
@@ -984,6 +991,9 @@ export type DatasetCollectionRepository = {
   /** 物理存在性检查供孤儿回收使用，包含正在清理的集合。业务读取使用 findById。 */
   existsById: (params: { id: string } & DbReadOptions) => Promise<boolean>;
   findNameById: (params: { id: string } & DbReadOptions) => Promise<string | null>;
+  listNamesByIds?: (
+    params: { ids: readonly string[] } & DbReadOptions
+  ) => Promise<DatasetCollectionIdNameDTO[]>;
   findDatasetIdById: (
     params: { teamId: string; collectionId: string } & DbReadOptions
   ) => Promise<string | undefined>;

@@ -1,9 +1,8 @@
 /**
  * 后台任务（BullMQ 队列）运维视图应用侧编排层：
- * 按白名单关联引用批量回表 Team / Dataset / Collection / App / Skill / User / OutLink / Evaluation 展示名称；
- * 单类或单条回表异常均 fail-open 降级，避免局部故障拖垮整页任务或事件列表。
+ * 按白名单关联引用使用窄投影批量回表 Team / Dataset / Collection / App / Skill / User / OutLink / Evaluation 展示名称；
+ * 单类回表异常或未适配的可选窄方法均 fail-open 降级，避免局部故障拖垮整页任务或事件列表。
  */
-import pLimit from 'p-limit';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -39,8 +38,6 @@ import { getTeamNameMap } from '@fastgpt/service/support/user/team/utils';
 
 const logger = getLogger(LogCategories.INFRA.QUEUE);
 
-const SINGLE_LOOKUP_CONCURRENCY = 10;
-
 type RefDisplay = {
   name: string | null;
   deleted: boolean;
@@ -59,7 +56,6 @@ type QueryableRefType =
 type LookupBucket = {
   entries: Map<string, RefDisplay>;
   failed: boolean;
-  failedIds: Set<string>;
 };
 
 type CollectedRefIds = Record<QueryableRefType, string[]>;
@@ -67,8 +63,7 @@ type RefLookupMaps = Record<QueryableRefType, LookupBucket>;
 
 const createEmptyBucket = (): LookupBucket => ({
   entries: new Map(),
-  failed: false,
-  failedIds: new Set()
+  failed: false
 });
 
 const createEmptyCollectedIds = (): CollectedRefIds => ({
@@ -94,11 +89,15 @@ const isQueryableRefType = (
   type === 'outlink' ||
   type === 'evaluation';
 
-const collectRefId = (
-  collected: CollectedRefIds,
-  type: OpsQueueRefType | OpsQueueRefTypeOptionalRead,
-  rawId: string | undefined
-) => {
+const collectRefId = ({
+  collected,
+  type,
+  rawId
+}: {
+  collected: CollectedRefIds;
+  type: OpsQueueRefType | OpsQueueRefTypeOptionalRead;
+  rawId: string | undefined;
+}) => {
   if (!rawId || !isQueryableRefType(type)) return;
   collected[type].push(rawId);
 };
@@ -114,146 +113,179 @@ const toUniqueTrimmedStrings = (values: ReadonlyArray<string>): string[] => {
   return Array.from(unique);
 };
 
-const runBatchLookup = async (
-  refType: Exclude<QueryableRefType, 'outlink' | 'evaluation'>,
-  rawIds: ReadonlyArray<string>,
-  loader: (uniqueIds: string[]) => Promise<Map<string, RefDisplay>>
-): Promise<LookupBucket> => {
-  const uniqueIds = toUniqueEntityIds(rawIds);
+const runBatchLookup = async ({
+  refType,
+  uniqueIds,
+  loader
+}: {
+  refType: QueryableRefType;
+  uniqueIds: string[];
+  loader: (ids: string[]) => Promise<Map<string, RefDisplay>>;
+}): Promise<LookupBucket> => {
   if (uniqueIds.length === 0) return createEmptyBucket();
 
   try {
     const entries = await loader(uniqueIds);
-    return { entries, failed: false, failedIds: new Set() };
+    return { entries, failed: false };
   } catch (error) {
     logger.warn('Failed to enrich queue ops resource names, degrading gracefully', {
       refType,
       count: uniqueIds.length,
       error: sanitizeQueueErrorText(error, 300)
     });
-    return { entries: new Map(), failed: true, failedIds: new Set() };
+    return { entries: new Map(), failed: true };
   }
 };
 
-const runBoundedSingleLookup = async (
-  refType: 'outlink' | 'evaluation',
-  uniqueIds: ReadonlyArray<string>,
-  loader: (id: string) => Promise<string | null>
-): Promise<LookupBucket> => {
-  if (uniqueIds.length === 0) return createEmptyBucket();
-
-  const bucket = createEmptyBucket();
-  const limit = pLimit(SINGLE_LOOKUP_CONCURRENCY);
-
-  await Promise.all(
-    uniqueIds.map((id) =>
-      limit(async () => {
-        try {
-          const name = await loader(id);
-          if (name !== null) {
-            bucket.entries.set(id, { name: name || null, deleted: false });
-          }
-        } catch (error) {
-          bucket.failedIds.add(id);
-          logger.warn('Failed to enrich queue ops single resource name, degrading gracefully', {
-            refType,
-            id,
-            error: sanitizeQueueErrorText(error, 300)
-          });
-        }
-      })
-    )
-  );
-
-  return bucket;
+const missingOptionalMethodBucket = (refType: QueryableRefType): LookupBucket => {
+  logger.warn('Repository narrow batch lookup is not implemented in current dialect', {
+    refType
+  });
+  return { entries: new Map(), failed: true };
 };
 
 async function loadRefLookupMaps(collected: CollectedRefIds): Promise<RefLookupMaps> {
   const outlinkIds = toUniqueTrimmedStrings(collected.outlink);
-  const evaluationIds = toUniqueEntityIds(collected.evaluation);
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const outLinkRepo = injectRepo(OutLinkRepoToken);
+  const evaluationRepo = injectRepo(EvaluationRepoToken);
 
   const [team, dataset, collection, app, skill, user, outlink, evaluation] = await Promise.all([
-    runBatchLookup('team', collected.team, async (ids) => {
-      const nameMap = await getTeamNameMap(ids);
-      const entries = new Map<string, RefDisplay>();
-      for (const [id, name] of nameMap) {
-        entries.set(normalizeEntityId(id), { name: name || null, deleted: false });
+    runBatchLookup({
+      refType: 'team',
+      uniqueIds: toUniqueEntityIds(collected.team),
+      loader: async (ids) => {
+        const nameMap = await getTeamNameMap(ids);
+        const entries = new Map<string, RefDisplay>();
+        for (const [id, name] of nameMap) {
+          entries.set(normalizeEntityId(id), { name: name || null, deleted: false });
+        }
+        return entries;
       }
-      return entries;
     }),
-    runBatchLookup('dataset', collected.dataset, async (ids) => {
-      const rows = await injectRepo(DatasetRepoToken).listNamesByIds({
-        ids,
-        useReadReplica: true
-      });
-      const entries = new Map<string, RefDisplay>();
-      for (const row of rows) {
-        entries.set(normalizeEntityId(row._id), { name: row.name || null, deleted: false });
+    runBatchLookup({
+      refType: 'dataset',
+      uniqueIds: toUniqueEntityIds(collected.dataset),
+      loader: async (ids) => {
+        const rows = await injectRepo(DatasetRepoToken).listNamesByIds({
+          ids,
+          useReadReplica: true
+        });
+        const entries = new Map<string, RefDisplay>();
+        for (const row of rows) {
+          entries.set(normalizeEntityId(row._id), { name: row.name || null, deleted: false });
+        }
+        return entries;
       }
-      return entries;
     }),
-    runBatchLookup('collection', collected.collection, async (ids) => {
-      const rows = await injectRepo(DatasetCollectionRepoToken).findByIds({
-        ids,
-        useReadReplica: true
-      });
-      const entries = new Map<string, RefDisplay>();
-      for (const row of rows) {
-        entries.set(normalizeEntityId(row._id), { name: row.name || null, deleted: false });
+    runBatchLookup({
+      refType: 'collection',
+      uniqueIds: toUniqueEntityIds(collected.collection),
+      loader: async (ids) => {
+        if (!collectionRepo.listNamesByIds) {
+          throw new Error('DatasetCollectionRepository.listNamesByIds is not implemented');
+        }
+        const rows = await collectionRepo.listNamesByIds({
+          ids,
+          useReadReplica: true
+        });
+        const entries = new Map<string, RefDisplay>();
+        for (const row of rows) {
+          entries.set(normalizeEntityId(row._id), { name: row.name || null, deleted: false });
+        }
+        return entries;
       }
-      return entries;
     }),
-    runBatchLookup('app', collected.app, async (ids) => {
-      const appMap = await getAppNameAndDeletedMap(ids);
-      const entries = new Map<string, RefDisplay>();
-      for (const [id, entry] of appMap) {
-        entries.set(normalizeEntityId(id), { name: entry.name || null, deleted: entry.deleted });
+    runBatchLookup({
+      refType: 'app',
+      uniqueIds: toUniqueEntityIds(collected.app),
+      loader: async (ids) => {
+        const appMap = await getAppNameAndDeletedMap(ids);
+        const entries = new Map<string, RefDisplay>();
+        for (const [id, entry] of appMap) {
+          entries.set(normalizeEntityId(id), { name: entry.name || null, deleted: entry.deleted });
+        }
+        return entries;
       }
-      return entries;
     }),
-    runBatchLookup('skill', collected.skill, async (ids) => {
-      const skillMap = await getSkillNameAndDeletedMap(ids);
-      const entries = new Map<string, RefDisplay>();
-      for (const [id, entry] of skillMap) {
-        entries.set(normalizeEntityId(id), { name: entry.name || null, deleted: entry.deleted });
+    runBatchLookup({
+      refType: 'skill',
+      uniqueIds: toUniqueEntityIds(collected.skill),
+      loader: async (ids) => {
+        const skillMap = await getSkillNameAndDeletedMap(ids);
+        const entries = new Map<string, RefDisplay>();
+        for (const [id, entry] of skillMap) {
+          entries.set(normalizeEntityId(id), { name: entry.name || null, deleted: entry.deleted });
+        }
+        return entries;
       }
-      return entries;
     }),
-    runBatchLookup('user', collected.user, async (ids) => {
-      const nameMap = await getUsernameMap(ids);
-      const entries = new Map<string, RefDisplay>();
-      for (const [id, name] of nameMap) {
-        entries.set(normalizeEntityId(id), { name: name || null, deleted: false });
+    runBatchLookup({
+      refType: 'user',
+      uniqueIds: toUniqueEntityIds(collected.user),
+      loader: async (ids) => {
+        const nameMap = await getUsernameMap(ids);
+        const entries = new Map<string, RefDisplay>();
+        for (const [id, name] of nameMap) {
+          entries.set(normalizeEntityId(id), { name: name || null, deleted: false });
+        }
+        return entries;
       }
-      return entries;
     }),
-    // 当前仅 wechatPoll/wechatReply 产生 outlink 引用；OutLinkRepo 的 findPublicShareMetaByShareId
-    // 固定按 type=share 查询且投影不含 name，因此使用 findByShareIdAndType(..., wechat) 仅提取 name。
-    runBoundedSingleLookup('outlink', outlinkIds, async (shareId) => {
-      const outlinkDoc = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
-        shareId,
-        type: PublishChannelEnum.wechat,
-        useReadReplica: true
-      });
-      return outlinkDoc ? outlinkDoc.name : null;
-    }),
-    runBoundedSingleLookup('evaluation', evaluationIds, async (id) => {
-      const evaluationDoc = await injectRepo(EvaluationRepoToken).findById({
-        id,
-        useReadReplica: true
-      });
-      return evaluationDoc ? evaluationDoc.name : null;
-    })
+    // 当前仅 wechatPoll/wechatReply 产生 outlink 引用，按 shareId 批量窄投影查询仅返回 shareId/name。
+    outlinkIds.length === 0
+      ? Promise.resolve(createEmptyBucket())
+      : !outLinkRepo.listNamesByShareIdsAndType
+        ? Promise.resolve(missingOptionalMethodBucket('outlink'))
+        : runBatchLookup({
+            refType: 'outlink',
+            uniqueIds: outlinkIds,
+            loader: async (shareIds) => {
+              const rows = await outLinkRepo.listNamesByShareIdsAndType!({
+                shareIds,
+                type: PublishChannelEnum.wechat,
+                useReadReplica: true
+              });
+              const entries = new Map<string, RefDisplay>();
+              for (const row of rows) {
+                entries.set(row.shareId.trim(), { name: row.name || null, deleted: false });
+              }
+              return entries;
+            }
+          }),
+    collected.evaluation.length === 0
+      ? Promise.resolve(createEmptyBucket())
+      : !evaluationRepo.listNamesByIds
+        ? Promise.resolve(missingOptionalMethodBucket('evaluation'))
+        : runBatchLookup({
+            refType: 'evaluation',
+            uniqueIds: toUniqueEntityIds(collected.evaluation),
+            loader: async (ids) => {
+              const rows = await evaluationRepo.listNamesByIds!({
+                ids,
+                useReadReplica: true
+              });
+              const entries = new Map<string, RefDisplay>();
+              for (const row of rows) {
+                entries.set(normalizeEntityId(row._id), { name: row.name || null, deleted: false });
+              }
+              return entries;
+            }
+          })
   ]);
 
   return { team, dataset, collection, app, skill, user, outlink, evaluation };
 }
 
-const resolveRefDisplay = (
-  type: OpsQueueRefType | OpsQueueRefTypeOptionalRead,
-  rawId: string,
-  maps: RefLookupMaps
-): RefDisplay => {
+const resolveRefDisplay = ({
+  type,
+  rawId,
+  maps
+}: {
+  type: OpsQueueRefType | OpsQueueRefTypeOptionalRead;
+  rawId: string;
+  maps: RefLookupMaps;
+}): RefDisplay => {
   if (!isQueryableRefType(type)) {
     return { name: null, deleted: false };
   }
@@ -261,7 +293,7 @@ const resolveRefDisplay = (
   const bucket = maps[type];
   if (type === 'outlink') {
     const key = rawId.trim();
-    if (key.length === 0 || bucket.failed || bucket.failedIds.has(key)) {
+    if (key.length === 0 || bucket.failed) {
       return { name: null, deleted: false };
     }
     return bucket.entries.get(key) ?? { name: null, deleted: true };
@@ -272,7 +304,7 @@ const resolveRefDisplay = (
     return { name: null, deleted: false };
   }
   const key = normalizeEntityId(rawId);
-  if (bucket.failed || bucket.failedIds.has(key)) {
+  if (bucket.failed) {
     return { name: null, deleted: false };
   }
   return bucket.entries.get(key) ?? { name: null, deleted: true };
@@ -283,7 +315,7 @@ const enrichRefs = (
   maps: RefLookupMaps
 ): OpsQueueJobTargetRef[] =>
   refs.map((ref) => {
-    const display = resolveRefDisplay(ref.type, ref.id, maps);
+    const display = resolveRefDisplay({ type: ref.type, rawId: ref.id, maps });
     return {
       type: ref.type,
       id: ref.id,
@@ -298,7 +330,7 @@ const collectIdsFromRefs = (
   const collected = createEmptyCollectedIds();
   for (const item of items) {
     for (const ref of item.refs) {
-      collectRefId(collected, ref.type, ref.id);
+      collectRefId({ collected, type: ref.type, rawId: ref.id });
     }
   }
   return collected;
@@ -337,10 +369,10 @@ export async function enrichAdminOpsQueueEvents(
   const collected = createEmptyCollectedIds();
   for (const item of items) {
     if (item.sourceId && item.sourceType) {
-      collectRefId(collected, item.sourceType, item.sourceId);
+      collectRefId({ collected, type: item.sourceType, rawId: item.sourceId });
     }
-    collectRefId(collected, 'team', item.teamId);
-    collectRefId(collected, 'user', item.userId);
+    collectRefId({ collected, type: 'team', rawId: item.teamId });
+    collectRefId({ collected, type: 'user', rawId: item.userId });
   }
 
   const maps = await loadRefLookupMaps(collected);
@@ -348,10 +380,14 @@ export async function enrichAdminOpsQueueEvents(
   return items.map((item) => {
     const sourceDisplay =
       item.sourceId && item.sourceType
-        ? resolveRefDisplay(item.sourceType, item.sourceId, maps)
+        ? resolveRefDisplay({ type: item.sourceType, rawId: item.sourceId, maps })
         : { name: null, deleted: false };
-    const teamName = item.teamId ? resolveRefDisplay('team', item.teamId, maps).name : null;
-    const userName = item.userId ? resolveRefDisplay('user', item.userId, maps).name : null;
+    const teamName = item.teamId
+      ? resolveRefDisplay({ type: 'team', rawId: item.teamId, maps }).name
+      : null;
+    const userName = item.userId
+      ? resolveRefDisplay({ type: 'user', rawId: item.userId, maps }).name
+      : null;
 
     return {
       ...item,

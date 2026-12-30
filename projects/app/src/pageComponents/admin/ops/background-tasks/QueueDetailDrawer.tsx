@@ -17,6 +17,7 @@ import {
   VStack
 } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   OPS_QUEUE_DEFAULT_PAGE_SIZE,
   OPS_QUEUE_MAX_PAGE_SIZE,
@@ -85,23 +86,17 @@ const DRAWER_PAGE_OPTIONS = [10, 20, 50] as const;
 
 const DRAWER_TABS: Array<{
   value: QueueDrawerTab;
-  labelKey:
-    | 'admin:ops_queue_tab_failed'
-    | 'admin:ops_queue_tab_waiting'
-    | 'admin:ops_queue_tab_active'
-    | 'admin:ops_queue_tab_delayed'
-    | 'admin:ops_queue_tab_schedulers'
-    | 'admin:ops_queue_tab_events';
+  labelKey: string;
 }> = [
-  { value: 'failed', labelKey: 'admin:ops_queue_tab_failed' },
-  { value: 'waiting', labelKey: 'admin:ops_queue_tab_waiting' },
-  { value: 'active', labelKey: 'admin:ops_queue_tab_active' },
-  { value: 'delayed', labelKey: 'admin:ops_queue_tab_delayed' },
-  { value: 'schedulers', labelKey: 'admin:ops_queue_tab_schedulers' },
-  { value: 'events', labelKey: 'admin:ops_queue_tab_events' }
+  { value: 'failed', labelKey: i18nT('admin:ops_queue_tab_failed') },
+  { value: 'waiting', labelKey: i18nT('admin:ops_queue_tab_waiting') },
+  { value: 'active', labelKey: i18nT('admin:ops_queue_tab_active') },
+  { value: 'delayed', labelKey: i18nT('admin:ops_queue_tab_delayed') },
+  { value: 'schedulers', labelKey: i18nT('admin:ops_queue_tab_schedulers') },
+  { value: 'events', labelKey: i18nT('admin:ops_queue_tab_events') }
 ];
 
-/** 卡片底部结构化键值行（左固定 88px 柔和标签，右清晰内容与可选复制）。 */
+/** 卡片底部结构化键值行（左固定 88px 柔和标签，右内容与次要 ID 自动换行防窄屏挤压名称）。 */
 const CardMetaRow = ({
   label,
   value,
@@ -124,35 +119,42 @@ const CardMetaRow = ({
     <Grid
       templateColumns={'88px minmax(0, 1fr)'}
       columnGap={3}
-      alignItems={'center'}
+      alignItems={'start'}
       minH={'22px'}
       sx={TABULAR_NUMS_SX}
     >
-      <EllipsisText fontSize={'12px'} color={'myGray.600'} text={label} />
-      <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} minW={0}>
-        <HStack spacing={1.5} minW={0} flex={1}>
-          <EllipsisText
-            fontSize={'12px'}
-            fontWeight={mono ? '400' : '500'}
-            fontFamily={mono ? 'mono' : undefined}
-            color={deleted ? 'myGray.500' : 'myGray.900'}
-            className={mono ? 'notranslate' : undefined}
-            text={value}
-          />
-          {deleted && <NeutralTag>{t('admin:ops_queue_badge_deleted')}</NeutralTag>}
-        </HStack>
-        {(subValue || copyValue) && (
-          <HStack spacing={1} flexShrink={0}>
-            {subValue && (
-              <EllipsisText
-                maxW={'150px'}
-                fontSize={'11px'}
-                fontFamily={'mono'}
-                color={'myGray.500'}
-                className={'notranslate'}
-                text={subValue}
-              />
-            )}
+      <EllipsisText fontSize={'12px'} color={'myGray.600'} lineHeight={'22px'} text={label} />
+      <Flex direction={'column'} gap={0.5} minW={0}>
+        <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} minW={0}>
+          <HStack spacing={1.5} minW={0} flex={1} minH={'22px'}>
+            <EllipsisText
+              fontSize={'12px'}
+              fontWeight={mono ? '400' : '500'}
+              fontFamily={mono ? 'mono' : undefined}
+              color={deleted ? 'myGray.500' : 'myGray.900'}
+              className={mono ? 'notranslate' : undefined}
+              text={value}
+            />
+            {deleted && <NeutralTag>{t('admin:ops_queue_badge_deleted')}</NeutralTag>}
+          </HStack>
+          {!subValue && copyValue && (
+            <CopyIconButton
+              value={copyValue}
+              label={copyLabel}
+              boxSize={'18px'}
+              iconSize={'11px'}
+            />
+          )}
+        </Flex>
+        {subValue && (
+          <Flex alignItems={'center'} gap={1} minW={0}>
+            <EllipsisText
+              fontSize={'11px'}
+              fontFamily={'mono'}
+              color={'myGray.500'}
+              className={'notranslate'}
+              text={subValue}
+            />
             {copyValue && (
               <CopyIconButton
                 value={copyValue}
@@ -161,7 +163,7 @@ const CardMetaRow = ({
                 iconSize={'11px'}
               />
             )}
-          </HStack>
+          </Flex>
         )}
       </Flex>
     </Grid>
@@ -570,24 +572,16 @@ const QueueJobsTab = ({
 }) => {
   const { t } = useSafeTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pageNumRef = useRef(1);
   const prevSignalRef = useRef(refreshSignal);
 
-  const { data, isLoading, error, paginationProps, pageNum, getData } = usePagination(
-    getAdminOpsQueueJobs,
-    {
-      defaultPageSize: OPS_QUEUE_DEFAULT_PAGE_SIZE,
-      pageSizeOptions: [...DRAWER_PAGE_OPTIONS],
-      maxPageSize: OPS_QUEUE_MAX_PAGE_SIZE,
-      pageSizeCacheKey: 'admin-ops-queue-jobs',
-      params: { queueName, state },
-      scrollContainerRef: scrollRef
-    }
-  );
-
-  useEffect(() => {
-    pageNumRef.current = pageNum;
-  }, [pageNum]);
+  const { data, isLoading, error, paginationProps, getData } = usePagination(getAdminOpsQueueJobs, {
+    defaultPageSize: OPS_QUEUE_DEFAULT_PAGE_SIZE,
+    pageSizeOptions: [...DRAWER_PAGE_OPTIONS],
+    maxPageSize: OPS_QUEUE_MAX_PAGE_SIZE,
+    pageSizeCacheKey: 'admin-ops-queue-jobs',
+    params: { queueName, state },
+    scrollContainerRef: scrollRef
+  });
 
   useEffect(() => {
     onLoadingChange(isLoading);
@@ -599,7 +593,7 @@ const QueueJobsTab = ({
   useEffect(() => {
     if (refreshSignal === prevSignalRef.current) return;
     prevSignalRef.current = refreshSignal;
-    void getData(pageNumRef.current);
+    void getData();
   }, [getData, refreshSignal]);
 
   return (
@@ -616,7 +610,7 @@ const QueueJobsTab = ({
         {error && data.length === 0 ? (
           <ErrorBanner
             message={t('admin:ops_queue_jobs_load_failed', { reason: getErrText(error) })}
-            onRetry={() => void getData(pageNumRef.current)}
+            onRetry={() => void getData()}
           />
         ) : isLoading && data.length === 0 ? (
           <VStack align={'stretch'} spacing={3}>
@@ -697,10 +691,9 @@ const QueueSchedulersTab = ({
 }) => {
   const { t } = useSafeTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pageNumRef = useRef(1);
   const prevSignalRef = useRef(refreshSignal);
 
-  const { data, isLoading, error, paginationProps, pageNum, getData } = usePagination(
+  const { data, isLoading, error, paginationProps, getData } = usePagination(
     getAdminOpsQueueSchedulers,
     {
       defaultPageSize: OPS_QUEUE_DEFAULT_PAGE_SIZE,
@@ -713,10 +706,6 @@ const QueueSchedulersTab = ({
   );
 
   useEffect(() => {
-    pageNumRef.current = pageNum;
-  }, [pageNum]);
-
-  useEffect(() => {
     onLoadingChange(isLoading);
     return () => {
       onLoadingChange(false);
@@ -726,7 +715,7 @@ const QueueSchedulersTab = ({
   useEffect(() => {
     if (refreshSignal === prevSignalRef.current) return;
     prevSignalRef.current = refreshSignal;
-    void getData(pageNumRef.current);
+    void getData();
   }, [getData, refreshSignal]);
 
   return (
@@ -743,7 +732,7 @@ const QueueSchedulersTab = ({
         {error && data.length === 0 ? (
           <ErrorBanner
             message={t('admin:ops_queue_schedulers_load_failed', { reason: getErrText(error) })}
-            onRetry={() => void getData(pageNumRef.current)}
+            onRetry={() => void getData()}
           />
         ) : isLoading && data.length === 0 ? (
           <VStack align={'stretch'} spacing={3}>
@@ -805,10 +794,9 @@ const QueueRecentEventsTab = ({
 }) => {
   const { t } = useSafeTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const pageNumRef = useRef(1);
   const prevSignalRef = useRef(refreshSignal);
 
-  const { data, isLoading, error, paginationProps, pageNum, getData } = usePagination(
+  const { data, isLoading, error, paginationProps, getData } = usePagination(
     getAdminOpsQueueEvents,
     {
       defaultPageSize: OPS_QUEUE_DEFAULT_PAGE_SIZE,
@@ -821,10 +809,6 @@ const QueueRecentEventsTab = ({
   );
 
   useEffect(() => {
-    pageNumRef.current = pageNum;
-  }, [pageNum]);
-
-  useEffect(() => {
     onLoadingChange(isLoading);
     return () => {
       onLoadingChange(false);
@@ -834,7 +818,7 @@ const QueueRecentEventsTab = ({
   useEffect(() => {
     if (refreshSignal === prevSignalRef.current) return;
     prevSignalRef.current = refreshSignal;
-    void getData(pageNumRef.current);
+    void getData();
   }, [getData, refreshSignal]);
 
   return (
@@ -851,7 +835,7 @@ const QueueRecentEventsTab = ({
         {error && data.length === 0 ? (
           <ErrorBanner
             message={t('admin:ops_queue_events_load_failed', { reason: getErrText(error) })}
-            onRetry={() => void getData(pageNumRef.current)}
+            onRetry={() => void getData()}
           />
         ) : isLoading && data.length === 0 ? (
           <VStack align={'stretch'} spacing={2}>

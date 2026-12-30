@@ -1,13 +1,16 @@
+import { ensureSharedQueueOpsObserver } from '../../../../common/opsQueue/events';
 import { recoverJobs } from '../../../../common/system/mqRecovery';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { teamDeleteProcessor } from './processor';
 import { teamDeleteMQService, type TeamDeleteJobData } from '@fastgpt/dal/redis/bullmq';
+import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 
 export type { TeamDeleteJobData } from '@fastgpt/dal/redis/bullmq';
 
 // 创建工作进程
 export const initTeamDeleteWorker = () => {
+  ensureSharedQueueOpsObserver([QueueNames.teamDelete]);
   return teamDeleteMQService.getWorker(teamDeleteProcessor);
 };
 

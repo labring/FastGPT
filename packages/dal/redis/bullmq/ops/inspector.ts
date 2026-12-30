@@ -613,28 +613,31 @@ export class BullMQOpsInspector {
       'listSchedulers.details'
     );
 
+    const readHashString = (hashObj: Record<string, unknown>, key: string): string | undefined => {
+      const value = hashObj[key];
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    };
+
     const list: RawBullMQSchedulerSnapshot[] = [];
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
       const rawHash = detailResults[i]?.[1];
-      const hash =
-        typeof rawHash === 'object' && rawHash !== null && !Array.isArray(rawHash)
-          ? (rawHash as Record<string, string>)
-          : {};
+      if (typeof rawHash !== 'object' || rawHash === null || Array.isArray(rawHash)) continue;
       // 定时规则在两次 Pipeline 之间已被并发删除时跳过空 Hash，避免返回空占位项。
-      if (Object.keys(hash).length === 0) continue;
+      if (Object.keys(rawHash).length === 0) continue;
 
+      const hash = rawHash as Record<string, unknown>;
       list.push({
         key: entry.key,
-        name: hash.name || entry.key,
+        name: readHashString(hash, 'name') ?? entry.key,
         nextRunMs: entry.nextRunMs,
-        pattern: hash.pattern || undefined,
+        pattern: readHashString(hash, 'pattern'),
         everyMs: toOptionalNonNegInt(hash.every),
-        tz: hash.tz || undefined,
+        tz: readHashString(hash, 'tz'),
         iterationCount: toOptionalNonNegInt(hash.ic),
         limit: toOptionalNonNegInt(hash.limit),
         endDateMs: toOptionalTimestamp(hash.endDate),
-        rawData: safeJsonParse(hash.data)
+        rawData: safeJsonParse(readHashString(hash, 'data'))
       });
     }
 

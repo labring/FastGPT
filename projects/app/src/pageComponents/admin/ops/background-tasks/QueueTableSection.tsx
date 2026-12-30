@@ -57,7 +57,6 @@ export default function QueueTableSection({
       filterQueueSummaries({
         queues,
         statusFilter,
-        domainFilter: 'all',
         keyword: keywordInput,
         getDisplayName: (queueName) => t(getQueueNameLabelKey(queueName))
       }),
@@ -285,14 +284,10 @@ export default function QueueTableSection({
 
                   const rowCells = (
                     <>
-                      {/* 队列名：6px 状态灯点 + 单行中文名（悬停显示英文队列 ID） */}
+                      {/* 队列名：6px 状态灯点 + 单行本地化名称（仅溢出时显示完整名称 Tooltip，英文队列 ID 在抽屉查看） */}
                       <Flex alignItems={'center'} gap={2.5} minW={0} pr={3}>
                         <QueueStatusDot status={dotStatus} />
-                        <MyTooltip
-                          label={item.queueName}
-                          shouldWrapChildren={false}
-                          isDisabled={item.queueName === UNKNOWN_ENUM_VALUE}
-                        >
+                        <MyTooltip label={queueLabel} showOnlyWhenOverflow>
                           <Box
                             minW={0}
                             overflow={'hidden'}

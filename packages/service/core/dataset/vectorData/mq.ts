@@ -11,6 +11,7 @@ import {
   type PgDatasetIndexScope
 } from '../../../common/vectorDB/pg/datasetIndex';
 import { ensureOpenGaussDatasetIndex } from '../../../common/vectorDB/opengauss/datasetIndex';
+import { ensureSharedQueueOpsObserver } from '../../../common/opsQueue/events';
 import { getLogger, LogCategories } from '../../../common/logger';
 import {
   findDatasetVectorData,
@@ -171,6 +172,7 @@ export const processDatasetVectorIndex = async (
 export const initDatasetVectorIndexWorker = async () => {
   const provider = getVectorType();
   if (provider !== 'pg' && provider !== 'opengauss') return;
+  ensureSharedQueueOpsObserver([QueueNames.datasetVectorIndex]);
   await getDatasetVectorIndexQueue().setGlobalConcurrency(1);
   return bullMQ.getWorker<PgDatasetIndexScope>(
     QueueNames.datasetVectorIndex,

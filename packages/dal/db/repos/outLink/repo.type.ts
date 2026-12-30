@@ -103,6 +103,13 @@ export const OutLinkNameReadSchema = OutLinkReadSchema.pick({
 });
 export type OutLinkNameDTO = z.infer<typeof OutLinkNameReadSchema>;
 
+/** 按 `shareId` 与渠道类型批量回填名称使用的窄读契约。 */
+export const OutLinkShareNameReadSchema = OutLinkReadSchema.pick({
+  shareId: true,
+  name: true
+});
+export type OutLinkShareNameDTO = z.infer<typeof OutLinkShareNameReadSchema>;
+
 /** 历史对话来源回填迁移按 `shareId` 核验归属与渠道类型使用的窄读契约。 */
 export const OutLinkPublishSourceRefReadSchema = OutLinkReadSchema.pick({
   _id: true,
@@ -275,6 +282,9 @@ export type OutLinkRepository = {
   findByShareIdAndType: (
     params: { shareId: string; type: PublishChannelEnum } & DbReadOptions
   ) => Promise<OutLinkDTO | null>;
+  listNamesByShareIdsAndType?: (
+    params: { shareIds: readonly string[]; type: PublishChannelEnum } & DbReadOptions
+  ) => Promise<OutLinkShareNameDTO[]>;
   findPublicShareMetaByShareId: (
     params: { shareId: string } & DbReadOptions
   ) => Promise<OutLinkPublicShareMetaDTO | null>;

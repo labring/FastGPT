@@ -29,6 +29,7 @@ import {
   OutLinkPublishSourceRefReadSchema,
   OutLinkReadSchema,
   OutLinkShareIdReadSchema,
+  OutLinkShareNameReadSchema,
   OutLinkTypeCountReadSchema,
   OutLinkWechatBindingSchema,
   UpdateMcpOutLinkWriteSchema,
@@ -47,6 +48,7 @@ import {
   type OutLinkPublishSourceRefDTO,
   type OutLinkRepository,
   type OutLinkShareIdDTO,
+  type OutLinkShareNameDTO,
   type OutLinkTypeCountDTO,
   type OutLinkWechatBindingInput,
   type UpdateMcpOutLinkWriteInput,
@@ -227,6 +229,30 @@ export class MongoOutLinkRepository
 
     const doc = await this.model.findOne({ shareId, type }, OUT_LINK_PROJECTION, readOpts).lean();
     return this.parseNullable(doc === null ? null : normalizeRawOutLink(doc));
+  }
+
+  async listNamesByShareIdsAndType({
+    shareIds,
+    type,
+    tx,
+    useReadReplica
+  }: {
+    shareIds: readonly string[];
+    type: PublishChannelEnum;
+  } & DbReadOptions): Promise<OutLinkShareNameDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const uniqueShareIds = dedupeNonEmptyStrings(shareIds);
+    if (uniqueShareIds.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: uniqueShareIds,
+      buildFilter: (shareIdFilter) => ({ shareId: shareIdFilter, type }),
+      projection: { _id: 0, shareId: 1, name: 1 },
+      readSchema: OutLinkShareNameReadSchema,
+      readOpts
+    });
   }
 
   async findPublicShareMetaByShareId({

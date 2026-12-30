@@ -9,7 +9,7 @@ import { MongoRepositoryBase } from '../../../mongo/base';
 import { applyKeysetCursor } from '../../../mongo/query';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbSession } from '../../../types';
+import type { DbReadOptions, DbSession } from '../../../types';
 import {
   CompleteEvaluationWriteSchema,
   CreateEvaluationWriteSchema,
@@ -18,6 +18,7 @@ import {
   EvaluationAuthReadSchema,
   EvaluationIdReadSchema,
   EvaluationListItemReadSchema,
+  EvaluationNameReadSchema,
   EvaluationReadSchema,
   MAX_EVALUATION_BATCH_LIMIT,
   MAX_EVALUATION_PAGE_LIMIT,
@@ -27,6 +28,7 @@ import {
   type EvaluationAuthDTO,
   type EvaluationDTO,
   type EvaluationListItemDTO,
+  type EvaluationNameDTO,
   type EvaluationRepository,
   type SetEvaluationErrorWriteInput
 } from '../repo.type';
@@ -130,6 +132,26 @@ export class MongoEvaluationRepository
 
     const doc = await this.model.findOne({ _id: idOid }, EVALUATION_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
+  }
+
+  async listNamesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<EvaluationNameDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const oids = this.validUniqueOids(ids);
+    if (oids.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: oids,
+      projection: { _id: 1, name: 1 },
+      readSchema: EvaluationNameReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({ _id: idFilter })
+    });
   }
 
   async findAuthByIdAndTeamId({

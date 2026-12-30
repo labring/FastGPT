@@ -49,6 +49,7 @@ import {
   DatasetCollectionIdTypeReadSchema,
   DatasetCollectionListItemReadSchema,
   DatasetCollectionMoveSourceStateReadSchema,
+  DatasetCollectionIdNameReadSchema,
   DatasetCollectionNameReadSchema,
   DatasetCollectionParentLinkReadSchema,
   DatasetCollectionParseRawTextKeyReadSchema,
@@ -81,6 +82,7 @@ import {
   type DatasetCollectionAuditDisplayDTO,
   type DatasetCollectionDTO,
   type DatasetCollectionIdDatasetDTO,
+  type DatasetCollectionIdNameDTO,
   type DatasetCollectionIdParentDTO,
   type DatasetCollectionIdTypeDTO,
   type DatasetCollectionListFilter,
@@ -717,6 +719,27 @@ export class MongoDatasetCollectionRepository
 
     const row = await this.model.findOne({ _id: idOid }, NAME_ONLY_PROJECTION, readOpts).lean();
     return this.parseNullable(row, DatasetCollectionNameReadSchema)?.name ?? null;
+  }
+
+  async listNamesByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: { ids: readonly string[] } & DbReadOptions): Promise<DatasetCollectionIdNameDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const oids = this.validUniqueOids(ids);
+    if (oids.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      projection: { _id: 1, name: 1 },
+      readSchema: DatasetCollectionIdNameReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({ _id: idFilter })
+    });
   }
 
   async findDatasetIdById({

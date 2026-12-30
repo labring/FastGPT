@@ -1,4 +1,3 @@
-import dayjs from 'dayjs';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type {
   OpsEventLevel,
@@ -8,7 +7,6 @@ import type {
 import {
   OpsQueueDomainValues,
   OpsQueueErrorCategoryValues,
-  type OpsQueueDeliverySemantics,
   type OpsQueueDomain,
   type OpsQueueErrorCategory,
   type OpsQueueEventOperation,
@@ -17,21 +15,21 @@ import {
   type OpsQueueRefType
 } from '@fastgpt/global/common/opsQueue/constants';
 import type {
-  OpsQueueDeliverySemanticsRead,
   OpsQueueDomainRead,
   OpsQueueErrorCategoryRead,
   OpsQueueEventOperationRead,
-  OpsQueueJobStateRead,
   OpsQueueNameRead,
   OpsQueueRefTypeRead
 } from '@fastgpt/global/common/opsQueue/type';
-import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { shadowLight } from '@fastgpt/web/styles/theme';
 import type {
   AdminOpsQueueEventCategoryCount,
   AdminOpsQueueSummaryItem
 } from '@fastgpt/global/openapi/admin/ops/queue';
+import { formatCompactCount, formatDateTime, formatShortDateTime } from '../agent-sandbox/utils';
+
+export { formatCompactCount, formatDateTime, formatShortDateTime };
 
 export const TABULAR_NUMS_SX = { fontVariantNumeric: 'tabular-nums' } as const;
 export const FOCUS_VISIBLE_SX = { outline: 'none', boxShadow: shadowLight } as const;
@@ -39,7 +37,6 @@ export const FAST_TRANSITION =
   'background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms cubic-bezier(0.22, 1, 0.36, 1)';
 
 export type QueueStatusFilter = 'all' | 'failed' | 'waiting' | 'active' | 'delayed';
-export type QueueDomainFilter = 'all' | OpsQueueDomain;
 export type QueueLagLevel = 'normal' | 'warn' | 'error';
 export type QueueRowSeverity = 'normal' | 'warn' | 'error';
 export type QueueDrawerTab = OpsQueueJobState | 'schedulers' | 'events';
@@ -79,13 +76,6 @@ export const OPS_QUEUE_NAME_LABEL_KEY_MAP = {
   sendInform: i18nT('admin:ops_queue_name_sendInform'),
   modelDeprecationInform: i18nT('admin:ops_queue_name_modelDeprecationInform')
 } as const satisfies Record<OpsQueueName, string>;
-
-export const OPS_QUEUE_JOB_STATE_LABEL_KEY_MAP = {
-  failed: i18nT('admin:ops_queue_state_failed'),
-  waiting: i18nT('admin:ops_queue_state_waiting'),
-  active: i18nT('admin:ops_queue_state_active'),
-  delayed: i18nT('admin:ops_queue_state_delayed')
-} as const satisfies Record<OpsQueueJobState, string>;
 
 export const OPS_QUEUE_EVENT_LEVEL_LABEL_KEY_MAP = {
   error: i18nT('admin:ops_queue_event_level_error'),
@@ -130,11 +120,6 @@ export const OPS_QUEUE_EVENT_RANGE_LABEL_KEY_MAP = {
   '7d': i18nT('admin:ops_queue_event_range_7d')
 } as const satisfies Record<OpsEventTimeRange, string>;
 
-export const OPS_QUEUE_DELIVERY_LABEL_KEY_MAP = {
-  at_most_once: i18nT('admin:ops_queue_delivery_at_most_once'),
-  at_least_once: i18nT('admin:ops_queue_delivery_at_least_once')
-} as const satisfies Record<OpsQueueDeliverySemantics, string>;
-
 /** 单点收敛业务域文案键，未知跨版本域降级为「未知」。 */
 export const getQueueDomainLabelKey = (domain: OpsQueueDomainRead): string =>
   domain === UNKNOWN_ENUM_VALUE
@@ -146,12 +131,6 @@ export const getQueueNameLabelKey = (queueName: OpsQueueNameRead): string =>
   queueName === UNKNOWN_ENUM_VALUE
     ? i18nT('common:UnKnow')
     : (OPS_QUEUE_NAME_LABEL_KEY_MAP[queueName] ?? i18nT('common:UnKnow'));
-
-/** 单点收敛任务状态文案键，未知跨版本状态降级为「未知」。 */
-export const getQueueJobStateLabelKey = (state: OpsQueueJobStateRead): string =>
-  state === UNKNOWN_ENUM_VALUE
-    ? i18nT('common:UnKnow')
-    : (OPS_QUEUE_JOB_STATE_LABEL_KEY_MAP[state] ?? i18nT('common:UnKnow'));
 
 /** 单点收敛异常事件级别文案键，未知跨版本级别降级为「未知」。 */
 export const getQueueEventLevelLabelKey = (level: OpsEventLevelRead): string =>
@@ -175,12 +154,6 @@ export const getQueueRefTypeLabelKey = (refType: OpsQueueRefTypeRead): string =>
   refType === UNKNOWN_ENUM_VALUE
     ? i18nT('common:UnKnow')
     : (OPS_QUEUE_REF_TYPE_LABEL_KEY_MAP[refType] ?? i18nT('common:UnKnow'));
-
-/** 单点收敛投递语义文案键，未知跨版本语义降级为「未知」。 */
-export const getQueueDeliveryLabelKey = (semantics: OpsQueueDeliverySemanticsRead): string =>
-  semantics === UNKNOWN_ENUM_VALUE
-    ? i18nT('common:UnKnow')
-    : (OPS_QUEUE_DELIVERY_LABEL_KEY_MAP[semantics] ?? i18nT('common:UnKnow'));
 
 /** 将毫秒时长格式化为紧凑可读文本（ms / s / m s / h m），并守卫非法值与零值边界。 */
 export function formatDurationMs(durationMs?: number | null): string {
@@ -225,27 +198,6 @@ export function formatQueueWaitMs(waitingMs?: number | null): string {
     return '-';
   }
   return formatDurationMs(waitingMs);
-}
-
-/** 将大计数压缩为紧凑展示（如 1250 -> 1.3k），保持顶栏与筛选计数宽度稳定。 */
-export function formatCompactCount(count: number): string {
-  if (!Number.isFinite(count) || count < 0) return '0';
-  if (count >= 10_000) return `${(count / 1_000).toFixed(0)}k`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
-  return String(count);
-}
-
-/** 格式化 ISO 时间为秒级完整时间文本。 */
-export function formatDateTime(iso?: string | null): string {
-  if (!iso) return '-';
-  const parsed = dayjs(iso);
-  return parsed.isValid() ? formatTime2YMDHMS(parsed.toDate()) : '-';
-}
-
-/** 格式化 ISO 时间为紧凑无年份秒级时间（MM-DD HH:mm:ss）。 */
-export function formatShortDateTime(iso?: string | null): string {
-  const full = formatDateTime(iso);
-  return full.length > 5 ? full.slice(5) : full;
 }
 
 /** 格式化 ISO 时间为时分秒（HH:mm:ss），用于页头快照时间提示。 */
@@ -310,23 +262,20 @@ export function getQueueRowSeverity(
   return 'normal';
 }
 
-/** 按状态、业务域与关键词筛选实时队列清单（不修改原数组）。 */
+/** 按状态与关键词筛选实时队列清单（不修改原数组）。 */
 export function filterQueueSummaries({
   queues,
   statusFilter,
-  domainFilter,
   keyword,
   getDisplayName
 }: {
   queues: readonly AdminOpsQueueSummaryItem[];
   statusFilter: QueueStatusFilter;
-  domainFilter: QueueDomainFilter;
   keyword: string;
   getDisplayName?: (queueName: OpsQueueNameRead) => string;
 }): AdminOpsQueueSummaryItem[] {
   const normalizedKeyword = keyword.trim().toLowerCase();
   return queues.filter((item) => {
-    if (domainFilter !== 'all' && item.domain !== domainFilter) return false;
     if (statusFilter === 'failed' && item.counts.failed <= 0) return false;
     if (
       statusFilter === 'waiting' &&

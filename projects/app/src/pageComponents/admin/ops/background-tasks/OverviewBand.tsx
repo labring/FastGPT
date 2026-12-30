@@ -2,6 +2,7 @@
 import React from 'react';
 import { Box, Flex, Grid, HStack, Skeleton, Text } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { OpsQueueName } from '@fastgpt/global/common/opsQueue/constants';
 import type { GetAdminOpsQueueOverviewResponse } from '@fastgpt/global/openapi/admin/ops/queue';
@@ -34,11 +35,7 @@ type OverviewBandProps = {
 
 type DistributionMetricDef = {
   key: Exclude<QueueStatusFilter, 'all'>;
-  labelKey:
-    | 'admin:ops_queue_dist_waiting'
-    | 'admin:ops_queue_dist_active'
-    | 'admin:ops_queue_dist_delayed'
-    | 'admin:ops_queue_dist_failed';
+  labelKey: string;
   color: string;
   activeTextColor: string;
   count: number;
@@ -83,7 +80,7 @@ export default function OverviewBand({
   const metrics: DistributionMetricDef[] = [
     {
       key: 'waiting',
-      labelKey: 'admin:ops_queue_dist_waiting',
+      labelKey: i18nT('admin:ops_queue_dist_waiting'),
       color: 'yellow.500',
       activeTextColor: 'myGray.900',
       count: waiting,
@@ -91,7 +88,7 @@ export default function OverviewBand({
     },
     {
       key: 'active',
-      labelKey: 'admin:ops_queue_dist_active',
+      labelKey: i18nT('admin:ops_queue_dist_active'),
       color: 'primary.500',
       activeTextColor: 'myGray.900',
       count: active,
@@ -99,7 +96,7 @@ export default function OverviewBand({
     },
     {
       key: 'delayed',
-      labelKey: 'admin:ops_queue_dist_delayed',
+      labelKey: i18nT('admin:ops_queue_dist_delayed'),
       color: 'myGray.400',
       activeTextColor: 'myGray.900',
       count: delayed,
@@ -107,7 +104,7 @@ export default function OverviewBand({
     },
     {
       key: 'failed',
-      labelKey: 'admin:ops_queue_dist_failed',
+      labelKey: i18nT('admin:ops_queue_dist_failed'),
       color: 'red.500',
       activeTextColor: 'red.600',
       count: failed,

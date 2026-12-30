@@ -21,9 +21,9 @@ const mocks = vi.hoisted(() => ({
   opsEventCountRecent: vi.fn(),
   opsEventFindPage: vi.fn(),
   datasetListNamesByIds: vi.fn(),
-  collectionFindByIds: vi.fn(),
-  outLinkFindByShareIdAndType: vi.fn(),
-  evaluationFindById: vi.fn(),
+  collectionListNamesByIds: vi.fn(),
+  outLinkListNamesByShareIdsAndType: vi.fn(),
+  evaluationListNamesByIds: vi.fn(),
   getTeamNameMap: vi.fn(),
   getAppNameAndDeletedMap: vi.fn(),
   getSkillNameAndDeletedMap: vi.fn(),
@@ -58,11 +58,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
         case 'DatasetRepository':
           return { listNamesByIds: mocks.datasetListNamesByIds };
         case 'DatasetCollectionRepository':
-          return { findByIds: mocks.collectionFindByIds };
+          return { listNamesByIds: mocks.collectionListNamesByIds };
         case 'OutLinkRepository':
-          return { findByShareIdAndType: mocks.outLinkFindByShareIdAndType };
+          return { listNamesByShareIdsAndType: mocks.outLinkListNamesByShareIdsAndType };
         case 'EvaluationRepository':
-          return { findById: mocks.evaluationFindById };
+          return { listNamesByIds: mocks.evaluationListNamesByIds };
         default:
           throw new Error(`Unexpected repo token in test: ${token.name}`);
       }
@@ -149,9 +149,9 @@ describe('Admin Ops Queue API routes', () => {
     mocks.listJobs.mockResolvedValue({ total: 0, list: [] });
     mocks.listSchedulers.mockResolvedValue({ total: 0, list: [] });
     mocks.datasetListNamesByIds.mockResolvedValue([]);
-    mocks.collectionFindByIds.mockResolvedValue([]);
-    mocks.outLinkFindByShareIdAndType.mockResolvedValue(null);
-    mocks.evaluationFindById.mockResolvedValue(null);
+    mocks.collectionListNamesByIds.mockResolvedValue([]);
+    mocks.outLinkListNamesByShareIdsAndType.mockResolvedValue([]);
+    mocks.evaluationListNamesByIds.mockResolvedValue([]);
     mocks.getTeamNameMap.mockResolvedValue(new Map());
     mocks.getAppNameAndDeletedMap.mockResolvedValue(new Map());
     mocks.getSkillNameAndDeletedMap.mockResolvedValue(new Map());
@@ -270,15 +270,17 @@ describe('Admin Ops Queue API routes', () => {
         }
       ]
     });
-    mocks.outLinkFindByShareIdAndType.mockResolvedValueOnce({ name: '客服微信号' });
+    mocks.outLinkListNamesByShareIdsAndType.mockResolvedValueOnce([
+      { shareId: 'wx-share-1', name: '客服微信号' }
+    ]);
 
     const jobsRes = await Call(jobsHandler, {
       method: 'GET',
       query: { queueName: 'wechatReply', state: 'failed', pageNum: 1, pageSize: 20 }
     });
     expect(jobsRes.code).toBe(200);
-    expect(mocks.outLinkFindByShareIdAndType).toHaveBeenCalledWith({
-      shareId: 'wx-share-1',
+    expect(mocks.outLinkListNamesByShareIdsAndType).toHaveBeenCalledWith({
+      shareIds: ['wx-share-1'],
       type: PublishChannelEnum.wechat,
       useReadReplica: true
     });
@@ -343,7 +345,9 @@ describe('Admin Ops Queue API routes', () => {
       ],
       summaryByCategory: [{ category: 'job_transient_failed', count: 1 }]
     });
-    mocks.collectionFindByIds.mockResolvedValueOnce([{ _id: COLLECTION_ID, name: '说明书.pdf' }]);
+    mocks.collectionListNamesByIds.mockResolvedValueOnce([
+      { _id: COLLECTION_ID, name: '说明书.pdf' }
+    ]);
     mocks.getTeamNameMap.mockResolvedValueOnce(new Map([[TEAM_ID, '核心研发团队']]));
     mocks.getUsernameMap.mockResolvedValueOnce(new Map([[USER_ID, 'alice']]));
 
@@ -368,7 +372,7 @@ describe('Admin Ops Queue API routes', () => {
     // Simulate dataset batch lookup outage -> fail-open (name: null, deleted: false)
     mocks.datasetListNamesByIds.mockRejectedValueOnce(new Error('replica offline password=secret'));
     // Collection missing valid ID -> deleted: true
-    mocks.collectionFindByIds.mockResolvedValueOnce([]);
+    mocks.collectionListNamesByIds.mockResolvedValueOnce([]);
     // App soft-deleted
     mocks.getAppNameAndDeletedMap.mockResolvedValueOnce(
       new Map([[APP_ID, { name: 'Old App', deleted: true }]])
@@ -378,10 +382,10 @@ describe('Admin Ops Queue API routes', () => {
       new Map([[SKILL_ID, { name: 'SQL Skill', deleted: false }]])
     );
     mocks.getUsernameMap.mockResolvedValueOnce(new Map([[USER_ID, 'bob']]));
-    // Evaluation single lookup fails -> fail-open (name: null, deleted: false)
-    mocks.evaluationFindById.mockRejectedValueOnce(new Error('eval lookup timeout'));
+    // Evaluation batch lookup fails -> fail-open (name: null, deleted: false)
+    mocks.evaluationListNamesByIds.mockRejectedValueOnce(new Error('eval lookup timeout'));
     // OutLink missing -> deleted: true
-    mocks.outLinkFindByShareIdAndType.mockResolvedValueOnce(null);
+    mocks.outLinkListNamesByShareIdsAndType.mockResolvedValueOnce([]);
 
     const rawJobs: RawAdminOpsQueueJobItem[] = [
       {
@@ -430,12 +434,12 @@ describe('Admin Ops Queue API routes', () => {
       ids: [DATASET_ID],
       useReadReplica: true
     });
-    expect(mocks.collectionFindByIds).toHaveBeenCalledWith({
+    expect(mocks.collectionListNamesByIds).toHaveBeenCalledWith({
       ids: [MISSING_ID],
       useReadReplica: true
     });
-    expect(mocks.evaluationFindById).toHaveBeenCalledWith({
-      id: EVAL_ID,
+    expect(mocks.evaluationListNamesByIds).toHaveBeenCalledWith({
+      ids: [EVAL_ID],
       useReadReplica: true
     });
     expect(mocks.loggerWarn).toHaveBeenCalledTimes(2);
