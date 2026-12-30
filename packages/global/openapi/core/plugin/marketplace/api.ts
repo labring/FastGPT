@@ -379,7 +379,7 @@ export const BatchDownloadMarketplaceToolsQuerySchema = z.object({
     }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type BatchDownloadMarketplaceToolsQueryType = z.infer<
@@ -398,7 +398,7 @@ export const BatchDownloadMarketplaceToolsBodySchema = z.object({
     }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type BatchDownloadMarketplaceToolsBodyType = z.infer<

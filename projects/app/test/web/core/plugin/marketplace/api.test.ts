@@ -3,12 +3,14 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { browserSession } from '@fastgpt/web/common/auth/session';
 import { instance } from '@/web/common/api/request';
 import {
-  getMarketplaceDownloadURLs,
   getMarketplaceToolDetail,
   getMarketplaceTools,
   getMarketplaceToolVersions
 } from '@/web/core/plugin/marketplace/api';
-import { buildMarketplaceDisplayTools } from '@/web/core/plugin/marketplace/utils';
+import {
+  buildMarketplaceBatchDownloadUrls,
+  buildMarketplaceDisplayTools
+} from '@/web/core/plugin/marketplace/utils';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 
 vi.mock('@fastgpt/web/common/system/utils', () => ({
@@ -252,55 +254,26 @@ describe('app marketplace api client read boundary', () => {
     ]);
   });
 
-  it('passes plugin type in getMarketplaceDownloadURLs and detects same-version externalDataset etag updates', async () => {
-    requestSpy
-      .mockResolvedValueOnce({
-        data: {
-          code: 200,
-          message: '',
-          data: ['https://cdn.example.com/dify-dataset.pkg']
-        },
-        headers: {},
-        config: {}
-      })
-      .mockResolvedValueOnce({
-        data: {
-          code: 200,
-          message: '',
-          data: ['https://cdn.example.com/tool-a.pkg']
-        },
-        headers: {},
-        config: {}
-      });
+  it('passes plugin type in batch ZIP download URLs and detects same-version externalDataset etag updates', () => {
+    const externalDatasetUrls = buildMarketplaceBatchDownloadUrls({
+      marketplaceUrl: 'https://marketplace.example.com',
+      toolIds: ['dify-dataset'],
+      type: 'externalDataset'
+    });
+    expect(externalDatasetUrls).toHaveLength(1);
+    const externalUrl = new URL(externalDatasetUrls[0]);
+    expect(externalUrl.pathname).toMatch(/^\/api\/tool\/batchDownload\/.+\.zip$/);
+    expect(externalUrl.searchParams.getAll('toolIds')).toEqual(['dify-dataset']);
+    expect(externalUrl.searchParams.get('type')).toBe('externalDataset');
 
-    await expect(getMarketplaceDownloadURLs(['dify-dataset'], 'externalDataset')).resolves.toEqual([
-      'https://cdn.example.com/dify-dataset.pkg'
-    ]);
-    expect(requestSpy).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        url: '/marketplace/api/tool/getDownloadUrl',
-        method: 'POST',
-        data: {
-          toolIds: ['dify-dataset'],
-          type: 'externalDataset'
-        }
-      })
-    );
-
-    await expect(getMarketplaceDownloadURLs(['tool-a'])).resolves.toEqual([
-      'https://cdn.example.com/tool-a.pkg'
-    ]);
-    expect(requestSpy).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        url: '/marketplace/api/tool/getDownloadUrl',
-        method: 'POST',
-        data: {
-          toolIds: ['tool-a']
-        }
-      })
-    );
+    const defaultToolUrls = buildMarketplaceBatchDownloadUrls({
+      marketplaceUrl: 'https://marketplace.example.com',
+      toolIds: ['tool-a']
+    });
+    expect(defaultToolUrls).toHaveLength(1);
+    const defaultUrl = new URL(defaultToolUrls[0]);
+    expect(defaultUrl.searchParams.getAll('toolIds')).toEqual(['tool-a']);
+    expect(defaultUrl.searchParams.has('type')).toBe(false);
 
     const installedDify = {
       id: 'dify-dataset',

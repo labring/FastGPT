@@ -14,8 +14,7 @@ import {
   type GetMarketplaceToolDetailResponseType,
   type GetMarketplaceToolTagsResponseType,
   type GetMarketplaceToolVersionsResponseType,
-  type GetMarketplaceDownloadUrlResponseType,
-  type GetMarketplaceDownloadUrlsResponseType
+  type GetMarketplaceDownloadUrlResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
 const normalizeMarketplacePluginType = (type: unknown) =>
@@ -74,15 +73,6 @@ export const getMarketplaceDownloadURL = ({
     params: {
       toolId,
       ...(version ? { version } : {}),
-      ...(type ? { type } : {})
-    }
-  });
-
-export const getMarketplaceDownloadURLs = (toolIds: string[], type?: MarketplacePluginType) =>
-  POST<GetMarketplaceDownloadUrlsResponseType>({
-    url: '/marketplace/api/tool/getDownloadUrl',
-    data: {
-      toolIds,
       ...(type ? { type } : {})
     }
   });

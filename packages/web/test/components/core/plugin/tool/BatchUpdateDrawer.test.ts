@@ -625,7 +625,8 @@ describe('BatchUpdateDrawer', () => {
 
     retryBtn!.focus();
     expect(document.activeElement).toBe(retryBtn);
-    const focusVisibleRule = Array.from(document.styleSheets)
+    const retryClasses = Array.from(retryBtn!.classList);
+    const retryFocusVisibleRules = Array.from(document.styleSheets)
       .flatMap((sheet) => {
         try {
           return Array.from(sheet.cssRules);
@@ -633,9 +634,32 @@ describe('BatchUpdateDrawer', () => {
           return [];
         }
       })
-      .map((rule) => rule.cssText)
-      .find((text) => text.includes('focus-visible') && text.includes('outline'));
-    expect(focusVisibleRule).toBeTruthy();
+      .filter((rule): rule is CSSStyleRule => 'selectorText' in rule && 'style' in rule)
+      .filter((rule) => {
+        const selectors = rule.selectorText.split(',').map((selector) => selector.trim());
+        return selectors.some((selector) =>
+          retryClasses.some(
+            (className) =>
+              selector.includes(`.${className}:focus-visible`) ||
+              selector.includes(`.${className}[data-focus-visible]`)
+          )
+        );
+      });
+    const hasVisibleFocusRing = retryFocusVisibleRules.some((rule) => {
+      const css = rule.cssText;
+      const hasSolidOutline = /\boutline\s*:\s*2px\s+solid\b/i.test(css);
+      const hasPrimaryColor =
+        /outline-color\s*:\s*var\(--chakra-colors-primary-600\)/i.test(css) ||
+        /primary-600/i.test(css);
+      const hasOutlineOffset = /\boutline-offset\s*:\s*2px\b/i.test(css);
+      return (
+        hasSolidOutline &&
+        hasPrimaryColor &&
+        hasOutlineOffset &&
+        !/\boutline\s*:\s*none\b/i.test(css)
+      );
+    });
+    expect(hasVisibleFocusRing).toBe(true);
 
     await act(async () => {
       retryBtn!.click();

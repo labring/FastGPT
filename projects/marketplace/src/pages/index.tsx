@@ -584,13 +584,17 @@ const ToolkitMarketplaceContent = ({
                   borderColor={'myGray.200'}
                   alignItems={'center'}
                   mr={[0, 3]}
-                  flexShrink={0}
+                  maxW={'full'}
+                  minW={0}
+                  overflowX={'auto'}
+                  flexShrink={[1, 0]}
                   userSelect={'none'}
                 >
                   <Button
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
@@ -606,6 +610,7 @@ const ToolkitMarketplaceContent = ({
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
@@ -621,6 +626,7 @@ const ToolkitMarketplaceContent = ({
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
@@ -827,12 +833,15 @@ const ToolkitMarketplaceContent = ({
               borderColor={'myGray.200'}
               alignItems={'center'}
               gap={1}
+              maxW={'full'}
+              overflowX={'auto'}
               userSelect={'none'}
             >
               <Button
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
                 fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
@@ -848,6 +857,7 @@ const ToolkitMarketplaceContent = ({
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
                 fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
@@ -863,6 +873,7 @@ const ToolkitMarketplaceContent = ({
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
                 fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
