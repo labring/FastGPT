@@ -487,7 +487,7 @@ describe('DatasetParamsModal', () => {
     );
 
     expect(mocks.nodeInputSelectProps?.selectedType).toBe(FlowNodeInputTypeEnum.datasetTagFilter);
-    mocks.nodeInputSelectProps?.onChange(FlowNodeInputTypeEnum.datasetTagFilterAuto);
+    mocks.nodeInputSelectProps?.onChange?.(FlowNodeInputTypeEnum.datasetTagFilterAuto);
     mocks.complete?.();
     await vi.waitFor(() =>
       expect(onSuccess).toHaveBeenCalledWith(

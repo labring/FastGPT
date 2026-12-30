@@ -19,13 +19,10 @@ import { cloneDeep } from 'lodash-es';
  * 当静态选择为空数组时返回 []，供清理 Hook 清空已失效的自定义标签条件。
  */
 export const getStaticDatasetIds = (
-  input?: Pick<FlowNodeInputItemType, 'renderTypeList' | 'selectedType' | 'value'>
+  input?: Pick<FlowNodeInputItemType, 'value'> &
+    Partial<Pick<FlowNodeInputItemType, 'renderTypeList' | 'selectedType'>>
 ): string[] | undefined => {
-  if (
-    !input ||
-    nodeInputIsReference(input as FlowNodeInputItemType) ||
-    isValidReferenceValueFormat(input.value)
-  ) {
+  if (!input || nodeInputIsReference(input) || isValidReferenceValueFormat(input.value)) {
     return undefined;
   }
   if (!Array.isArray(input.value)) return [];
