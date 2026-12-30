@@ -106,7 +106,7 @@ const Info = () => {
       >
         {isPc ? (
           <Flex w={'100%'} alignItems={'flex-start'}>
-            <Box flex={'0 0 330px'}>
+            <Box flex={'0 0 330px'} minW={0}>
               <MyInfo onOpenContact={onOpenContact} />
               <Box>
                 <Other onOpenContact={onOpenContact} />
