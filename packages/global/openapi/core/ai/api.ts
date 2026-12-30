@@ -14,19 +14,23 @@ import { OutLinkChatAuthQuerySchema } from '../../../support/permission/chat';
  * Tags: ['AI 辅助生成', 'Write']
  * ============================================================================ */
 
-export const OptimizePromptBodySchema = z.object({
-  originalPrompt: z.string().default('').meta({
-    example: '你是一个客服助手，请回答用户问题。',
-    description: '需要优化的原始 Prompt；未传时按空字符串处理'
-  }),
-  optimizerInput: z.string().meta({
-    example: '增强角色约束，并补充清晰的输出格式。',
-    description: '用户对 Prompt 的优化要求'
-  }),
-  modelId: z.string().meta({
-    description: '执行 Prompt 优化的模型 ID'
+export const OptimizePromptBodySchema = z
+  .object({
+    appId: ObjectIdSchema.optional().meta({ description: '正在编辑的应用 ID' }),
+    skillId: ObjectIdSchema.optional().meta({ description: '正在编辑的 Skill ID' }),
+    originalPrompt: z.string().default('').meta({
+      example: '你是一个客服助手，请回答用户问题。',
+      description: '需要优化的原始 Prompt；未传时按空字符串处理'
+    }),
+    optimizerInput: z.string().meta({
+      example: '增强角色约束，并补充清晰的输出格式。',
+      description: '用户对 Prompt 的优化要求'
+    }),
+    modelId: z.string().meta({
+      description: '执行 Prompt 优化的模型 ID'
+    })
   })
-});
+  .refine(({ appId, skillId }) => !(appId && skillId), 'Only one editor target is allowed');
 export type OptimizePromptBody = z.infer<typeof OptimizePromptBodySchema>;
 
 export const OptimizePromptResponseSchema = z.string().meta({
