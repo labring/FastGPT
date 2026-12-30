@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   getJobState: vi.fn(),
   remove: vi.fn(),
   setGlobalConcurrency: vi.fn(),
+  setObserver: vi.fn(),
   getWorker: vi.fn(),
   getQueue: vi.fn(),
   ensureIndex: vi.fn(),
@@ -35,7 +36,11 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn()
 }));
 vi.mock('@fastgpt/dal/redis/bullmq/binding', () => ({
-  bullMQ: { getQueue: mocks.getQueue, getWorker: mocks.getWorker }
+  bullMQ: {
+    getQueue: mocks.getQueue,
+    getWorker: mocks.getWorker,
+    setObserver: mocks.setObserver
+  }
 }));
 vi.mock('@fastgpt/service/common/vectorDB/pg/datasetIndex', () => ({
   ensurePgDatasetIndex: mocks.ensureIndex,
@@ -491,6 +496,10 @@ describe('initDatasetVectorIndexWorker', () => {
   it('sets global concurrency before creating the local worker', async () => {
     expect(await initDatasetVectorIndexWorker()).toBe('worker');
     expect(mocks.setGlobalConcurrency).toHaveBeenCalledExactlyOnceWith(1);
+    expect(mocks.setObserver).toHaveBeenCalledOnce();
+    expect(mocks.getWorker.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.setObserver.mock.invocationCallOrder[0]
+    );
     expect(mocks.getWorker.mock.invocationCallOrder[0]).toBeGreaterThan(
       mocks.setGlobalConcurrency.mock.invocationCallOrder[0]
     );

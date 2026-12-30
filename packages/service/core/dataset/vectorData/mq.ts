@@ -172,8 +172,8 @@ export const processDatasetVectorIndex = async (
 export const initDatasetVectorIndexWorker = async () => {
   const provider = getVectorType();
   if (provider !== 'pg' && provider !== 'opengauss') return;
-  ensureSharedQueueOpsObserver([QueueNames.datasetVectorIndex]);
   await getDatasetVectorIndexQueue().setGlobalConcurrency(1);
+  ensureSharedQueueOpsObserver([QueueNames.datasetVectorIndex]);
   return bullMQ.getWorker<PgDatasetIndexScope>(
     QueueNames.datasetVectorIndex,
     (job) => {
