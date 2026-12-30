@@ -134,7 +134,7 @@ const Detail = ({ datasetId, currentTab }: Props) => {
 
   return (
     <>
-      <NextHead title={datasetDetail?.name} icon={datasetDetail?.avatar} />
+      <NextHead title={datasetDetail?.name} />
 
       {isPc ? (
         <Flex h={'100%'} py={3} pl={1} pr={3} gap={2}>

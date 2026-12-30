@@ -62,7 +62,7 @@ const AppDetail = () => {
 
   return (
     <>
-      <NextHead title={appDetail.name} icon={appDetail.avatar}></NextHead>
+      <NextHead title={appDetail.name} />
       <Box h={'100%'} position={'relative'} bg={'myGray.25'}>
         {!isCurrentAppLoaded || !isChatStoreReady ? (
           <Loading fixed={false} />

@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   box: vi.fn(),
   init: vi.fn(),
   stream: vi.fn(),
-  refreshRecent: vi.fn()
+  refreshRecent: vi.fn(),
+  nextHead: vi.fn()
 }));
 vi.mock('@/components/core/chat/ChatContainer/ChatBox', () => ({ default: mocks.box }));
 vi.mock('@/web/common/api/fetch', () => ({ streamFetch: mocks.stream }));
@@ -28,7 +29,7 @@ vi.mock('@/web/core/chat/api', () => ({ getInitChatInfo: mocks.init }));
 vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: true }) }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@/components/SideBar', () => ({ default: () => null }));
-vi.mock('@/components/common/NextHead', () => ({ default: () => null }));
+vi.mock('@/components/common/NextHead', () => ({ default: mocks.nextHead }));
 vi.mock('@/pageComponents/chat/slider/ChatSliderSidebar', () => ({
   default: () => null,
   CHAT_HISTORY_SLIDER_PC_WIDTH: '300px'
@@ -106,7 +107,12 @@ describe('AppChatWindow recently used refresh timing', () => {
       chatBoxData: {
         appId: 'A',
         chatId: 'chat',
-        app: { name: 'A', type: appType, pluginInputs: [] }
+        app: {
+          name: 'A',
+          avatar: 'https://cdn.example.com/app-avatar.png',
+          type: appType,
+          pluginInputs: []
+        }
       },
       setChatBoxData: () => {},
       isPlugin: false,
@@ -170,6 +176,7 @@ describe('AppChatWindow recently used refresh timing', () => {
     vi.stubGlobal('React', React);
     vi.clearAllMocks();
     mocks.box.mockReturnValue(null);
+    mocks.nextHead.mockReturnValue(null);
     mocks.init.mockResolvedValue({ app: { name: 'A', chatConfig: {} }, variables: {} });
     useChatStore.persist?.setOptions({
       storage: createJSONStorage(() => dom.window.sessionStorage)
@@ -222,5 +229,12 @@ describe('AppChatWindow recently used refresh timing', () => {
     expect(chatBoxProps.onStartChat).toBeUndefined();
     expect(document.body.textContent).toContain('app:unknown_app_type_tip');
     expect(mocks.stream).not.toHaveBeenCalled();
+  });
+
+  it('keeps site default favicon by not passing app avatar to NextHead', async () => {
+    await render();
+    const headProps = mocks.nextHead.mock.lastCall![0] as { title?: string; icon?: string };
+    expect(headProps.title).toBe('A');
+    expect(headProps.icon).toBeUndefined();
   });
 });
