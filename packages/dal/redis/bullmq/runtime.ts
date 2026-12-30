@@ -7,6 +7,7 @@ import {
 } from './constants';
 import { BullMQQueueManager } from './queue-manager';
 import type {
+  BullMQRuntimeObserver,
   BullMQRuntimeState,
   BullMQWorkerLifecycleOptions,
   DrainWorkflowWorkersOptions,
@@ -32,7 +33,8 @@ export class RedisBullMQRuntime {
     logger = silentBullMQLogger,
     closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS,
     workerLifecycle = {},
-    hookName = 'bullmq'
+    hookName = 'bullmq',
+    observer
   }: RedisBullMQRuntimeOptions) {
     this.redisRuntime = redisRuntime;
     this.logger = logger;
@@ -51,12 +53,18 @@ export class RedisBullMQRuntime {
       logger,
       closeTimeoutMs,
       workerLifecycle: normalizedLifecycle,
-      getState: () => this.state
+      getState: () => this.state,
+      observer
     });
     this.unregisterBeforeCloseHook = redisRuntime.registerBeforeCloseHook({
       name: hookName,
       close: () => this.close()
     });
+  }
+
+  /** 注册或替换 BullMQ 异常观测回调。 */
+  setObserver(observer: BullMQRuntimeObserver | undefined) {
+    this.workerManager.setObserver(observer);
   }
 
   getState() {

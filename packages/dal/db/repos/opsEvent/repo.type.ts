@@ -9,6 +9,18 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
+  OpsQueueErrorCategoryReadSchema,
+  OpsQueueErrorCategoryWriteSchema,
+  OpsQueueEventOperationReadSchema,
+  OpsQueueEventOperationWriteSchema,
+  OpsQueueRefTypeOptionalReadSchema,
+  OpsQueueRefTypeWriteSchema
+} from '@fastgpt/global/common/opsQueue/type';
+import type {
+  OpsQueueErrorCategory,
+  OpsQueueEventOperation
+} from '@fastgpt/global/common/opsQueue/constants';
+import {
   SandboxErrorCategoryReadSchema,
   SandboxErrorCategoryWriteSchema,
   SandboxEventOperationReadSchema,
@@ -127,6 +139,43 @@ export const SandboxOpsEventDetailWriteSchema = z.object({
   stages: SandboxOpsEventStagesWriteSchema.optional()
 });
 
+const optionalBoolean = z.preprocess(
+  (value) => (typeof value === 'boolean' ? value : undefined),
+  z.boolean().optional()
+);
+
+const QueueOpsEventDetailFieldsReadSchema = z.object({
+  jobId: OptionalDisplayStringSchema,
+  jobName: OptionalDisplayStringSchema,
+  attemptsMade: optionalNonNegativeInt,
+  maxAttempts: optionalNonNegativeInt,
+  removeOnFail: optionalBoolean,
+  durationMs: optionalNonNegativeFiniteNumber,
+  errorCode: OptionalDisplayStringSchema,
+  targetSummary: OptionalDisplayStringSchema
+});
+
+/** Queue 域诊断明细读契约：宽容 `null`/缺省/非对象/脏数值，并剔除 `undefined` 键保持洁净对象形态。 */
+export const QueueOpsEventDetailReadSchema = z
+  .preprocess(
+    (value) => (isPlainRecord(value) && !(value instanceof Date) ? value : {}),
+    QueueOpsEventDetailFieldsReadSchema
+  )
+  .transform((value) => omitUndefinedFields(value));
+export type QueueOpsEventDetailDTO = z.infer<typeof QueueOpsEventDetailReadSchema>;
+
+/** Queue 域诊断明细严格写契约：仅承载白名单非敏感任务诊断字段（严禁写入裸 job.data）。 */
+export const QueueOpsEventDetailWriteSchema = z.object({
+  jobId: z.string().min(1).optional(),
+  jobName: z.string().min(1).optional(),
+  attemptsMade: z.number().int().nonnegative().optional(),
+  maxAttempts: z.number().int().nonnegative().optional(),
+  removeOnFail: z.boolean().optional(),
+  durationMs: z.number().nonnegative().finite().optional(),
+  errorCode: z.string().min(1).optional(),
+  targetSummary: z.string().min(1).optional()
+});
+
 const OpsEventBaseReadSchema = z.object({
   _id: EntityIdSchema,
   schemaVersion: nullishToDefault(z.number().int(), 1),
@@ -151,19 +200,32 @@ export const SandboxOpsEventReadSchema = OpsEventBaseReadSchema.extend({
   detail: SandboxOpsEventDetailReadSchema
 });
 
+/** Queue 域运维异常事件读模型契约。 */
+export const QueueOpsEventReadSchema = OpsEventBaseReadSchema.extend({
+  domain: z.literal('queue'),
+  operation: OpsQueueEventOperationReadSchema,
+  category: OpsQueueErrorCategoryReadSchema,
+  sourceType: OpsQueueRefTypeOptionalReadSchema,
+  detail: QueueOpsEventDetailReadSchema
+});
+
 /**
  * 通用运维异常事件（`ops_events`）读模型判别联合契约（读宽写严）：
  * - 按 `domain` 强判别联合收窄域专属 `operation` / `category` / `sourceType` / `detail`；
  * - 持久化日期严格走 `PersistedDateSchema`，枚举字段采用 `fallbackEnum` / `optionalFallbackEnum` 安全兼容滚动升级；
  * - `schemaVersion` 缺省或为 `null` 时默认归约为 `1`。
  */
-export const OpsEventReadSchema = z.discriminatedUnion('domain', [SandboxOpsEventReadSchema]);
+export const OpsEventReadSchema = z.discriminatedUnion('domain', [
+  SandboxOpsEventReadSchema,
+  QueueOpsEventReadSchema
+]);
 export type OpsEventDTO = z.infer<typeof OpsEventReadSchema>;
 export type OpsEventByDomainDTO<D extends OpsEventDomain = OpsEventDomain> = Extract<
   OpsEventDTO,
   { domain: D }
 >;
 export type SandboxOpsEventDTO = OpsEventByDomainDTO<'sandbox'>;
+export type QueueOpsEventDTO = OpsEventByDomainDTO<'queue'>;
 
 const CreateOpsEventBaseWriteSchema = z.object({
   createdAt: PersistedDateSchema.optional(),
@@ -187,24 +249,36 @@ export const CreateSandboxOpsEventWriteSchema = CreateOpsEventBaseWriteSchema.ex
   detail: SandboxOpsEventDetailWriteSchema.default(() => ({}))
 });
 
+/** Queue 域运维异常事件严格写契约。 */
+export const CreateQueueOpsEventWriteSchema = CreateOpsEventBaseWriteSchema.extend({
+  domain: z.literal('queue'),
+  operation: OpsQueueEventOperationWriteSchema,
+  category: OpsQueueErrorCategoryWriteSchema,
+  sourceType: OpsQueueRefTypeWriteSchema.optional(),
+  detail: QueueOpsEventDetailWriteSchema.default(() => ({}))
+});
+
 /**
  * 通用运维异常事件（`ops_events`）严格写契约（按 `domain` 强分派联合）：
  * - `createdAt` 缺省时由写入边界填充当前时间，`expireAt` 缺省时按 7 天 TTL 自动推导；
  * - 归属与资源字段全部可选，便于孤儿对账与全局异常事件安全落库。
  */
 export const CreateOpsEventWriteSchema = z.discriminatedUnion('domain', [
-  CreateSandboxOpsEventWriteSchema
+  CreateSandboxOpsEventWriteSchema,
+  CreateQueueOpsEventWriteSchema
 ]);
 export type CreateOpsEventWriteInput = z.input<typeof CreateOpsEventWriteSchema>;
 
 /** 各运维事件业务域允许的操作类型映射（后续新增域时同步扩展）。 */
 export type OpsEventDomainOperationMap = {
   sandbox: SandboxEventOperation;
+  queue: OpsQueueEventOperation;
 };
 
 /** 各运维事件业务域允许的低基数错误分类映射（后续新增域时同步扩展）。 */
 export type OpsEventDomainCategoryMap = {
   sandbox: SandboxErrorCategory;
+  queue: OpsQueueErrorCategory;
 };
 
 export type OpsEventCategoryCountDTO<D extends OpsEventDomain = OpsEventDomain> = {

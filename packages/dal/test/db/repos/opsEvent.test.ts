@@ -534,7 +534,7 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
       };
 
       const seedSandbox = (
-        overrides: Partial<CreateOpsEventWriteInput> & {
+        overrides: Partial<Extract<CreateOpsEventWriteInput, { domain: 'sandbox' }>> & {
           message: string;
         }
       ) =>
@@ -1994,6 +1994,118 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             expect(entry.plan).not.toMatch(/TABLE FULL SCAN/i);
           }
         }
+      });
+
+      it('supports domain=queue create, countRecent, findPage with summaryByCategory, listRecentByResource, rolling-upgrade unknown enums, and strict isolation from sandbox', async () => {
+        const dbNow = await getDbServerNow();
+        const since = new Date(dbNow.getTime() - 3600_000);
+        const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+
+        await seedSandbox({
+          createdAt: new Date(dbNow.getTime() - 20_000),
+          expireAt: futureExpireAt,
+          resourceId: 'collectionUpdate',
+          message: 'sandbox event sharing resourceId must remain isolated'
+        });
+
+        const evTransient = await repo.create({
+          data: {
+            domain: 'queue',
+            createdAt: new Date(dbNow.getTime() - 10_000),
+            expireAt: futureExpireAt,
+            level: 'error',
+            operation: 'job_failed',
+            category: 'job_transient_failed',
+            resourceType: 'queue',
+            resourceId: 'collectionUpdate',
+            sourceType: 'collection',
+            sourceId: '68ad85a7463006c963799a05',
+            teamId: '68ad85a7463006c963799a01',
+            message: 'Collection update failed: mongo write timeout',
+            traceId: 'trace-queue-001',
+            detail: {
+              jobId: 'collection-update-68ad85a7463006c963799a05',
+              jobName: 'updateCollection',
+              attemptsMade: 3,
+              maxAttempts: 3,
+              removeOnFail: true,
+              durationMs: 420,
+              targetSummary: 'collectionId=68ad85a7463006c963799a05'
+            }
+          }
+        });
+        expect(evTransient.domain).toBe('queue');
+        if (evTransient.domain === 'queue') {
+          expect(evTransient.detail).toEqual({
+            jobId: 'collection-update-68ad85a7463006c963799a05',
+            jobName: 'updateCollection',
+            attemptsMade: 3,
+            maxAttempts: 3,
+            removeOnFail: true,
+            durationMs: 420,
+            targetSummary: 'collectionId=68ad85a7463006c963799a05'
+          });
+        }
+
+        await repo.create({
+          data: {
+            domain: 'queue',
+            createdAt: new Date(dbNow.getTime() - 5_000),
+            expireAt: futureExpireAt,
+            level: 'warn',
+            operation: 'worker_closed',
+            category: 'worker_disconnected',
+            resourceType: 'queue',
+            resourceId: 'wechatPoll',
+            message: 'BullMQ worker closed, attempting restart'
+          }
+        });
+
+        await insertRawEvent({
+          domain: 'queue',
+          createdAt: new Date(dbNow.getTime() - 1_000),
+          expireAt: futureExpireAt,
+          level: 'future_level',
+          operation: 'future_queue_op',
+          category: 'future_queue_cat',
+          resourceId: 'collectionUpdate',
+          message: 'rolling upgrade future queue event',
+          detail: { jobId: 'j-future', attemptsMade: -5, removeOnFail: 'bad' }
+        });
+
+        expect(await repo.countRecent({ domain: 'queue', since })).toBe(3);
+        expect(await repo.countRecent({ domain: 'sandbox', since })).toBe(1);
+
+        const queuePage = await repo.findPage({
+          domain: 'queue',
+          since,
+          category: 'unknown',
+          offset: 0,
+          pageSize: 10
+        });
+        expect(queuePage.total).toBe(1);
+        expect(queuePage.list[0]).toMatchObject({
+          domain: 'queue',
+          level: 'unknown',
+          operation: 'unknown',
+          category: 'unknown',
+          detail: { jobId: 'j-future' }
+        });
+        expect(queuePage.summaryByCategory).toEqual([
+          { category: 'job_transient_failed', count: 1 },
+          { category: 'unknown', count: 1 },
+          { category: 'worker_disconnected', count: 1 }
+        ]);
+
+        const recentByQueue = await repo.listRecentByResource({
+          domain: 'queue',
+          resourceId: 'collectionUpdate',
+          limit: 10
+        });
+        expect(recentByQueue.map((item) => item.message)).toEqual([
+          'rolling upgrade future queue event',
+          'Collection update failed: mongo write timeout'
+        ]);
       });
     });
   }

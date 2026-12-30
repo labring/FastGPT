@@ -10,6 +10,12 @@ import {
   type OpsEventDomain
 } from '@fastgpt/global/common/opsEvent/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { OpsQueueErrorCategoryValues } from '@fastgpt/global/common/opsQueue/constants';
+import {
+  OpsQueueErrorCategoryReadSchema,
+  OpsQueueErrorCategoryWriteSchema,
+  OpsQueueEventOperationWriteSchema
+} from '@fastgpt/global/common/opsQueue/type';
 import { SandboxErrorCategoryValues } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   SandboxErrorCategoryReadSchema,
@@ -55,6 +61,7 @@ import {
   type OpsEventDomainOperationMap,
   type OpsEventDTO,
   type OpsEventRepository,
+  type QueueOpsEventDetailWriteSchema,
   type SandboxOpsEventDetailWriteSchema
 } from '../repo.type';
 import { OpsEventTableName, type OpsEventsDatabase } from './table';
@@ -62,6 +69,10 @@ import { OpsEventTableName, type OpsEventsDatabase } from './table';
 const OPS_EVENT_RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 const KNOWN_SPECIFIC_SANDBOX_ERROR_CATEGORIES = SandboxErrorCategoryValues.filter(
+  (category) => category !== 'unknown'
+);
+
+const KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES = OpsQueueErrorCategoryValues.filter(
   (category) => category !== 'unknown'
 );
 
@@ -139,6 +150,20 @@ const OPS_EVENT_DOMAIN_QUERY_CODECS: {
       category: SandboxErrorCategoryReadSchema.parse(rawCategory),
       count: rawCount
     })
+  },
+  queue: {
+    parseOperationFilter: (operation) => OpsQueueEventOperationWriteSchema.parse(operation),
+    parseCategoryFilter: (category) => {
+      const validCategory = OpsQueueErrorCategoryWriteSchema.parse(category);
+      if (validCategory === 'unknown') {
+        return { kind: 'not_in', values: [...KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES] };
+      }
+      return { kind: 'eq', values: [validCategory] };
+    },
+    parseCategoryGroupRow: (rawCategory, rawCount) => ({
+      category: OpsQueueErrorCategoryReadSchema.parse(rawCategory),
+      count: rawCount
+    })
   }
 };
 
@@ -160,6 +185,20 @@ const normalizeWriteSandboxDetail = (
     stages
   });
 };
+
+const normalizeWriteQueueDetail = (
+  detail: z.output<typeof QueueOpsEventDetailWriteSchema>
+): Record<string, unknown> =>
+  omitUndefinedFields({
+    jobId: detail.jobId,
+    jobName: detail.jobName,
+    attemptsMade: detail.attemptsMade,
+    maxAttempts: detail.maxAttempts,
+    removeOnFail: detail.removeOnFail,
+    durationMs: detail.durationMs,
+    errorCode: detail.errorCode,
+    targetSummary: detail.targetSummary
+  });
 
 const sortCategoryCounts = <D extends OpsEventDomain>(
   counts: ReadonlyMap<OpsEventDomainCategoryMap[D], number>
@@ -282,7 +321,10 @@ export class OceanBaseOpsEventRepository
     const _id = createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
     const expireAt = parsed.expireAt ?? new Date(createdAt.getTime() + OPS_EVENT_RETENTION_MS);
-    const detail = normalizeWriteSandboxDetail(parsed.detail);
+    const detail =
+      parsed.domain === 'sandbox'
+        ? normalizeWriteSandboxDetail(parsed.detail)
+        : normalizeWriteQueueDetail(parsed.detail);
     const detailJson = JSON.stringify(detail);
 
     await this.withUniqueConflict(() =>

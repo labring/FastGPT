@@ -11,7 +11,7 @@ export const OPS_EVENT_RETENTION_DAYS = 7;
 /** 运维异常事件关键词搜索统一长度上限。 */
 export const MAX_OPS_EVENT_KEYWORD_LENGTH = 200;
 
-export const OpsEventDomainValues = ['sandbox'] as const;
+export const OpsEventDomainValues = ['sandbox', 'queue'] as const;
 
 export const OpsEventLevelValues = ['error', 'warn'] as const;
 

@@ -8,10 +8,12 @@ import { isWorkflowQueueName } from './names';
 import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from './options';
 import type {
   BullMQEventListener,
+  BullMQRuntimeObserver,
   BullMQRuntimeState,
   BullMQWorkerLifecycleOptions,
   DrainWorkflowWorkersOptions,
   DrainWorkflowWorkersResult,
+  Job,
   WorkerListenerSnapshot
 } from './types';
 
@@ -46,6 +48,7 @@ export class BullMQWorkerManager {
   private readonly pausedWorkflowWorkers = new WeakSet<Worker>();
   private readonly listeners = new BullMQLifecycleListeners();
   private readonly lifecycle: Required<BullMQWorkerLifecycleOptions>;
+  private observer: BullMQRuntimeObserver | undefined;
   private workflowWorkersDraining = false;
   private workflowDrainPromise: Promise<DrainWorkflowWorkersResult> | undefined;
 
@@ -56,9 +59,26 @@ export class BullMQWorkerManager {
       closeTimeoutMs: number;
       workerLifecycle: Required<BullMQWorkerLifecycleOptions>;
       getState: () => BullMQRuntimeState;
+      observer?: BullMQRuntimeObserver;
     }
   ) {
     this.lifecycle = options.workerLifecycle;
+    this.observer = options.observer;
+  }
+
+  /** 注册或替换异常观测回调（fail-open，不影响既有业务监听器与 Worker 生命周期）。 */
+  setObserver(observer: BullMQRuntimeObserver | undefined) {
+    this.observer = observer;
+  }
+
+  private notifyObserver(invoke: (observer: BullMQRuntimeObserver) => void) {
+    const observer = this.observer;
+    if (!observer) return;
+    try {
+      invoke(observer);
+    } catch (error) {
+      this.options.logger.warn('BullMQ runtime observer callback failed', { error });
+    }
   }
 
   getWorker<DataType, ReturnType = void>(
@@ -284,19 +304,39 @@ export class BullMQWorkerManager {
       };
       const errorHandler: BullMQEventListener = (error) => {
         this.options.logger.error('BullMQ worker error', { name, error });
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
+        this.notifyObserver((obs) =>
+          obs.onWorkerError?.({ queueName: name, error: normalizedError })
+        );
+      };
+      const failedHandler: BullMQEventListener = (job: Job | undefined, error: unknown) => {
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
+        this.notifyObserver((obs) =>
+          obs.onJobFailed?.({ queueName: name, job, error: normalizedError })
+        );
+      };
+      const stalledHandler: BullMQEventListener = (jobId: unknown) => {
+        this.notifyObserver((obs) =>
+          obs.onJobStalled?.({ queueName: name, jobId: String(jobId ?? '') })
+        );
       };
       const closedHandler: BullMQEventListener = () => {
         if (this.workers.get(name) !== worker) return;
 
         this.workers.delete(name);
-        const shouldRestart =
-          this.options.getState() === 'running' &&
-          this.lifecycle.restartOnClose &&
-          !this.isWorkflowWorkerBlocked(name);
+        const isUnexpectedClose =
+          this.options.getState() === 'running' && !this.isWorkflowWorkerBlocked(name);
+        const shouldRestart = isUnexpectedClose && this.lifecycle.restartOnClose;
         const businessListeners = shouldRestart
           ? this.listeners.captureWorkerBusinessListeners(worker, lifecycleHandlers)
           : undefined;
         this.listeners.removeWorkerLifecycleListeners(worker);
+
+        if (isUnexpectedClose) {
+          this.notifyObserver((obs) =>
+            obs.onWorkerClosed?.({ queueName: name, willRestart: shouldRestart })
+          );
+        }
 
         if (!shouldRestart) return;
 
@@ -337,11 +377,15 @@ export class BullMQWorkerManager {
 
       lifecycleHandlers.add(readyHandler);
       lifecycleHandlers.add(errorHandler);
+      lifecycleHandlers.add(failedHandler);
+      lifecycleHandlers.add(stalledHandler);
       lifecycleHandlers.add(closedHandler);
       lifecycleHandlers.add(pausedHandler);
       this.listeners.registerWorkerLifecycleHandlers(worker, lifecycleHandlers);
       worker.on('ready', readyHandler);
       worker.on('error', errorHandler);
+      worker.on('failed', failedHandler);
+      worker.on('stalled', stalledHandler);
       worker.on('closed', closedHandler);
       worker.on('paused', pausedHandler);
       this.listeners.restoreWorkerBusinessListeners(worker, listeners);
@@ -379,6 +423,10 @@ export class BullMQWorkerManager {
         return;
       } catch (error) {
         this.options.logger.error('BullMQ worker restart failed, will retry', { name, error });
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
+        this.notifyObserver((obs) =>
+          obs.onWorkerRestartFailed?.({ queueName: name, error: normalizedError })
+        );
         if (this.options.getState() !== 'running' || this.isWorkflowWorkerBlocked(name)) {
           return;
         }

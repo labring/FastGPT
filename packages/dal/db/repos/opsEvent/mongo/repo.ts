@@ -11,6 +11,12 @@ import {
 } from '@fastgpt/global/common/opsEvent/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { OpsQueueErrorCategoryValues } from '@fastgpt/global/common/opsQueue/constants';
+import {
+  OpsQueueErrorCategoryReadSchema,
+  OpsQueueErrorCategoryWriteSchema,
+  OpsQueueEventOperationWriteSchema
+} from '@fastgpt/global/common/opsQueue/type';
 import { SandboxErrorCategoryValues } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   SandboxErrorCategoryReadSchema,
@@ -43,6 +49,7 @@ import {
   type OpsEventDomainOperationMap,
   type OpsEventDTO,
   type OpsEventRepository,
+  type QueueOpsEventDetailWriteSchema,
   type SandboxOpsEventDetailWriteSchema
 } from '../repo.type';
 import { opsEventMongoCollection, type OpsEventMongoDoc } from './schema';
@@ -73,8 +80,17 @@ const KNOWN_SPECIFIC_SANDBOX_ERROR_CATEGORIES = SandboxErrorCategoryValues.filte
   (category) => category !== 'unknown'
 );
 
+const KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES = OpsQueueErrorCategoryValues.filter(
+  (category) => category !== 'unknown'
+);
+
 const SandboxEventCategoryGroupRowSchema = z.object({
   _id: SandboxErrorCategoryReadSchema,
+  count: z.number().int().nonnegative()
+});
+
+const QueueEventCategoryGroupRowSchema = z.object({
+  _id: OpsQueueErrorCategoryReadSchema,
   count: z.number().int().nonnegative()
 });
 
@@ -109,6 +125,23 @@ const OPS_EVENT_DOMAIN_QUERY_CODECS: {
         count: row.count
       };
     }
+  },
+  queue: {
+    parseOperationFilter: (operation) => OpsQueueEventOperationWriteSchema.parse(operation),
+    buildCategoryFilter: (category) => {
+      const validCategory = OpsQueueErrorCategoryWriteSchema.parse(category);
+      if (validCategory === 'unknown') {
+        return { $nin: KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES };
+      }
+      return validCategory;
+    },
+    parseCategoryGroupRow: (rawRow) => {
+      const row = QueueEventCategoryGroupRowSchema.parse(rawRow);
+      return {
+        category: row._id,
+        count: row.count
+      };
+    }
   }
 };
 
@@ -130,6 +163,20 @@ const normalizeWriteSandboxDetail = (
     stages
   });
 };
+
+const normalizeWriteQueueDetail = (
+  detail: z.output<typeof QueueOpsEventDetailWriteSchema>
+): Record<string, unknown> =>
+  omitUndefinedFields({
+    jobId: detail.jobId,
+    jobName: detail.jobName,
+    attemptsMade: detail.attemptsMade,
+    maxAttempts: detail.maxAttempts,
+    removeOnFail: detail.removeOnFail,
+    durationMs: detail.durationMs,
+    errorCode: detail.errorCode,
+    targetSummary: detail.targetSummary
+  });
 
 const sortCategoryCounts = <D extends OpsEventDomain>(
   counts: ReadonlyMap<OpsEventDomainCategoryMap[D], number>
@@ -159,7 +206,10 @@ export class MongoOpsEventRepository
     const parsed = CreateOpsEventWriteSchema.parse(data);
     const createdAt = parsed.createdAt ?? new Date();
     const expireAt = parsed.expireAt ?? new Date(createdAt.getTime() + OPS_EVENT_RETENTION_MS);
-    const detail = normalizeWriteSandboxDetail(parsed.detail);
+    const detail =
+      parsed.domain === 'sandbox'
+        ? normalizeWriteSandboxDetail(parsed.detail)
+        : normalizeWriteQueueDetail(parsed.detail);
 
     const doc: Record<string, unknown> = {
       _id: this.oid(createEntityId()),

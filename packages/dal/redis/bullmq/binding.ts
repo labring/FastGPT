@@ -1,8 +1,15 @@
 import { getRedisRuntime } from '../runtime';
-import { getRedisBullMQRuntime } from './context';
+import { getConfiguredRedisBullMQRuntime, getRedisBullMQRuntime } from './context';
 import type { QueueNames } from './names';
 import { defaultRemoveOnFail } from './options';
-import type { Processor, Queue, QueueOptions, Worker, WorkerOptions } from './types';
+import type {
+  BullMQRuntimeObserver,
+  Processor,
+  Queue,
+  QueueOptions,
+  Worker,
+  WorkerOptions
+} from './types';
 
 const defaultWorkerOpts: Omit<WorkerOptions, 'connection'> = {
   removeOnComplete: {
@@ -23,16 +30,29 @@ const defaultWorkerOpts: Omit<WorkerOptions, 'connection'> = {
  * 复用；这样 Redis Runtime 关闭后重新配置时，binding 不会继续持有旧实例。
  */
 export class BullMQBinding {
+  private observer: BullMQRuntimeObserver | undefined;
+
   private getRuntime() {
     const redisRuntime = getRedisRuntime();
-    return getRedisBullMQRuntime({
+    const runtime = getRedisBullMQRuntime({
       redisRuntime,
       logger: redisRuntime.getLogger(),
       workerLifecycle: {
         restartOnClose: true,
         resumeOnPause: true
-      }
+      },
+      ...(this.observer ? { observer: this.observer } : {})
     });
+    if (this.observer) {
+      runtime.setObserver(this.observer);
+    }
+    return runtime;
+  }
+
+  /** 注册或清理进程级 BullMQ 异常观测回调（启动前后均可调用，跨 Runtime 重建自动继承）。 */
+  setObserver(observer: BullMQRuntimeObserver | undefined) {
+    this.observer = observer;
+    getConfiguredRedisBullMQRuntime()?.setObserver(observer);
   }
 
   /** 返回当前绑定的通用日志 port，业务合同只依赖这个最小能力。 */

@@ -20,12 +20,25 @@ export type BullMQWorkerLifecycleOptions = {
   restartDelayMs?: number;
 };
 
+/**
+ * BullMQ Runtime 的可选异常观测端口（DAL 仅定义最小回调契约，不依赖上层业务或数据库仓储）。
+ * 回调由上层实现非阻塞与去重，DAL 内部额外做 try/catch fail-open 隔离。
+ */
+export type BullMQRuntimeObserver = {
+  onJobFailed?: (event: { queueName: string; job?: Job; error: Error }) => void;
+  onJobStalled?: (event: { queueName: string; jobId: string }) => void;
+  onWorkerError?: (event: { queueName: string; error: Error }) => void;
+  onWorkerClosed?: (event: { queueName: string; willRestart: boolean }) => void;
+  onWorkerRestartFailed?: (event: { queueName: string; error: Error }) => void;
+};
+
 export type RedisBullMQRuntimeOptions = {
   redisRuntime: RedisRuntime;
   logger?: RedisRuntimeLogger;
   closeTimeoutMs?: number;
   workerLifecycle?: BullMQWorkerLifecycleOptions;
   hookName?: string;
+  observer?: BullMQRuntimeObserver;
 };
 
 export type BullMQDisconnectable = {

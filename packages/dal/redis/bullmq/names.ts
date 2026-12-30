@@ -1,3 +1,5 @@
+import type { OpsQueueName } from '@fastgpt/global/common/opsQueue/constants';
+
 /** Redis DAL 管理的业务队列名称和稳定 job namespace。 */
 export enum QueueNames {
   datasetSync = 'datasetSync',
@@ -45,3 +47,8 @@ const WORKFLOW_QUEUE_NAME_SET: ReadonlySet<string> = new Set(WORKFLOW_QUEUE_NAME
 
 /** 判断队列名是否属于工作流双车道队列，用于启用优雅停机排空与防重放策略。 */
 export const isWorkflowQueueName = (name: string): boolean => WORKFLOW_QUEUE_NAME_SET.has(name);
+
+type AssertExactUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+// 编译期双向校验：QueueNames 与全局 OpsQueueName 必须严格 1:1 对齐，新增队列时必须同步元数据与白名单投影。
+const _assertOpsQueueNameParity: AssertExactUnion<`${QueueNames}`, OpsQueueName> = true;
+void _assertOpsQueueNameParity;
