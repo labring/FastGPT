@@ -30,11 +30,11 @@ All four official plugins are version `1.0.0` and support connectivity checks, l
 
 ## 2. Install, Enable, and Order Plugins (Admin Console)
 
-Sign in as a `root` administrator and open **Admin > System Resources > External Datasets** (`/admin/resources/external_dataset`). In the shared Chinese interface screenshot below, the highlighted left-sidebar entry under System Resources opens this console, the top-right buttons open Marketplace or local `.pkg` import, and the table lists installed Plugins:
+Sign in as a `root` administrator and open **Admin > System Resources > External Datasets** (`/admin/resources/external_dataset`). In the shared Chinese interface screenshot below, the highlighted left-sidebar entry under System Resources opens this console, the top-right button opens the installation menu, and the table lists installed Plugins:
 
 ![Admin External Datasets page with red highlight boxes around the sidebar navigation item, top-right install actions, and Plugin list](/imgs/optimized/external-dataset/admin-external-dataset-list.png.webp)
 
-1. **Install Plugins**: Open **Marketplace** or **Import Plugin** (`.pkg`) at the top right to install Dify, RAGFlow, MaxKB, Custom HTTP, or custom `externalDataset` Plugins. Each row shows the installed version (such as `v1.0.0`), status, referenced Dataset count, and enable switch.
+1. **Install Plugins**: Hover over **Install Plugin** at the top right. Choose **Install from Plugin Marketplace** or **Install from local**. If the Marketplace is disabled, upload a local `.pkg` file. Each row shows the installed version (such as `v1.0.0`), status, referenced Dataset count, and enable switch.
 2. **Reorder providers**: Drag the handle on the left of any row to control the display order shown to Team members when creating external Datasets. Saving writes an admin audit log entry.
 3. **Safe disable and uninstall**: Disabling or uninstalling a Plugin displays how many Datasets reference it and **never cascade-deletes Team Datasets**. Existing Datasets display an unavailable banner and fail fast during retrieval until the Plugin is re-enabled or reinstalled.
 
