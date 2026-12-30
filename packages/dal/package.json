@@ -24,6 +24,7 @@
     "./redis/lease/memberWriteBarrier": "./redis/lease/memberWriteBarrier.ts",
     "./redis/lease/quotaLock": "./redis/lease/quotaLock.ts",
     "./redis/caches/lease": "./redis/caches/lease.ts",
+    "./redis/caches/verificationSendCooldown": "./redis/caches/verificationSendCooldown.ts",
     "./redis/caches/sandboxArchiveRun": "./redis/caches/sandboxArchiveRun.ts",
     "./redis/caches/vectorCount": "./redis/caches/vectorCount.ts",
     "./redis/workflow/runState": "./redis/workflow/runState.ts",

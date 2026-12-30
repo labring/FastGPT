@@ -160,6 +160,7 @@ Cache 拥有 key、TTL、codec、miss、read-through、single-flight 和故障�
 | `TeamPointCache` | total/surplus 双 key；60 秒 | 成对读写；异常回源 Mongo；写入 best-effort |
 | `SessionCache` | hash；7 天 | hash 与 TTL 原子写；损坏记录清理 |
 | `LeaseCache` | token；调用方 TTL | `SET NX PX`；token 校验续租/释放；业务 fail-closed |
+| `verificationSendCooldown` | 以接收账号和验证码类型区分，TTL 由消息模板决定 | 每次申请先在同一连接上等待 PING，未超时且连接就绪可写才发送一次 SET，禁止写入离线队列。投递成功后自然到期，投递失败按令牌释放。申请异常或结果不明时停止发送，已发出的写入由 TTL 兜底 |
 | `WorkflowStopSignalCache` | `1`；60 秒 | 写入错误传播；读取/清理降级 |
 | `StreamResumeCache` | stream、active/unavailable state | blocking reader、内存压力和终态 TTL 合同 |
 | `OutLinkStreamCache` | string；初始 120 秒、内容 60 秒 | `APPEND + EXPIRE` 原子写；保持 `[DONE]` 协议 |
