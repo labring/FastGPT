@@ -1,4 +1,8 @@
-import { RedisInvalidArgumentError, RedisInvalidResponseError } from './runtime/errors';
+import {
+  RedisInvalidArgumentError,
+  RedisInvalidResponseError,
+  RedisOperationError
+} from './runtime/errors';
 import type { RedisLogicalKey } from './runtime/keyspace';
 import {
   createChildRedisScanPattern,
@@ -723,11 +727,13 @@ export class RedisCacheAdapter {
   acquireLease = ({
     key,
     token,
-    ttlMs
+    ttlMs,
+    requireReady = false
   }: {
     key: RedisLogicalKey;
     token: string;
     ttlMs: number;
+    requireReady?: boolean;
   }) => {
     const operation = 'lease.acquire';
     if (typeof token !== 'string' || token.length === 0) {
@@ -738,16 +744,28 @@ export class RedisCacheAdapter {
     }
     const parsedTtlMs = parsePositiveInteger({ value: ttlMs, operation, field: 'ttlMs' });
 
-    return this.operationExecutor.uncertainWrite({
+    let settled = false;
+    const acquisition = this.operationExecutor.uncertainWrite({
       operation,
       execute: async () => {
-        const result = await this.getCommandClient().set(
-          toPhysicalRedisKey(key),
-          token,
-          'PX',
-          parsedTtlMs,
-          'NX'
-        );
+        const client = this.getCommandClient();
+        if (requireReady) {
+          // 建连期间只排队无副作用的 PING，沿用本次申请的超时预算。
+          if (client.status === 'connecting' || client.status === 'connect') {
+            await client.ping();
+          }
+          // 超时后 PING 仍可能返回。检查与 SET 之间不能让出执行权，避免写入离线队列。
+          if (settled || client.status !== 'ready' || client.stream?.writable === false) {
+            throw new RedisOperationError({
+              code: 'REDIS_OPERATION_FAILED',
+              operation,
+              role: 'command',
+              outcome: 'not-started',
+              message: 'Redis connection is not writable'
+            });
+          }
+        }
+        const result = await client.set(toPhysicalRedisKey(key), token, 'PX', parsedTtlMs, 'NX');
         if (result === 'OK') return true;
         if (result === null) return false;
 
@@ -756,6 +774,10 @@ export class RedisCacheAdapter {
           message: 'Redis lease acquire returned an unsupported response'
         });
       }
+    });
+    if (!requireReady) return acquisition;
+    return acquisition.finally(() => {
+      settled = true;
     });
   };
 

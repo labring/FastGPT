@@ -21,7 +21,8 @@ export const verificationSendCooldown = {
     return redisCacheAdapter.acquireLease({
       key: getKey(params),
       token: params.ownerToken,
-      ttlMs: params.ttlMs
+      ttlMs: params.ttlMs,
+      requireReady: true
     });
   },
   async release(params: CooldownOwner) {

@@ -1,17 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import Redis from 'ioredis';
 import { VerificationCodeTypeEnum } from '@fastgpt/global/support/user/account/verification/constants';
-import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime/connection';
+import {
+  closeRedisRuntime,
+  configureRedisRuntime,
+  getRedisRuntime
+} from '@fastgpt/dal/redis/runtime/connection';
 import { verificationSendCooldown } from '@fastgpt/dal/redis/caches/verificationSendCooldown';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 
 describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
-  beforeAll(() => {
+  beforeEach(() => {
     if (!redisUrl) throw new Error('Missing Redis integration URL');
-    configureRedisRuntime({ redisUrl });
+    configureRedisRuntime({
+      redisUrl,
+      // 让真实连接在 DAL 的 3 秒操作超时之后、ioredis 的 5 秒命令超时之前恢复。
+      clientFactory: (options) => new Redis({ ...options, retryStrategy: () => 3500 })
+    });
   });
-  afterAll(async () => {
+  afterEach(async () => {
+    vi.useRealTimers();
     await closeRedisRuntime();
   });
 
@@ -39,6 +50,64 @@ describe.runIf(redisUrl)('verification send cooldown on Redis', () => {
     for (const current of [other, anotherType, anotherAccount]) {
       expect(await verificationSendCooldown.release(current)).toBe(true);
     }
+  });
+
+  it.each(['disconnecting', 'reconnecting'])(
+    'allows immediate retry after Redis was %s',
+    async (phase) => {
+      const client = getRedisRuntime().getCommandConnection();
+      await client.ping();
+      const request = {
+        type: VerificationCodeTypeEnum.bindNotification as const,
+        account: `${randomUUID()}@example.com`,
+        ownerToken: randomUUID(),
+        ttlMs: 60_000
+      };
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const reconnecting = once(client, 'reconnecting');
+      client.disconnect(true);
+      // socket 已关闭但客户端尚未收到 close 事件时，status 仍可能是 ready。
+      if (phase === 'reconnecting') await reconnecting;
+      const failed = expect(verificationSendCooldown.acquire(request)).rejects.toMatchObject({
+        operation: 'lease.acquire'
+      });
+      await reconnecting;
+      await vi.advanceTimersByTimeAsync(3000);
+      await failed;
+      const ready = once(client, 'ready');
+      await vi.advanceTimersByTimeAsync(500);
+      await ready;
+      vi.useRealTimers();
+
+      const retry = { ...request, ownerToken: randomUUID() };
+      expect(await verificationSendCooldown.acquire(retry)).toBe(true);
+      expect(await verificationSendCooldown.release(retry)).toBe(true);
+    }
+  );
+
+  it('does not acquire a cooldown after the initial connection missed the deadline', async () => {
+    const client = getRedisRuntime().getCommandConnection();
+    const ready = once(client, 'ready');
+    const request = {
+      type: VerificationCodeTypeEnum.login as const,
+      account: `${randomUUID()}@example.com`,
+      ownerToken: randomUUID(),
+      ttlMs: 60_000
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const failed = expect(verificationSendCooldown.acquire(request)).rejects.toMatchObject({
+      code: 'REDIS_OPERATION_TIMEOUT'
+    });
+    // 在首次网络 I/O 回调前推进操作超时，随后让真实连接完成握手。
+    vi.advanceTimersByTime(3000);
+    await failed;
+    vi.useRealTimers();
+    await ready;
+    await client.ping();
+    const retry = { ...request, ownerToken: randomUUID() };
+    expect(await verificationSendCooldown.acquire(retry)).toBe(true);
+    expect(await verificationSendCooldown.release(retry)).toBe(true);
   });
 
   it('expires without renewal and rejects a stale release after takeover', async () => {
