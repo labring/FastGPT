@@ -7,7 +7,7 @@ import { Alert } from '@/components/docs/Alert';
 
 <Alert context="info">
 
-请先将所有 FastGPT 节点升级到包含外部知识库功能的版本，并将插件服务升级到支持 `getChunks` 的配套版本。外部知识库采用**只读实时检索**模式，**不在 FastGPT 本地存储文档和分块**，无需重复向量化与数据迁移。
+所有 FastGPT 节点均需使用 v4.19 及以上版本，插件服务需支持 `getChunks`。外部知识库采用**只读实时检索**模式，**不在 FastGPT 本地存储文档和分块**，无需重复向量化与数据迁移。
 
 </Alert>
 
