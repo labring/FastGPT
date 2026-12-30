@@ -739,7 +739,7 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
             event: AdminAuditEventEnum.ADMIN_UPDATE_TEAM
           }
         });
-        // 团队普通事件与无操作人系统事件均不得进入管理员日志
+        // 团队普通事件与无操作人的登录事件均不得进入管理员日志
         await repo.create({
           data: {
             teamId: rootTeamId,
@@ -794,6 +794,36 @@ describe('TeamAuditRepository live contract (MongoDB + OceanBase shared mode)', 
         expect(await repo.findAdminPage({ tmbIds: [] })).toEqual({ total: 0, list: [] });
         expect(await repo.findAdminPage({ events: [] })).toEqual({ total: 0, list: [] });
       });
+
+      (backend.dialect === 'mongo' ? it : it.skip)(
+        'includes automated model changes in admin lists and exports without attributing them to a member',
+        async () => {
+          const data = {
+            teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+            scope: 'system' as const,
+            event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
+            metadata: { trigger: 'system-cron', action: 'disable' }
+          };
+          const change = await repo.create({ data });
+          const tenant = await repo.create({ data: { ...data, teamId: createEntityId() } });
+          const login = await repo.create({
+            data: { ...data, event: AdminAuditEventEnum.ADMIN_LOGIN }
+          });
+          const byMember = { tmbIds: [createEntityId()] };
+          expect(await repo.findAdminPage({})).toEqual({ total: 1, list: [change] });
+          expect(await repo.countAdminLogs({})).toBe(1);
+          expect(await repo.findAdminLogIds({})).toEqual([change._id]);
+          expect(
+            await repo.findAdminLogsByIds({ ids: [tenant._id, change._id, login._id] })
+          ).toEqual([change]);
+          expect(await repo.countAdminLogs(byMember)).toBe(0);
+          expect(await repo.findAdminLogIds(byMember)).toEqual([]);
+          expect(await repo.findAdminPage({ events: [AdminAuditEventEnum.ADMIN_LOGIN] })).toEqual({
+            total: 0,
+            list: []
+          });
+        }
+      );
 
       it('isolates ADMIN_EXPORT_AUDIT_LOGS under SYSTEM_ADMIN_AUDIT_TEAM_ID from legacy V4.18.0 and current team queries', async () => {
         const customerTeamId = createEntityId();

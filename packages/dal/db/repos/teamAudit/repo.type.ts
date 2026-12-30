@@ -97,20 +97,18 @@ export const TeamAuditArchiveReadSchema = z
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;
 
-/** 系统管理员操作日志读契约（强约束存在操作人成员 ID；未识别历史/跨版本管理员事件与作用域回退为 `'unknown'`，兼容可选资源快照）。 */
+/** 管理员操作只有自动执行的系统事件可以没有成员 ID。 */
 export const AdminAuditLogReadSchema = z
   .object({
-    _id: EntityIdSchema,
-    teamId: EntityIdSchema,
-    tmbId: EntityIdSchema,
+    ...TeamAuditReadBaseFields,
     scope: optionalNullToUndefined(TeamAuditScopeReadSchema),
-    timestamp: PersistedDateSchema,
     event: AdminAuditEventReadSchema,
-    resources: StoredAuditResourcesReadSchema,
-    metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
+    resources: StoredAuditResourcesReadSchema
   })
-  .transform(({ scope, resources, ...rest }) => ({
+  .refine(({ tmbId, scope }) => tmbId !== undefined || scope === 'system')
+  .transform(({ scope, tmbId, resources, ...rest }) => ({
     ...rest,
+    ...(tmbId !== undefined ? { tmbId } : {}),
     ...(scope !== undefined ? { scope } : {}),
     ...(resources !== undefined ? { resources } : {})
   }));
@@ -170,18 +168,22 @@ export type TeamAuditRepository = {
     params: { items: readonly CreateTeamAuditWriteInput[] } & DbWriteOptions
   ) => Promise<void>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+  /** @ob-pending [findAdminPage.system] 无成员筛选时读取系统自动变更模型的记录 */
   findAdminPage: (
     params: AdminAuditFilterParams & {
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: AdminAuditLogDTO[] }>;
+  /** @ob-pending [countAdminLogs.system] 计入系统自动变更模型的记录 */
   countAdminLogs: (params: AdminAuditFilterParams & DbReadOptions) => Promise<number>;
+  /** @ob-pending [findAdminLogIds.system] 导出快照包含系统自动变更模型的记录 */
   findAdminLogIds: (
     params: AdminAuditFilterParams & {
       limit?: number;
     } & DbReadOptions
   ) => Promise<string[]>;
+  /** @ob-pending [findAdminLogsByIds.system] 导出回查允许没有成员 ID 的系统模型事件 */
   findAdminLogsByIds: (
     params: {
       ids: readonly string[];

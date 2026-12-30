@@ -11,6 +11,7 @@ import { clearTeamAuditCollection, findTeamAuditDocs } from '@test/utils/teamAud
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
@@ -202,12 +203,12 @@ describe('scheduled system model deprecation', () => {
       ])
     ).resolves.toEqual([[], []]);
     expect(info).toHaveBeenCalledTimes(2);
-    const audits = await findTeamAuditDocs(
-      { teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID },
-      { sort: { timestamp: 1 } }
-    );
-    expect(audits).toMatchObject([
+    const auditRepo = injectRepo(TeamAuditRepoToken);
+    const { total, list: audits } = await auditRepo.findAdminPage({});
+    expect(total).toBe(2);
+    expect(audits.toReversed()).toMatchObject([
       {
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
         scope: 'system',
         event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
         metadata: { action: 'warn' }
@@ -225,6 +226,11 @@ describe('scheduled system model deprecation', () => {
       }
     ]);
     expect(audits.every(({ tmbId }) => !tmbId)).toBe(true);
+    const status = { events: [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS] };
+    expect(await auditRepo.countAdminLogs(status)).toBe(1);
+    const ids = await auditRepo.findAdminLogIds(status);
+    expect(ids).toEqual([audits[0]._id]);
+    expect(await auditRepo.findAdminLogsByIds({ ids })).toEqual([audits[0]]);
     expect(info).toHaveBeenLastCalledWith('Scheduled system model status changed', {
       trigger: 'system-cron',
       modelId,
