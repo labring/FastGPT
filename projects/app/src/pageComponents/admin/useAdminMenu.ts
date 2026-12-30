@@ -65,6 +65,7 @@ const createLabelGetter = (t?: MenuTranslateFn) => {
     menu_dashboard: t?.('admin:menu_dashboard'),
     menu_ops_dashboard: t?.('admin:menu_ops_dashboard'),
     menu_ops_performance: t?.('admin:menu_ops_performance'),
+    menu_ops_background_tasks: t?.('admin:menu_ops_background_tasks'),
     menu_ops_agent_sandbox: t?.('admin:menu_ops_agent_sandbox'),
     menu_operation: t?.('admin:menu_operation'),
     menu_inform: t?.('admin:menu_inform'),
@@ -194,6 +195,10 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
             label: lbl('menu_ops_performance', '性能分析'),
             value: '/admin/ops/performance',
             isProOnly: true
+          },
+          {
+            label: lbl('menu_ops_background_tasks', '后台任务'),
+            value: '/admin/ops/background-tasks'
           },
           {
             label: lbl('menu_ops_agent_sandbox', 'Agent 沙盒'),
