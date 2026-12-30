@@ -42,7 +42,7 @@
     "build:workflow-packages": "pnpm --filter @fastgpt/workflow-core build && pnpm --filter @fastgpt/cli build:tsdown"
   },
   "devDependencies": {
-    "@chakra-ui/cli": "^2.4.1",
+    "@opengovsg/chakra-cli": "^2.5.8",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@typescript-eslint/types": "8.59.2",
