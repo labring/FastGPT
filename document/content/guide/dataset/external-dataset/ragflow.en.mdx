@@ -9,8 +9,8 @@ import { Alert } from '@/components/docs/Alert';
 
 **Prerequisites and Version Compatibility**
 
-- **FastGPT**: v4.18 or later with the **RAGFlow** (`ragflow-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
-- **RAGFlow**: Plugin `v1.0.0` supports RAGFlow `v0.13+` through `v0.20+` over the `/api/v1` HTTP API.
+- **FastGPT**: Before creating a dataset, upgrade all FastGPT nodes to a build that includes external datasets and the plugin service to a matching build that supports `getChunks`. Ensure the **RAGFlow** (`ragflow-dataset`) Plugin is installed and enabled under **Admin > System Resources > External Datasets**.
+- **RAGFlow**: Plugin `v1.0.0` was tested with RAGFlow `v0.20.5` over the `/api/v1` HTTP API.
 
 </Alert>
 
@@ -36,7 +36,7 @@ import { Alert } from '@/components/docs/Alert';
 
 ## 3. Retrieval and version compatibility
 
-The plugin sends `question`, the target `dataset_ids` and `page: 1` to `POST /api/v1/retrieval`. Citations load in batches per dataset and document previews support pagination.
+The plugin sends `question`, the target `dataset_ids` and `page: 1` to `POST /api/v1/retrieval`. Citations load in batches per dataset and document previews support pagination. Older versions such as `v0.13.0` read `offset/limit` and ignore the plugin’s `page/page_size`. Previews may repeat the first page and the fallback lookup by ID may miss chunks on later pages.
 
 Some versions, including 0.20.5, lack a single-chunk route. On HTTP 404, HTTP 405 or an explicit route error, the plugin requests `/chunks?id={chunkId}` and verifies the returned ID. Authentication failures, `ModelNotFound` and timeouts do not trigger this fallback.
 

@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 **Prerequisites and Contract Version**
 
-- **FastGPT**: v4.18 or later with the **Custom HTTP** (`custom-http-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **FastGPT**: Before creating a dataset, upgrade all FastGPT nodes to a build that includes external datasets and the plugin service to a matching build that supports `getChunks`. Ensure the **Custom HTTP** (`custom-http-dataset`) Plugin is installed and enabled under **Admin > System Resources > External Datasets**.
 - Plugin `1.0.0` uses one `baseUrl`. The listing route also checks connectivity.
 
 </Alert>
@@ -67,11 +67,10 @@ Request body (`Content-Type: application/json`; unset optional fields are omitte
 ```json
 {
   "query": "How do external Datasets work?",
-  "topK": 10,
+  "topK": 15,
   "maxTokens": 3000,
   "scoreThreshold": 0.5,
-  "filter": { "env": "prod" },
-  "imageUrls": []
+  "filter": { "tags": { "and": [{ "tag": "env", "op": "$eq", "value": "prod" }] } }
 }
 ```
 
@@ -104,7 +103,7 @@ Response (`200 OK`):
 Supports `page`, `pageSize`, `chunkId`, and `chunkIndex` query parameters and accepts three discriminated `kind` shapes:
 
 - `kind: "chunks"`: `{ kind: "chunks", documentId, title?, sourceUrl?, chunks: [{ id?, content, chunkIndex?, title?, metadata? }], total?, page?, pageSize?, hasMore? }`
-- `kind: "text"`: `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }` (maximum `2 MiB`)
+- `kind: "text"`: `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }` (up to 2,097,152 UTF-16 code units)
 - `kind: "url"`: `{ kind: "url", documentId, title?, url }` (`http://` / `https://` only)
 
 ### 2.4 Batch retrieval via `POST /datasets/{datasetId}/chunks`

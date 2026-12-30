@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 **Prerequisites and Version Compatibility**
 
-- **FastGPT**: v4.18 or later with the **MaxKB** (`maxkb-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **FastGPT**: Before creating a dataset, upgrade all FastGPT nodes to a build that includes external datasets and the plugin service to a matching build that supports `getChunks`. Ensure the **MaxKB** (`maxkb-dataset`) Plugin is installed and enabled under **Admin > System Resources > External Datasets**.
 - **MaxKB**: Plugin `v1.0.0` supports **MaxKB v2 / v3** (default `apiVersion=v2`, automatically supporting `PUT` hit-test on early v2 releases like `2.4.1` and `POST` on `v2.10+` / `v3.0+`) and legacy **MaxKB v1** (`apiVersion=v1`, using `PUT` hit-test).
 
 </Alert>

@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 **适用版本与协议版本**
 
-- **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **自定义 HTTP 知识库**（`custom-http-dataset`）插件。
+- **FastGPT**：请先将所有 FastGPT 节点升级到包含外部知识库功能的版本，并将插件服务升级到支持 `getChunks` 的配套版本。管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **自定义 HTTP 知识库**（`custom-http-dataset`）插件。
 - 插件 `1.0.0` 使用统一的 `baseUrl`。同一条列表路由还承担连接测试。
 
 </Alert>
@@ -67,11 +67,10 @@ FastGPT 会透传当前启用的检索参数（`Content-Type: application/json`�
 ```json
 {
   "query": "如何配置外部知识库",
-  "topK": 10,
+  "topK": 15,
   "maxTokens": 3000,
   "scoreThreshold": 0.5,
-  "filter": { "env": "prod" },
-  "imageUrls": []
+  "filter": { "tags": { "and": [{ "tag": "env", "op": "$eq", "value": "prod" }] } }
 }
 ```
 
@@ -104,7 +103,7 @@ FastGPT 会透传当前启用的检索参数（`Content-Type: application/json`�
 支持查询参数 `page`、`pageSize`、`chunkId`、`chunkIndex`，返回体支持三种 `kind`：
 
 - `kind: "chunks"`：返回 `{ kind: "chunks", documentId, title?, sourceUrl?, chunks: [{ id?, content, chunkIndex?, title?, metadata? }], total?, page?, pageSize?, hasMore? }`；
-- `kind: "text"`：返回 `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }`（正文上限 `2 MiB`）；
+- `kind: "text"`：返回 `{ kind: "text", documentId, title?, sourceUrl?, mimeType?: "text/plain" | "text/markdown", content }`（正文最多 2,097,152 个 UTF-16 码元）；
 - `kind: "url"`：返回 `{ kind: "url", documentId, title?, url }`（仅允许 `http://` / `https://`）。
 
 ### 4. 通过 `POST /datasets/{datasetId}/chunks` 批量读取引用

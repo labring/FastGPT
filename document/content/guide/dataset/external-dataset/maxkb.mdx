@@ -9,7 +9,7 @@ import { Alert } from '@/components/docs/Alert';
 
 **适用版本与前提条件**
 
-- **FastGPT**：v4.18 及以上，管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **MaxKB 知识库**（`maxkb-dataset`）插件。
+- **FastGPT**：请先将所有 FastGPT 节点升级到包含外部知识库功能的版本，并将插件服务升级到支持 `getChunks` 的配套版本。管理员已在 **管理员 → 系统资源 → 外部知识库** 安装并启用 **MaxKB 知识库**（`maxkb-dataset`）插件。
 - **MaxKB 版本**：插件 `v1.0.0` 同时兼容 **MaxKB v2 / v3**（默认 `apiVersion=v2`，自动适配 `2.4.x` 的 `PUT` 与 `2.10+` / `v3.0+` 的 `POST` 命中测试接口）与老版本 **MaxKB v1**（`apiVersion=v1`，使用 `PUT` 命中测试接口）。
 
 </Alert>
