@@ -5,6 +5,9 @@ import {
   UpdateSystemModelsWithJsonBodySchema
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
+import { serviceEnv } from '@fastgpt/service/env';
+import { clearTeamAuditCollection, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
@@ -15,6 +18,8 @@ import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
 import {
   iterateScheduledSystemModels,
+  MAX_MODEL_DEPRECATION_CANDIDATES,
+  MAX_MODEL_DEPRECATION_NAME_BYTES,
   syncScheduledModelDeprecations
 } from '@fastgpt/service/core/ai/model/deprecation';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -70,6 +75,7 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
+vi.unmock('@fastgpt/service/support/user/audit/util');
 // 只替换渠道 I/O 边界，模型、版本和 ACL 更新均执行真实数据库实现。
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   appendModelsToChannels: proxy.append,
@@ -108,24 +114,65 @@ beforeEach(async () => {
 });
 
 describe('scheduled system model deprecation', () => {
+  const proUrl = serviceEnv.PRO_URL;
   const scope = { scope: ModelScopeEnum.system } as const;
   const deadline = new Date('2027-03-31T00:00:00+08:00');
   const warning = new Date('2027-01-30T10:00:00+08:00');
   const shutdown = new Date('2027-03-31T10:00:00+08:00');
   const soon = new Date('2027-01-25T00:00:00+08:00');
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await clearTeamAuditCollection();
+    Object.assign(serviceEnv, { PRO_URL: 'https://pro.example.com' });
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2027-01-01T08:00:00+08:00'));
     vi.spyOn(modelIssueScanMQService, 'deliverPending').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
+    Object.assign(serviceEnv, { PRO_URL: proUrl });
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('commits a single change per transition, records an audit log and returns only remaining models', async () => {
+  it('keeps ordinary edits and legacy warning cleanup available on community deployments', async () => {
+    Object.assign(serviceEnv, { PRO_URL: undefined });
+    const legacy = await insertAIModelRawDoc({ ...draft, isUpcomingDeprecation: true });
+    const modelId = legacy._id.toHexString();
+    await updateModel({ ...owner, modelId, modelData: { ...draft, name: 'Edited' } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      name: 'Edited',
+      isUpcomingDeprecation: true
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isUpcomingDeprecation: false });
+  });
+
+  it('requires clearing a future date before reactivation after a downgrade', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: soon }
+    });
+    Object.assign(serviceEnv, { PRO_URL: undefined });
+    const modelIds = [modelId];
+    await updateModelStatus({ ...owner, modelIds, isActive: false });
+    await expect(updateModelStatus({ ...owner, modelIds, isActive: true })).rejects.toThrow(
+      SystemErrEnum.commercialFeature
+    );
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: false,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: soon
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: null
+    });
+  });
+
+  it('commits and audits each transition once and returns only models in the reminder window', async () => {
     const { modelId } = await createModel({
       ...owner,
       modelData: { ...draft, plannedDeprecationAt: deadline, isUpcomingDeprecation: true }
@@ -133,15 +180,14 @@ describe('scheduled system model deprecation', () => {
     const info = vi.spyOn(getLogger(LogCategories.MODULE.AI.MODEL), 'info');
     const catalog = injectRepo(AIModelCatalogRepoToken);
     const planned = { _id: modelId, plannedDeprecationAt: deadline };
-    expect(
-      await syncScheduledModelDeprecations(new Date('2027-01-29T10:00:00+08:00'))
-    ).toMatchObject([{ ...planned, isUpcomingDeprecation: false }]);
+    expect(await syncScheduledModelDeprecations(new Date('2027-01-29T10:00:00+08:00'))).toEqual([]);
     expect(await catalog.readRevision({ scope })).toBe(1);
 
     vi.setSystemTime(warning);
-    expect(await syncScheduledModelDeprecations(warning)).toMatchObject([
-      { ...planned, isUpcomingDeprecation: true }
-    ]);
+    expect(await syncScheduledModelDeprecations(warning)).toEqual([]);
+    expect(
+      await syncScheduledModelDeprecations(new Date('2027-03-01T10:00:00+08:00'))
+    ).toMatchObject([{ ...planned, isUpcomingDeprecation: true }]);
     expect(getCachedSystemModelHandle()?.getActiveModels()).toMatchObject([
       { modelId, isUpcomingDeprecation: true, plannedDeprecationAt: deadline }
     ]);
@@ -156,6 +202,29 @@ describe('scheduled system model deprecation', () => {
       ])
     ).resolves.toEqual([[], []]);
     expect(info).toHaveBeenCalledTimes(2);
+    const audits = await findTeamAuditDocs(
+      { teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID },
+      { sort: { timestamp: 1 } }
+    );
+    expect(audits).toMatchObject([
+      {
+        scope: 'system',
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+        metadata: { action: 'warn' }
+      },
+      {
+        scope: 'system',
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
+        resources: [{ id: modelId, name: draft.name }],
+        metadata: {
+          trigger: 'system-cron',
+          action: 'disable',
+          isActive: 'false',
+          plannedDeprecationAt: deadline.toISOString()
+        }
+      }
+    ]);
+    expect(audits.every(({ tmbId }) => !tmbId)).toBe(true);
     expect(info).toHaveBeenLastCalledWith('Scheduled system model status changed', {
       trigger: 'system-cron',
       modelId,
@@ -244,9 +313,7 @@ describe('scheduled system model deprecation', () => {
       modelId,
       modelData: { ...draft, plannedDeprecationAt: deadline }
     });
-    expect(await syncScheduledModelDeprecations(soon)).toMatchObject([
-      { _id: modelId, plannedDeprecationAt: deadline, isUpcomingDeprecation: false }
-    ]);
+    expect(await syncScheduledModelDeprecations(soon)).toEqual([]);
     expect(await findAIModelDocById(modelId)).toMatchObject({
       isActive: true,
       isUpcomingDeprecation: false,
@@ -320,6 +387,7 @@ describe('scheduled system model deprecation', () => {
     expect(await catalog.listPendingIssueScans(scope)).toEqual([]);
     expect(modelIssueScanMQService.deliverPending).not.toHaveBeenCalled();
     expect(info).not.toHaveBeenCalled();
+    expect(await findTeamAuditDocs()).toEqual([]);
     expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
   });
 
@@ -336,9 +404,7 @@ describe('scheduled system model deprecation', () => {
     });
     await insertAIModelRawDoc({ ...draft, model: 'legacy', isUpcomingDeprecation: true });
     const now = new Date('2027-01-26T10:00:00+08:00');
-    expect(await syncScheduledModelDeprecations(now)).toMatchObject([
-      { _id: far._id.toHexString(), plannedDeprecationAt: deadline, isUpcomingDeprecation: false }
-    ]);
+    expect(await syncScheduledModelDeprecations(now)).toEqual([]);
     expect(await findAIModelDocById(overdue._id)).toMatchObject({
       isActive: false,
       plannedDeprecationAt: soon,
@@ -363,6 +429,76 @@ describe('scheduled system model deprecation', () => {
       })
     );
   });
+
+  it('reloads the catalog once for eight committed changes across 109 scheduled models', async () => {
+    const repo = resolveRepoInstance(AIModelRepoToken);
+    await repo.createMany({
+      items: Array.from({ length: 109 }, (_, i) => ({
+        ...draft,
+        model: `model-${i}`,
+        plannedDeprecationAt: i < 8 ? soon : deadline
+      }))
+    });
+    const read = vi.spyOn(repo, 'listByScope');
+    expect(await syncScheduledModelDeprecations(soon)).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toHaveLength(101);
+    expect(
+      await findTeamAuditDocs({ event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS })
+    ).toHaveLength(8);
+    await syncScheduledModelDeprecations(soon);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes committed changes when the next cursor read fails', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: soon }
+    });
+    vi.spyOn(
+      resolveRepoInstance(AIModelRepoToken),
+      'iterateScheduledSystemModels'
+    ).mockImplementationOnce(async function* () {
+      yield { _id: modelId, name: draft.name, plannedDeprecationAt: soon };
+      throw new Error('cursor interrupted');
+    });
+    await expect(syncScheduledModelDeprecations(shutdown)).rejects.toThrow('cursor interrupted');
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    expect(await syncScheduledModelDeprecations(shutdown)).toEqual([]);
+    expect(await findTeamAuditDocs()).toHaveLength(1);
+  });
+
+  it.each([
+    { count: MAX_MODEL_DEPRECATION_CANDIDATES + 1, name: 'model' },
+    { count: 2, name: '模'.repeat(Math.floor(MAX_MODEL_DEPRECATION_NAME_BYTES / 4)) }
+  ])(
+    'rejects oversized reminder snapshots without skipping later shutdowns ($count models)',
+    async ({ count, name }) => {
+      const { modelId } = await createModel({
+        ...owner,
+        modelData: { ...draft, plannedDeprecationAt: soon }
+      });
+      vi.spyOn(
+        resolveRepoInstance(AIModelRepoToken),
+        'iterateScheduledSystemModels'
+      ).mockImplementationOnce(async function* () {
+        for (let i = 0; i < count; i++) {
+          yield {
+            _id: new Types.ObjectId().toHexString(),
+            name,
+            plannedDeprecationAt: deadline,
+            isUpcomingDeprecation: true
+          };
+        }
+        yield { _id: modelId, name: draft.name, plannedDeprecationAt: soon };
+      });
+      await expect(
+        syncScheduledModelDeprecations(new Date('2027-03-01T10:00:00+08:00'))
+      ).rejects.toThrow(RangeError);
+      expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: false });
+      expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    }
+  );
 
   it('assigns local IDs on import and clears omitted plans regardless of the legacy warning flag', async () => {
     const foreignId = new Types.ObjectId().toString();

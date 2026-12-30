@@ -3,6 +3,7 @@ import { formatDateWithOffset } from '../../../common/time/fixedOffset';
 /** 下架日、预警日和通知日都按东八区日历计算，与服务器和浏览器的本地时区无关。 */
 export const MODEL_DEPRECATION_OFFSET = '+08:00';
 export const MODEL_DEPRECATION_WARNING_DAYS = 60;
+export const MODEL_DEPRECATION_REMINDER_DAYS = 30;
 export const MODEL_DEPRECATION_DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 输入为日期或带时区的绝对时间，返回下架计划使用的日历日期。 */
