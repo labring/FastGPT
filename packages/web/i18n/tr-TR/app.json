@@ -668,8 +668,6 @@
   "scheduled_task_empty_new": "Henüz zamanlanmış görev yok",
   "scheduled_task_time_unselected": "Saat seçilmedi",
   "scheduled_task_weekdays_unselected": "Gün seçilmedi",
-  "scheduled_task_upload": "Yüklemek için tıklayın veya dosyayı buraya sürükleyin",
-  "scheduled_task_file_upload": "Dosya yükleme",
   "scheduled_task": "Zamanlanmış Görevler",
   "scheduled_task_tip": "Zamanlanmış görevler bu iş akışını önceden ayarlanmış planlara göre otomatik çalıştırır. Farklı senaryolar için birden fazla görev oluşturabilir; her birine kendi yürütme zamanını, genel değişkenlerini ve ön ayarlı girdisini atayabilirsiniz — günlük rapor üretimi, veri kontrolleri, güncelleme hatırlatıcıları ve daha fazlası için uygundur.",
   "scheduled_task_open_tooltip": "Zamanlanmış görevleri yapılandır",
@@ -727,6 +725,6 @@
   "scheduled_task_cron_empty_hint": "Cron ifadesi boş olamaz",
   "scheduled_task_cron_invalid_summary": "Geçersiz ifade",
   "scheduled_task_cron_placeholder": "örn. 0 9 * * *",
-  "scheduled_task_cron_prompt_placeholder": "FastGPT'ye neye ihtiyacınız olduğunu söyleyin",
+  "scheduled_task_cron_prompt_placeholder": "Neye ihtiyacınız olduğunu söyleyin",
   "scheduled_task_cron_generate_label": "Cron ifadesi oluştur"
 }

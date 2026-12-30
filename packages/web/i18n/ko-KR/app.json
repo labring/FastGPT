@@ -668,8 +668,6 @@
   "scheduled_task_empty_new": "아직 예약된 작업이 없습니다",
   "scheduled_task_time_unselected": "시간 미선택",
   "scheduled_task_weekdays_unselected": "요일 미선택",
-  "scheduled_task_upload": "클릭하거나 파일을 여기로 끌어다 놓아 업로드하세요",
-  "scheduled_task_file_upload": "파일 업로드",
   "scheduled_task": "예약 작업",
   "scheduled_task_tip": "예약 작업은 미리 설정한 실행 계획에 따라 이 워크플로를 자동으로 실행합니다. 시나리오별로 여러 작업을 만들어 각각 실행 시간, 전역 변수, 미리 설정한 입력을 지정할 수 있습니다. 일일 보고 생성, 데이터 점검, 자료 갱신 알림 등 주기적 작업에 적합합니다.",
   "scheduled_task_open_tooltip": "예약 작업 구성",
@@ -727,6 +725,6 @@
   "scheduled_task_cron_empty_hint": "Cron 표현식은 비워둘 수 없습니다",
   "scheduled_task_cron_invalid_summary": "잘못된 표현식",
   "scheduled_task_cron_placeholder": "예: 0 9 * * *",
-  "scheduled_task_cron_prompt_placeholder": "FastGPT에 필요한 내용을 알려주세요",
+  "scheduled_task_cron_prompt_placeholder": "필요한 내용을 알려주세요",
   "scheduled_task_cron_generate_label": "Cron 표현식 생성"
 }

@@ -664,7 +664,6 @@
   "chat_agent_config_apply": "Apply configuration",
   "chat_agent_config_applied": "Configuration applied successfully",
   "chat_agent_config_expired": "Configuration expired",
-  "chat_agent_config_expired": "Configuration expired",
   "scheduled_task": "Scheduled Tasks",
   "scheduled_task_tip": "Scheduled tasks run this workflow automatically on preset plans. Create multiple tasks for different scenarios with their own schedule, global variables and preset input — for daily reports, data checks, refresh reminders and more.",
   "scheduled_task_open_tooltip": "Configure scheduled tasks",
@@ -725,13 +724,11 @@
   "scheduled_task_empty_new": "No scheduled tasks yet",
   "scheduled_task_time_unselected": "Time not selected",
   "scheduled_task_weekdays_unselected": "Day not selected",
-  "scheduled_task_upload": "Click or drag files here to upload",
-  "scheduled_task_file_upload": "File upload",
   "scheduled_task_interval_unselected": "Interval not selected",
   "scheduled_task_interval_placeholder": "Select interval",
   "scheduled_task_cron_empty_hint": "Cron expression cannot be empty",
   "scheduled_task_cron_invalid_summary": "Invalid expression",
   "scheduled_task_cron_placeholder": "e.g. 0 9 * * *",
-  "scheduled_task_cron_prompt_placeholder": "Tell FastGPT what you need",
+  "scheduled_task_cron_prompt_placeholder": "Describe what you need",
   "scheduled_task_cron_generate_label": "Generate Cron expression"
 }

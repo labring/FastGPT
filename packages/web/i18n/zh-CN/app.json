@@ -660,7 +660,6 @@
   "chat_agent_config_apply": "应用配置",
   "chat_agent_config_applied": "配置应用成功",
   "chat_agent_config_expired": "配置已过期",
-  "chat_agent_config_expired": "配置已过期",
   "scheduled_task": "定时任务",
   "scheduled_task_tip": "定时任务可以按照预设的执行计划自动运行当前工作流。你可以为不同场景创建多个任务，分别设置执行时间、全局变量和预设输入，适用于日报生成、数据巡检、资料更新提醒等周期性工作。",
   "scheduled_task_open_tooltip": "配置定时任务",
@@ -721,13 +720,11 @@
   "scheduled_task_empty_new": "您还没有新建定时任务",
   "scheduled_task_time_unselected": "未选时间",
   "scheduled_task_weekdays_unselected": "未选日期",
-  "scheduled_task_upload": "点击或拖动文件到此处上传",
-  "scheduled_task_file_upload": "文件上传",
   "scheduled_task_interval_unselected": "未选间隔",
   "scheduled_task_interval_placeholder": "请选择间隔时间",
   "scheduled_task_cron_empty_hint": "Cron 表达式不能为空",
   "scheduled_task_cron_invalid_summary": "表达式无效",
   "scheduled_task_cron_placeholder": "如 0 9 * * *",
-  "scheduled_task_cron_prompt_placeholder": "告诉 FastGPT 你的需求",
+  "scheduled_task_cron_prompt_placeholder": "描述你的执行需求",
   "scheduled_task_cron_generate_label": "生成 Cron 表达式"
 }

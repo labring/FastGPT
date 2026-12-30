@@ -688,8 +688,6 @@
   "scheduled_task_empty_new": "لا توجد مهام مجدولة بعد",
   "scheduled_task_time_unselected": "لم يتم اختيار الوقت",
   "scheduled_task_weekdays_unselected": "لم يتم اختيار اليوم",
-  "scheduled_task_upload": "انقر أو اسحب الملفات إلى هنا للرفع",
-  "scheduled_task_file_upload": "رفع ملف",
   "scheduled_task": "المهام المجدولة",
   "scheduled_task_tip": "تشغّل المهام المجدولة سير العمل هذا تلقائيًا وفق خطط محددة مسبقًا. أنشئ عدة مهام لسيناريوهات مختلفة لكلٍّ منها جدولتها ومتغيراتها العامة وإدخالها المسبق — للتقارير اليومية وفحص البيانات وتذكيرات التحديث وغيرها.",
   "scheduled_task_open_tooltip": "تكوين المهام المجدولة",
@@ -746,6 +744,6 @@
   "scheduled_task_cron_empty_hint": "لا يمكن أن يكون تعبير Cron فارغًا",
   "scheduled_task_cron_invalid_summary": "تعبير غير صالح",
   "scheduled_task_cron_placeholder": "مثال 0 9 * * *",
-  "scheduled_task_cron_prompt_placeholder": "أخبر FastGPT بما تحتاجه",
+  "scheduled_task_cron_prompt_placeholder": "صف ما تحتاجه",
   "scheduled_task_cron_generate_label": "توليد تعبير Cron"
 }

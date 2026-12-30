@@ -43,6 +43,13 @@ import {
   type ScheduledTaskInputType
 } from '@fastgpt/global/core/app/scheduledTask/type';
 import { postGenerateCron } from '@/web/core/app/scheduledTask/api';
+import {
+  discardPendingTaskEdit,
+  mergePendingTaskEdits,
+  resolveEditingTask,
+  resolveEnabledToggle,
+  resolveSavedTasks
+} from './taskState';
 import { nextRunAt } from '@fastgpt/global/core/app/scheduledTask/schedule';
 
 /** 工作副本任务项；新建草稿在创建前没有客户端 ID。 */
@@ -673,6 +680,8 @@ type RuleEditorProps = {
   issues: ValidationIssue[];
   t: TFunction;
   cronGenerating?: boolean;
+  /** Cron 辅助输入框的本地文案：生成成功前不写回规则，避免摘要与表达式不一致。 */
+  cronPromptValue: string;
   onCronPromptChange?: (value: string) => void;
   onGenerateCron?: () => void;
 };
@@ -683,6 +692,7 @@ const RuleEditor = ({
   issues,
   t,
   cronGenerating,
+  cronPromptValue,
   onCronPromptChange,
   onGenerateCron
 }: RuleEditorProps) => {
@@ -845,10 +855,21 @@ const RuleEditor = ({
                   const active = rule.weekdays.includes(day);
                   return (
                     <Flex
+                      as={'button'}
+                      type={'button'}
                       key={day}
                       alignItems={'center'}
                       gap={'8px'}
                       cursor={'pointer'}
+                      bg={'none'}
+                      border={'none'}
+                      p={0}
+                      aria-pressed={active}
+                      _focusVisible={{
+                        outline: '2px solid',
+                        outlineColor: C.primary,
+                        outlineOffset: '2px'
+                      }}
                       onClick={() =>
                         onChange({
                           ...rule,
@@ -974,7 +995,7 @@ const RuleEditor = ({
             </Box>
             {onCronPromptChange && onGenerateCron && (
               <CronAssistInput
-                value={rule.cronPrompt ?? ''}
+                value={cronPromptValue}
                 loading={cronGenerating ?? false}
                 onChange={(v) => onCronPromptChange(v)}
                 onSubmit={onGenerateCron}
@@ -1096,7 +1117,6 @@ const ScheduledTaskModal = ({
   tasks: workingCopyTasks,
   onChangeTasks,
   appVariables,
-  fileUploadEnabled,
   onClose
 }: {
   /** 编辑器工作副本中的任务列表（Modal 只改工作副本，不做网络请求）。 */
@@ -1104,7 +1124,6 @@ const ScheduledTaskModal = ({
   /** 提交新的工作副本任务列表。 */
   onChangeTasks: (tasks: ScheduledTaskClientItemType[]) => void;
   appVariables: VariableItemType[];
-  fileUploadEnabled?: boolean;
   onClose: () => void;
 }) => {
   const { t } = useTranslation();
@@ -1113,8 +1132,16 @@ const ScheduledTaskModal = ({
     title: t('app:scheduled_task_delete_confirm_title')
   });
 
+  /** 已确认列表：只有显式动作（保存 / 开关 / 删除）才改动并回传父级。 */
   const [tasks, setTasks] = useState<AppScheduledTaskType[]>(workingCopyTasks);
   const [selectedId, setSelectedId] = useState<string | null>(workingCopyTasks[0]?.id ?? null);
+  /**
+   * 未提交编辑（按任务 id 隔离）：只存在于本弹窗，点「保存」才写入已确认列表；
+   * 「取消」或关闭弹窗即丢弃，切换任务也不会把别的任务的编辑带进提交。
+   */
+  const [pendingEdits, setPendingEdits] = useState<Record<string, AppScheduledTaskType>>({});
+  /** Cron 辅助输入框的本地文案：生成成功后才写回规则，摘要只展示与当前表达式匹配的描述。 */
+  const [cronPromptDraft, setCronPromptDraft] = useState<string>('');
   /** 新任务未保存前处于「未设置」：草稿态，不走 toggle、不进工作副本。默认开启：设计稿创建中/已创建两帧的开关都是开启态。 */
   // Figma「配置面板：定时任务弹窗默认状态」：从未配置过定时任务的客户第一次打开时，
   // 直接展示「未命名任务」草稿表单供填写，而不是空态插图。
@@ -1139,27 +1166,30 @@ const ScheduledTaskModal = ({
   const [ruleEpoch, setRuleEpoch] = useState(0);
   const [cronGenerating, setCronGenerating] = useState(false);
   const [editingName, setEditingName] = useState(workingCopyTasks.length === 0);
-  /** Original snapshot of the selected task for dirty/cancel. */
-  const [baseline, setBaseline] = useState<AppScheduledTaskType | null>(() =>
-    workingCopyTasks[0] ? JSON.parse(JSON.stringify(workingCopyTasks[0])) : null
-  );
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  /** Saved baseline per task id (kept across selection switches); 用状态而非 ref 保存。 */
-  const [baselines, setBaselines] = useState<Record<string, AppScheduledTaskType>>(() =>
-    Object.fromEntries(workingCopyTasks.map((task) => [task.id!, JSON.parse(JSON.stringify(task))]))
-  );
+  /** Cron 生成请求序号：迟到回包按序号与输入版本核对后丢弃。 */
+  const cronRequestRef = useRef(0);
+  /** 当前编辑对象与辅助输入文案的最新值，供异步回包核对（避免写回旧快照）。 */
+  const editingRef = useRef<AppScheduledTaskType | null>(null);
+  const cronPromptRef = useRef('');
 
   const isDraftView = draft !== null && selectedId === null;
+  /** 已确认列表里的选中任务（不含未提交编辑）。 */
   const selectedTask = selectedId ? (tasks.find((task) => task.id === selectedId) ?? null) : null;
-  const editing = isDraftView ? draft : selectedTask;
+  /** 列表展示态：已确认列表叠加各任务的未提交编辑。 */
+  const displayTasks = useMemo(
+    () => mergePendingTaskEdits({ tasks, pendingEdits }),
+    [tasks, pendingEdits]
+  );
+  /** 正在编辑的对象：草稿态是草稿，否则是「未提交编辑 ?? 已确认版本」。 */
+  const editing = isDraftView ? draft : resolveEditingTask({ task: selectedTask, pendingEdits });
   const isCreating = isDraftView;
 
-  const snapshot = useCallback(
-    (task: AppScheduledTaskType | null): AppScheduledTaskType | null =>
-      task ? JSON.parse(JSON.stringify(task)) : null,
-    []
-  );
+  // 异步回包需要核对「当前」编辑对象与辅助输入文案，这里用 ref 保存最新值。
+  useEffect(() => {
+    editingRef.current = editing;
+    cronPromptRef.current = cronPromptDraft;
+  }, [editing, cronPromptDraft]);
 
   /** 本地编辑完成后整体提交回工作副本（每个动作即时生效，无网络请求）。 */
   const commitTasks = useCallback(
@@ -1187,7 +1217,7 @@ const ScheduledTaskModal = ({
     if (tasks.length >= SCHEDULED_TASK_LIMIT) return;
     setIssues([]);
     setSelectedId(null);
-    setBaseline(null);
+    setCronPromptDraft('');
     setEditingName(true);
     setDraft({
       name: t('app:scheduled_task_unnamed'),
@@ -1208,20 +1238,27 @@ const ScheduledTaskModal = ({
     setSelectedId(id);
     setEditingName(false);
     const task = tasks.find((item) => item.id === id) ?? null;
-    const base = baselines[id] ?? snapshot(task);
-    setBaseline(base);
+    // 切换任务只切换编辑对象：未提交编辑按任务保留，不会夹带到别的任务的提交里。
+    setCronPromptDraft(task?.rule.type === 'cron' ? (task.rule.cronPrompt ?? '') : '');
   };
 
   const patchEditing = (patch: Partial<AppScheduledTaskType>) => {
-    if (!editing) return;
-    const next = { ...editing, ...patch };
+    // 取 ref 中的最新编辑对象，避免异步回包覆盖回旧快照。
+    const current = editingRef.current;
+    if (!current) return;
+    const next = { ...current, ...patch };
     if (isDraftView) {
       setDraft(next);
-    } else if (selectedTask) {
-      setTasks((prev) => prev.map((task) => (task.id === selectedTask.id ? next : task)));
+      return;
     }
+    if (!selectedId) return;
+    // 切换规则类型时重挂规则编辑器：关闭并重置时间弹层。
+    if (patch.rule && patch.rule.type !== current.rule.type) {
+      setRuleEpoch((epoch) => epoch + 1);
+      setCronPromptDraft('');
+    }
+    setPendingEdits((prev) => ({ ...prev, [selectedId]: next }));
   };
-  const onPatchRule = (rule: AppScheduledTaskRuleType) => patchEditing({ rule });
 
   /** 聚焦第一个出错字段（模板约定，不弹 toast）。 */
   const showIssues = (nextIssues: ValidationIssue[]) => {
@@ -1234,20 +1271,19 @@ const ScheduledTaskModal = ({
 
   /** 启用开关即时校验并直接提交工作副本；不合法时保持关闭并就地显示字段错误。 */
   const onToggleEnabled = (task: AppScheduledTaskType, enabled: boolean) => {
+    const target = pendingEdits[task.id!] ?? task;
     if (enabled) {
-      const normalized = normalizeForSave({ ...task, enabled: true }, appVariables);
+      const normalized = normalizeForSave({ ...target, enabled: true }, appVariables);
       const nextIssues = validateTask(normalized, appVariables, t);
       if (nextIssues.length > 0) {
         showIssues(nextIssues);
         return;
       }
     }
-    const updated = { ...task, enabled };
-    commitTasks(tasks.map((item) => (item.id === task.id ? updated : item)));
-    setBaselines((prev) => ({ ...prev, [task.id!]: JSON.parse(JSON.stringify(updated)) }));
-    if (baseline?.id === task.id) {
-      setBaseline(snapshot(updated));
-    }
+    const result = resolveEnabledToggle({ tasks, pendingEdits, taskId: task.id!, enabled });
+    // 开关只提交这一处变化：基于已确认列表，不含其它任务的未提交编辑。
+    if (result.committed) commitTasks(result.tasks);
+    setPendingEdits(result.pendingEdits);
     setIssues([]);
   };
 
@@ -1255,25 +1291,29 @@ const ScheduledTaskModal = ({
     setDraft(null);
     setEditingName(false);
     setIssues([]);
+    setCronPromptDraft('');
     const first = tasks[0] ?? null;
     setSelectedId(first?.id ?? null);
-    setBaseline(snapshot(first));
   };
 
   const onDeleteExisting = (task: AppScheduledTaskType) => {
     const rest = tasks.filter((item) => item.id !== task.id);
     commitTasks(rest);
+    setPendingEdits((prev) => discardPendingTaskEdit({ pendingEdits: prev, taskId: task.id! }));
     const first = rest[0] ?? null;
     setSelectedId(first?.id ?? null);
-    setBaseline(snapshot(first));
+    setCronPromptDraft('');
     setIssues([]);
   };
 
-  const dirty =
-    !isCreating &&
-    !!editing &&
-    !!baseline &&
-    normalizeForCompare(editing, appVariables) !== normalizeForCompare(baseline, appVariables);
+  const dirty = (() => {
+    if (isCreating || !selectedId || !selectedTask) return false;
+    const pending = pendingEdits[selectedId];
+    if (!pending) return false;
+    return (
+      normalizeForCompare(pending, appVariables) !== normalizeForCompare(selectedTask, appVariables)
+    );
+  })();
 
   const draftValidationIssues = useMemo(() => {
     if (!isDraftView || !draft) return [];
@@ -1292,16 +1332,15 @@ const ScheduledTaskModal = ({
     if (isDraftView) {
       const created: AppScheduledTaskType = { ...editing, id: createEntityId() };
       commitTasks([created, ...tasks]);
-      setBaselines((prev) => ({ ...prev, [created.id!]: JSON.parse(JSON.stringify(created)) }));
       setDraft(null);
       setEditingName(false);
       setSelectedId(created.id!);
-      setBaseline(snapshot(created));
-    } else if (selectedTask) {
-      const fresh = { ...selectedTask, ...normalized };
-      commitTasks(tasks.map((task) => (task.id === selectedTask.id ? fresh : task)));
-      setBaselines((prev) => ({ ...prev, [selectedTask.id!]: JSON.parse(JSON.stringify(fresh)) }));
-      setBaseline(snapshot(fresh));
+      setCronPromptDraft('');
+    } else if (selectedId) {
+      // 只提交当前任务的编辑，其余任务保持已确认列表里的版本。
+      const fresh = { ...editing, ...normalized };
+      commitTasks(resolveSavedTasks({ tasks, taskId: selectedId, editing: fresh }));
+      setPendingEdits((prev) => discardPendingTaskEdit({ pendingEdits: prev, taskId: selectedId }));
     }
     setIssues([]);
   };
@@ -1314,8 +1353,11 @@ const ScheduledTaskModal = ({
       deleteDraft();
       return;
     }
-    if (selectedTask && baseline) {
-      setTasks((prev) => prev.map((task) => (task.id === selectedTask.id ? baseline : task)));
+    if (selectedId) {
+      // 取消只回退本地未提交编辑，已确认列表不受影响。
+      setPendingEdits((prev) => discardPendingTaskEdit({ pendingEdits: prev, taskId: selectedId }));
+      const committed = tasks.find((task) => task.id === selectedId) ?? null;
+      setCronPromptDraft(committed?.rule.type === 'cron' ? (committed.rule.cronPrompt ?? '') : '');
     }
   };
 
@@ -1330,23 +1372,28 @@ const ScheduledTaskModal = ({
       setDraft(null);
       const first = tasks[0] ?? null;
       setSelectedId(first?.id ?? null);
-      setBaseline(snapshot(first));
-    } else if (selectedTask && baseline) {
-      setTasks((prev) => prev.map((task) => (task.id === selectedTask.id ? baseline : task)));
     }
+    // 关闭弹窗：丢弃全部未提交编辑，已确认列表保持不变。
+    setPendingEdits({});
+    setCronPromptDraft('');
     onClose();
   };
 
   const handleGenerateCron = async () => {
     if (!editing || editing.rule.type !== 'cron' || cronGenerating) return;
-    const prompt = (editing.rule.cronPrompt ?? '').trim();
+    const prompt = cronPromptDraft.trim();
     if (!prompt) return;
+    const requestId = ++cronRequestRef.current;
+    const taskId = editing.id ?? null;
     setCronGenerating(true);
     try {
       const res = await postGenerateCron({ prompt });
-      if (editing.rule.type === 'cron') {
-        patchEditing({ rule: { ...editing.rule, cronString: res.cron, cronPrompt: prompt } });
-      }
+      // 迟到回包：任务已切换、规则类型已变或描述已改写时丢弃这次结果。
+      const current = editingRef.current;
+      if (cronRequestRef.current !== requestId) return;
+      if (!current || current.id !== taskId || current.rule.type !== 'cron') return;
+      if (cronPromptRef.current.trim() !== prompt) return;
+      patchEditing({ rule: { ...current.rule, cronString: res.cron, cronPrompt: prompt } });
     } catch (error) {
       toast({ status: 'error', title: getErrText(error) });
     } finally {
@@ -1374,8 +1421,9 @@ const ScheduledTaskModal = ({
    */
   const summaryRule = (() => {
     if (!editing) return null;
-    if (!isCreating && baseline && validateRuleOnly(editing.rule, t).length > 0) {
-      return baseline.rule;
+    // 编辑未通过校验时，摘要仍显示当前生效（已确认）的规则。
+    if (!isCreating && selectedTask && validateRuleOnly(editing.rule, t).length > 0) {
+      return selectedTask.rule;
     }
     return editing.rule;
   })();
@@ -1468,12 +1516,6 @@ const ScheduledTaskModal = ({
     return structuralIssues.length > 0 || referencesMissingVariable;
   };
 
-  const addFiles = (list: FileList | null) => {
-    if (!editing || !list) return;
-    const picked = [...list].map((f) => ({ name: f.name, size: f.size }));
-    patchEditing({ files: [...(editing.files ?? []), ...picked].slice(0, 20) });
-  };
-
   const saveDisabled = isCreating ? draftValidationIssues.length > 0 : !dirty;
   const cancelDisabled = isCreating ? false : !dirty;
 
@@ -1502,23 +1544,33 @@ const ScheduledTaskModal = ({
       bg={selected ? C.selectedBg : 'transparent'}
       alignItems={'center'}
       gap={'4px'}
-      cursor={'pointer'}
       flexShrink={0}
-      onClick={onClick}
     >
-      <Box
-        flex={'1 1 0'}
-        minW={0}
-        fontSize={'14px'}
-        fontWeight={500}
-        lineHeight={'21px'}
-        color={selected ? C.primary : C.listText}
-        overflow={'hidden'}
-        whiteSpace={'nowrap'}
-        textOverflow={'ellipsis'}
-      >
-        {name}
-      </Box>
+      {/* 任务名用原生 button：可键盘聚焦操作；名称截断时由 MyTooltip 展示完整文案。 */}
+      <MyTooltip label={name} showOnlyWhenOverflow>
+        <Box
+          as={'button'}
+          type={'button'}
+          flex={'1 1 0'}
+          minW={0}
+          textAlign={'left'}
+          bg={'none'}
+          border={'none'}
+          p={0}
+          cursor={'pointer'}
+          fontSize={'14px'}
+          fontWeight={500}
+          lineHeight={'21px'}
+          color={selected ? C.primary : C.listText}
+          overflow={'hidden'}
+          whiteSpace={'nowrap'}
+          textOverflow={'ellipsis'}
+          _focusVisible={{ outline: '2px solid', outlineColor: C.primary, outlineOffset: '2px' }}
+          onClick={onClick}
+        >
+          {name}
+        </Box>
+      </MyTooltip>
       {invalid && (
         <Box
           position={'absolute'}
@@ -1712,7 +1764,7 @@ const ScheduledTaskModal = ({
                     setIssues([]);
                   }
                 })}
-              {tasks.map((task) =>
+              {displayTasks.map((task) =>
                 renderTaskRow({
                   key: task.id!,
                   name: task.name,
@@ -1785,15 +1837,20 @@ const ScheduledTaskModal = ({
                           }}
                         />
                       ) : (
-                        <Text
-                          fontSize={'18px'}
-                          lineHeight={'26px'}
-                          fontWeight={500}
-                          color={'black'}
-                          noOfLines={1}
-                        >
-                          {editing.name}
-                        </Text>
+                        <MyTooltip label={editing.name} showOnlyWhenOverflow>
+                          <Text
+                            fontSize={'18px'}
+                            lineHeight={'26px'}
+                            fontWeight={500}
+                            color={'black'}
+                            minW={0}
+                            overflow={'hidden'}
+                            whiteSpace={'nowrap'}
+                            textOverflow={'ellipsis'}
+                          >
+                            {editing.name}
+                          </Text>
+                        </MyTooltip>
                       )}
                       {!editingName && (
                         <Button
@@ -1843,11 +1900,8 @@ const ScheduledTaskModal = ({
                       issues={issues}
                       t={t}
                       cronGenerating={cronGenerating}
-                      onCronPromptChange={(value) => {
-                        if (editing.rule.type === 'cron') {
-                          onPatchRule({ ...editing.rule, cronPrompt: value });
-                        }
-                      }}
+                      cronPromptValue={cronPromptDraft}
+                      onCronPromptChange={(value) => setCronPromptDraft(value)}
                       onGenerateCron={handleGenerateCron}
                     />
                   </Section>
@@ -1922,78 +1976,8 @@ const ScheduledTaskModal = ({
                       />
                     </Field>
 
-                    {fileUploadEnabled && (
-                      <>
-                        <input
-                          ref={fileInputRef}
-                          type={'file'}
-                          multiple
-                          hidden
-                          onChange={(e) => {
-                            addFiles(e.target.files);
-                            e.target.value = '';
-                          }}
-                        />
-                        {(editing.files ?? []).length > 0 && (
-                          <Flex gap={2} flexWrap={'wrap'}>
-                            {(editing.files ?? []).map((file, index) => (
-                              <Flex
-                                key={`${file.name}-${index}`}
-                                alignItems={'center'}
-                                px={2}
-                                py={1}
-                                bg={'myGray.50'}
-                                border={'1px solid'}
-                                borderColor={C.outline}
-                                borderRadius={'6px'}
-                                fontSize={'xs'}
-                                color={'myGray.700'}
-                              >
-                                <Text mr={1} maxW={'220px'} noOfLines={1}>
-                                  {file.name}
-                                </Text>
-                                <MyIconButton
-                                  icon={'common/closeLight'}
-                                  size={'12px'}
-                                  onClick={() =>
-                                    patchEditing({
-                                      files: (editing.files ?? []).filter((_, i) => i !== index)
-                                    })
-                                  }
-                                />
-                              </Flex>
-                            ))}
-                          </Flex>
-                        )}
-                        <Field label={t('app:scheduled_task_file_upload')}>
-                          <Button
-                            variant={'unstyled'}
-                            w={'100%'}
-                            h={'108px'}
-                            display={'flex'}
-                            flexDirection={'column'}
-                            alignItems={'center'}
-                            justifyContent={'center'}
-                            gap={'8px'}
-                            border={'1.5px dashed'}
-                            borderColor={C.uploadOutline}
-                            borderRadius={'8px'}
-                            onClick={() => fileInputRef.current?.click()}
-                          >
-                            <Image src={ICON.upload} alt={''} width={32} height={32} />
-                            <Text
-                              fontSize={'14px'}
-                              lineHeight={'20px'}
-                              fontWeight={500}
-                              color={C.onSurface}
-                              letterSpacing={'0.1px'}
-                            >
-                              {t('app:scheduled_task_upload')}
-                            </Text>
-                          </Button>
-                        </Field>
-                      </>
-                    )}
+                    {/* 文件上传入口暂不提供：所选文件没有持久化引用，任务执行读不到，
+                        接通文件引用与执行输入后再恢复（Figma「预设输入」的文件上传区）。 */}
                   </Section>
                 </Box>
 

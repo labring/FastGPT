@@ -372,24 +372,11 @@ function ScheduledTrigger({ setAppDetail }: ComponentProps) {
   const appId = useContextSelector(AppContext, (v) => v.appDetail._id);
   const variables = useContextSelector(AppContext, (v) => v.appDetail.chatConfig?.variables ?? []);
   const scheduledTasks = useContextSelector(AppContext, (v) => v.appDetail.scheduledTasks ?? []);
-  const fileConfig = useContextSelector(
-    AppContext,
-    (v) => v.appDetail.chatConfig?.fileSelectConfig
-  );
-  const fileUploadEnabled = !!(
-    fileConfig &&
-    (fileConfig.canSelectFile ||
-      fileConfig.canSelectImg ||
-      fileConfig.canSelectVideo ||
-      fileConfig.canSelectAudio ||
-      fileConfig.canSelectCustomFileExtension)
-  );
   return appId ? (
     <ScheduledTaskEntry
       tasks={scheduledTasks}
       onChangeTasks={(tasks) => setAppDetail((state) => ({ ...state, scheduledTasks: tasks }))}
       appVariables={variables}
-      fileUploadEnabled={fileUploadEnabled}
     />
   ) : null;
 }

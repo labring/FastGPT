@@ -17,7 +17,6 @@ const ScheduledTaskEntry = ({
   tasks,
   onChangeTasks,
   appVariables,
-  fileUploadEnabled,
   ...rest
 }: {
   /** 编辑器工作副本中的任务列表。 */
@@ -25,7 +24,6 @@ const ScheduledTaskEntry = ({
   /** 提交新的工作副本任务列表。 */
   onChangeTasks: (tasks: ScheduledTaskClientItemType[]) => void;
   appVariables: VariableItemType[];
-  fileUploadEnabled?: boolean;
 } & Omit<FlexProps, 'children'>) => {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
@@ -52,7 +50,6 @@ const ScheduledTaskEntry = ({
           tasks={tasks}
           onChangeTasks={onChangeTasks}
           appVariables={appVariables}
-          fileUploadEnabled={fileUploadEnabled}
           onClose={() => setIsOpen(false)}
         />
       )}
