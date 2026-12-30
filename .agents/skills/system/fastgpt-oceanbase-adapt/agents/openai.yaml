@@ -1,0 +1,3 @@
+interface:
+  display_name: "FastGPT OceanBase 适配"
+  short_description: "按待办清单将已合入的 MongoDB 增量变更适配到 OceanBase"

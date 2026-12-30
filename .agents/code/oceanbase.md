@@ -1,11 +1,13 @@
 # OceanBase 接入与审查统一规范（SSOT）
 
-本文是 FastGPT **OceanBase（4.3+ / SeekDB，MySQL 兼容模式，`mysql2` + `Kysely`）** 领域仓储**开发改造与 PR 审查（一审、二审、推前自检）共用的唯一规范**，与 [DAL 设计规范](./dal.md)（核心五不变量与 Mongo 实现）互补，对抗性实库探测明细见 [OceanBase 对抗性验收用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md)。
+本文是 FastGPT **OceanBase（4.3+ / SeekDB，MySQL 兼容模式，`mysql2` + `Kysely`）** 领域仓储**开发改造与 PR 审查（一审、二审、推前自检）共用的唯一规范**，与 [DAL 设计规范](./dal.md)（核心五不变量与 Mongo 实现）互补，对抗性实库探测明细见 [OceanBase 对抗性验收用例库](../skills/system/fastgpt-pr-review/references/oceanbase-verify-cases.md)。
 
 - 架构背景与边界见 [多数据库适配与领域仓储设计](../design/common/dal/multi-db-repository-architecture.md)；
 - 静态包边界与契约纯净度由 `fastgpt/dal-contract-purity`、`packages/dal/privateBoundary.mjs` 与 `schema-drift-guard.test.ts` 机械守卫；三态哨兵列棘轮由 `fastgpt/no-ob-null-sentinel-columns` 与 `packages/dal/oceanbaseNullSentinelAllowlist.mjs` 守卫，本文不重复罗列其已拦截项。
 
 ---
+
+先核对 §0 的分工，再按影响范围阅读。目录与共享原语见 §1–2，表结构和迁移见 §3，查询与事务见 §4。提交前查[验证要求](#51-测试门禁与提交前自查)，审查时查[分工](#52-审查触发条件一审输出与二审分工)和[定级](#53-审查定级速查表)。
 
 ## 0. MongoDB 改动范围与双引擎契约
 
@@ -226,7 +228,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
         - `reverseLimits`：允许无筛选联表逆序 `LIMIT` 驱动扫描（须 `Reverse` 且根 `LIMIT` 算子或本算子详情含 `limit(N)`，仅接受 `'PRIMARY'` 或显式 `fg_*` 索引）；
         - `hashJoinTables`：允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（该全扫算子自身所属的最近 `JOIN` 算子须为 `HASH [(LEFT|RIGHT|FULL) OUTER] JOIN`，中间仅允许单子透明包装算子）。
      - 除上述显式声明的窄例外外，任何带 `WHERE` 过滤查询、带 `team_id`/`_id` 锚点的查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的无筛选扫描仍一律拒绝 `TABLE FULL SCAN`。
-3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），运行 `pnpm --silent db:ob:inspect -- --gaps` 核对目标域缺口清零，核查目标物理表是否被主仓/Pro 跨表 CQRS 视图（`adminTeamSelector`、`datasetTrainingError`、`evaluationRecovery`、`adminTeamSearch`、`adminUserSearch`）直查，并按[对抗用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检适用项。
+3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），运行 `pnpm --silent db:ob:inspect -- --gaps` 核对目标域缺口清零，核查目标物理表是否被主仓/Pro 跨表 CQRS 视图（`adminTeamSelector`、`datasetTrainingError`、`evaluationRecovery`、`adminTeamSearch`、`adminUserSearch`）直查，并按[对抗用例库](../skills/system/fastgpt-pr-review/references/oceanbase-verify-cases.md) 自检适用项。
 
 ### 5.2 审查触发条件、一审输出与二审分工
 
@@ -234,8 +236,8 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
 
 - **普通 PR** 按 [DAL §7](./dal.md#7-测试要求) 验证本次改动。只改 MongoDB 或共享契约，即使该仓储已有双库实现，也不要求 OceanBase 专项验证或前置适配 PR。实际编译失败、已有行为回归或混入 OceanBase 适配仍须指出。
 - **OceanBase 流水线 PR** 执行 §5.1 及下列专项审查。首次接入与增量适配均适用。
-- **一审**完成静态审查，按 [PR 审查报告模板](../skills/system/pr-review/SKILL.md#6-输出与结论) 输出专项结论。必须核对同一提交的双库实测证据。缺少必要证据时判 `blocked`，不得假设一定有二审。
-- **触发交叉审核时**，在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围按 [PR 审查 §5](../skills/system/pr-review/SKILL.md#5-复审与收敛) 执行。审查通过不授予合入权限。
+- **一审**完成静态审查，在 PR 审查报告中列出专项结论与证据。必须核对同一提交的双库实测证据。缺少必要证据时判 `blocked`，不得假设一定有二审。
+- **触发交叉审核时**，在隔离 SeekDB 和 MongoDB 上独立验证。固定套件仅按 [DAL §7](./dal.md#审查时复用验证证据) 复用，逐项记录证据。复审轮次与增量范围沿用当前 PR 的审查流程。审查通过不授予合入权限。
   - T0 核对架构及改动范围。T1–T3 核验静态门禁、双库契约、结构守卫与 DDL 幂等，用 `SHOW CREATE TABLE` 和 `information_schema` 对照声明、迁移与实际结构。
   - T4 用独立输入逐个对拍目标仓储公开方法，按 §0.2 比较最终结果，覆盖非法 ID、空结果、冲突归因、事务提交与回滚、`afterCommit`。T4b 逐项核对用例库并实测适用边界与高风险并发。
   - T5 按 §5.1 对目标域全部 `SELECT` / `UPDATE` / `DELETE` 的实际 SQL 核验执行计划，列出各域已测数/总数，须全覆盖。包含子查询谓词下推，公网或业务 key 点查无小表豁免。

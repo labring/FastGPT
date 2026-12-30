@@ -35,7 +35,7 @@ const PENDING_OCEANBASE_REPOS = new Set<string>();
 
 /**
  * OceanBase GA 正式发布后冻结的已发布迁移校验和表（GA 前为空，并开启 `forbidAlterMigrations: true` 锁死原地 DDL 逐字对齐；
- * GA 发版时由 `$release-version` 写入已发布迁移 SHA-256 并关闭 `forbidAlterMigrations`，强制后续表变更走 Expand-Contract 增量迁移）。
+ * GA 发版时由 `$fastgpt-release-publish` 写入已发布迁移 SHA-256 并关闭 `forbidAlterMigrations`，强制后续表变更走 Expand-Contract 增量迁移）。
  */
 const FROZEN_PUBLISHED_OCEANBASE_MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {};
 

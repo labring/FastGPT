@@ -26,7 +26,7 @@
 | `verifyPrepared` | 每次发布前分批扫完两份封存快照，核对回执和未发布文档的目标字段及跳过依据。轮次以封存回执为准，核对通过后保存统计和轮次集合摘要。 |
 | 发布文档训练状态 | 依照同一份封存回执按文档发布。事务内复核轮次和完整解析对象，根据团队余额创建续跑账单，并写入 `collection.training` 和发布标记。已发布的文档可以立即由 Worker 处理。 |
 
-采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存两份来源的上界、计数、复制和处理游标、封存状态、准备结果及校验结果。回执与目标写入原子提交，游标保存前断开时可重放已提交批次。旧表仍按原 TTL 过期。若未复制的源在快照封存前过期，任务会报告快照缺口，可从切换前的备份补入后重试。[迁移运行约定](../../../../.agents/skills/system/system-migration-development/SKILL.md)
+采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存两份来源的上界、计数、复制和处理游标、封存状态、准备结果及校验结果。回执与目标写入原子提交，游标保存前断开时可重放已提交批次。旧表仍按原 TTL 过期。若未复制的源在快照封存前过期，任务会报告快照缺口，可从切换前的备份补入后重试。[迁移运行约定](../../../../.agents/code/migration.md)
 
 旧任务快照保留原始字段，捕获到快照后仍存在的旧记录会随写入事务记录 `documentTrainingMigrationId`。新扫描排除已标记记录。分块按 `indexStatus` 和 `rebuilding: true` 分别统计上界和复制游标，同时命中的分块归入旧布尔标记一侧。[源读取](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts)
 

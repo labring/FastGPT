@@ -52,7 +52,7 @@ baseline: "e1f6fbbd974c8a8c0a26b6a5f058818808df6c3c"
 
 ## 前置准备
 
-- 使用本地 dev 主站、Pro 及已有 Mongo/Redis/S3 配置；脚本逐项新建可回收的测试团队、账号、应用与 Key，不新建独立服务或数据库。执行约定见[应用 Key 脚本配置](../../../skills/system/fastgpt-integration-test-runner/references/app-key-cases.md)。
+- 使用本地 dev 主站、Pro 及已有 Mongo/Redis/S3 配置；脚本逐项新建可回收的测试团队、账号、应用与 Key，不新建独立服务或数据库。执行约定见[应用 Key 脚本配置](../../../skills/system/fastgpt-test-run/references/app-key-cases.md)。
 
 - L0：独立 T，团队 owner O；普通成员 A，应用 W owner=B、应用 X owner=C、应用 V owner=A；A 持有 W 的 Kw、X 的 Kx、V 的 Kv 和个人 Pa。B/C 另有自己的应用 Key，另一团队 U 有负对照 Key。给接收人的 personal Key 数量准备“已满”变体，不能影响应用交接。
 - 为 Kw/Kx/Kv 保存明文于执行器私有内存并记录 `_id/type/appId/tmbId/createTime/limit/usagePoints` 快照，证据中只保存不可逆摘要或内存恒等比较结论。用各 Key 创建已完成会话及含 customUid 的文件；另备无 customUid 的历史文件变体，按会话实际 uid 保存。历史 Chat.tmbId/outLinkUid 前快照不可省略。

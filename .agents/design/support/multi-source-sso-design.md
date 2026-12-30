@@ -70,7 +70,7 @@ packages/dal/db/repos/userAccount/
 
 ### 2.3 索引与双引擎约定
 
-遵循 `AGENTS.md` 新增索引 `fg_<table_short>_<purpose>[_vN]` 命名规范：
+新增索引按 [DAL 索引规范](../../code/dal.md#38-schema-与索引)命名。
 
 | 索引名 | 键 / 列 | 选项 | 用途 |
 | --- | --- | --- | --- |
