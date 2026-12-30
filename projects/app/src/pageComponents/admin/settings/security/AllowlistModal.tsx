@@ -4,7 +4,11 @@ import { useFieldArray, useForm } from 'react-hook-form';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { InternalIpAllowlistSchema } from '@fastgpt/global/common/system/internalIpAllowlist';
+import {
+  InternalIpAllowlistSchema,
+  MAX_INTERNAL_IP_ALLOWLIST_RULES,
+  MAX_INTERNAL_IP_RULE_LENGTH
+} from '@fastgpt/global/common/system/internalIpAllowlist';
 
 type Props = {
   rules: string[];
@@ -39,12 +43,17 @@ const AllowlistModal = ({ rules, onConfirm, onClose }: Props) => {
           <Button variant="whiteBase" onClick={onClose}>
             {t('common:Cancel')}
           </Button>
-          <Button onClick={confirm}>{t('common:Confirm')}</Button>
+          <Button isDisabled={fields.length > MAX_INTERNAL_IP_ALLOWLIST_RULES} onClick={confirm}>
+            {t('common:Confirm')}
+          </Button>
         </>
       }
     >
       <Text color="myGray.600" mb={4}>
-        {t('admin:internal_ip_allowlist_tip')}
+        {t('admin:internal_ip_allowlist_tip', {
+          maxRules: MAX_INTERNAL_IP_ALLOWLIST_RULES,
+          maxLength: MAX_INTERNAL_IP_RULE_LENGTH
+        })}
       </Text>
       {fields.map((field, index) => {
         const error = errors.rows?.[index]?.value;
@@ -55,10 +64,11 @@ const AllowlistModal = ({ rules, onConfirm, onClose }: Props) => {
                 {...register(`rows.${index}.value`, {
                   validate: (value) =>
                     !value.trim() ||
-                    InternalIpAllowlistSchema.element.safeParse(value.trim()).success ||
+                    InternalIpAllowlistSchema.safeParse([value.trim()]).success ||
                     t('admin:internal_ip_allowlist_invalid')
                 })}
                 aria-label={`${t('admin:internal_ip_allowlist')} ${index + 1}`}
+                maxLength={MAX_INTERNAL_IP_RULE_LENGTH}
                 isInvalid={!!error}
                 dir="ltr"
                 placeholder={
@@ -87,6 +97,7 @@ const AllowlistModal = ({ rules, onConfirm, onClose }: Props) => {
         borderStyle="dashed"
         flexShrink={0}
         leftIcon={<MyIcon name="common/addLight" w={4} />}
+        isDisabled={fields.length >= MAX_INTERNAL_IP_ALLOWLIST_RULES}
         onClick={() => append({ value: '' })}
       >
         {t('admin:add')}

@@ -34,8 +34,12 @@ vi.mock('@chakra-ui/react', () => ({
   Input: React.forwardRef(function Input({ isInvalid, ...props }: any, ref: any) {
     return React.createElement('input', { ...props, ref, 'aria-invalid': isInvalid });
   }),
-  Button: ({ children, onClick, 'aria-haspopup': popup }: any) =>
-    React.createElement('button', { onClick, 'aria-haspopup': popup }, children),
+  Button: ({ children, onClick, isDisabled, 'aria-haspopup': popup }: any) =>
+    React.createElement(
+      'button',
+      { onClick, disabled: isDisabled, 'aria-haspopup': popup },
+      children
+    ),
   Text: ({ children, role }: any) => React.createElement('p', { role }, children),
   Textarea: React.forwardRef(function Textarea({ isInvalid, ...props }: any, ref: any) {
     return React.createElement('textarea', { ...props, ref, 'aria-invalid': isInvalid });
@@ -122,7 +126,32 @@ const changeInput = async (input: HTMLTextAreaElement | HTMLInputElement, value:
   });
 };
 
+const dialogButton = (label: string) =>
+  Array.from(container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+    (el) => el.textContent === label || el.getAttribute('aria-label') === label
+  )!;
+
 describe('security allowlist controls', () => {
+  it('保留超限旧名单供修正，删至 100 条可确认，少于 100 条才可新增', async () => {
+    await renderSettings({
+      checkInternalIp: true,
+      internalIpAllowlist: Array.from({ length: 101 }, (_, i) => `https://api${i}.example.org`)
+    });
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click()
+    );
+    expect(container.querySelectorAll('[role="dialog"] input')).toHaveLength(101);
+    expect(container.querySelector<HTMLInputElement>('[role="dialog"] input')?.maxLength).toBe(
+      1000
+    );
+    expect(dialogButton('common:Confirm').disabled).toBe(true);
+    await act(async () => dialogButton('common:Delete 1').click());
+    expect(dialogButton('common:Confirm').disabled).toBe(false);
+    expect(dialogButton('admin:add').disabled).toBe(true);
+    await act(async () => dialogButton('common:Delete 1').click());
+    expect(dialogButton('admin:add').disabled).toBe(false);
+  });
+
   it('开启才显示白名单入口，取消不修改，确认后按非空行计数并随页面保存', async () => {
     const rule = 'https://*.apps.example.org';
     await renderSettings({ checkInternalIp: false, internalIpAllowlist: [rule] });
@@ -132,10 +161,7 @@ describe('security allowlist controls', () => {
     const entry = () => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]');
     const fields = () => container.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
     const clickAction = async (label: string) => {
-      const button = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')
-      ).find((el) => el.textContent === label || el.getAttribute('aria-label') === label)!;
-      await act(async () => button.click());
+      await act(async () => dialogButton(label).click());
     };
 
     expect(entry()).toBeNull();

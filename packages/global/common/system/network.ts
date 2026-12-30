@@ -1,7 +1,7 @@
 import dns from 'dns/promises';
 import ipaddr from 'ipaddr.js';
 import { isIPv6 } from 'net';
-import { matchesInternalIpAllowlist } from './internalIpAllowlist';
+import { createInternalIpAllowlistMatcher } from './internalIpAllowlist';
 
 export const PRIVATE_URL_TEXT = 'Request to private network not allowed';
 
@@ -123,6 +123,8 @@ export const createInternalAddressChecker = (options: InternalAddressCheckerOpti
     hostname && isIPv6(hostname)
       ? `[${hostname}]:${serviceLocalPort}`
       : `${hostname || 'localhost'}:${serviceLocalPort}`;
+
+  const matchesInternalIpAllowlist = createInternalIpAllowlistMatcher();
 
   /** 仅对当前启用的例外锁定请求来源，其他请求沿用原有的自定义 Host 行为。 */
   const isAllowlistedOrigin = (target: URL) =>

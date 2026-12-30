@@ -145,6 +145,7 @@ const SecuritySettingComponent = () => {
                       variant={'link'}
                       size={'sm'}
                       color="primary.600"
+                      _hover={{ textDecoration: 'none' }}
                       _focusVisible={{
                         outline: '2px solid',
                         outlineColor: 'primary.500',

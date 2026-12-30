@@ -209,7 +209,7 @@ Linux 环境同样固定启用 native chroot、`no_new_privs` 和降权，chroot
 | 变量                              | 说明                                   | 默认值  |
 | --------------------------------- | -------------------------------------- | ------- |
 | `CHECK_INTERNAL_IP`               | 是否拦截普通私网地址                   | `true`  |
-| `INTERNAL_IP_ALLOWLIST`           | 沙箱允许的内网 HTTP(S) 来源，逗号分隔  | 空      |
+| `INTERNAL_IP_ALLOWLIST`           | 沙箱允许的内网 HTTP(S) 来源，逗号分隔，最多 100 条，每条最多 1000 个字符  | 空      |
 | `SANDBOX_REQUEST_MAX_COUNT`       | 单次执行最大 HTTP 请求数               | `30`    |
 | `SANDBOX_REQUEST_TIMEOUT`         | 单次 HTTP 请求超时（ms）               | `60000` |
 | `SANDBOX_REQUEST_MAX_RESPONSE_MB` | 最大响应体大小（MB）                   | `10`    |

@@ -43,6 +43,34 @@ describe('实例内网访问白名单', () => {
     }
   });
 
+  it('主站最多保存 100 条、每条 1000 字符，超限的旧名单整份失效', () => {
+    // 前导零不改变端口，单独验证长度边界，不触发域名长度限制。
+    const prefix = 'https://api.example.org:';
+    const rule = prefix + '443'.padStart(1000 - prefix.length, '0');
+    const rules = Array.from({ length: 99 }, (_, i) => `https://api${i}.example.org`);
+    rules.push(rule);
+    const save = () =>
+      parseAdminDomainOverrides({ domain: 'security', overrides: { internalIpAllowlist: rules } });
+    const checker = createInternalAddressChecker({
+      checkInternalIp: () => true,
+      internalIpAllowlist: () => rules
+    });
+    const target = new URL('https://api.example.org');
+    expect(save()).toEqual({ internalIpAllowlist: rules });
+    expect(checker.isAllowlistedOrigin(target)).toBe(true);
+    rules.push('https://extra.example.org');
+    expect(save).toThrow(ZodError);
+    expect(checker.isAllowlistedOrigin(target)).toBe(false);
+    rules.pop();
+    rules[0] = prefix + '0' + rule.slice(prefix.length);
+    expect(save).toThrow(ZodError);
+    expect(checker.isAllowlistedOrigin(target)).toBe(false);
+    rules[0] = 'https://other.example.org';
+    expect(checker.isAllowlistedOrigin(target)).toBe(true);
+    rules[99] = 'https://replaced.example.org';
+    expect(checker.isAllowlistedOrigin(target)).toBe(false);
+  });
+
   it('请求和建连按同一个来源判断，名单修改对下次判断生效', async () => {
     vi.spyOn(dns, 'resolve4').mockResolvedValue(['10.20.30.40']);
     vi.spyOn(dns, 'resolve6').mockResolvedValue(['fd00::1']);

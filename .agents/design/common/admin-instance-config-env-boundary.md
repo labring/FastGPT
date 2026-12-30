@@ -362,7 +362,7 @@ SANDBOX_PYTHON_ALLOWED_MODULES
 
 原因不是它们永远不能进入数据库，而是它们由独立进程在启动时创建进程池、加载隔离策略和生成 worker。若要迁移，需要先让 Sandbox 拥有配置中心客户端，并定义配置变更后的 worker 重建策略。迁移前不要出现“主站 DB 已更新，但 Sandbox 仍使用旧 env”的隐式不一致。
 
-沙箱启用 `CHECK_INTERNAL_IP` 时，JS 和 Python 共用 `INTERNAL_IP_ALLOWLIST`。多个 HTTP(S) 来源用英文逗号分隔，默认空名单。修改后重启沙箱生效。沙箱配置独立于主站的 `security.internalIpAllowlist`，主站不随代码任务下发白名单。
+沙箱启用 `CHECK_INTERNAL_IP` 时，JS 和 Python 共用 `INTERNAL_IP_ALLOWLIST`。多个 HTTP(S) 来源用英文逗号分隔，默认空名单。主站和沙箱各自最多 100 条，每条最多 1000 个字符。超限时主站拒绝保存，沙箱启动校验失败。修改后重启沙箱生效。沙箱配置独立于主站的 `security.internalIpAllowlist`，主站不随代码任务下发白名单。
 
 `packages/service/worker/env.ts` 中的 `MAX_HTML_TRANSFORM_CHARS` 和 `XLSX_PARSE_MAX_*` 不应继续维护第二份独立来源。迁移后它们归属主站 `config.performance.parse`，主站启动 worker 时显式注入经过校验的运行时配置；worker 自身只保留进程通信、`NODE_ENV` 和代理等启动环境。
 
