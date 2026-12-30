@@ -33,6 +33,7 @@ import {
   getChatUsageOrigin,
   pushChatItemUsage
 } from '@fastgpt/service/support/wallet/usage/controller';
+import { getDatasetSearchBilling } from '@fastgpt/service/core/dataset/search/usage';
 import { buildDatasetSearchUsageItems } from './search';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -329,31 +330,19 @@ export const searchDatasetForInvoke = ({
 
         try {
           const toolName = await resolveToolName();
-          const { list, totalPoints } = buildDatasetSearchUsageItems(items, {
-            datasetId,
-            toolId: session.toolId
-          });
-
           const evaluation = session.evaluation;
           const usageId = evaluation?.usageId ?? session.usageId?.trim() ?? '';
           if (usageId !== '') {
+            const { usages } = getDatasetSearchBilling(items, { datasetId });
             await pushChatItemUsage({
               ...(evaluation ? { evaluation } : {}),
               ...(session.parentCharge ? { parentCharge: session.parentCharge } : {}),
               teamId: session.teamId,
               usageId,
-              nodeUsages: list.map((item) => ({
-                itemType: item.itemType,
+              nodeUsages: usages.map((item) => ({
+                ...item,
                 toolId: session.toolId,
-                datasetId,
-                moduleName: toolName,
-                modelId: item.modelId,
-                totalTokens: item.totalTokens,
-                inputTokens: item.inputTokens,
-                outputTokens: item.outputTokens,
-                cacheReadTokens: item.cacheReadTokens,
-                cacheCreationTokens: item.cacheCreationTokens,
-                totalPoints: item.amount
+                moduleName: toolName
               }))
             });
             return;
@@ -363,6 +352,10 @@ export const searchDatasetForInvoke = ({
             return;
           }
 
+          const { list, totalPoints } = buildDatasetSearchUsageItems(items, {
+            datasetId,
+            toolId: session.toolId
+          });
           await submitNewUsage({
             teamId: session.teamId,
             tmbId: session.tmbId,

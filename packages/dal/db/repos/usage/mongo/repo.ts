@@ -52,30 +52,6 @@ import {
 } from '../repo.type';
 import { usageMongoCollection, type UsageMongoDoc } from './schema';
 
-const USAGE_HEADER_PROJECTION: ProjectionType<UsageMongoDoc> = {
-  _id: 1,
-  teamId: 1,
-  tmbId: 1,
-  usageCategory: 1,
-  usageScene: 1,
-  totalTokens: 1,
-  source: 1,
-  appName: 1,
-  totalPoints: 1,
-  time: 1,
-  relatedObjectType: 1,
-  relatedObjectId: 1,
-  relatedObjectName: 1,
-  sourceChannel: 1,
-  appId: 1,
-  skillId: 1,
-  datasetId: 1
-};
-const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
-  ...USAGE_HEADER_PROJECTION,
-  list: 1
-};
-
 const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
   tmbId: 1,
@@ -93,6 +69,15 @@ const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
   skillId: 1,
   datasetId: 1,
   totalPoints: 1
+};
+
+const USAGE_HEADER_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  ...USAGE_EXPORT_PROJECTION,
+  teamId: 1
+};
+const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  ...USAGE_HEADER_PROJECTION,
+  list: 1
 };
 
 const USAGE_OWNER_PROJECTION: ProjectionType<UsageMongoDoc> = {

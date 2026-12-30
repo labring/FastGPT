@@ -6,7 +6,7 @@ import type {
 } from '@fastgpt/global/core/ai/model/schema';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { expandUsageCalls, modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../support/wallet/usage/utils';
 import type {
   DatasetSearchCompletedStageUsage,
@@ -150,10 +150,7 @@ export const createDatasetSearchUsageCollector = ({
     return items;
   };
 
-  /**
-   * 从唯一阶段账源导出工作流/Agent 节点账单及子调用用量引用，
-   * 确保正常完成、主动停止、异常中断三条出口完全共用同一份计费明细。
-   */
+  /** Agent 还会在检索结果后追加选段等其他节点用量。 */
   const toChatNodeBilling = ({
     embeddingModuleName
   }: {
@@ -162,86 +159,7 @@ export const createDatasetSearchUsageCollector = ({
     usages: ChatNodeUsageType[];
     queryExtensionUsage?: ChatNodeUsageType;
     imageCaptionUsage?: ChatNodeUsageType;
-  } => {
-    const usages: ChatNodeUsageType[] = [];
-    let queryExtensionUsage: ChatNodeUsageType | undefined;
-    let imageCaptionUsage: ChatNodeUsageType | undefined;
-
-    for (const item of toUsageItems()) {
-      const { totalPoints } = formatModelChars2Points({
-        model: item.model,
-        inputTokens: item.inputTokens,
-        ...(item.phase === 'queryExtension' || item.phase === 'imageCaption'
-          ? {
-              outputTokens: item.outputTokens,
-              cacheReadTokens: item.cacheReadTokens,
-              cacheCreationTokens: item.cacheCreationTokens
-            }
-          : {})
-      });
-
-      if (item.phase === 'embedding' || item.phase === 'rerank') {
-        usages.push({
-          itemType:
-            item.phase === 'embedding' ? UsageItemTypeEnum.embedding : UsageItemTypeEnum.rerank,
-          datasetId,
-          totalPoints,
-          moduleName:
-            item.phase === 'embedding' ? embeddingModuleName : i18nT('account_usage:rerank'),
-          modelId: item.model.modelId,
-          inputTokens: item.inputTokens
-        });
-        continue;
-      }
-
-      if (item.phase === 'queryExtensionEmbedding') {
-        usages.push({
-          itemType: UsageItemTypeEnum.queryExtensionEmbedding,
-          datasetId,
-          totalPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: item.model.modelId,
-          inputTokens: item.inputTokens
-        });
-        continue;
-      }
-
-      const llmUsage: ChatNodeUsageType = {
-        itemType:
-          item.phase === 'queryExtension'
-            ? UsageItemTypeEnum.queryExtension
-            : UsageItemTypeEnum.imageCaption,
-        datasetId,
-        totalPoints: item.usedUserOpenAIKey ? 0 : totalPoints,
-        moduleName:
-          item.phase === 'queryExtension'
-            ? i18nT('common:core.module.template.Query extension')
-            : i18nT('account_usage:image_parse'),
-        modelId: item.model.modelId,
-        inputTokens: item.inputTokens,
-        outputTokens: item.outputTokens,
-        cacheReadTokens: item.cacheReadTokens,
-        cacheCreationTokens: item.cacheCreationTokens
-      };
-      if (item.phase === 'queryExtension') {
-        queryExtensionUsage = llmUsage;
-      } else {
-        imageCaptionUsage = llmUsage;
-      }
-      usages.push(
-        ...expandUsageCalls({
-          ...llmUsage,
-          calls: modelCallCharges(item, llmUsage.totalPoints)
-        })
-      );
-    }
-
-    return {
-      usages,
-      queryExtensionUsage,
-      imageCaptionUsage
-    };
-  };
+  } => getDatasetSearchBilling(toUsageItems(), { datasetId, embeddingModuleName });
 
   /** 导出 `ChatNodeUsageType[]` 供工作流与 Agent 在异常/中断出口一次性结算全部已完成阶段用量。 */
   const toChatNodeUsages = ({
@@ -257,4 +175,48 @@ export const createDatasetSearchUsageCollector = ({
     toChatNodeUsages,
     getQueryExtensionResult: () => queryExtensionResult
   };
+};
+
+/** 每个检索阶段只计价一次。节点展示阶段汇总，工作流、API 和工具按实际调用写入明细。 */
+export const getDatasetSearchBilling = (
+  items: DatasetSearchUsage['items'],
+  { datasetId, embeddingModuleName }: { datasetId?: string; embeddingModuleName?: string } = {}
+) => {
+  const moduleNames = {
+    embedding: embeddingModuleName ?? i18nT('account_usage:embedding_index'),
+    rerank: i18nT('account_usage:rerank'),
+    queryExtension: i18nT('common:core.module.template.Query extension'),
+    queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
+    imageCaption: i18nT('account_usage:image_parse')
+  };
+  let queryExtensionUsage: ChatNodeUsageType | undefined;
+  let imageCaptionUsage: ChatNodeUsageType | undefined;
+
+  const usages = items.flatMap((item) => {
+    const totalPoints = item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints;
+    const stage = {
+      itemType: UsageItemTypeEnum[item.phase],
+      moduleName: moduleNames[item.phase],
+      modelId: item.model.modelId,
+      ...(datasetId ? { datasetId } : {})
+    } as const;
+
+    if (item.phase === 'queryExtension' || item.phase === 'imageCaption') {
+      const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = item;
+      const summary = {
+        ...stage,
+        totalPoints,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens
+      };
+      if (item.phase === 'queryExtension') queryExtensionUsage = summary;
+      else imageCaptionUsage = summary;
+    }
+
+    return modelCallCharges(item, totalPoints).map((call) => ({ ...stage, ...call }));
+  });
+
+  return { usages, queryExtensionUsage, imageCaptionUsage };
 };

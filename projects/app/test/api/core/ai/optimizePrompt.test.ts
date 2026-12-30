@@ -58,8 +58,9 @@ vi.mock('@fastgpt/service/support/wallet/usage/submit', () => ({
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({ authApp: mocks.authApp }));
 vi.mock('@fastgpt/service/support/permission/skill/auth', () => ({ authSkill: mocks.authSkill }));
 import handler from '@/pages/api/core/ai/optimizePrompt';
+import optimizeCode from '@/pages/api/core/workflow/optimizeCode';
 
-describe('optimizePrompt SSE error handling', () => {
+describe('editor usage and optimizePrompt SSE error handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authCert.mockResolvedValue({ teamId: 'team-1', tmbId: 'member-1', isRoot: false });
@@ -78,13 +79,18 @@ describe('optimizePrompt SSE error handling', () => {
     });
   });
 
-  it.each(['skill', 'agentV2', 'workflow'])(
-    'attributes prompts to the authorized %s editor',
-    async (usageScene) => {
+  it.each([
+    ['skill', 'promptOptimization', 'optimize_prompt', handler],
+    ['agentV2', 'promptOptimization', 'optimize_prompt', handler],
+    ['workflow', 'promptOptimization', 'optimize_prompt', handler],
+    ['workflow', 'codeCopilot', 'code_copilot', optimizeCode]
+  ] as const)(
+    'attributes %s editor usage with per-call charges (%s)',
+    async (editor, usageScene, source, route) => {
       const id = '68ad85a7463006c963799a06';
-      const target = usageScene === 'skill' ? { skillId: id } : { appId: id };
+      const target = editor === 'skill' ? { skillId: id } : { appId: id };
       mocks.authApp.mockResolvedValue({
-        app: { _id: id, type: usageScene === 'agentV2' ? 'chatAgent' : 'advanced' }
+        app: { _id: id, type: editor === 'agentV2' ? 'chatAgent' : 'advanced' }
       });
       mocks.authSkill.mockResolvedValue({ skill: { _id: id } });
       mocks.formatModelChars2Points.mockReturnValueOnce({ totalPoints: 7 });
@@ -101,13 +107,14 @@ describe('optimizePrompt SSE error handling', () => {
       const { req, res } = createNextHttpContext({
         body: { ...target, optimizerInput: 'test', modelId: '68ad85a7463006c963799a05' }
       });
-      await handler(req, res);
-      expect(mocks.submit).toHaveBeenCalledWith(
+      await route(req, res);
+      expect(mocks.submit).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           ...target,
           usageCategory: 'buildAssist',
-          usageScene: 'promptOptimization',
-          relatedObjectType: usageScene === 'skill' ? 'skill' : 'app',
+          usageScene,
+          source,
+          relatedObjectType: editor === 'skill' ? 'skill' : 'app',
           relatedObjectId: id,
           sourceChannel: 'internal',
           totalPoints: 7,

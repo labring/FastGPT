@@ -1,5 +1,5 @@
 import { TeamUsageOriginSchema } from '@fastgpt/global/support/wallet/usage/origin';
-import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
+import { getDatasetSearchBilling } from '@fastgpt/service/core/dataset/search/usage';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import type {
@@ -15,10 +15,9 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
 import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -32,31 +31,17 @@ export const buildDatasetSearchUsageItems = (
   items: DatasetSearchUsage['items'],
   { datasetId, toolId }: { datasetId?: string; toolId?: string } = {}
 ) => {
-  const moduleNames = {
-    embedding: i18nT('account_usage:embedding_index'),
-    rerank: i18nT('account_usage:rerank'),
-    queryExtension: i18nT('common:core.module.template.Query extension'),
-    queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
-    imageCaption: i18nT('account_usage:image_parse')
-  };
-  const list = items.flatMap((item) => {
-    const points = item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints;
-    return modelCallCharges(item, points).map(
-      ({ totalPoints, ...meter }) =>
-        ({
-          itemType: UsageItemTypeEnum[item.phase],
-          ...(datasetId
-            ? { relatedObjectId: datasetId, relatedObjectType: 'dataset' as const }
-            : toolId
-              ? { relatedObjectId: toolId, relatedObjectType: 'tool' as const }
-              : {}),
-          moduleName: moduleNames[item.phase],
-          modelId: item.model.modelId,
-          ...meter,
-          amount: totalPoints
-        }) as const
-    );
-  });
+  const target = datasetId
+    ? { relatedObjectId: datasetId, relatedObjectType: 'dataset' as const }
+    : toolId
+      ? { relatedObjectId: toolId, relatedObjectType: 'tool' as const }
+      : {};
+  const { usages } = getDatasetSearchBilling(items);
+  const list = usages.map(({ totalPoints, ...meter }) => ({
+    ...meter,
+    ...target,
+    amount: totalPoints
+  }));
   const totalPoints = list.reduce((sum, item) => sum + item.amount, 0);
 
   return { list, totalPoints };
