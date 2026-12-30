@@ -25,7 +25,9 @@ const {
   findFirstDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
   getTeamModelHandleOverrideMock,
-  resolveReadableCollectionIdsMock
+  resolveReadableCollectionIdsMock,
+  isProVersionMock,
+  extractMetadataFilterMock
 } = vi.hoisted(() => ({
   countPromptTokensMock: vi.fn(),
   createLLMResponseMock: vi.fn(),
@@ -36,7 +38,18 @@ const {
   findFirstDatasetSearchVlmModelMock: vi.fn(),
   formatModelChars2PointsMock: vi.fn(),
   getTeamModelHandleOverrideMock: vi.fn(),
-  resolveReadableCollectionIdsMock: vi.fn()
+  resolveReadableCollectionIdsMock: vi.fn(),
+  isProVersionMock: vi.fn(() => false),
+  extractMetadataFilterMock: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/system/constants')>()),
+  isProVersion: isProVersionMock
+}));
+
+vi.mock('@fastgpt/service/core/ai/functions/metadataFilter', () => ({
+  extractMetadataFilter: extractMetadataFilterMock
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
@@ -162,6 +175,76 @@ const llmModelData = (model: string) =>
   }) as any;
 
 describe('dispatchAgentDatasetSearch', () => {
+  beforeEach(() => {
+    isProVersionMock.mockReset().mockReturnValue(false);
+    extractMetadataFilterMock.mockReset();
+  });
+
+  it('extracts automatic tag filter from the original user question rather than rewritten tool keywords', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    const autoFilterJson = '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}';
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: autoFilterJson,
+      requestId: 'req-auto-1',
+      seconds: 0.25,
+      inputTokens: 10,
+      outputTokens: 8,
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      // Agent rewrites search keywords and drops the tag constraint.
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      } as any
+    });
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+        datasetIds: ['dataset_1']
+      })
+    );
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: autoFilterJson })
+    );
+    expect(result.nodeResponse?.collectionFilterMatch).toMatchObject({
+      mode: 'auto',
+      filterTime: 0.25,
+      conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+    });
+  });
+
   it.each([true, false])(
     'gates mapping fields and instructions with the deployment feature (%s)',
     async (enabled) => {

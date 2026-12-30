@@ -346,7 +346,8 @@ export const dispatchAgentDatasetSearch = async ({
     ) {
       try {
         const extracted = await extractMetadataFilter({
-          query: query || userQuery || '',
+          // 自动标签条件来自用户的原始问题：Agent 生成的工具检索词往往会去掉“标签=值”约束只留正文关键词。
+          query: userQuery || query || '',
           datasetIds: resolvedDatasetIds,
           model: llmModel,
           teamId,
