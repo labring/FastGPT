@@ -1,0 +1,4 @@
+interface:
+  display_name: "FastGPT 技术方案审查"
+  short_description: "核对技术路线能否满足既定目标，区分整体重选、局部修正和待决取舍"
+  default_prompt: "使用 $fastgpt-design-review 审查这份技术方案。对照现有实现和可验证的反例，说明是否需要更换核心机制及其依据。"

@@ -67,6 +67,8 @@ FastGPT 使用 pnpm workspaces。Node.js 和 pnpm 版本见 [package.json](./pac
 
 优先复用符合现行规范的[项目机制](./.agents/code/design-principles.md#常用机制的首选方案)。没有合适实现时优先考虑标准协议或成熟实践。多种方案可行时，用同一场景比较兼容性、维护成本和适用边界，给出推荐及依据。用户提出的方案按相同标准评估。发现明显缺陷或更合适的替代方案时，说明影响并确认后再推进。
 
+形成候选方案后，交付前按[技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)自审，复用调查证据。局部问题直接修正方案。核心机制不成立时，在既定约束内重选并复核受影响的决策。无法确定可行方案时，说明阻碍和待确认事项。将结论和关键反例写入方案，只要求设计时到此停止。
+
 ## 按改动查规范
 
 按实际影响选取所有适用条款。
@@ -99,6 +101,7 @@ FastGPT 使用 pnpm workspaces。Node.js 和 pnpm 版本见 [package.json](./pac
 | 执行或复测已有业务用例 | [执行业务验收](./.agents/skills/system/fastgpt-test-run/SKILL.md)，交付执行证据和 HTML 报告。 |
 | 有私有测试仓权限的内部开发者显式调用 | [跨功能回归](./.agents/skills/system/fastgpt-test-regression/SKILL.md)，由主仓入口核对私有测试仓权限，再按改动范围验证。常规单测和业务验收不触发。 |
 | 创建或更新 PR | [提交 PR](./.agents/skills/system/fastgpt-pr-submit/SKILL.md)，验证最终差异，推送后回读 PR。 |
+| 新方案交付前自审、评估已有技术方案或比较候选技术路线 | [技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)，只评估既定目标下的技术可行性与取舍。 |
 | 显式调用正式 PR 审查 | [审查 PR](./.agents/skills/system/fastgpt-pr-review/SKILL.md)，默认只交付报告。评论、关闭 PR 和清理旧评论分别核对授权。 |
 | 回补已合入的 PR 到指定维护分支 | [回补 PR](./.agents/skills/system/fastgpt-pr-backport/SKILL.md)，区分本地准备、推送维护分支、创建及合入文档 PR。缺少源 PR 或目标分支时不切换分支。 |
 | 编写或修改产品教程、配置和部署指南 | [编写产品文档](./.agents/skills/doc/fastgpt-doc-write/SKILL.md)，维护双语 MDX、截图和导航。 |
