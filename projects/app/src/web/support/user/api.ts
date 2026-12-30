@@ -12,6 +12,7 @@ import {
 } from '@fastgpt/global/support/user/type';
 import {
   SearchMemberStatusReadSchema,
+  type UpdateNotificationAccountBodyType,
   type SearchMembersOrgsGroupsResponseType
 } from '@fastgpt/global/openapi/support/user/team/api';
 import { TeamMemberRoleReadSchema } from '@fastgpt/global/support/user/team/type';
@@ -248,7 +249,7 @@ export const getCheckPswExpired = () =>
   GET<boolean>({ url: '/support/user/account/password/checkPswExpired' });
 
 /* ===== notification account ===== */
-export const updateNotificationAccount = (data: { account: string; verifyCode: string }) =>
+export const updateNotificationAccount = (data: UpdateNotificationAccountBodyType) =>
   PUT({ url: '/proApi/support/user/team/updateNotificationAccount', data });
 export const updateContact = (data: UpdateContactBodyType) => {
   return PUT({ url: '/proApi/support/user/account/updateContact', data });

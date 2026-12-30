@@ -17,7 +17,10 @@ import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { type UpdateTeamProps } from '@fastgpt/global/support/user/team/controller';
+import {
+  canManageTeamNotifications,
+  type UpdateTeamProps
+} from '@fastgpt/global/support/user/team/controller';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum,
@@ -88,7 +91,8 @@ async function buildTeamTmbItem(
   // root 代管租户团队时不写入持久化 role='owner' 以免污染团队真实 owner 查询，但在运行时权限中始终具备团队最高所有权。
   const isRootUser = memberUser?.username === 'root';
   const isOwner = tmb.role === TeamMemberRoleEnum.owner || isRootUser;
-  const normalizedStatus = tmb.status === undefined ? TeamMemberStatusEnum.active : tmb.status;
+  const status = tmb.status === undefined ? TeamMemberStatusEnum.active : tmb.status;
+  const permission = new TeamPermission({ role, isOwner });
 
   return {
     userId: tmb.userId,
@@ -101,12 +105,11 @@ async function buildTeamTmbItem(
     balance: team.balance,
     tmbId: tmb._id,
     role: tmb.role,
-    status: normalizedStatus,
-    permission: new TeamPermission({
-      role,
-      isOwner
-    }),
-    notificationAccount: team.notificationAccount,
+    status,
+    permission,
+    ...(canManageTeamNotifications({ status, permission })
+      ? { notificationAccount: team.notificationAccount }
+      : {}),
 
     openaiAccount: team.openaiAccount,
     externalWorkflowVariables: team.externalWorkflowVariables,

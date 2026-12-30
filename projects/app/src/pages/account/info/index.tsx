@@ -34,6 +34,7 @@ import PointsUsage from '@/pageComponents/account/info/PointsUsage';
 import { DatasetUsage, OverflowLabel, UsageBar } from '@/components/support/wallet/ResourceAmount';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
+import NotificationBinding from '@/components/support/user/inform/NotificationBinding';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import { useRouter } from 'next/router';
 import TeamSelector from '@/pageComponents/account/TeamSelector';
@@ -315,14 +316,8 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         )}
         {feConfigs?.isPlus && (
           <Flex mt={4} alignItems={'center'}>
-            <Box {...labelStyles}>{t('common:contact_way')}&nbsp;</Box>
-            <Box flex={1} {...(!userInfo?.contact ? { color: 'red.600' } : {})}>
-              {userInfo?.contact ? userInfo?.contact : t('account_info:please_bind_contact')}
-            </Box>
-
-            <Button {...actionButtonStyles} variant={'whitePrimary'} onClick={onOpenUpdateContact}>
-              {t('account_info:change')}
-            </Button>
+            <Box {...labelStyles}>{t('account_info:personal_notifications')}</Box>
+            <NotificationBinding mode="contact" onOpen={onOpenUpdateContact} />
           </Flex>
         )}
 

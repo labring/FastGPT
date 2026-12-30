@@ -1214,8 +1214,6 @@
   "support.user.info.bind_notification_error": "알림 계정 연결 오류",
   "support.user.info.bind_notification_hint": "계정 정보 및 요금제 정보 등의 중요한 안내를 제때 받을 수 있도록 연락처를 연결해 주세요.",
   "support.user.info.bind_notification_success": "알림 계정 연결 성공",
-  "support.user.info.code_required": "인증번호는 비워둘 수 없습니다",
-  "support.user.info.notification_receiving_hint": "알림 수신",
   "support.user.info.verification_code": "인증번호",
   "support.user.inform.System message": "시스템 메시지",
   "support.user.login.Email": "이메일",

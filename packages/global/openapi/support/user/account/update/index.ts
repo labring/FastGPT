@@ -34,8 +34,9 @@ export const UpdateUserAccountPath: OpenAPIPath = {
   },
   '/proApi/support/user/account/updateContact': {
     put: {
-      summary: '更新账号联系方式',
-      description: '使用验证码更新当前用户的登录联系方式',
+      summary: '更新个人通知联系方式',
+      description:
+        '使用验证码绑定或更换个人通知联系方式，传入 null 仅解绑个人通知，不影响登录和团队通知',
       tags: [DevApiTagsMap.userLogin],
       requestBody: {
         content: {

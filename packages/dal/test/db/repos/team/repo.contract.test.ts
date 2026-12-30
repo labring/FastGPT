@@ -64,6 +64,23 @@ describe.each(backends)('TeamRepository contract ($name)', (backend) => {
     vi.restoreAllMocks();
   });
 
+  (backend.dialect === 'mongo' ? it : it.skip)(
+    'does not backfill an explicitly unbound team account',
+    async () => {
+      const ownerId = createEntityId();
+      const team = await repo.create({
+        data: { name: 'Unbound', ownerId, notificationAccount: '' }
+      });
+      expect(
+        await repo.setNotificationAccountIfEmptyByOwner({
+          ownerId,
+          notificationAccount: 'owner@example.com'
+        })
+      ).toBe(false);
+      expect((await repo.findInformTargetById({ id: team._id }))?.notificationAccount).toBe('');
+    }
+  );
+
   it('handles create, full reads, narrow projections, missing/dirty tolerance, and meta.wecom.corpId sparse uniqueness', async () => {
     const teamId = createEntityId();
     const ownerId = createEntityId();

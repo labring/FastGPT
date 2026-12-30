@@ -233,7 +233,7 @@ export type UserSyncResponseType = z.infer<typeof UserSyncResponseSchema>;
  * API: 获取当前用户的团队列表
  * Route: GET /api/proApi/support/user/team/list
  * Method: GET
- * Description: 获取当前用户加入的团队列表及其成员身份、团队权限和通知账号信息。
+ * Description: 获取当前用户加入的团队列表及其成员身份和团队权限，仅向活跃的团队管理员和所有者返回通知账号。
  * Tags: ['团队管理', 'Read']
  * ============================================================================ */
 
@@ -298,7 +298,7 @@ export const TeamListItemSchema = z
     }),
     notificationAccount: z.string().nullish().meta({
       example: 'team@example.com',
-      description: '团队通知账号'
+      description: '团队通知账号，仅向活跃的团队管理员和所有者返回'
     }),
     isWecomTeam: z.boolean().optional().meta({
       example: false,
@@ -423,12 +423,12 @@ export type SwitchTeamResponseType = z.infer<typeof SwitchTeamResponseSchema>;
  * API: 更新团队通知账号
  * Route: PUT /api/proApi/support/user/team/updateNotificationAccount
  * Method: PUT
- * Description: 使用验证码更新当前团队的通知账号，并在团队所有者未设置联系方式时同步更新。
+ * Description: 团队管理员和所有者可使用验证码绑定或更换团队通知账号，传入 null 仅解绑当前团队通知，不影响个人通知。
  * Tags: ['团队管理', 'Write']
  * ============================================================================ */
 
-export const UpdateNotificationAccountBodySchema = z
-  .object({
+export const UpdateNotificationAccountBodySchema = z.union([
+  z.object({
     account: AccountContactUsernameSchema.meta({
       example: 'team@example.com',
       description: '团队通知账号，支持邮箱或手机号'
@@ -437,13 +437,11 @@ export const UpdateNotificationAccountBodySchema = z
       example: '123456',
       description: '发送到通知账号的验证码'
     })
+  }),
+  z.object({
+    account: z.null().meta({ description: '解绑团队通知账号', example: null })
   })
-  .meta({
-    example: {
-      account: 'team@example.com',
-      verifyCode: '123456'
-    }
-  });
+]);
 export type UpdateNotificationAccountBodyType = z.infer<typeof UpdateNotificationAccountBodySchema>;
 
 /* ============================================================================
