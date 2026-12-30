@@ -1,4 +1,4 @@
-import type { FilterQuery, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose';
+import type { FilterQuery, UpdateWithAggregationPipeline } from 'mongoose';
 import z from 'zod';
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -549,22 +549,7 @@ export class MongoOutLinkRepository
 
     const { limit, ...fields } = parsed;
     const filter = { _id: idOid, teamId: teamOid };
-    // 聚合更新按路径写入，兼容历史 limit 为 null 的记录。外部输入按字面量保存。
-    const $set: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(fields)) {
-      if (value !== undefined) $set[key] = { $literal: value };
-    }
-    for (const [key, value] of Object.entries(limit ?? {})) {
-      if (value !== undefined && value !== null) $set[`limit.${key}`] = { $literal: value };
-    }
-    const update: UpdateWithAggregationPipeline = [];
-    if (Object.keys($set).length) update.push({ $set });
-    if (limit?.expiredTime === null) update.push({ $unset: 'limit.expiredTime' });
-    if (!update.length) {
-      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
-      return this.parseNullable(current, OutLinkShareIdReadSchema);
-    }
-    return this.updateAndReadShareId({ filter, update, txOpts });
+    return this.updateAndReadShareId({ filter, fields, limit, txOpts });
   }
 
   async updateMcpById({
@@ -584,38 +569,42 @@ export class MongoOutLinkRepository
     if (idOid === null || teamOid === null) return null;
 
     const filter = { _id: idOid, teamId: teamOid, type: PublishChannelEnum.mcp };
-    const $set = Object.fromEntries(
-      Object.entries({
-        name: parsed.name,
-        'app.toolName': parsed.app?.toolName,
-        'app.description': parsed.app?.description,
-        'app.authProxy': parsed.app?.authProxy,
-        'limit.expiredTime': parsed.limit?.expiredTime ?? undefined,
-        'limit.QPM': parsed.limit?.QPM,
-        'limit.maxUsagePoints': parsed.limit?.maxUsagePoints
-      }).filter(([, value]) => value !== undefined)
-    );
-    const update = {
-      ...(Object.keys($set).length > 0 && { $set }),
-      ...(parsed.limit?.expiredTime === null && { $unset: { 'limit.expiredTime': 1 } })
+    const fields = {
+      name: parsed.name,
+      'app.toolName': parsed.app?.toolName,
+      'app.description': parsed.app?.description,
+      'app.authProxy': parsed.app?.authProxy
     };
-    if (Object.keys(update).length === 0) {
-      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
-      return this.parseNullable(current, OutLinkShareIdReadSchema);
-    }
-
-    return this.updateAndReadShareId({ filter, update, txOpts });
+    return this.updateAndReadShareId({ filter, fields, limit: parsed.limit, txOpts });
   }
 
   private async updateAndReadShareId({
     filter,
-    update,
+    fields,
+    limit,
     txOpts
   }: {
     filter: FilterQuery<OutLinkMongoDoc>;
-    update: UpdateQuery<OutLinkMongoDoc> | UpdateWithAggregationPipeline;
+    fields: Record<string, unknown>;
+    limit: UpdateOutLinkWriteInput['limit'];
     txOpts: MongoTxOpts;
   }): Promise<OutLinkShareIdDTO | null> {
+    // 聚合更新按路径写入，兼容历史 limit 为 null 的记录。外部输入按字面量保存。
+    const $set: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) $set[key] = { $literal: value };
+    }
+    for (const [key, value] of Object.entries(limit ?? {})) {
+      if (value !== undefined && value !== null) $set[`limit.${key}`] = { $literal: value };
+    }
+    const update: UpdateWithAggregationPipeline = [];
+    if (Object.keys($set).length) update.push({ $set });
+    if (limit?.expiredTime === null) update.push({ $unset: 'limit.expiredTime' });
+    if (!update.length) {
+      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
+      return this.parseNullable(current, OutLinkShareIdReadSchema);
+    }
+
     try {
       const updated = await this.withUniqueConflict(() =>
         this.model

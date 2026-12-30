@@ -53,10 +53,11 @@ import {
   publishFormStyles
 } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
+import QpmField from '../components/QpmField';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { AppContext } from '../../context';
-import { formatOutLinkUsagePoints, qpmRules } from '../utils';
+import { formatOutLinkUsagePoints } from '../utils';
 
 type McpOutLinkItem = OutLinkSchemaType<McpOutLinkAppType>;
 
@@ -65,7 +66,7 @@ type McpOutLinkFormValues = {
   name: string;
   limit: {
     expiredTime?: Date | null;
-    QPM: number;
+    QPM?: number;
     maxUsagePoints: number;
   };
   app: McpOutLinkAppType;
@@ -238,7 +239,7 @@ const MCP = ({
                                 name: item.name,
                                 limit: {
                                   expiredTime: item.limit?.expiredTime,
-                                  QPM: item.limit?.QPM ?? DEFAULT_OUT_LINK_QPM,
+                                  QPM: item.limit?.QPM,
                                   maxUsagePoints: item.limit?.maxUsagePoints ?? -1
                                 },
                                 app: {
@@ -323,7 +324,7 @@ function EditMcpModal({
     setValue,
     control,
     handleSubmit,
-    formState: { dirtyFields, isDirty, errors }
+    formState: { dirtyFields, errors }
   } = useForm<McpOutLinkFormValues>({
     defaultValues: defaultData
   });
@@ -331,6 +332,12 @@ function EditMcpModal({
   const authProxy = useWatch({ control, name: 'app.authProxy' });
   const authProxyLabelId = useId();
   const outLinkId = defaultData._id;
+
+  // 预填 QPM 不会进入 dirtyFields。确认按钮与请求都按实际要提交的字段判断。
+  const includeQpm = defaultData.limit.QPM === undefined || !!dirtyFields.limit?.QPM;
+  const includeLimit = feConfigs?.isPlus && (includeQpm || !!dirtyFields.limit);
+  const canUpdate = includeLimit || dirtyFields.name || !!dirtyFields.app;
+
   const title = outLinkId ? t('publish:edit_mcp_publish') : t('publish:create_mcp_publish');
 
   const { runAsync: onclickCreate, loading: creating } = useRequest(
@@ -361,14 +368,14 @@ function EditMcpModal({
       putShareChat({
         _id: data._id,
         ...(dirtyFields.name ? { name: data.name.trim() } : {}),
-        ...(dirtyFields.limit
+        ...(includeLimit
           ? {
               limit: {
-                ...(dirtyFields.limit.QPM ? { QPM: data.limit.QPM } : {}),
-                ...(dirtyFields.limit.maxUsagePoints
+                ...(includeQpm ? { QPM: data.limit.QPM } : {}),
+                ...(dirtyFields.limit?.maxUsagePoints
                   ? { maxUsagePoints: data.limit.maxUsagePoints }
                   : {}),
-                ...(dirtyFields.limit.expiredTime ? { expiredTime: data.limit.expiredTime } : {})
+                ...(dirtyFields.limit?.expiredTime ? { expiredTime: data.limit.expiredTime } : {})
               }
             }
           : {}),
@@ -404,7 +411,7 @@ function EditMcpModal({
           </Button>
           <Button
             isLoading={creating || updating}
-            isDisabled={!!outLinkId && !isDirty}
+            isDisabled={!!outLinkId && !canUpdate}
             onClick={handleSubmit((data) =>
               outLinkId ? onclickUpdate({ ...data, _id: outLinkId }) : onclickCreate(data)
             )}
@@ -452,20 +459,9 @@ function EditMcpModal({
                   }}
                 />
               </Flex>
-              <Flex alignItems={'center'} mt={4}>
-                <Flex flex={'0 0 90px'} alignItems={'center'}>
-                  <FormLabel>QPM</FormLabel>
-                  <QuestionTip ml={1} label={t('publish:qpm_tips')} />
-                </Flex>
-                <LimitNumberInput
-                  control={control}
-                  name="limit.QPM"
-                  rules={{
-                    ...qpmRules,
-                    required: t('publish:qpm_is_empty')
-                  }}
-                />
-              </Flex>
+              <QpmField initialQpm={defaultData.limit?.QPM} labelWidth="90px" mt={4}>
+                {(props) => <LimitNumberInput control={control} {...props} />}
+              </QpmField>
               <Flex alignItems={'center'} mt={4}>
                 <Flex flex={'0 0 90px'} alignItems={'center'}>
                   <FormLabel>{t('common:support.outlink.Max usage points')}</FormLabel>

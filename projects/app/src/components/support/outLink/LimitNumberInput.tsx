@@ -10,6 +10,7 @@ import {
   Controller,
   type Control,
   type FieldPath,
+  type FieldPathValue,
   type FieldValues,
   type RegisterOptions
 } from 'react-hook-form';
@@ -29,6 +30,7 @@ type LimitNumberInputProps<
 > = {
   control: Control<TFieldValues>;
   name: TName;
+  defaultValue?: FieldPathValue<TFieldValues, TName>;
   rules: LimitNumberRules<TFieldValues, TName>;
   step?: number;
 };
@@ -102,6 +104,7 @@ const ControlledNumberInput = ({
 function LimitNumberInput<TFieldValues extends FieldValues, TName extends FieldPath<TFieldValues>>({
   control,
   name,
+  defaultValue,
   rules,
   step = 1
 }: LimitNumberInputProps<TFieldValues, TName>) {
@@ -112,6 +115,7 @@ function LimitNumberInput<TFieldValues extends FieldValues, TName extends FieldP
     <Controller
       control={control}
       name={name}
+      defaultValue={defaultValue}
       rules={rules}
       render={({ field, fieldState }) => (
         <ControlledNumberInput

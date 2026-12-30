@@ -14,6 +14,7 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 import { authOutLinkValid } from '@fastgpt/service/support/permission/publish/authLink';
 import { getRootUser, getUser } from '@test/datas/users';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { Call } from '@test/utils/request';
 import * as countApi from '@/pages/api/support/outLink/count';
 import * as createApi from '@/pages/api/support/outLink/create';
@@ -93,6 +94,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     });
     expect(createdShare).not.toBeNull();
     expect(createdShare?.app).toBeUndefined();
+    expect(createdShare?.limit?.QPM).toBe(100);
 
     const updateShareNullRes = await Call<Record<string, unknown>, Record<string, never>, string>(
       updateApi.default,
@@ -115,6 +117,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
         body: {
           appId: String(app._id),
           name: 'Feishu Bot',
+          limit: { maxUsagePoints: 0 },
           type: PublishChannelEnum.feishu,
           app: { appId: 'cli_a', appSecret: 'sec_a' }
         }
@@ -125,6 +128,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       shareId: createFeishuRes.data,
       type: PublishChannelEnum.feishu
     });
+    expect(createdFeishu?.limit).toEqual({ QPM: 100, maxUsagePoints: 0 });
     expect(createdFeishu?.app).toEqual({ appId: 'cli_a', appSecret: 'sec_a' });
 
     // 省略 app 时保留既有第三方配置
@@ -367,7 +371,44 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     }
   });
 
-  it('preserves runtime absence semantics on legacy share rows while keeping explicit false and list display defaults', async () => {
+  it('saves a missing MCP QPM when the stored limit is null without replacing tool settings', async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      name: 'MCP',
+      type: 'simple',
+      teamId: auth.teamId,
+      tmbId: auth.tmbId
+    });
+    const links = connectionMongo.connection.db!.collection('outlinks');
+    const _id = new ObjectId();
+    try {
+      await links.insertOne({
+        _id,
+        shareId: String(_id),
+        teamId: new ObjectId(auth.teamId),
+        tmbId: new ObjectId(auth.tmbId),
+        appId: app._id,
+        type: PublishChannelEnum.mcp,
+        name: 'Support',
+        app: { toolName: 'support', description: 'Help' },
+        limit: null
+      });
+      const result = await Call(updateApi.default, {
+        auth,
+        body: { _id: String(_id), app: { description: '$name' }, limit: { QPM: 100 } }
+      });
+      expect(result.code).toBe(200);
+      expect(await links.findOne({ _id })).toMatchObject({
+        app: { toolName: 'support', description: '$name' },
+        limit: { QPM: 100 }
+      });
+    } finally {
+      await links.deleteOne({ _id });
+      await deleteOneAppDoc({ _id: app._id });
+    }
+  });
+
+  it('skips missing QPM until the legacy link is saved and preserves explicit settings', async () => {
     const owner = await getUser('legacy-share-runtime-owner');
     const app = await insertAppDoc({
       name: 'Legacy Share Runtime App',
@@ -412,12 +453,16 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     ]);
 
     // 1. 历史缺省记录：鉴权保留 undefined，历史聊天鉴权按 ?? true 返回 true，限流跳过 QPM
+    const withNull = await authOutLinkValid({ shareId: legacyShareId });
+    expect(withNull.outLinkConfig.limit?.QPM).toBeUndefined();
+    // 缺失字段会触发 Mongoose 默认值，单独验证真实缺失时鉴权和列表均保持未设置。
+    await outlinksCol.updateOne({ shareId: legacyShareId }, { $unset: { 'limit.QPM': '' } });
     const legacyValid = await authOutLinkValid({ shareId: legacyShareId });
-    expect(legacyValid.outLinkConfig.showRunningStatus).toBeUndefined();
     expect(legacyValid.outLinkConfig.limit?.QPM).toBeUndefined();
+    expect(legacyValid.outLinkConfig.showRunningStatus).toBeUndefined();
 
     const legacyChatAuth = await authChatTargetCrud({
-      req: { headers: {} } as any,
+      req: createNextHttpContext().req,
       authToken: true,
       sourceType: ChatSourceTypeEnum.app,
       sourceId: String(app._id),
@@ -438,7 +483,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
     expect(explicitValid.outLinkConfig.limit?.QPM).toBe(60);
 
     const explicitChatAuth = await authChatTargetCrud({
-      req: { headers: {} } as any,
+      req: createNextHttpContext().req,
       authToken: true,
       sourceType: ChatSourceTypeEnum.app,
       sourceId: String(app._id),
@@ -457,7 +502,7 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       limit: 60
     });
 
-    // 3. 列表展示接口仍按 OpenAPI 响应契约补齐展示默认值
+    // 3. 列表保留未设置的 QPM，其他展示字段继续补齐。
     const listRes = await Call<
       Record<string, never>,
       Record<string, string>,
@@ -475,10 +520,28 @@ describe('OutLink API & Runtime Live MongoDB Compatibility', () => {
       showRunningStatus: false,
       showCite: false,
       showWholeResponse: true,
-      limit: {
-        QPM: 1000,
-        maxUsagePoints: -1
-      }
+      limit: { maxUsagePoints: -1 }
+    });
+    expect(listedLegacy?.limit?.QPM).toBeUndefined();
+
+    // 4. 只提交编辑弹窗补齐的 QPM，再读时按新额度限流，保留未修改的原始字段。
+    const update = await Call(updateApi.default, {
+      auth: owner,
+      body: { _id: listedLegacy?._id, limit: { QPM: 100 } }
+    });
+    expect(update.code).toBe(200);
+    const saved = await outlinksCol.findOne({ shareId: legacyShareId });
+    expect(saved?.limit).toEqual({ QPM: 100, maxUsagePoints: null });
+    const { outLinkConfig } = await authOutLinkValid({ shareId: legacyShareId });
+    await authOutLinkLimit({
+      outLink: outLinkConfig,
+      outLinkUid: 'guest-legacy',
+      question: 'hello'
+    });
+    expect(mocks.assertOutLinkRateLimit).toHaveBeenLastCalledWith({
+      outLinkId: outLinkConfig._id,
+      uid: 'guest-legacy',
+      limit: 100
     });
   });
 });
