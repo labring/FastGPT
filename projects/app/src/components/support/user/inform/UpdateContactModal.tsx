@@ -68,10 +68,10 @@ const UpdateContactModal = ({
         borderRadius="10px"
         footer={
           <>
-            <Button size="sm" variant="whiteBase" isDisabled={isLoading} onClick={cancelUnbind}>
+            <Button variant="whiteBase" isDisabled={isLoading} onClick={cancelUnbind}>
               {t('common:Cancel')}
             </Button>
-            <Button size="sm" variant="dangerFill" isLoading={isLoading} onClick={() => save(null)}>
+            <Button variant="dangerFill" isLoading={isLoading} onClick={() => save(null)}>
               {t('account_info:notification_unbind')}
             </Button>
           </>
@@ -114,13 +114,12 @@ const UpdateContactModal = ({
       borderRadius="10px"
       footer={
         <>
-          <Button variant="whiteBase" size="sm" isDisabled={isLoading} onClick={onClose}>
+          <Button variant="whiteBase" isDisabled={isLoading} onClick={onClose}>
             {canBind ? t('common:Cancel') : t('common:Close')}
           </Button>
           {canBind && (
             <Button
               variant="primary"
-              size="sm"
               isLoading={isLoading}
               isDisabled={!account || !verifyCode}
               onClick={handleSubmit((data) => save(data))}
@@ -143,7 +142,6 @@ const UpdateContactModal = ({
           </Box>
           <Button
             variant="link"
-            size="sm"
             color="red.600"
             px={0}
             isDisabled={isLoading}
@@ -165,7 +163,6 @@ const UpdateContactModal = ({
             </Box>
             <Input
               id="notification-contact"
-              size="sm"
               {...register('contact', { required: true })}
               placeholder={placeholder}
             />
@@ -177,7 +174,6 @@ const UpdateContactModal = ({
             <Box position="relative">
               <Input
                 id="notification-code"
-                size="sm"
                 pr="100px"
                 {...register('verifyCode', { required: true })}
                 placeholder={t('common:support.user.captcha_placeholder')}
