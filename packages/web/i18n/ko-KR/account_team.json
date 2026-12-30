@@ -103,6 +103,7 @@
   "dataset_config_item_externalDatasetConfig": "외부 지식베이스 설정",
   "dataset_config_field_websiteConfig_url": "기본 URL",
   "dataset_config_field_websiteConfig_selector": "선택자",
+  "dataset_config_field_websiteConfig_saveUrlPrefix": "크롤링 경로 제한",
   "dataset_config_field_chunkSettings_trainingType": "학습 모드",
   "dataset_config_field_chunkSettings_chunkTriggerType": "청크 분할 조건",
   "dataset_config_field_chunkSettings_chunkTriggerMinSize": "청크 분할 최소 트리거 크기",

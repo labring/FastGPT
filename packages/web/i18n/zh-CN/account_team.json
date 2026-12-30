@@ -107,6 +107,7 @@
   "dataset_config_item_externalDatasetConfig": "外部知识库配置",
   "dataset_config_field_websiteConfig_url": "根地址",
   "dataset_config_field_websiteConfig_selector": "选择器",
+  "dataset_config_field_websiteConfig_saveUrlPrefix": "限制抓取路径",
   "dataset_config_field_chunkSettings_trainingType": "处理方式",
   "dataset_config_field_chunkSettings_chunkTriggerType": "分块条件",
   "dataset_config_field_chunkSettings_chunkTriggerMinSize": "分块最小触发字数",

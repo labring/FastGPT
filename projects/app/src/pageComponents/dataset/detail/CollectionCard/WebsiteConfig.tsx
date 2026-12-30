@@ -1,3 +1,4 @@
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { useTranslation } from 'next-i18next';
 import { strIsLink } from '@fastgpt/global/common/string/tools';
@@ -7,8 +8,23 @@ import { getDocPath } from '@/web/common/system/doc';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useMyStep } from '@fastgpt/web/hooks/useStep';
 import MyDivider from '@fastgpt/web/components/common/MyDivider';
-import React from 'react';
-import { Box, Link, Input, Button, ModalBody, ModalFooter, Stack } from '@chakra-ui/react';
+import React, { useState } from 'react';
+import { isValidWebsiteSaveUrl } from '@fastgpt/global/core/dataset/website';
+import type { UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
+import {
+  Box,
+  Link,
+  Input,
+  Button,
+  ModalBody,
+  ModalFooter,
+  Stack,
+  Switch,
+  FormControl,
+  FormLabel,
+  FormErrorMessage,
+  Flex
+} from '@chakra-ui/react';
 import { Prompt_AgentQA } from '@fastgpt/global/core/ai/prompt/agent';
 import { useContextSelector } from 'use-context-selector';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
@@ -19,10 +35,7 @@ import { defaultFormData } from '../Import/Context';
 import { computedCollectionChunkSettings } from '@fastgpt/global/core/dataset/training/utils';
 
 export type WebsiteConfigFormType = {
-  websiteConfig: {
-    url: string;
-    selector: string;
-  };
+  websiteConfig: NonNullable<UpdateDatasetBody['websiteConfig']>;
   chunkSettings: ChunkSettingsType;
 };
 
@@ -48,15 +61,18 @@ const WebsiteConfigModal = ({
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
   const websiteConfig = datasetDetail.websiteConfig;
   const chunkSettings = datasetDetail.chunkSettings;
+  const [limitPath, setLimitPath] = useState(!!websiteConfig?.saveUrlPrefix);
 
   const {
     register: websiteInfoForm,
     handleSubmit: websiteInfoHandleSubmit,
+    formState: { errors },
     getValues: websiteInfoGetValues
   } = useForm({
     defaultValues: {
       url: websiteConfig?.url || '',
-      selector: websiteConfig?.selector || ''
+      selector: websiteConfig?.selector || '',
+      saveUrlPrefix: websiteConfig?.saveUrlPrefix ?? ''
     }
   });
 
@@ -137,6 +153,7 @@ const WebsiteConfigModal = ({
             <Box mt={2}>
               <Box>{t('common:core.dataset.website.Base Url')}</Box>
               <Input
+                mt={1}
                 placeholder={t('common:core.dataset.collection.Website Link')}
                 {...websiteInfoForm('url', {
                   required: true
@@ -147,8 +164,70 @@ const WebsiteConfigModal = ({
               <Box>
                 {t('common:core.dataset.website.Selector')}({t('common:choosable')})
               </Box>
-              <Input {...websiteInfoForm('selector')} placeholder="body .content #document" />
+              <Input
+                mt={1}
+                {...websiteInfoForm('selector')}
+                placeholder="body .content #document"
+              />
             </Box>
+            <FormControl mt={3} isInvalid={limitPath && !!errors.saveUrlPrefix}>
+              <Flex align="center" gap={2} flexWrap="wrap">
+                <Flex align="center" gap={2}>
+                  <FormLabel htmlFor="limitWebsitePath" m={0} fontWeight="normal">
+                    {t('common:core.dataset.website.Limit Path')}
+                  </FormLabel>
+                  <Switch
+                    id="limitWebsitePath"
+                    isChecked={limitPath}
+                    onChange={(event) => setLimitPath(event.target.checked)}
+                  />
+                </Flex>
+                <MyTooltip
+                  shouldWrapChildren={false}
+                  closeOnClick={false}
+                  placement="top-end"
+                  maxW="min(360px, 90vw)"
+                  label={
+                    <Box overflowWrap="anywhere">
+                      <Box>{t('common:core.dataset.website.Limit Path Tip')}</Box>
+                      <Box mt={2}>{t('common:core.dataset.website.Limit Path Example')}</Box>
+                      <Box color="green.600">
+                        {t('common:core.dataset.website.Limit Path Include')}
+                      </Box>
+                      <Box>{t('common:core.dataset.website.Limit Path Exclude')}</Box>
+                    </Box>
+                  }
+                >
+                  <Button
+                    type="button"
+                    ml="auto"
+                    variant="link"
+                    h="auto"
+                    minH="auto"
+                    color="primary.600"
+                    fontSize="inherit"
+                    fontWeight="normal"
+                  >
+                    {t('common:core.dataset.website.View Example')}
+                  </Button>
+                </MyTooltip>
+              </Flex>
+              {limitPath && (
+                <>
+                  <Input
+                    mt={1}
+                    aria-label={t('common:core.dataset.website.Limit Path')}
+                    placeholder="https://docs.example.com/hap"
+                    {...websiteInfoForm('saveUrlPrefix', {
+                      validate: (value, fields) => isValidWebsiteSaveUrl(fields.url, value)
+                    })}
+                  />
+                  <FormErrorMessage>
+                    {t('common:core.dataset.website.Limit Path Invalid')}
+                  </FormErrorMessage>
+                </>
+              )}
+            </FormControl>
           </>
         )}
         {activeStep === 1 && <CollectionChunkForm form={form} />}
@@ -192,7 +271,10 @@ const WebsiteConfigModal = ({
               onConfirm={() =>
                 form.handleSubmit((data) =>
                   onSuccess({
-                    websiteConfig: websiteInfoGetValues(),
+                    websiteConfig: {
+                      ...websiteInfoGetValues(),
+                      saveUrlPrefix: limitPath ? websiteInfoGetValues('saveUrlPrefix').trim() : null
+                    },
                     chunkSettings: computedCollectionChunkSettings({
                       ...data,
                       llmModel: datasetDetail.agentModel,

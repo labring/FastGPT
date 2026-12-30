@@ -6382,6 +6382,8 @@ type DatasetsCollectionsDetailResDatasetWebsiteConfig struct {
 	URL string `json:"url"`
 	// 网站选择器
 	Selector string `json:"selector"`
+	// 仅保存此地址及其子路径的页面，未设置时保存同域名页面
+	SaveURLPrefix *string `json:"saveUrlPrefix,omitempty"`
 }
 
 // 分块配置
@@ -8173,6 +8175,8 @@ type DatasetsUpdateParamsWebsiteConfig struct {
 	URL string `json:"url"`
 	// 网站选择器
 	Selector string `json:"selector"`
+	// 仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制
+	SaveURLPrefix Opt[string] `json:"saveUrlPrefix,omitzero"`
 }
 
 // 分块配置

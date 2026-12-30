@@ -23,7 +23,8 @@ export const datasetConfigAuditFieldMap: Readonly<
 > = {
   [datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.WEBSITE_CONFIG]]: {
     url: { label: i18nT('account_team:dataset_config_field_websiteConfig_url') },
-    selector: { label: i18nT('account_team:dataset_config_field_websiteConfig_selector') }
+    selector: { label: i18nT('account_team:dataset_config_field_websiteConfig_selector') },
+    saveUrlPrefix: { label: i18nT('account_team:dataset_config_field_websiteConfig_saveUrlPrefix') }
   },
   [datasetConfigAuditItemLabelMap[DatasetConfigAuditItemEnum.CHUNK_SETTINGS]]: {
     trainingType: { label: i18nT('account_team:dataset_config_field_chunkSettings_trainingType') },

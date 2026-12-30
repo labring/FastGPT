@@ -107,6 +107,7 @@
   "dataset_config_item_externalDatasetConfig": "إعدادات قاعدة المعرفة الخارجية",
   "dataset_config_field_websiteConfig_url": "الرابط الأساسي",
   "dataset_config_field_websiteConfig_selector": "المحدد",
+  "dataset_config_field_websiteConfig_saveUrlPrefix": "تقييد مسار الزحف",
   "dataset_config_field_chunkSettings_trainingType": "وضع المعالجة",
   "dataset_config_field_chunkSettings_chunkTriggerType": "شرط التقسيم",
   "dataset_config_field_chunkSettings_chunkTriggerMinSize": "الحد الأدنى لحجم تفعيل التقسيم",

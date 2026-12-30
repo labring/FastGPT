@@ -94,7 +94,9 @@ const tolerantLegacyObjectField = <TSchema extends z.ZodTypeAny>(schema: TSchema
 /** 网站知识库配置读模型。 */
 const DatasetWebsiteConfigReadSchema = z.object({
   url: z.string(),
-  selector: nullishToDefault(z.string(), 'body')
+  selector: nullishToDefault(z.string(), 'body'),
+  /** @ob-pending [websiteConfig.saveUrlPrefix] 验证站点入库路径在 JSON 配置中的读写与清除 */
+  saveUrlPrefix: z.string().optional()
 });
 
 /**
@@ -645,7 +647,9 @@ export type DatasetListSort = 'updateTimeDesc' | 'createTimeAsc' | 'createTimeDe
 /** 网站知识库配置写模型。 */
 const DatasetWebsiteConfigWriteSchema = z.object({
   url: z.string(),
-  selector: z.string().optional()
+  selector: z.string().optional(),
+  /** @ob-pending [websiteConfig.saveUrlPrefix] 验证站点入库路径在 JSON 配置中的读写与清除 */
+  saveUrlPrefix: z.string().optional()
 });
 
 /**

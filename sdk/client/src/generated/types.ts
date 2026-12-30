@@ -7539,6 +7539,8 @@ export type DatasetsCollectionsDetailRes = {
       url: string;
       /** 网站选择器 */
       selector: string;
+      /** 仅保存此地址及其子路径的页面，未设置时保存同域名页面 */
+      saveUrlPrefix?: string;
     };
     /** 分块配置 */
     chunkSettings?: {
@@ -8358,6 +8360,8 @@ export type DatasetsDetailRes = {
     url: string;
     /** 网站选择器 */
     selector: string;
+    /** 仅保存此地址及其子路径的页面，未设置时保存同域名页面 */
+    saveUrlPrefix?: string;
   };
   /** 分块配置 */
   chunkSettings?: {
@@ -9318,6 +9322,8 @@ export type DatasetsUpdateReq = {
     url: string;
     /** 网站选择器 */
     selector: string;
+    /** 仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制 */
+    saveUrlPrefix?: string | null;
   };
   /** 外部读取 URL */
   externalReadUrl?: string;
