@@ -10,7 +10,7 @@ export const SMS_TEMPLATE_EXAMPLES = {
   resetPassword: '您正在找回密码，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   changePassword: '您正在修改密码，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   bindNotification: '您正在绑定通知方式，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
-  modelDeprecation: '有 ${count} 个模型将于 1 个月内下架，请及时登录 FastGPT 控制台替换。',
+  modelDeprecation: '有 ${count} 个模型即将下架（最早 ${time}），请及时登录 FastGPT 控制台替换。',
   cancellationCode: '您正在申请注销账号，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   cancellationReminder:
     '您的账号${name}将在${scheduledDeleteAt}完成注销，剩余${days}天。如需继续使用，请及时登录并取消注销。',
@@ -44,6 +44,11 @@ const SmsTemplateExampleButton = ({ templateKey }: { templateKey: SmsTemplateExa
       label={
         <Box>
           <Box color={'myGray.900'}>{template}</Box>
+          {templateKey === 'modelDeprecation' && (
+            <Box mt={1.5} fontSize="xs" color="myGray.600">
+              {t('admin:model_deprecation_sms_variables')}
+            </Box>
+          )}
           <Box mt={1.5} fontSize={'xs'} color={'myGray.500'}>
             {t('admin:click_to_copy_sms_example')}
           </Box>

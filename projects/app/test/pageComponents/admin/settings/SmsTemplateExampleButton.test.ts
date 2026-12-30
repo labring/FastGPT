@@ -75,14 +75,25 @@ describe('SmsTemplateExampleButton', () => {
     expect(mocks.copyData).toHaveBeenCalledWith(SMS_TEMPLATE_EXAMPLES.login);
   });
 
+  it('explains the earliest deadline and copies only the two-variable Chinese template', () => {
+    renderToStaticMarkup(
+      React.createElement(SmsTemplateExampleButton, { templateKey: 'modelDeprecation' })
+    );
+    const template = '有 ${count} 个模型即将下架（最早 ${time}），请及时登录 FastGPT 控制台替换。';
+    const tooltip = renderToStaticMarkup(
+      React.createElement(React.Fragment, null, mocks.lastTooltipLabel)
+    );
+    expect(tooltip).toContain(template);
+    expect(tooltip).toContain('admin:model_deprecation_sms_variables');
+    mocks.lastButtonProps?.onClick?.();
+    expect(mocks.copyData).toHaveBeenCalledWith(template);
+  });
+
   it('defines non-empty example copy for every admin SMS template', () => {
     expect(SMS_TEMPLATE_EXAMPLES.pointsLow).toContain('${name}');
     expect(SMS_TEMPLATE_EXAMPLES.pointsLow).toContain('${threshold}');
     for (const template of Object.values(SMS_TEMPLATE_EXAMPLES)) {
       expect(template.trim().length).toBeGreaterThan(0);
     }
-    expect(SMS_TEMPLATE_EXAMPLES.modelDeprecation).toBe(
-      '有 ${count} 个模型将于 1 个月内下架，请及时登录 FastGPT 控制台替换。'
-    );
   });
 });

@@ -211,6 +211,7 @@ const DeprecationDateField = ({
   );
   const legacyWarning = hasLegacyWarning && !isDirty;
   const label = t('config_model:model_deprecation.planned_date');
+  const cutoffHintId = React.useId();
 
   return (
     <Field label={label} tip={t('config_model:model_deprecation.date_tip')}>
@@ -220,6 +221,7 @@ const DeprecationDateField = ({
           {...field}
           type="date"
           aria-label={label}
+          aria-describedby={date === tomorrow ? cutoffHintId : undefined}
           value={date}
           // 已停用模型保留历史日期，不能让原生 min 校验拦截其他字段的编辑。
           min={!isDirty && date && date < tomorrow ? undefined : tomorrow}
@@ -233,6 +235,11 @@ const DeprecationDateField = ({
           </Button>
         )}
       </Flex>
+      {date === tomorrow && (
+        <Box id={cutoffHintId} role="status" fontSize="xs" color="myGray.600" mt={1}>
+          {t('config_model:model_deprecation.reminder_cutoff')}
+        </Box>
+      )}
       {!date && (
         <Box fontSize="xs" color="myGray.600" mt={1}>
           {legacyWarning

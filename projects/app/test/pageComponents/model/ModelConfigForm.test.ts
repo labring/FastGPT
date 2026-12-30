@@ -294,6 +294,30 @@ describe('ModelConfigForm comprehensive price', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('pricing.unitPrice');
   });
 
+  it('explains the reminder cutoff and still lets admins schedule tomorrow after the daily scan', async ({
+    onTestFinished
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(new Date('2027-03-30T10:01:00+08:00'));
+    await render({ type: ModelTypeEnum.embedding, channelType: 'system' });
+    const date = container.querySelector<HTMLInputElement>('input[type=date]')!;
+    await fillAndBlur(date, '2027-03-31');
+    expect(date.checkValidity()).toBe(true);
+    expect(document.getElementById(date.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'config_model:model_deprecation.reminder_cutoff'
+    );
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].plannedDeprecationAt?.toISOString()).toBe(
+      '2027-03-30T16:00:00.000Z'
+    );
+    await fillAndBlur(date, '2027-04-01');
+    expect(container.textContent).not.toContain('config_model:model_deprecation.reminder_cutoff');
+  });
+
   it('saves a date more than 90 days ahead at midnight UTC+8 without sending the warning flag', async () => {
     await render({ type: ModelTypeEnum.embedding, channelType: 'system' });
     const date = container.querySelector<HTMLInputElement>('input[name="plannedDeprecationAt"]')!;
