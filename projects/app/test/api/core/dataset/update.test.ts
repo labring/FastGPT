@@ -1,3 +1,4 @@
+import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
 import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 
@@ -119,15 +120,23 @@ const createDatasetWithOwnerSnapshot = async ({
   teamId,
   tmbId,
   name,
-  type
+  type,
+  externalDatasetConfig
 }: {
   teamId: string;
   tmbId: string;
   name: string;
   type: DatasetTypeEnum;
+  externalDatasetConfig?: ExternalDatasetConfigType;
 }) => {
   const dataset = await injectRepo(DatasetRepoToken).create({
-    data: { teamId: String(teamId), tmbId: String(tmbId), name, type }
+    data: {
+      teamId: String(teamId),
+      tmbId: String(tmbId),
+      name,
+      type,
+      ...(externalDatasetConfig && { externalDatasetConfig })
+    }
   });
   await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
@@ -2269,8 +2278,26 @@ describe('configured move depth', () => {
   });
 });
 
-describe('externalDataset concurrent update and audit', () => {
-  it('preserves concurrently rotated secrets on masked update and audits target & credential changes without leaking secrets', async () => {
+describe('external dataset updates', () => {
+  const unsupportedModels = [
+    { vectorModel: 'text-embedding-v4' },
+    { vectorModelId: 'vec-model-1' },
+    { agentModel: 'gpt-4o-mini' },
+    { vlmModel: 'gpt-4o' },
+    { audioModelId: 'audio-model-1' },
+    { videoModelId: 'video-model-1' }
+  ];
+  const difyConfig = (
+    remoteDatasetId: string,
+    apiKey: string | { secret: string },
+    baseUrl = 'https://dify.example.com'
+  ) => ({
+    pluginId: 'dify',
+    source: 'system',
+    remoteDatasetId,
+    secrets: { baseUrl, apiKey }
+  });
+  const mockDifyPlugin = () =>
     getExternalDatasetPluginDetail.mockResolvedValue({
       pluginId: 'dify',
       type: 'externalDataset',
@@ -2286,38 +2313,62 @@ describe('externalDataset concurrent update and audit', () => {
       }
     });
 
-    const { owner } = await getFakeUsers(1);
-    const initialCipher = encryptSecret('sk-old-secret');
-    const created = await injectRepo(DatasetRepoToken).create({
-      data: {
-        teamId: String(owner.teamId),
-        tmbId: String(owner.tmbId),
-        name: 'External Dify',
-        type: DatasetTypeEnum.externalDataset,
-        externalDatasetConfig: {
-          pluginId: 'dify',
-          source: 'system',
-          remoteDatasetId: 'kb-old',
-          secrets: {
-            baseUrl: 'https://dify.example.com',
-            apiKey: { secret: initialCipher }
-          }
-        }
-      }
+  const setupMove = async (externalDatasetConfig?: ExternalDatasetConfigType) => {
+    const {
+      owner,
+      members: [reader]
+    } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const folder = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'Shared folder',
+      type: DatasetTypeEnum.folder
     });
-    await runInTransaction((tx) =>
-      createResourceDefaultCollaborators({
-        resource: {
-          _id: String(created._id),
-          type: created.type,
-          teamId: String(created.teamId)
-        },
-        resourceType: PerResourceTypeEnum.dataset,
-        tmbId: String(created.tmbId),
-        tx
-      })
-    );
+    const parentId = String(folder._id);
+    const readerPermission = { tmbId: String(reader.tmbId), permission: ReadRoleVal };
+    await setDatasetCollaborators({
+      datasetId: parentId,
+      teamId,
+      type: folder.type,
+      collaborators: [{ tmbId, permission: OwnerRoleVal }, readerPermission]
+    });
+    const dataset = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'Movable External',
+      type: DatasetTypeEnum.externalDataset,
+      externalDatasetConfig
+    });
+    const id = String(dataset._id);
+    const permissions = async () =>
+      toPermissionRows(
+        await getResourceOwnedClbs({
+          teamId,
+          resourceId: id,
+          resourceType: PerResourceTypeEnum.dataset
+        })
+      );
+    const read = () => injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+    const move = (patch: Record<string, unknown> = {}) =>
+      Call<Record<string, unknown>, Record<string, never>, string>(updateHandler, {
+        auth: owner,
+        body: { id, parentId, ...patch }
+      });
+    return { permissions, readerPermission, read, move, parentId };
+  };
 
+  it('preserves concurrently rotated secrets on masked update and audits target & credential changes without leaking secrets', async () => {
+    mockDifyPlugin();
+    const { owner } = await getFakeUsers(1);
+    const created = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'External Dify',
+      type: DatasetTypeEnum.externalDataset,
+      externalDatasetConfig: difyConfig('kb-old', { secret: encryptSecret('sk-old-secret') })
+    });
     // 模拟并发：请求 A 已读取旧快照并完成插件详情读取，在进入事务前请求 B 完成密钥轮换。
     beforeUpdateTransaction.current = async () => {
       const rotateRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
@@ -2326,15 +2377,7 @@ describe('externalDataset concurrent update and audit', () => {
           auth: owner,
           body: {
             id: String(created._id),
-            externalDatasetConfig: {
-              pluginId: 'dify',
-              source: 'system',
-              remoteDatasetId: 'kb-old',
-              secrets: {
-                baseUrl: 'https://dify.example.com',
-                apiKey: 'sk-rotated-secret'
-              }
-            }
+            externalDatasetConfig: difyConfig('kb-old', 'sk-rotated-secret')
           }
         }
       );
@@ -2345,15 +2388,7 @@ describe('externalDataset concurrent update and audit', () => {
       auth: owner,
       body: {
         id: String(created._id),
-        externalDatasetConfig: {
-          pluginId: 'dify',
-          source: 'system',
-          remoteDatasetId: 'kb-new',
-          secrets: {
-            baseUrl: 'https://dify.example.com',
-            apiKey: ExternalDatasetSecretMaskedValue
-          }
-        }
+        externalDatasetConfig: difyConfig('kb-new', ExternalDatasetSecretMaskedValue)
       }
     });
     expect(maskedRes.code).toBe(200);
@@ -2386,7 +2421,7 @@ describe('externalDataset concurrent update and audit', () => {
     expect(serializedAudits).not.toContain(storedSecret.secret);
   });
 
-  it('rejects vectorModel and vectorModelId on externalDataset with invalidParams (consistent with agentModel/vlmModel)', async () => {
+  it('rejects local model fields on external datasets', async () => {
     const { owner } = await getFakeUsers(1);
     const created = await createDatasetWithOwnerSnapshot({
       teamId: String(owner.teamId),
@@ -2395,262 +2430,70 @@ describe('externalDataset concurrent update and audit', () => {
       type: DatasetTypeEnum.externalDataset
     });
 
-    for (const unsupportedPatch of [
-      { vectorModel: 'text-embedding-v4' },
-      { vectorModelId: 'vec-model-1' },
-      { agentModel: 'gpt-4o-mini' },
-      { vlmModel: 'gpt-4o' },
-      { audioModelId: 'audio-model-1' },
-      { videoModelId: 'video-model-1' }
-    ]) {
+    for (const unsupportedPatch of unsupportedModels) {
       const res = await Call<Record<string, unknown>, Record<string, never>, string>(
         updateHandler,
         {
           auth: owner,
-          body: {
-            id: String(created._id),
-            ...unsupportedPatch
-          }
+          body: { id: String(created._id), ...unsupportedPatch }
         }
       );
       expect(res.code).not.toBe(200);
       expect(res.error).toBe(CommonErrEnum.invalidParams);
     }
+  });
 
-    // 组合请求：同时传 parentId（指向含额外只读协作者的共享文件夹）与不支持的本地模型字段时，
-    // 必须先拒绝且不得产生目录移动或权限继承副作用；随后纯移动仍须正常成功。
-    const { owner: moveOwner, members: moveMembers } = await getFakeUsers(1);
-    const readMember = moveMembers[0];
-    const teamId = String(moveOwner.teamId);
-    const sharedFolder = await createDatasetWithOwnerSnapshot({
-      teamId,
-      tmbId: String(moveOwner.tmbId),
-      name: 'Shared External Target Folder',
-      type: DatasetTypeEnum.folder
-    });
-    await setDatasetCollaborators({
-      datasetId: String(sharedFolder._id),
-      teamId,
-      type: sharedFolder.type,
-      collaborators: [
-        { tmbId: String(moveOwner.tmbId), permission: OwnerRoleVal },
-        { tmbId: String(readMember.tmbId), permission: ReadRoleVal }
-      ]
-    });
-    const movableExternal = await createDatasetWithOwnerSnapshot({
-      teamId,
-      tmbId: String(moveOwner.tmbId),
-      name: 'Movable External',
-      type: DatasetTypeEnum.externalDataset
-    });
-    const beforeClbs = toPermissionRows(
-      await getResourceOwnedClbs({
-        teamId,
-        resourceId: String(movableExternal._id),
-        resourceType: PerResourceTypeEnum.dataset
-      })
-    );
-
-    for (const unsupportedPatch of [
-      { vectorModel: 'text-embedding-v4' },
-      { vectorModelId: 'vec-model-1' },
-      { agentModel: 'gpt-4o-mini' },
-      { vlmModel: 'gpt-4o' },
-      { audioModelId: 'audio-model-1' },
-      { videoModelId: 'video-model-1' }
-    ]) {
-      const rejectedMove = await Call<Record<string, unknown>, Record<string, never>, string>(
-        updateHandler,
-        {
-          auth: moveOwner,
-          body: {
-            id: String(movableExternal._id),
-            parentId: String(sharedFolder._id),
-            ...unsupportedPatch
-          }
-        }
-      );
-      expect(rejectedMove.code).not.toBe(200);
-      expect(rejectedMove.error).toBe(CommonErrEnum.invalidParams);
-      expect(
-        (await injectRepo(DatasetRepoToken).findById({ id: movableExternal._id }))?.parentId
-      ).toBeNull();
-      expect(
-        toPermissionRows(
-          await getResourceOwnedClbs({
-            teamId,
-            resourceId: String(movableExternal._id),
-            resourceType: PerResourceTypeEnum.dataset
-          })
-        )
-      ).toEqual(beforeClbs);
+  it('rejects model fields before moving or inheriting permissions, but allows a plain move', async () => {
+    const { move, read, permissions, parentId, readerPermission } = await setupMove();
+    const before = await permissions();
+    for (const patch of unsupportedModels) {
+      const res = await move(patch);
+      expect(res.code).not.toBe(200);
+      expect(res.error).toBe(CommonErrEnum.invalidParams);
+      expect((await read())?.parentId).toBeNull();
+      expect(await permissions()).toEqual(before);
     }
+    expect((await move()).code).toBe(200);
+    expect(String((await read())?.parentId)).toBe(parentId);
+    expect(await permissions()).toContainEqual(readerPermission);
+  });
 
-    // 纯移动对照：仅传 parentId 时正常移动并继承目标目录协作者
-    const pureMove = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
-      auth: moveOwner,
-      body: {
-        id: String(movableExternal._id),
-        parentId: String(sharedFolder._id)
-      }
-    });
-    expect(pureMove.code).toBe(200);
-    expect(
-      String((await injectRepo(DatasetRepoToken).findById({ id: movableExternal._id }))?.parentId)
-    ).toBe(String(sharedFolder._id));
+  it('commits the move, ACL and target together only when masked credentials can be reused', async () => {
+    mockDifyPlugin();
+    const { move, read, permissions, parentId, readerPermission } = await setupMove(
+      difyConfig('kb-old', { secret: encryptSecret('sk-combo-secret') })
+    );
+    const before = await permissions();
+    expect(before).toHaveLength(1);
 
-    // 组合请求反例：同时传共享目录 parentId 与外部知识库改址配置（保留原掩码密钥）时，
-    // 锁后配置校验拒绝，且因移动与配置更新在同一事务内提交，必须回滚目录与协作者（均保持不变）；
-    // 对照组：保持原地址与掩码并更新 remoteDatasetId 时，目录移动、协作者继承与配置更新在同一事务内全部生效。
-    const { owner: comboOwner, members: comboMembers } = await getFakeUsers(1);
-    const comboReadMember = comboMembers[0];
-    const comboTeamId = String(comboOwner.teamId);
-    const comboSharedFolder = await createDatasetWithOwnerSnapshot({
-      teamId: comboTeamId,
-      tmbId: String(comboOwner.tmbId),
-      name: 'Shared External Combo Folder',
-      type: DatasetTypeEnum.folder
-    });
-    await setDatasetCollaborators({
-      datasetId: String(comboSharedFolder._id),
-      teamId: comboTeamId,
-      type: comboSharedFolder.type,
-      collaborators: [
-        { tmbId: String(comboOwner.tmbId), permission: OwnerRoleVal },
-        { tmbId: String(comboReadMember.tmbId), permission: ReadRoleVal }
-      ]
-    });
-    const comboExternal = await injectRepo(DatasetRepoToken).create({
-      data: {
-        teamId: comboTeamId,
-        tmbId: String(comboOwner.tmbId),
-        name: 'Combo External Dataset',
-        type: DatasetTypeEnum.externalDataset,
-        externalDatasetConfig: {
-          pluginId: 'dify',
-          source: 'system',
-          remoteDatasetId: 'kb-old',
-          secrets: {
-            baseUrl: 'https://dify.example.com',
-            apiKey: { secret: encryptSecret('sk-combo-secret') }
-          }
-        }
-      }
-    });
-    await runInTransaction((tx) =>
-      createResourceDefaultCollaborators({
-        resource: {
-          _id: String(comboExternal._id),
-          type: comboExternal.type,
-          teamId: String(comboExternal.teamId)
-        },
-        resourceType: PerResourceTypeEnum.dataset,
-        tmbId: String(comboExternal.tmbId),
-        tx
-      })
-    );
-    const comboBeforeClbs = toPermissionRows(
-      await getResourceOwnedClbs({
-        teamId: comboTeamId,
-        resourceId: String(comboExternal._id),
-        resourceType: PerResourceTypeEnum.dataset
-      })
-    );
-    expect(comboBeforeClbs).toHaveLength(1);
-
-    getExternalDatasetPluginDetail.mockResolvedValue({
-      pluginId: 'dify',
-      type: 'externalDataset',
-      version: '1.0.0',
-      supportedEvents: ['search', 'validate', 'listDatasets'],
-      secretSchema: {
-        type: 'object',
-        required: ['baseUrl', 'apiKey'],
-        properties: {
-          baseUrl: { type: 'string' },
-          apiKey: { type: 'string', isSecret: true }
-        }
-      }
-    });
-
-    const rejectedComboRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
-      updateHandler,
-      {
-        auth: comboOwner,
-        body: {
-          id: String(comboExternal._id),
-          parentId: String(comboSharedFolder._id),
-          externalDatasetConfig: {
-            pluginId: 'dify',
-            source: 'system',
-            remoteDatasetId: 'kb-new',
-            secrets: {
-              baseUrl: 'https://changed-dify.example.com',
-              apiKey: ExternalDatasetSecretMaskedValue
-            }
-          }
-        }
-      }
-    );
-    expect(rejectedComboRes.code).not.toBe(200);
-    const afterRejectedCombo = await injectRepo(DatasetRepoToken).findById({
-      id: comboExternal._id
-    });
-    expect(afterRejectedCombo?.parentId).toBeNull();
-    expect(afterRejectedCombo?.externalDatasetConfig?.secrets?.baseUrl).toBe(
-      'https://dify.example.com'
-    );
-    expect(afterRejectedCombo?.externalDatasetConfig?.remoteDatasetId).toBe('kb-old');
-    expect(
-      toPermissionRows(
-        await getResourceOwnedClbs({
-          teamId: comboTeamId,
-          resourceId: String(comboExternal._id),
-          resourceType: PerResourceTypeEnum.dataset
-        })
+    const rejected = await move({
+      externalDatasetConfig: difyConfig(
+        'kb-new',
+        ExternalDatasetSecretMaskedValue,
+        'https://changed-dify.example.com'
       )
-    ).toEqual(comboBeforeClbs);
-
-    const acceptedComboRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
-      updateHandler,
-      {
-        auth: comboOwner,
-        body: {
-          id: String(comboExternal._id),
-          parentId: String(comboSharedFolder._id),
-          externalDatasetConfig: {
-            pluginId: 'dify',
-            source: 'system',
-            remoteDatasetId: 'kb-new',
-            secrets: {
-              baseUrl: 'https://dify.example.com',
-              apiKey: ExternalDatasetSecretMaskedValue
-            }
-          }
-        }
-      }
-    );
-    expect(acceptedComboRes.code).toBe(200);
-    const afterAcceptedCombo = await injectRepo(DatasetRepoToken).findById({
-      id: comboExternal._id
     });
-    expect(String(afterAcceptedCombo?.parentId)).toBe(String(comboSharedFolder._id));
-    expect(afterAcceptedCombo?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
-    const afterAcceptedClbs = toPermissionRows(
-      await getResourceOwnedClbs({
-        teamId: comboTeamId,
-        resourceId: String(comboExternal._id),
-        resourceType: PerResourceTypeEnum.dataset
-      })
-    );
-    expect(afterAcceptedClbs).toHaveLength(2);
-    expect(
-      afterAcceptedClbs.some(
-        (item) => item.tmbId === String(comboReadMember.tmbId) && item.permission === ReadRoleVal
-      )
-    ).toBe(true);
+    expect(rejected.code).not.toBe(200);
+    const unchanged = await read();
+    expect(unchanged?.parentId).toBeNull();
+    expect(unchanged?.externalDatasetConfig?.secrets?.baseUrl).toBe('https://dify.example.com');
+    expect(unchanged?.externalDatasetConfig?.remoteDatasetId).toBe('kb-old');
+    expect(await permissions()).toEqual(before);
 
-    // 相邻反例：原生知识库传未知 vectorModel 字段时保持既有兼容行为（不报错、不改库）
+    const accepted = await move({
+      externalDatasetConfig: difyConfig('kb-new', ExternalDatasetSecretMaskedValue)
+    });
+    expect(accepted.code).toBe(200);
+    const updated = await read();
+    expect(String(updated?.parentId)).toBe(parentId);
+    expect(updated?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
+    const after = await permissions();
+    expect(after).toHaveLength(2);
+    expect(after).toContainEqual(readerPermission);
+  });
+
+  it('still accepts the legacy vectorModel field on native datasets', async () => {
+    const { owner } = await getFakeUsers(1);
     const nativeDataset = await createDatasetWithOwnerSnapshot({
       teamId: String(owner.teamId),
       tmbId: String(owner.tmbId),

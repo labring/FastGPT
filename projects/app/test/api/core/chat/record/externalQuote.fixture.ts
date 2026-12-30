@@ -1,3 +1,7 @@
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { vi } from 'vitest';
 
 export const mocks = {
@@ -8,7 +12,6 @@ export const mocks = {
   getExternalDatasetPluginDetail: vi.fn(),
   getExternalDatasetDocument: vi.fn(),
   getExternalDatasetChunks: vi.fn(),
-
   decryptSecret: vi.fn((cipher: string) => cipher.replace(/^enc:/, ''))
 };
 
@@ -40,7 +43,6 @@ vi.mock('@fastgpt/service/core/chat/auth', () => ({
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', () => ({
   getExternalDatasetPluginDetail: mocks.getExternalDatasetPluginDetail,
   getExternalDatasetChunks: mocks.getExternalDatasetChunks,
-
   getExternalDatasetDocument: mocks.getExternalDatasetDocument
 }));
 
@@ -60,3 +62,44 @@ export const baseSecretSchema = {
     apiKey: { type: 'string', isSecret: true }
   }
 };
+
+export const chatAuth = {
+  teamId,
+  tmbId,
+  sourceType: ChatSourceTypeEnum.app,
+  sourceId: appId,
+  chat: { chatId: 'chat-1' },
+  showCite: true,
+  showFullText: true
+};
+
+export const outLinkAuth = {
+  ...chatAuth,
+  authType: AuthUserTypeEnum.outLink,
+  sourceType: ChatSourceTypeEnum.workflowBuilder
+};
+
+export const quoteContext = (body: Record<string, unknown>) =>
+  createNextHttpContext({ body: { appId, chatId: 'chat-1', chatItemDataId: 'item-1', ...body } });
+
+export const searchResponseRows = (quoteList: object[], retrievalResults?: object[]) => [
+  {
+    _id: '68ad85a7463006c963799a10',
+    chatItemDataId: 'item-1',
+    data: {
+      id: 'node-search-1',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      quoteList,
+      ...(retrievalResults ? { retrievalResults } : {})
+    }
+  }
+];
+
+export const pluginDetail = (pluginId: string, supportedEvents: string[]) => ({
+  pluginId,
+  type: 'externalDataset',
+  version: '1.0.0',
+  supportedEvents,
+  secretSchema: baseSecretSchema,
+  inputSchema: { type: 'object', properties: { query: { type: 'string' } } }
+});

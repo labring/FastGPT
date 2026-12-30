@@ -150,6 +150,15 @@ const basePluginDetail = {
   }
 };
 
+const filterPlugin = {
+  ...basePluginDetail,
+  inputSchema: {
+    type: 'object',
+    required: ['query'],
+    properties: { query: { type: 'string' }, filter: { type: 'object' } }
+  }
+};
+
 const extensionModel: LLMModelDataType = {
   modelId: 'ext-model-id',
   provider: 'openai',
@@ -432,7 +441,7 @@ describe('externalDataset search production orchestration', () => {
     expect(firstOverBudget[0]).toMatchObject({ id: bigItems[0].id, q: 'abcd', a: '' });
   });
 
-  it('enforces strict cross-source token budget for single-node native+external hybrid search when top external chunk exceeds maxTokens (OD-1)', async () => {
+  it('enforces strict cross-source token budget for single-node native+external hybrid search when top external chunk exceeds maxTokens', async () => {
     const longExternalText = 'E'.repeat(50);
     const secondExternalText = 'S'.repeat(20);
     mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({
@@ -462,7 +471,24 @@ describe('externalDataset search production orchestration', () => {
     expect(await mocks.countPromptTokens(res.searchRes[0]!.q)).toBeLessThanOrEqual(12);
   });
 
-  it('ignores local collectionFilterMatch on external datasets while keeping explicit externalFilter gate for open APIs (OD-1)', async () => {
+  it('ignores local collectionFilterMatch on external datasets while keeping explicit externalFilter gate for open APIs', async () => {
+    const externalSearch = {
+      teamId,
+      histories: [],
+      datasetIds: [],
+      externalDatasets: [baseDataset],
+      textQueries: ['hello'],
+      limit: 1000,
+      metadataFilterEnabled: true
+    };
+    const hybridSearch = {
+      ...externalSearch,
+      datasetIds: [nativeDatasetId],
+      model: embeddingModel,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: true,
+      rerankModel
+    };
     // 1. 工作流/Agent/应用混选：带 tags 或 collectionIds 的本地 collectionFilterMatch 仅作用于本地原生库，外部插件未声明 filter 也不抛错
     mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({
       chunks: [{ id: 'ext-ok', content: 'External hit without filter', score: 0.91 }]
@@ -473,18 +499,8 @@ describe('externalDataset search production orchestration', () => {
     });
 
     const hybridRes = await defaultSearchDatasetData({
-      teamId,
-      histories: [],
-      datasetIds: [nativeDatasetId],
-      model: embeddingModel,
-      externalDatasets: [baseDataset],
-      collectionFilterMatch: localTagFilter,
-      textQueries: ['hello'],
-      searchMode: DatasetSearchModeEnum.embedding,
-      usingReRank: true,
-      rerankModel,
-      limit: 1000,
-      metadataFilterEnabled: true
+      ...hybridSearch,
+      collectionFilterMatch: localTagFilter
     });
 
     expect(hybridRes.searchRes).toHaveLength(1);
@@ -504,32 +520,12 @@ describe('externalDataset search production orchestration', () => {
     mocks.getVectors.mockClear();
     await expect(
       defaultSearchDatasetData({
-        teamId,
-        histories: [],
-        datasetIds: [nativeDatasetId],
-        model: embeddingModel,
-        externalDatasets: [baseDataset],
-        externalFilter: { tags: { and: [{ tag: 'dept', op: '$eq', value: 'ops' }] } },
-        textQueries: ['hello'],
-        searchMode: DatasetSearchModeEnum.embedding,
-        usingReRank: true,
-        rerankModel,
-        limit: 1000,
-        metadataFilterEnabled: true
+        ...hybridSearch,
+        externalFilter: { tags: { and: [{ tag: 'dept', op: '$eq', value: 'ops' }] } }
       })
     ).rejects.toThrow(UserConfigError);
 
-    mocks.getExternalDatasetPluginDetail.mockResolvedValue({
-      ...basePluginDetail,
-      inputSchema: {
-        type: 'object',
-        required: ['query'],
-        properties: {
-          query: { type: 'string' },
-          filter: { type: 'object' }
-        }
-      }
-    });
+    mocks.getExternalDatasetPluginDetail.mockResolvedValue(filterPlugin);
 
     mocks.getExternalDatasetPluginDetail.mockClear();
     for (const externalFilter of [
@@ -542,31 +538,17 @@ describe('externalDataset search production orchestration', () => {
     ]) {
       await expect(
         defaultSearchDatasetData({
-          teamId,
-          histories: [],
+          ...externalSearch,
           datasetIds: [nativeDatasetId],
           model: embeddingModel,
-          externalDatasets: [baseDataset],
-          externalFilter,
-          textQueries: ['hello'],
-          limit: 1000,
-          metadataFilterEnabled: true
+          externalFilter
         })
       ).rejects.toThrow('Unsupported external dataset filter');
     }
     expect(mocks.getExternalDatasetPluginDetail).not.toHaveBeenCalled();
 
     await expect(
-      defaultSearchDatasetData({
-        teamId,
-        histories: [],
-        datasetIds: [],
-        externalDatasets: [baseDataset],
-        textQueries: ['hello'],
-        imageQueries: ['https://example.com/a.png'],
-        limit: 1000,
-        metadataFilterEnabled: true
-      })
+      defaultSearchDatasetData({ ...externalSearch, imageQueries: ['https://example.com/a.png'] })
     ).rejects.toThrow(UserConfigError);
 
     expect(mocks.getVectors).not.toHaveBeenCalled();
@@ -580,16 +562,7 @@ describe('externalDataset search production orchestration', () => {
     mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({
       chunks: [{ id: 'f1', content: 'Filtered hit', score: 0.9 }]
     });
-    await defaultSearchDatasetData({
-      teamId,
-      histories: [],
-      datasetIds: [],
-      externalDatasets: [baseDataset],
-      externalFilter: canonicalFilter,
-      textQueries: ['hello'],
-      limit: 1000,
-      metadataFilterEnabled: true
-    });
+    await defaultSearchDatasetData({ ...externalSearch, externalFilter: canonicalFilter });
     expect(mocks.searchExternalDatasetPlugin.mock.calls[0]?.[0]?.input?.filter).toEqual(
       canonicalFilter
     );
@@ -674,176 +647,110 @@ describe('externalDataset search production orchestration', () => {
     ).rejects.toThrow(UserConfigError);
   });
 
-  it('records real embedding/queryExtension/imageCaption/rerank usages immediately via production multiQueryRecall & embeddingRecall across routeFail, cancelFailure, pluginFail, rerankFail, and success (#3/#13)', async () => {
-    const runHybridScenario = async (
-      scenario: 'success' | 'routeFail' | 'cancelFailure' | 'pluginFail' | 'rerankFail'
-    ) => {
-      vi.resetAllMocks();
-      mocks.decryptSecret.mockImplementation((cipher: string) => cipher.replace(/^enc:/, ''));
-      mocks.getExternalDatasetPluginDetail.mockResolvedValue(basePluginDetail);
-      mocks.countPromptTokens.mockImplementation(async (text: string) => text.trim().length);
-      mocks.countPromptTokensBatch.mockImplementation(async (texts: string[]) =>
-        texts.map((text) => text.trim().length)
-      );
-      mocks.getVectorCount.mockResolvedValue(0);
-      mocks.attachSynonymMappingsToSearchResults.mockImplementation(
-        async ({ results }: { results: unknown[] }) => results
-      );
-      mocks.formatDatasetDataValues.mockImplementation(async (items: unknown[]) => items);
-      mocks.getForbidCollectionIdList.mockResolvedValue([]);
-      mocks.filterCollectionByMetadata.mockResolvedValue(undefined);
-      mocks.queryExtension.mockResolvedValueOnce({
-        rawQuery: 'refund',
-        extensionQueries: ['refund policy'],
-        llmModel: extensionModel.model,
-        embeddingModel: embeddingModel.model,
-        requestId: 'req-ext-hybrid',
-        seconds: 0.2,
-        inputTokens: 120,
-        outputTokens: 30,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        usedUserOpenAIKey: false,
-        embeddingTokens: 45
-      });
-      mocks.getImageCaptionQueries.mockResolvedValueOnce({
-        model: extensionModel.model,
-        queries: ['invoice photo'],
-        inputTokens: 80,
-        outputTokens: 20,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        requestIds: ['cap-1'],
-        seconds: 0.3,
-        usedUserOpenAIKey: false
-      });
-      let resolveVectorsPaid: (() => void) | undefined;
-      const vectorsPaid = new Promise<void>((resolve) => {
-        resolveVectorsPaid = resolve;
-      });
-      mocks.getVectors.mockImplementationOnce(async () => {
-        resolveVectorsPaid?.();
-        return {
-          tokens: 37,
-          vectors: [
-            [0.1, 0.2],
-            [0.3, 0.4]
-          ]
-        };
-      });
-
-      const stopController = new AbortController();
-      mocks.getDatasetVectorSearchData.mockImplementationOnce(async () => {
-        if (scenario === 'routeFail') {
-          throw new Error('Vector route failed');
-        }
-        return { datasetVectorCountMap: new Map(), rebuildingDatasetIds: new Set() };
-      });
-      mocks.recallFromVectorStore.mockImplementation(async () => {
-        if (scenario === 'cancelFailure') {
-          stopController.abort('user stop');
-          throw new Error('Vector read failed after stop');
-        }
-        return { results: [] };
-      });
-      mocks.searchExternalDatasetPlugin.mockImplementationOnce(async () => {
-        await vectorsPaid;
-        await new Promise((resolve) => setImmediate(resolve));
-        if (scenario === 'pluginFail') {
-          throw new Error('Upstream timeout');
-        }
-        return { chunks: [{ id: 'ext-hit', content: 'External policy match', score: 0.9 }] };
-      });
-      mocks.rerankDatasetWithSynonyms.mockImplementationOnce(async ({ documents }) => {
-        if (scenario === 'rerankFail') {
-          throw new Error('Rerank service failed');
-        }
-        return {
-          results: documents.map((doc: { id: string }) => ({ id: doc.id, score: 0.95 })),
-          inputTokens: 29
-        };
-      });
-
-      const collector = createDatasetSearchUsageCollector({
-        embeddingModel,
-        rerankModel,
-        extensionModel,
-        vlmModel: extensionModel
-      });
-
-      let caughtError: unknown;
-      try {
-        await defaultSearchDatasetData({
-          teamId,
-          histories: [],
-          datasetIds: [nativeDatasetId],
-          model: embeddingModel,
-          vlmModel: extensionModel,
-          externalDatasets: [baseDataset],
-          textQueries: ['refund'],
-          imageQueries: ['https://example.com/invoice.png'],
-          strictExternalImageGate: false,
-          searchMode: DatasetSearchModeEnum.embedding,
-          usingReRank: true,
-          rerankModel,
-          limit: 1000,
-          metadataFilterEnabled: false,
-          datasetSearchUsingExtensionQuery: true,
-          datasetSearchExtensionModel: extensionModel,
-          stopSignal: stopController.signal,
-          onStageUsage: collector.recordStageUsage
-        });
-      } catch (err) {
-        caughtError = err;
-      }
-
+  it.each([
+    ['routeFail', 'Vector route failed'],
+    ['cancelFailure', undefined],
+    ['pluginFail', 'Upstream timeout'],
+    ['rerankFail', 'Rerank service failed'],
+    ['success', undefined]
+  ] as const)('accounts for completed hybrid retrieval stages on %s', async (scenario, error) => {
+    mocks.queryExtension.mockResolvedValueOnce({
+      rawQuery: 'refund',
+      extensionQueries: ['refund policy'],
+      llmModel: extensionModel.model,
+      embeddingModel: embeddingModel.model,
+      requestId: 'req-ext-hybrid',
+      seconds: 0.2,
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      usedUserOpenAIKey: false,
+      embeddingTokens: 45
+    });
+    mocks.getImageCaptionQueries.mockResolvedValueOnce({
+      model: extensionModel.model,
+      queries: ['invoice photo'],
+      inputTokens: 80,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      requestIds: ['cap-1'],
+      seconds: 0.3,
+      usedUserOpenAIKey: false
+    });
+    let resolveVectorsPaid: (() => void) | undefined;
+    const vectorsPaid = new Promise<void>((resolve) => {
+      resolveVectorsPaid = resolve;
+    });
+    mocks.getVectors.mockImplementationOnce(async () => {
+      resolveVectorsPaid?.();
       return {
-        caughtError,
-        items: collector.toUsageItems().map((item) => `${item.phase}:${item.inputTokens}`)
+        tokens: 37,
+        vectors: [
+          [0.1, 0.2],
+          [0.3, 0.4]
+        ]
       };
-    };
+    });
 
-    const routeFail = await runHybridScenario('routeFail');
-    expect((routeFail.caughtError as Error)?.message).toBe('Vector route failed');
-    expect(routeFail.items).toEqual([
-      'embedding:37',
-      'queryExtension:120',
-      'queryExtensionEmbedding:45',
-      'imageCaption:80'
-    ]);
+    const stopController = new AbortController();
+    if (scenario === 'routeFail') {
+      mocks.getDatasetVectorSearchData.mockRejectedValueOnce(new Error('Vector route failed'));
+    }
+    if (scenario === 'cancelFailure') {
+      mocks.recallFromVectorStore.mockImplementationOnce(async () => {
+        stopController.abort('user stop');
+        throw new Error('Vector read failed after stop');
+      });
+    }
+    mocks.searchExternalDatasetPlugin.mockImplementationOnce(async () => {
+      await vectorsPaid;
+      await new Promise((resolve) => setImmediate(resolve));
+      if (scenario === 'pluginFail') {
+        throw new Error('Upstream timeout');
+      }
+      return { chunks: [{ id: 'ext-hit', content: 'External policy match', score: 0.9 }] };
+    });
+    if (scenario === 'rerankFail') {
+      mocks.rerankDatasetWithSynonyms.mockRejectedValueOnce(new Error('Rerank service failed'));
+    }
 
-    const cancelFailure = await runHybridScenario('cancelFailure');
-    expect(cancelFailure.caughtError).toBeUndefined();
-    expect(cancelFailure.items).toEqual([
-      'embedding:37',
-      'queryExtension:120',
-      'queryExtensionEmbedding:45',
-      'imageCaption:80'
-    ]);
+    const collector = createDatasetSearchUsageCollector({
+      embeddingModel,
+      rerankModel,
+      extensionModel,
+      vlmModel: extensionModel
+    });
 
-    const pluginFail = await runHybridScenario('pluginFail');
-    expect((pluginFail.caughtError as Error)?.message).toBe('Upstream timeout');
-    expect(pluginFail.items).toEqual([
+    const search = defaultSearchDatasetData({
+      teamId,
+      histories: [],
+      datasetIds: [nativeDatasetId],
+      model: embeddingModel,
+      vlmModel: extensionModel,
+      externalDatasets: [baseDataset],
+      textQueries: ['refund'],
+      imageQueries: ['https://example.com/invoice.png'],
+      strictExternalImageGate: false,
+      searchMode: DatasetSearchModeEnum.embedding,
+      usingReRank: true,
+      rerankModel,
+      limit: 1000,
+      metadataFilterEnabled: false,
+      datasetSearchUsingExtensionQuery: true,
+      datasetSearchExtensionModel: extensionModel,
+      stopSignal: stopController.signal,
+      onStageUsage: collector.recordStageUsage
+    });
+    if (error) {
+      await expect(search).rejects.toThrow(new Error(error));
+    } else {
+      await expect(search).resolves.toBeDefined();
+    }
+    expect(collector.toUsageItems().map((item) => `${item.phase}:${item.inputTokens}`)).toEqual([
       'embedding:37',
-      'queryExtension:120',
-      'queryExtensionEmbedding:45',
-      'imageCaption:80'
-    ]);
-
-    const rerankFail = await runHybridScenario('rerankFail');
-    expect((rerankFail.caughtError as Error)?.message).toBe('Rerank service failed');
-    expect(rerankFail.items).toEqual([
-      'embedding:37',
-      'queryExtension:120',
-      'queryExtensionEmbedding:45',
-      'imageCaption:80'
-    ]);
-
-    const success = await runHybridScenario('success');
-    expect(success.caughtError).toBeUndefined();
-    expect(success.items).toEqual([
-      'embedding:37',
-      'rerank:29',
+      ...(scenario === 'success' ? ['rerank:29'] : []),
       'queryExtension:120',
       'queryExtensionEmbedding:45',
       'imageCaption:80'
@@ -865,32 +772,22 @@ describe('externalDataset search production orchestration', () => {
     ).rejects.toThrow(UserConfigError);
   });
 
-  it('settles embedding tokens once through real search() + defaultSearchDatasetData on routeFail/pluginFail and strips externalTargetFingerprint on success (#3/#4/#16)', async () => {
-    mocks.getExternalDatasetPluginDetail.mockResolvedValue({
-      ...basePluginDetail,
-      inputSchema: {
-        type: 'object',
-        required: ['query'],
-        properties: {
-          query: { type: 'string' },
-          filter: { type: 'object' }
-        }
-      }
-    });
+  it('settles a failed vector route once and strips the target fingerprint on API success', async () => {
+    mocks.getExternalDatasetPluginDetail.mockResolvedValue(filterPlugin);
 
-    const onUsageRouteFail = vi.fn(async () => {});
-    mocks.getVectors.mockResolvedValueOnce({ tokens: 37, vectors: [[0.1, 0.2]] });
-    mocks.getDatasetVectorSearchData.mockRejectedValueOnce(new Error('Vector route down'));
-    mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({ chunks: [] });
-
-    await expect(
+    const onUsage = vi.fn(async () => {});
+    const runSearch = (
+      text: string,
+      datasetIds: string[],
+      models: { embeddings: EmbeddingModelDataType[]; rerank?: typeof rerankModel }
+    ) =>
       searchDatasetsOrchestrator({
         params: DatasetSearchParamsSchema.parse({
           scope: {
-            datasetIds: [nativeDatasetId, externalDatasetId],
+            datasetIds,
             filter: { tags: { and: [{ tag: 'dept', op: '$eq', value: 'ops' }] } }
           },
-          query: { text: 'route fail test' },
+          query: { text },
           retrieval: { mode: DatasetSearchModeEnum.embedding }
         }),
         context: {
@@ -914,53 +811,33 @@ describe('externalDataset search production orchestration', () => {
             isAuthorizedKey: () => true,
             createQueryUrl: async ({ key }) => key
           },
-          resolveModels: async () => ({ embeddings: [embeddingModel], rerank: rerankModel }),
+          resolveModels: async () => models,
           beforeSearch: async () => {},
           recall: defaultSearchDatasetData,
-          onUsage: onUsageRouteFail
+          onUsage
         }
+      });
+    mocks.getDatasetVectorSearchData.mockRejectedValueOnce(new Error('Vector route down'));
+    mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({ chunks: [] });
+
+    await expect(
+      runSearch('route fail test', [nativeDatasetId, externalDatasetId], {
+        embeddings: [embeddingModel],
+        rerank: rerankModel
       })
     ).rejects.toThrow('Vector route down');
 
-    expect(onUsageRouteFail).toHaveBeenCalledTimes(1);
-    expect(onUsageRouteFail).toHaveBeenCalledWith({
+    expect(onUsage).toHaveBeenCalledTimes(1);
+    expect(onUsage).toHaveBeenCalledWith({
       items: [expect.objectContaining({ phase: 'embedding', inputTokens: 37 })]
     });
 
     // 成功出口：验证 API filter 与工作流/Agent Mongo AST 归一化一致，且响应 list 剥离 externalTargetFingerprint
-    const onUsageSuccess = vi.fn(async () => {});
+    onUsage.mockClear();
     mocks.searchExternalDatasetPlugin.mockResolvedValueOnce({
       chunks: [{ id: 'c-out', documentId: 'doc-out', content: 'External answer', score: 0.9 }]
     });
-    const apiRes = await searchDatasetsOrchestrator({
-      params: DatasetSearchParamsSchema.parse({
-        scope: {
-          datasetIds: [externalDatasetId],
-          filter: { tags: { and: [{ tag: 'dept', op: '$eq', value: 'ops' }] } }
-        },
-        query: { text: 'strip fp' },
-        retrieval: { mode: DatasetSearchModeEnum.embedding }
-      }),
-      context: {
-        actor: { teamId, tmbId: '507f1f77bcf86cd799439002', isRoot: false },
-        capabilities: { metadataFilter: true }
-      },
-      deps: {
-        permissions: {
-          loadReadableDataset: async () => baseDataset,
-          resolveReadableCollectionIds: async () => undefined
-        },
-        images: {
-          isAuthorizedKey: () => true,
-          createQueryUrl: async ({ key }) => key
-        },
-        resolveModels: async () => ({ embeddings: [], rerank: undefined }),
-        beforeSearch: async () => {},
-        recall: defaultSearchDatasetData,
-        onUsage: onUsageSuccess
-      }
-    });
-
+    const apiRes = await runSearch('strip fp', [externalDatasetId], { embeddings: [] });
     expect(apiRes.list).toHaveLength(1);
     expect(apiRes.list[0]).not.toHaveProperty('externalTargetFingerprint');
     expect(mocks.searchExternalDatasetPlugin.mock.calls.at(-1)?.[0]?.input?.filter).toEqual({

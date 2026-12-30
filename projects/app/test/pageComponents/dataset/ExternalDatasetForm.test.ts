@@ -148,14 +148,13 @@ const pluginDetailOverride: Partial<ExternalDatasetPluginReadType> = {
   }
 };
 
-const createDeferred = <T>() => {
-  let resolve!: (val: T) => void;
-  let reject!: (err: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
+const pendingPage = () => {
+  type Page = { datasets: ExternalDatasetRemoteItemType[]; hasMore: boolean };
+  let resolve!: (val: Page) => void;
+  const promise = new Promise<Page>((done) => {
+    resolve = done;
   });
-  return { promise, resolve, reject };
+  return { promise, resolve };
 };
 
 describe('ExternalDatasetForm real React lifecycle: connection switch race, >100 pagination, and concurrent loading recovery', () => {
@@ -194,38 +193,47 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     });
   };
 
+  const renderDifyForm = async (
+    initial: ExternalDatasetConfigType,
+    target: { datasetId: string } | { parentId: string }
+  ) => {
+    let latest = initial;
+    function Holder() {
+      const [config, setConfig] = useState(initial);
+      latest = config;
+      return React.createElement(ExternalDatasetForm, {
+        ...target,
+        value: config,
+        onChange: setConfig,
+        lockedPluginId: 'dify-dataset',
+        pluginDetailOverride
+      });
+    }
+    await act(async () => {
+      root.render(React.createElement(Holder));
+    });
+    return () => latest;
+  };
+
   it('discards stale connection A preload after switching to connection B and never re-injects old remoteDatasetId', async () => {
-    const reqA = createDeferred<{ datasets: ExternalDatasetRemoteItemType[]; hasMore: boolean }>();
-    const reqB = createDeferred<{ datasets: ExternalDatasetRemoteItemType[]; hasMore: boolean }>();
+    const reqA = pendingPage();
+    const reqB = pendingPage();
 
     mocks.postValidateExternalDataset.mockResolvedValue({ ok: true });
     mocks.postListRemoteExternalDatasets
       .mockReturnValueOnce(reqA.promise)
       .mockReturnValueOnce(reqB.promise);
 
-    let latestConfig: ExternalDatasetConfigType = {
-      pluginId: 'dify-dataset',
-      source: 'system',
-      remoteDatasetId: 'remote-a-1',
-      remoteDatasetName: 'Conn A KB',
-      secrets: { baseUrl: 'https://a.example.com', apiKey: 'key-a' }
-    };
-
-    function Holder() {
-      const [config, setConfig] = useState<ExternalDatasetConfigType>(latestConfig);
-      latestConfig = config;
-      return React.createElement(ExternalDatasetForm, {
-        value: config,
-        onChange: setConfig,
-        datasetId: '507f1f77bcf86cd799439011',
-        lockedPluginId: 'dify-dataset',
-        pluginDetailOverride
-      });
-    }
-
-    await act(async () => {
-      root.render(React.createElement(Holder));
-    });
+    const current = await renderDifyForm(
+      {
+        pluginId: 'dify-dataset',
+        source: 'system',
+        remoteDatasetId: 'remote-a-1',
+        remoteDatasetName: 'Conn A KB',
+        secrets: { baseUrl: 'https://a.example.com', apiKey: 'key-a' }
+      },
+      { datasetId: '507f1f77bcf86cd799439011' }
+    );
     expect(mocks.postListRemoteExternalDatasets).toHaveBeenCalledTimes(1);
 
     // 切换连接到 B：立即清空旧 remoteDatasetId / remoteDatasetName 并废弃 A 的在途请求
@@ -233,8 +241,8 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     if (!baseUrlInput) throw new Error('Base URL input not found');
     await setInputValue(baseUrlInput, 'https://b.example.com');
 
-    expect(latestConfig.remoteDatasetId).toBeUndefined();
-    expect(latestConfig.remoteDatasetName).toBeUndefined();
+    expect(current().remoteDatasetId).toBeUndefined();
+    expect(current().remoteDatasetName).toBeUndefined();
 
     // 触发连接 B 测试连接，B 先返回空列表，A 晚到返回旧选项 -> 必须丢弃 A 且绝不把 remote-a-1 塞回下拉
     await act(async () => {
@@ -265,18 +273,9 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
       id: `remote-${i + 1}`,
       name: `Remote KB ${i + 1}`
     }));
-    const reqTest1 = createDeferred<{
-      datasets: ExternalDatasetRemoteItemType[];
-      hasMore: boolean;
-    }>();
-    const reqTest2 = createDeferred<{
-      datasets: ExternalDatasetRemoteItemType[];
-      hasMore: boolean;
-    }>();
-    const reqLoadMore = createDeferred<{
-      datasets: ExternalDatasetRemoteItemType[];
-      hasMore: boolean;
-    }>();
+    const reqTest1 = pendingPage();
+    const reqTest2 = pendingPage();
+    const reqLoadMore = pendingPage();
 
     mocks.postValidateExternalDataset.mockResolvedValue({ ok: true });
     mocks.postListRemoteExternalDatasets
@@ -285,27 +284,14 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
       .mockReturnValueOnce(reqLoadMore.promise);
 
     const parentId = '507f1f77bcf86cd799439012';
-    let latestConfig: ExternalDatasetConfigType = {
-      pluginId: 'dify-dataset',
-      source: 'system',
-      secrets: { baseUrl: 'https://b.example.com', apiKey: 'key-b' }
-    };
-
-    function Holder() {
-      const [config, setConfig] = useState<ExternalDatasetConfigType>(latestConfig);
-      latestConfig = config;
-      return React.createElement(ExternalDatasetForm, {
-        parentId,
-        value: config,
-        onChange: setConfig,
-        lockedPluginId: 'dify-dataset',
-        pluginDetailOverride
-      });
-    }
-
-    await act(async () => {
-      root.render(React.createElement(Holder));
-    });
+    await renderDifyForm(
+      {
+        pluginId: 'dify-dataset',
+        source: 'system',
+        secrets: { baseUrl: 'https://b.example.com', apiKey: 'key-b' }
+      },
+      { parentId }
+    );
 
     // 0. 测试连接前，目标远端知识库为禁用下拉态，不允许手动输入
     const initialSelect = container.querySelector<HTMLSelectElement>('select');
@@ -382,29 +368,16 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
       hasMore: false
     });
 
-    let latestConfig: ExternalDatasetConfigType = {
-      pluginId: 'dify-dataset',
-      source: 'system',
-      remoteDatasetId: 'remote-a-1',
-      remoteDatasetName: 'Conn A KB',
-      secrets: { baseUrl: 'https://a.example.com', apiKey: ExternalDatasetSecretMaskedValue }
-    };
-
-    function Holder() {
-      const [config, setConfig] = useState<ExternalDatasetConfigType>(latestConfig);
-      latestConfig = config;
-      return React.createElement(ExternalDatasetForm, {
-        value: config,
-        onChange: setConfig,
-        datasetId: '507f1f77bcf86cd799439011',
-        lockedPluginId: 'dify-dataset',
-        pluginDetailOverride
-      });
-    }
-
-    await act(async () => {
-      root.render(React.createElement(Holder));
-    });
+    const current = await renderDifyForm(
+      {
+        pluginId: 'dify-dataset',
+        source: 'system',
+        remoteDatasetId: 'remote-a-1',
+        remoteDatasetName: 'Conn A KB',
+        secrets: { baseUrl: 'https://a.example.com', apiKey: ExternalDatasetSecretMaskedValue }
+      },
+      { datasetId: '507f1f77bcf86cd799439011' }
+    );
 
     // 编辑态脱敏密文复用 SecretValueInput，展示“已配置”徽标与编辑按钮，而非明文或 ****** 密码框
     expect(container.textContent).toContain('common:had_auth_value');
@@ -427,8 +400,8 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     await act(async () => {
       cancelBtn?.click();
     });
-    expect(latestConfig.secrets?.apiKey).toBe(ExternalDatasetSecretMaskedValue);
-    expect(latestConfig.remoteDatasetId).toBe('remote-a-1');
+    expect(current().secrets?.apiKey).toBe(ExternalDatasetSecretMaskedValue);
+    expect(current().remoteDatasetId).toBe('remote-a-1');
 
     // 重新点击编辑并确认提交新密钥：写入新密钥并清空旧 remoteDatasetId 强制重选
     await act(async () => {
@@ -441,73 +414,33 @@ describe('ExternalDatasetForm real React lifecycle: connection switch race, >100
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="common:Save"]')?.click();
     });
-    expect(latestConfig.secrets?.apiKey).toBe('sk-new-live');
-    expect(latestConfig.remoteDatasetId).toBeUndefined();
+    expect(current().secrets?.apiKey).toBe('sk-new-live');
+    expect(current().remoteDatasetId).toBeUndefined();
     expect(container.textContent).toContain('common:had_auth_value');
   });
 
-  it('evaluates getExternalDatasetIncompleteReason accurately for create and edit flows', () => {
-    // 1. 建库缺少名称 -> required_fields
+  it.each([
+    ['missing name', '   ', 'dataset-123', 'kb-1', 'required_fields'],
+    ['missing API key', 'My KB', '', undefined, 'required_fields'],
+    ['no selected dataset', 'My KB', 'dataset-123', undefined, 'remote_dataset'],
+    ['masked key on edit', undefined, ExternalDatasetSecretMaskedValue, 'kb-1', null]
+  ] as const)('validates Dify form with %s', (_, name, apiKey, remoteDatasetId, reason) => {
     expect(
       getExternalDatasetIncompleteReason({
         config: {
           pluginId: 'dify-dataset',
-          remoteDatasetId: 'kb-1',
-          secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: 'dataset-123' }
+          remoteDatasetId,
+          secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey }
         },
         secretSchema: pluginDetailOverride.secretSchema,
         supportedEvents: pluginDetailOverride.supportedEvents,
-        requireName: true,
-        name: '   '
+        requireName: name !== undefined,
+        name
       })
-    ).toBe('required_fields');
+    ).toBe(reason);
+  });
 
-    // 2. 缺少必填 API Key -> required_fields
-    expect(
-      getExternalDatasetIncompleteReason({
-        config: {
-          pluginId: 'dify-dataset',
-          secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: '' }
-        },
-        secretSchema: pluginDetailOverride.secretSchema,
-        supportedEvents: pluginDetailOverride.supportedEvents,
-        requireName: true,
-        name: 'My KB'
-      })
-    ).toBe('required_fields');
-
-    // 3. 凭据已填但未选远端知识库（支持 listDatasets）-> remote_dataset
-    expect(
-      getExternalDatasetIncompleteReason({
-        config: {
-          pluginId: 'dify-dataset',
-          secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: 'dataset-123' }
-        },
-        secretSchema: pluginDetailOverride.secretSchema,
-        supportedEvents: pluginDetailOverride.supportedEvents,
-        requireName: true,
-        name: 'My KB'
-      })
-    ).toBe('remote_dataset');
-
-    // 4. 全部就绪（含编辑态掩码占位符）-> null
-    expect(
-      getExternalDatasetIncompleteReason({
-        config: {
-          pluginId: 'dify-dataset',
-          remoteDatasetId: 'kb-1',
-          secrets: {
-            baseUrl: 'https://api.dify.ai/v1',
-            apiKey: ExternalDatasetSecretMaskedValue
-          }
-        },
-        secretSchema: pluginDetailOverride.secretSchema,
-        supportedEvents: pluginDetailOverride.supportedEvents,
-        requireName: false
-      })
-    ).toBeNull();
-
-    // 5. 带 default 的必填数字字段被用户显式清空（undefined）-> required_fields（不回弹到默认值）
+  it('does not restore a default after clearing a required numeric field', () => {
     expect(
       getExternalDatasetIncompleteReason({
         config: {

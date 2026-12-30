@@ -1,3 +1,5 @@
+import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
+import { reportSearchUsage } from '../../../dataset/search.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -38,30 +40,9 @@ const {
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
-  defaultSearchDatasetData: async (props: any) => {
+  defaultSearchDatasetData: async (props: DefaultSearchDatasetDataProps) => {
     const result = await defaultSearchDatasetDataMock(props);
-    if (result && props?.onStageUsage) {
-      if (result.queryExtensionResult) {
-        props.onStageUsage({ queryExtensionResult: result.queryExtensionResult });
-      }
-      if (result.imageCaptionResult) {
-        props.onStageUsage({ imageCaptionResult: result.imageCaptionResult });
-      }
-      if (Array.isArray(result.embeddingUsages) && result.embeddingUsages.length > 0) {
-        props.onStageUsage({ embeddingUsages: result.embeddingUsages });
-      } else if (
-        typeof result.embeddingTokens === 'number' &&
-        result.embeddingTokens > 0 &&
-        props.model
-      ) {
-        props.onStageUsage({
-          embeddingUsages: [{ model: props.model, inputTokens: result.embeddingTokens }]
-        });
-      }
-      if (typeof result.reRankInputTokens === 'number' && result.reRankInputTokens > 0) {
-        props.onStageUsage({ reRankInputTokens: result.reRankInputTokens });
-      }
-    }
+    reportSearchUsage(props, result);
     return result;
   }
 }));
@@ -1196,39 +1177,17 @@ describe('dispatchAgentDatasetSearch', () => {
     ]);
   });
 
-  it('settles completed stage usages once on Agent hybrid recall failure and forwards explicit collectionFilterMatch', async () => {
-    const embedA: EmbeddingModelDataType = {
-      modelId: 'embed-a',
-      model: 'embed-a',
-      name: 'Embed A',
-      provider: 'p',
-      type: ModelTypeEnum.embedding,
-      scope: ModelScopeEnum.system,
-      isActive: true,
-      config: { defaultToken: 512, maxToken: 8192, weight: 0 }
-    };
-    const rerankModel: RerankModelDataType = {
-      modelId: 'rerank-default',
-      model: 'rerank-default',
-      name: 'Rerank Default',
-      provider: 'p',
-      type: ModelTypeEnum.rerank,
-      scope: ModelScopeEnum.system,
-      isActive: true,
-      config: {}
-    };
-    const modelHandle = createModelHandle({
-      models: [embedA, rerankModel],
-      configuredDefaultModelIds: { rerank: rerankModel.modelId },
-      revision: 1,
-      version: 'v1'
-    });
+  it('settles completed embedding usage once when external recall fails', async () => {
+    const {
+      embedA,
+      defaultRerank: rerankModel,
+      modelHandle
+    } = createAgentMultiEmbeddingTestCatalog();
     formatModelChars2PointsMock.mockImplementation(({ inputTokens }: { inputTokens: number }) => ({
       totalPoints: inputTokens,
       modelName: 'model'
     }));
 
-    // 1. Agent 子检索原生 + 外部并行召回失败：已产生用量必须随错误返回被结算一次
     getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
       {
@@ -1258,7 +1217,7 @@ describe('dispatchAgentDatasetSearch', () => {
             datasetId: 'native_1',
             name: 'Native KB',
             type: DatasetTypeEnum.dataset,
-            vectorModel: { model: 'embed-a' }
+            vectorModel: { model: embedA.model }
           },
           {
             datasetId: 'ext_1',
@@ -1278,8 +1237,10 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(failedRes.usages).toEqual([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 45 })
     ]);
+  });
 
-    // 2. Agent 子检索显式过滤条件完整送达 defaultSearchDatasetData（不再被 externalFilter: undefined 吞掉）
+  it('keeps the Agent collection filter local', async () => {
+    const { modelHandle } = createAgentMultiEmbeddingTestCatalog();
     getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
       { _id: 'ext_1', type: 'externalDataset' }

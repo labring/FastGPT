@@ -1,3 +1,5 @@
+import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
+import { reportSearchUsage } from './search.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import {
   createTestWorkflowFileContext,
@@ -118,30 +120,9 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
-  defaultSearchDatasetData: async (props: any) => {
+  defaultSearchDatasetData: async (props: DefaultSearchDatasetDataProps) => {
     const result = await defaultSearchDatasetDataMock(props);
-    if (result && props?.onStageUsage) {
-      if (result.queryExtensionResult) {
-        props.onStageUsage({ queryExtensionResult: result.queryExtensionResult });
-      }
-      if (result.imageCaptionResult) {
-        props.onStageUsage({ imageCaptionResult: result.imageCaptionResult });
-      }
-      if (Array.isArray(result.embeddingUsages) && result.embeddingUsages.length > 0) {
-        props.onStageUsage({ embeddingUsages: result.embeddingUsages });
-      } else if (
-        typeof result.embeddingTokens === 'number' &&
-        result.embeddingTokens > 0 &&
-        props.model
-      ) {
-        props.onStageUsage({
-          embeddingUsages: [{ model: props.model, inputTokens: result.embeddingTokens }]
-        });
-      }
-      if (typeof result.reRankInputTokens === 'number' && result.reRankInputTokens > 0) {
-        props.onStageUsage({ reRankInputTokens: result.reRankInputTokens });
-      }
-    }
+    reportSearchUsage(props, result);
     return result;
   }
 }));
@@ -1372,39 +1353,13 @@ describe('dispatchDatasetSearch', () => {
     expect(pushTrack.datasetSearch).not.toHaveBeenCalled();
   });
 
-  it('settles completed stage usages once on hybrid recall failure and forwards explicit collectionFilterMatch for external precheck', async () => {
-    const embedA: EmbeddingModelDataType = {
-      modelId: 'embed-a',
-      model: 'embed-a',
-      name: 'Embed A',
-      provider: 'p',
-      type: ModelTypeEnum.embedding,
-      scope: ModelScopeEnum.system,
-      isActive: true,
-      config: { defaultToken: 512, maxToken: 8192, weight: 0 }
-    };
-    const rerankModel: RerankModelDataType = {
-      modelId: 'rerank-default',
-      model: 'rerank-default',
-      name: 'Rerank Default',
-      provider: 'p',
-      type: ModelTypeEnum.rerank,
-      scope: ModelScopeEnum.system,
-      isActive: true,
-      config: {}
-    };
-    const modelHandle = createModelHandle({
-      models: [embedA, rerankModel],
-      configuredDefaultModelIds: { rerank: rerankModel.modelId },
-      revision: 1,
-      version: 'v1'
-    });
+  it('settles completed embedding usage once when external recall fails', async () => {
+    const { embedA, defaultRerank: rerankModel, modelHandle } = createMultiEmbeddingTestCatalog();
     formatModelChars2PointsMock.mockImplementation(({ inputTokens }: { inputTokens: number }) => ({
       totalPoints: inputTokens,
       modelName: 'model'
     }));
 
-    // 1. 混合召回（原生 + 外部）：原生向量已完成并上报 stage usage，外部阶段随后抛错 -> 已产生用量必须结算一次且不丢失
     getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
       { _id: 'native_1', type: DatasetTypeEnum.dataset, vectorModelId: embedA.modelId },
@@ -1431,8 +1386,10 @@ describe('dispatchDatasetSearch', () => {
     expect(usagePushMock).toHaveBeenCalledWith([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 88 })
     ]);
+  });
 
-    // 2. 本地 collectionFilterMatch 仅作用于原生库（不设 externalFilter），且输出变量 quoteQA / toolResponse 剥离内部 externalTargetFingerprint
+  it('keeps the workflow filter local and the target fingerprint internal', async () => {
+    const { modelHandle } = createMultiEmbeddingTestCatalog();
     getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
     loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
       { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
