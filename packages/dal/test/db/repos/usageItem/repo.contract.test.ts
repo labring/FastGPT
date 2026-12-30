@@ -392,7 +392,7 @@ describe('UsageItemRepository contract suite', () => {
         await backend.teardown();
       }, 60_000);
 
-      it.runIf(backend.name === 'mongo')(
+      (backend.dialect === 'mongo' ? it : it.skip)(
         'merges per-sample model identities into one stable evaluation row',
         async () => {
           const repo = injectRepo(UsageItemRepoToken);
@@ -417,7 +417,7 @@ describe('UsageItemRepository contract suite', () => {
         }
       );
 
-      it.runIf(backend.name === 'mongo')(
+      (backend.dialect === 'mongo' ? it : it.skip)(
         'isolates attempts by summary ID and retains a mixed model after a late callback',
         async () => {
           const repo = injectRepo(UsageItemRepoToken);
@@ -449,7 +449,7 @@ describe('UsageItemRepository contract suite', () => {
         }
       );
 
-      it.runIf(backend.name === 'mongo')(
+      (backend.dialect === 'mongo' ? it : it.skip)(
         'round-trips metered targets and excludes platform rows from team lookups',
         async () => {
           const repo = injectRepo(UsageItemRepoToken);

@@ -47,6 +47,7 @@ import {
   type UsageRepository,
   type UsageScopeKeyDTO,
   type UsageSource,
+  type UsageCategoryFilter,
   type UsageTeamQueryFilter
 } from '../repo.type';
 import { usageMongoCollection, type UsageMongoDoc } from './schema';
@@ -189,12 +190,23 @@ export class UsageMongoRepository
   extends MongoRepositoryBase<UsageMongoDoc, typeof UsageDomainReadSchema>
   implements UsageRepository
 {
-  constructor({ runtime }: { runtime?: DbRuntime } = {}) {
+  private readonly categoryFilter?: UsageCategoryFilter;
+
+  constructor({
+    runtime,
+    categoryFilter
+  }: { runtime?: DbRuntime; categoryFilter?: UsageCategoryFilter } = {}) {
     super({
       collection: usageMongoCollection,
       readSchema: UsageDomainReadSchema,
       runtime
     });
+    this.categoryFilter = categoryFilter;
+  }
+
+  /** 复用运行时和集合，避免并发请求改写共享仓储的筛选条件。 */
+  withCategoryFilter(categoryFilter: UsageCategoryFilter) {
+    return new UsageMongoRepository({ runtime: this.runtime, categoryFilter });
   }
 
   private buildIncrementPointsOperation(
@@ -237,7 +249,6 @@ export class UsageMongoRepository
     scope,
     dateStart,
     dateEnd,
-    categoryFilter,
     sources,
     projectName
   }: UsageTeamQueryFilter): FilterQuery<UsageMongoDoc> | null {
@@ -293,7 +304,7 @@ export class UsageMongoRepository
           : { $exists: true }
     };
 
-    if (categoryFilter) {
+    if (this.categoryFilter) {
       const {
         category,
         scenes,
@@ -301,7 +312,7 @@ export class UsageMongoRepository
         legacySources,
         legacyNames = [],
         excludedNames = []
-      } = categoryFilter;
+      } = this.categoryFilter;
       const current = {
         usageCategory: category ?? { $exists: true },
         ...(sourceChannel ? { sourceChannel } : {}),
@@ -611,7 +622,6 @@ export class UsageMongoRepository
     scope,
     dateStart,
     dateEnd,
-    categoryFilter,
     sources,
     projectName,
     summaryOnly,
@@ -630,7 +640,6 @@ export class UsageMongoRepository
       scope,
       dateStart,
       dateEnd,
-      categoryFilter,
       sources,
       projectName
     });
@@ -669,7 +678,6 @@ export class UsageMongoRepository
     scope,
     dateStart,
     dateEnd,
-    categoryFilter,
     sources,
     projectName,
     cursor,
@@ -687,7 +695,6 @@ export class UsageMongoRepository
       scope,
       dateStart,
       dateEnd,
-      categoryFilter,
       sources,
       projectName
     });
@@ -720,7 +727,6 @@ export class UsageMongoRepository
     scope,
     dateStart,
     dateEnd,
-    categoryFilter,
     sources,
     projectName,
     timezone,
@@ -738,7 +744,6 @@ export class UsageMongoRepository
       scope,
       dateStart,
       dateEnd,
-      categoryFilter,
       sources,
       projectName
     });

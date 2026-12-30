@@ -11,7 +11,9 @@ export const UsageRepoToken = defineRepoToken<UsageRepository>('UsageRepository'
 });
 
 /** 未实现明细能力的仓储不可回退到按团队全量查询。 */
-export function supportsUsageDetails(repo: UsageRepository): repo is Required<UsageRepository> {
+export function supportsUsageDetails(
+  repo: UsageRepository
+): repo is UsageRepository & Required<Pick<UsageRepository, 'findTeamUsage' | 'hasPlatformTitle'>> {
   return !!repo.findTeamUsage && !!repo.hasPlatformTitle;
 }
 

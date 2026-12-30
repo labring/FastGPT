@@ -7,6 +7,8 @@ import { UsageFilterContextSchema } from '@fastgpt/global/support/wallet/usage/f
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { ApiHttpError } from '../../../../common/http/apiError';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
@@ -17,11 +19,21 @@ import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { getTeamMemberMap } from '../../../user/team/utils';
 import { formatSourceMember } from '../../../user/utils';
 import {
+  buildUsageTeamFilter,
   getUsageDepartmentSubtreeIds,
   isUsageDepartmentDescendant,
   type ResolvedUsageScope,
   type UsageScopeResult
 } from './utils';
+
+/** 列表、看板和导出共用同一查询能力。旧仓储只能执行不带分类条件的查询。 */
+export const resolveUsageTeamQuery = (params: Parameters<typeof buildUsageTeamFilter>[0]) => {
+  const { categoryFilter, filter } = buildUsageTeamFilter(params);
+  const repo = injectRepo(UsageRepoToken);
+  if (!categoryFilter) return { repo, filter };
+  if (!repo.withCategoryFilter) throw new ApiHttpError(501, 'USAGE_FILTER_UNSUPPORTED');
+  return { repo: repo.withCategoryFilter(categoryFilter), filter };
+};
 
 export type ResolveUsageScopeParams = {
   teamId: string;

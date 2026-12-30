@@ -175,19 +175,24 @@ export const IncrementUsageItemWriteSchema = z
     itemType: UsageItemTypeSchema,
     /** 训练用 modelId 匹配行。汇总模型只作为待合并的值，不能参加选择器。 */
     modelId: NonEmptyUsageModelIdWriteSchema.optional(),
+    /** @ob-pending [bulkIncrement.summaryModelId] 单笔和批量原子合并模型，保留多模型终态 */
     summaryModelId: NonEmptyUsageModelIdWriteSchema.optional(),
+    /** @ob-pending [bulkIncrement.summaryId] 按父调用 ID 与目标定位汇总行，适配前仅逐笔保存 */
     summaryId: EntityIdStringSchema.optional(),
+    /** @ob-pending [bulkIncrement.relatedObject] 汇总增量匹配并保存目标类型和 ID */
     relatedObjectType: z.literal(['app', 'tool']).optional(),
     relatedObjectId: z.string().trim().min(1).transform(normalizeEntityId).optional(),
     /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
     occurredAt: PersistedDateSchema.optional(),
     upsertName: z.string().min(1).optional(),
     amountDelta: z.number().finite(),
+    /** @ob-pending [bulkIncrement.totalTokensDelta] 单笔和批量累计明细总 Token */
     totalTokensDelta: z.number().nonnegative().optional(),
     inputTokensDelta: z.number().finite().optional(),
     outputTokensDelta: z.number().finite().optional(),
     cacheReadTokensDelta: z.number().finite().optional(),
     cacheCreationTokensDelta: z.number().finite().optional(),
+    /** @ob-pending [bulkIncrement.zeroMetrics] 字符、时长、页数和次数增量保留显式零值 */
     charsLengthDelta: z.number().finite().optional(),
     durationDelta: z.number().finite().optional(),
     pagesDelta: z.number().finite().optional(),
@@ -215,9 +220,11 @@ export const IncrementUsageItemWriteSchema = z
 export type IncrementUsageItemWriteInput = z.input<typeof IncrementUsageItemWriteSchema>;
 
 export type UsageItemRepository = {
+  /** @ob-pending [createMany.relatedObject] 保存关联对象类型和 ID，支持无团队和金额的标题明细 */
   createMany: (
     params: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions
   ) => Promise<number>;
+  /** @ob-pending [listByUsageIds.relatedObject] 明细投影补关联对象类型和 ID */
   listByUsageIds: (
     params: { teamId: string; usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageItemDomainDTO[]>;

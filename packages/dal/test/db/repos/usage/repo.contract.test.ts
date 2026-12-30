@@ -1663,7 +1663,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       repo.create({ data: { ...data, relatedObjectId: createEntityId() } })
     ).rejects.toThrow('Mismatched usage target');
   });
-  it.runIf(backend.name === 'mongo')(
+  (backend.dialect === 'mongo' ? it : it.skip)(
     'increments only reported token deltas for each order in a batch',
     async () => {
       const repo = injectRepo(UsageRepoToken);
@@ -1701,7 +1701,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   );
 
-  it.runIf(backend.name === 'mongo')(
+  (backend.dialect === 'mongo' ? it : it.skip)(
     'keeps list and detail reads on the same snapshot during concurrent settlement',
     async () => {
       const repo = injectRepo(UsageRepoToken);
@@ -1760,7 +1760,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   );
 
-  it.runIf(backend.name === 'mongo')(
+  (backend.dialect === 'mongo' ? it : it.skip)(
     'intersects categories and legacy sources across team list, count, export and dashboard',
     async () => {
       const repo = injectRepo(UsageRepoToken);
@@ -1817,17 +1817,18 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         teamId,
         dateStart: new Date(time.getTime() - 1000),
         dateEnd: new Date(time.getTime() + 1000),
-        scope: { kind: 'all' as const },
-        categoryFilter: {
-          category: 'appRun',
-          scenes: ['appUsage'],
-          legacySources: [UsageSourceEnum.fastgpt]
-        }
+        scope: { kind: 'all' as const }
       };
-      const page = await repo.findTeamPage({ ...filter, limit: 10, offset: 0 });
+      const classified = repo.withCategoryFilter?.({
+        category: 'appRun',
+        scenes: ['appUsage'],
+        legacySources: [UsageSourceEnum.fastgpt]
+      });
+      if (!classified) throw new Error('Missing classified usage queries');
+      const page = await classified.findTeamPage({ ...filter, limit: 10, offset: 0 });
       expect(page.total).toBe(2);
       expect(page.list.map((row) => row.totalPoints).sort()).toEqual([1, 2]);
-      const summary = (await repo.findTeamExportPage({ ...filter, limit: 10 })).items;
+      const summary = (await classified.findTeamExportPage({ ...filter, limit: 10 })).items;
       expect(summary).toHaveLength(2);
       expect(summary.find((row) => row.usageCategory === 'appRun')).toMatchObject({
         usageScene: 'appUsage',
@@ -1836,7 +1837,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         sourceChannel: 'web',
         totalTokens: 0
       });
-      const points = await repo.aggregateTeamDashboardPoints({
+      const points = await classified.aggregateTeamDashboardPoints({
         ...filter,
         granularity: 'day',
         timezone: 'UTC'
@@ -1844,7 +1845,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       expect(points.reduce((total, row) => total + row.totalPoints, 0)).toBe(3);
       expect(
         (
-          await repo.findTeamPage({
+          await classified.findTeamPage({
             ...filter,
             limit: 10,
             offset: 0,
@@ -1854,7 +1855,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       ).toBe(0);
       expect(
         (
-          await repo.findTeamPage({
+          await classified.findTeamPage({
             ...filter,
             scope: { kind: 'self', tmbId },
             limit: 10,
@@ -1862,6 +1863,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           })
         ).total
       ).toBe(1);
+      expect((await repo.findTeamPage(filter)).total).toBe(3);
+      expect((await classified.findTeamPage({ ...filter, teamId: 'bad' })).total).toBe(0);
+      expect((await classified.findTeamExportPage({ ...filter, sources: [] })).items).toEqual([]);
+      expect(
+        await classified.aggregateTeamDashboardPoints({ ...filter, scope: { kind: 'none' } })
+      ).toEqual([]);
       const usageId = page.list.find((row) => row.usageCategory === 'appRun')!._id;
       expect(await repo.listOwnersByIds({ usageIds: [usageId] })).toEqual([
         { teamId, usageId, usageCategory: 'appRun', usageScene: 'appUsage' }
@@ -1880,6 +1887,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         nativeTx: {}
       });
       try {
+        const empty = { ...filter, sources: [], tx: foreign.session };
+        await expect(classified.findTeamPage(empty)).rejects.toThrow(DbConfigurationError);
+        await expect(classified.findTeamExportPage(empty)).rejects.toThrow(DbConfigurationError);
+        await expect(classified.aggregateTeamDashboardPoints(empty)).rejects.toThrow(
+          DbConfigurationError
+        );
         for (const id of [platformId, 'invalid']) {
           await expect(repo.hasPlatformTitle({ usageId: id, tx: foreign.session })).rejects.toThrow(
             DbConfigurationError
@@ -2227,49 +2240,37 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       expect(title.explain.hasCollscan).toBe(false);
       expect(title.explain.usesIndex('_id_')).toBe(true);
 
-      // 验证 findTeamPage 命中复合索引，绝不 COLLSCAN
-      const { explain } = await captureAndExplainMongoQuery({
-        model: getUsageModel(),
-        method: 'find',
-        run: () =>
-          repo.findTeamPage({
-            teamId,
-            scope: { kind: 'self', tmbId: tmbA },
-            sources: [UsageSourceEnum.api],
-            categoryFilter: {
-              category: 'appRun',
-              scenes: ['appUsage'],
-              legacySources: [UsageSourceEnum.api]
-            },
-            dateStart: dayStart,
-            dateEnd: dayEnd
-          })
+      const classified = repo.withCategoryFilter?.({
+        category: 'appRun',
+        scenes: ['appUsage'],
+        legacySources: [UsageSourceEnum.api]
       });
-      expect(explain.hasCollscan).toBe(false);
-      expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
+      if (!classified) throw new Error('Missing classified usage queries');
       const categorized = {
         teamId,
         scope: { kind: 'self' as const, tmbId: tmbA },
         dateStart: dayStart,
         dateEnd: dayEnd,
-        sources: [UsageSourceEnum.api],
-        categoryFilter: {
-          category: 'appRun',
-          scenes: ['appUsage'],
-          legacySources: [UsageSourceEnum.api]
-        }
+        sources: [UsageSourceEnum.api]
       };
+      const { explain } = await captureAndExplainMongoQuery({
+        model: getUsageModel(),
+        method: 'find',
+        run: () => classified.findTeamPage(categorized)
+      });
+      expect(explain.hasCollscan).toBe(false);
+      expect(explain.usesIndex('teamId_1_tmbId_1_source_1_time_1_appName_1__id_-1')).toBe(true);
       for (const cursor of [undefined, exportPage1.nextCursor]) {
         const pagePlan = await captureAndExplainMongoQuery({
           model: getUsageModel(),
           method: 'find',
-          run: () => repo.findTeamExportPage({ ...categorized, cursor, limit: 2 })
+          run: () => classified.findTeamExportPage({ ...categorized, cursor, limit: 2 })
         });
         expect(pagePlan.explain.hasCollscan).toBe(false);
       }
       const spy = vi.spyOn(getUsageModel(), 'aggregate');
       try {
-        await repo.aggregateTeamDashboardPoints({
+        await classified.aggregateTeamDashboardPoints({
           ...categorized,
           timezone: 'UTC',
           granularity: 'day'

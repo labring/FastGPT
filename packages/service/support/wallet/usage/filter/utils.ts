@@ -4,7 +4,10 @@ import {
   type UsageCategory,
   type UsageScene
 } from '@fastgpt/global/support/wallet/usage/constants';
-import type { UsageTeamQueryFilter } from '@fastgpt/dal/db/repos/usage/repo.type';
+import type {
+  UsageCategoryFilter,
+  UsageTeamQueryFilter
+} from '@fastgpt/dal/db/repos/usage/repo.type';
 import type {
   UsageCommonFilters,
   UsageFilterContext
@@ -143,7 +146,7 @@ export const resolveUsageOrigin = (row: {
   return source ? bySource(source) : {};
 };
 
-const usageFilter = (filters: UsageCommonFilters): UsageTeamQueryFilter['categoryFilter'] => {
+const usageFilter = (filters: UsageCommonFilters): UsageCategoryFilter | undefined => {
   const { usageCategory: category, usageScenes: scenes = [], sourceChannel } = filters;
   if (!category && !sourceChannel) return;
   const matches = (origin: LegacyOrigin) =>
@@ -171,16 +174,18 @@ export const buildUsageTeamFilter = ({
   scope: ResolvedUsageScope;
   filters: UsageCommonFilters;
   legacy?: boolean;
-}): UsageTeamQueryFilter => ({
-  teamId: String(teamId),
-  scope,
-  dateStart: new Date(filters.dateStart ?? 0),
-  dateEnd: new Date(filters.dateEnd ?? Date.now()),
+}): { filter: UsageTeamQueryFilter; categoryFilter?: UsageCategoryFilter } => ({
   categoryFilter: usageFilter(filters),
-  ...(filters.sources?.length
-    ? { sources: filters.sources }
-    : legacy && filters.sources !== undefined
-      ? { sources: [] }
-      : {}),
-  ...(filters.projectName ? { projectName: filters.projectName } : {})
+  filter: {
+    teamId: String(teamId),
+    scope,
+    dateStart: new Date(filters.dateStart ?? 0),
+    dateEnd: new Date(filters.dateEnd ?? Date.now()),
+    ...(filters.sources?.length
+      ? { sources: filters.sources }
+      : legacy && filters.sources !== undefined
+        ? { sources: [] }
+        : {}),
+    ...(filters.projectName ? { projectName: filters.projectName } : {})
+  }
 });

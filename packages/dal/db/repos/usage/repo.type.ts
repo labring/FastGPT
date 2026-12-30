@@ -367,6 +367,7 @@ export type IncrementUsagePointsWriteInput = z.input<typeof IncrementUsagePoints
  * 用量结算按团队和账单同时匹配。省略团队只用于兼容原有仓储调用。
  */
 export const BulkIncrementUsagePointsWriteSchema = IncrementUsagePointsWriteSchema.extend({
+  /** @ob-pending [bulkIncrementPoints.totalTokensDelta] 累计主单 Token，区分缺报和零值 */
   totalTokensDelta: z.number().nonnegative().optional(),
   teamId: EntityIdStringSchema.optional()
 });
@@ -390,16 +391,18 @@ export type UsageQueryScope =
   | { kind: 'members'; ids: readonly string[] }
   | { kind: 'none' };
 
+/** 分类、场景和渠道与历史来源的对应关系。旧仓储不能忽略这些条件。 */
+export type UsageCategoryFilter = {
+  category?: string;
+  sourceChannel?: string;
+  scenes: string[];
+  legacySources: UsageSource[];
+  legacyNames?: string[];
+  excludedNames?: string[];
+};
+
 /** 团队用量列表、导出与趋势看板共用的 DB 无关筛选参数。 */
 export type UsageTeamQueryFilter = {
-  categoryFilter?: {
-    category?: string;
-    sourceChannel?: string;
-    scenes: string[];
-    legacySources: UsageSource[];
-    legacyNames?: string[];
-    excludedNames?: string[];
-  };
   teamId: string;
   scope: UsageQueryScope;
   dateStart: Date;
@@ -410,8 +413,10 @@ export type UsageTeamQueryFilter = {
 };
 
 export type UsageRepository = {
+  /** @ob-pending [create.origin] 单笔建单保存分类、场景、渠道、关联对象及总 Token，支持无成员系统任务 */
   create: (params: { data: CreateTeamUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
 
+  /** @ob-pending [createMany.origin] 批量建单与单笔同口径，支持无团队和积分的标题单 */
   createMany: (
     params: { items: readonly CreateUsageBatchWriteInput[] } & DbWriteOptions
   ) => Promise<string[]>;
@@ -432,6 +437,7 @@ export type UsageRepository = {
    * 按 `usageIds` 批量查询存量父账单及其实际归属团队，供异步批处理精确区分
    * 归属匹配、跨团队错配（父账单存在但属于其他团队）与父账单缺失/已过期三类场景。
    */
+  /** @ob-pending [listOwnersByIds.usageCategory] 归属投影补分类和场景，排除平台单 */
   listOwnersByIds: (
     params: { usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageScopeKeyDTO[]>;
@@ -441,14 +447,24 @@ export type UsageRepository = {
   findTeamUsage?: (
     params: { teamId: string; usageId: string } & DbReadOptions
   ) => Promise<UsageDomainDTO | null>;
+  /** 仅为本次查询绑定分类条件，沿用原有租户、分页和事务边界。不支持时调用方须拒绝筛选。 */
+  withCategoryFilter?: (
+    filter: UsageCategoryFilter
+  ) => Pick<
+    UsageRepository,
+    'findTeamPage' | 'findTeamExportPage' | 'aggregateTeamDashboardPoints'
+  >;
+  /** @ob-pending [findTeamPage.origin] 主单投影补分类、场景、渠道、关联对象及总 Token */
   findTeamPage: (
     params: UsageTeamQueryFilter & {
+      /** @ob-pending [findTeamPage.summaryOnly] 摘要省略历史内嵌明细 */
       summaryOnly?: boolean;
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: UsageDomainDTO[] }>;
 
+  /** @ob-pending [findTeamExportPage.origin] 导出补分类、场景、渠道、关联对象、应用和数据集等旧目标及总 Token */
   findTeamExportPage: (
     params: UsageTeamQueryFilter & {
       cursor?: string;
@@ -463,6 +479,7 @@ export type UsageRepository = {
     } & DbReadOptions
   ) => Promise<UsagePointsBucketDTO[]>;
 
+  /** @ob-pending [aggregateAdminCostPoints.usageCategory] 排除平台单，含正积分历史记录 */
   aggregateAdminCostPoints: (
     params: {
       startTime: Date;
