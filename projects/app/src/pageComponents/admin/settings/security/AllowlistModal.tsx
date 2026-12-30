@@ -78,6 +78,8 @@ const AllowlistModal = ({ rules, onConfirm, onClose }: Props) => {
               <IconButton
                 aria-label={`${t('common:Delete')} ${index + 1}`}
                 variant="ghost"
+                size="mdSquare"
+                flexShrink={0}
                 color="myGray.500"
                 _hover={{ color: 'red.600', bg: 'red.50' }}
                 icon={<MyIcon name="delete" w={4} />}
