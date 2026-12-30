@@ -167,12 +167,14 @@ const SelectMarkCollection = ({
                       </Box>
                     </MyTooltip>
                   </Flex>
-                  <Flex justifyContent={'flex-end'} alignItems={'center'} fontSize={'sm'}>
-                    <MyIcon mr={1} name="kbTest" w={'12px'} />
-                    <Box color={'myGray.500'}>
-                      {item.vectorModel?.name ?? t('dataset:index_model_unavailable')}
-                    </Box>
-                  </Flex>
+                  {item.type !== DatasetTypeEnum.folder && (
+                    <Flex justifyContent={'flex-end'} alignItems={'center'} fontSize={'sm'}>
+                      <MyIcon mr={1} name="kbTest" w={'12px'} />
+                      <Box color={'myGray.500'}>
+                        {item.vectorModel?.name ?? t('dataset:index_model_unavailable')}
+                      </Box>
+                    </Flex>
+                  )}
                 </Card>
               ))}
             </Grid>

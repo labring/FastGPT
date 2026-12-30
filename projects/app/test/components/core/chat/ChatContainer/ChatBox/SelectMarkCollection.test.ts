@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 
 const getDatasetDataItemByIdMock = vi.hoisted(() => vi.fn());
 const toastMock = vi.hoisted(() => vi.fn());
@@ -40,7 +41,7 @@ vi.mock('@chakra-ui/react', () => ({
   Button: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
     React.createElement('button', { type: 'button', onClick }, children),
   Card: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) =>
-    React.createElement('div', { onClick }, children),
+    React.createElement('div', { 'data-testid': 'dataset-card', onClick }, children),
   Flex: ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children),
   Grid: ({ children }: { children?: React.ReactNode }) =>
@@ -52,7 +53,12 @@ vi.mock('@chakra-ui/react', () => ({
 }));
 
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({
+  default: ({ name }: { name: string }) => React.createElement('i', { 'data-icon': name })
+}));
+vi.mock('@fastgpt/web/components/common/ScrollList', () => ({
+  default: ({ children }: { children?: React.ReactNode }) => children
+}));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: { children?: React.ReactNode }) =>
@@ -60,7 +66,6 @@ vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
 }));
 vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
   useVirtualGridView: ({ list }: { list: any[] }) => ({
-    gridRef: { current: null },
     renderVirtualGridItems: (fn: (item: any) => React.ReactNode) => list.map(fn)
   })
 }));
@@ -70,7 +75,12 @@ vi.mock('@/components/core/dataset/SelectModal', () => ({
   useDatasetSelect: () => ({
     paths: [],
     setParentId: vi.fn(),
-    datasets: [],
+    datasets: [
+      { _id: 'f1', type: DatasetTypeEnum.folder, name: 'Folder' },
+      { _id: 'f2', type: DatasetTypeEnum.folder, name: 'Legacy', vectorModel: { name: 'Old' } },
+      { _id: 'd1', type: DatasetTypeEnum.dataset, name: 'KB', vectorModel: { name: 'Embed' } },
+      { _id: 'd2', type: DatasetTypeEnum.dataset, name: 'Offline' }
+    ],
     isFetching: false,
     scrollProps: {},
     parentId: ''
@@ -159,6 +169,30 @@ describe('SelectMarkCollection', () => {
     });
     vi.unstubAllGlobals();
     dom.window.close();
+  });
+
+  it('shows index model information only on datasets, even when folders carry a model', async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(SelectMarkCollection, {
+          adminMarkData: { q: 'question' },
+          setAdminMarkData: vi.fn(),
+          onSuccess: vi.fn(),
+          onClose: vi.fn()
+        })
+      );
+    });
+
+    const cards = Array.from(container.querySelectorAll('[data-testid="dataset-card"]'));
+    const [folder, legacyFolder, dataset, offlineDataset] = cards;
+    expect(folder.textContent).toBe('Folder');
+    expect(legacyFolder.textContent).toBe('Legacy');
+    expect(dataset.textContent).toContain('Embed');
+    expect(offlineDataset.textContent).toContain('dataset:index_model_unavailable');
+    expect(cards.filter((card) => card.querySelector('[data-icon="kbTest"]'))).toEqual([
+      dataset,
+      offlineDataset
+    ]);
   });
 
   it('resolves legacy feedback collection A by feedbackDataId instead of prompting collection B', async () => {
