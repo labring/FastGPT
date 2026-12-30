@@ -2,6 +2,7 @@ import { CompiledQuery, sql, type Kysely } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import type { MongoCollectionDefinition } from '@fastgpt/dal/db/mongo/collection';
 import { queryOceanBaseServerTime } from '@fastgpt/dal/db/oceanbase/base';
 import { coreOceanBaseTtlRegistry } from '@fastgpt/dal/db/oceanbase/ttl/registry';
 import { runOceanBaseTtlCleanup } from '@fastgpt/dal/db/oceanbase/ttl/runner';
@@ -44,6 +45,28 @@ const buildDdlMap = (ddls: readonly string[]): Map<string, string> => {
   }
   return map;
 };
+
+/** 合并集合静态 `indexes` 与当前配置下生效的 `resolveDynamicIndexes()`，与 `syncMongoCollectionIndexes` 保持一致。 */
+const collectEffectiveMongoTtlEntries = <
+  TCollection extends Pick<
+    MongoCollectionDefinition<any>,
+    'name' | 'datasource' | 'indexes' | 'resolveDynamicIndexes'
+  >
+>(
+  collections: readonly TCollection[]
+) =>
+  collections.flatMap((collection) => {
+    const effectiveIndexes = [
+      ...(collection.indexes ?? []),
+      ...(collection.resolveDynamicIndexes?.() ?? [])
+    ];
+    return effectiveIndexes
+      .filter((idx) => idx.options?.expireAfterSeconds !== undefined)
+      .map((index) => ({
+        collection,
+        index
+      }));
+  });
 
 const extractIndexedLeadingColumns = (ddl: string): Map<string, string[]> => {
   const indexColumns = new Map<string, string[]>();
@@ -592,26 +615,67 @@ const MAIN_LOG_FIXTURES: readonly LivePolicyFixture[] = [
 
 describe('Core OceanBase TTL policies (WP 2.3b)', () => {
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await closeDbRuntime();
   });
 
-  it('matches every core Mongo TTL collection 1:1 with coreOceanBaseTtlRegistry and OB DDLs', () => {
+  it('includes active resolveDynamicIndexes TTL entries while keeping non-TTL dynamic indexes excluded', () => {
+    const dynamicTtlCollection = {
+      name: 'dynamic_ttl_items',
+      datasource: 'main' as const,
+      indexes: [],
+      resolveDynamicIndexes: () => [
+        {
+          key: { expireAt: 1 as const },
+          options: { name: 'fg_dyn_ttl_exp', expireAfterSeconds: 0 }
+        }
+      ]
+    };
+    const dynamicNonTtlCollection = {
+      name: 'dynamic_non_ttl_items',
+      datasource: 'main' as const,
+      indexes: [],
+      resolveDynamicIndexes: () => [{ key: { teamId: 1 as const, datasetId: 1 as const } }]
+    };
+
+    const entries = collectEffectiveMongoTtlEntries([
+      dynamicTtlCollection,
+      dynamicNonTtlCollection
+    ]);
+    expect(entries.map((entry) => entry.collection.name)).toEqual(['dynamic_ttl_items']);
+    expect(entries[0]?.index.options?.expireAfterSeconds).toBe(0);
+
+    // 实仓开启 DATASET_SYNONYM_ENABLED 后 dataset_datas 的动态同义词索引为非 TTL 索引，不应误计入 TTL 清单。
+    vi.stubEnv('DATASET_SYNONYM_ENABLED', 'true');
+    const datasetDataCol = coreMongoCollections.find((col) => col.name === 'dataset_datas');
+    expect(datasetDataCol).toBeDefined();
+    expect((datasetDataCol?.resolveDynamicIndexes?.() ?? []).length).toBeGreaterThan(0);
+    expect(collectEffectiveMongoTtlEntries([datasetDataCol!])).toEqual([]);
+  });
+
+  it('matches every OB-covered core Mongo TTL collection 1:1 with coreOceanBaseTtlRegistry and OB DDLs', () => {
     const corePolicies = coreOceanBaseTtlRegistry.snapshot();
     expect(() => validateOceanBaseTtlPolicies(corePolicies)).not.toThrow();
 
     const ddlByTable = buildDdlMap(coreOceanBaseDdls);
-    const mongoTtlCollections = coreMongoCollections.flatMap((collection) => {
-      const ttlIndexes = (collection.indexes ?? []).filter(
-        (idx) => idx.options?.expireAfterSeconds !== undefined
-      );
-      return ttlIndexes.map((idx) => ({
-        collection,
-        index: idx
-      }));
-    });
+    const allMongoTtlCollections = collectEffectiveMongoTtlEntries(coreMongoCollections);
+    // 仅对已适配 OceanBase（存在 coreOceanBaseDdls）的集合强制 1:1 TTL 策略对齐；
+    // 尚未适配 OB 的新增 Mongo-only 集合由 `db:ob:inspect --gaps` 追踪，且不得提前挂悬空 OB TTL 策略。
+    const mongoTtlCollections = allMongoTtlCollections.filter(({ collection }) =>
+      ddlByTable.has(collection.name)
+    );
+    const pendingMongoTtlCollections = allMongoTtlCollections.filter(
+      ({ collection }) => !ddlByTable.has(collection.name)
+    );
+    for (const { collection } of pendingMongoTtlCollections) {
+      expect(
+        coreOceanBaseTtlRegistry.has(`core.${collection.name}`),
+        `Unadapted Mongo-only collection "${collection.name}" must not register a dangling OceanBase TTL policy`
+      ).toBe(false);
+    }
 
-    // Every core Mongo TTL collection must have an exact corresponding OB TTL policy per datasource.
+    // Every OB-covered core Mongo TTL collection must have an exact corresponding OB TTL policy per datasource.
     expect(corePolicies.length).toBe(mongoTtlCollections.length);
     expect(corePolicies.map((p) => p.table).sort()).toEqual(
       MAIN_LOG_FIXTURES.map((f) => f.table).sort()

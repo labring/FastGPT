@@ -8,7 +8,7 @@ import {
   findBlockedLegacyCommonMongoImportsInSource,
   findBlockedPrivateDalImportsInSource
 } from '../../privateBoundary.mjs';
-import { discoverDalRepoDomains } from '../../testing/schemaGuard';
+import { discoverDalRepoDomains } from '../../testing/dalAstUtils';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');

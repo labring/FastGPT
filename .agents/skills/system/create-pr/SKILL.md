@@ -92,7 +92,7 @@ description: 用户要求在 FastGPT 提交、创建或更新 GitHub PR，或显
 - 涉及持久化结构、公开 API/SDK、配置或环境变量、部署依赖或 `pro` 契约时，必须写明存量数据、滚动升级与回滚影响及所需升级动作。
 ```
 
-仅 OceanBase DAL 流水线 PR 在「边界情况」下追加 `### OceanBase QA 验收口径`，按 [OceanBase §5.4](../../../code/oceanbase.md#54-oceanbase-dal-的-pr-验收口径) 写成外部 QA 可直接执行的场景。每轮更新按最终 diff、配套 Pro 指针和已确认的取舍同步正文，已有等价内容直接复用。普通 PR 省略此节。
+涉及 DAL 留口或 OceanBase 流水线 PR 时，分别按 [DAL · PR 分工](../../../code/dal.md#pr-分工) 或 [OceanBase §5.4](../../../code/oceanbase.md#54-oceanbase-dal-的-pr-验收口径) 补充对应正文段落（每轮按最终 diff、Pro 指针与确认取舍同步，已有等价内容直接复用）；其余普通 PR 省略。
 
 ## 推送与交付
 

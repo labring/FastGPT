@@ -20,7 +20,7 @@
 
 3. **全新私有化部署边界与方案 A 两态例外（不做 Mongo → OB 迁移）**
    - OceanBase 后端仅面向**全新私有化部署**，不提供存量 MongoDB → OceanBase 的在线或离线数据迁移。
-   - **GA 前原地精简 DDL，禁写 `DROP COLUMN` 迁移**：在 OceanBase GA（正式发布）前，调整未发布的 `oceanbase/table.ts` 列结构（含清理存量三态哨兵列）时直接原地修改 `table.ts` 与 `oceanbase/migrations/registry.ts` 的初始建表 DDL，**严禁**新增 `ALTER TABLE ... DROP COLUMN` 版本化迁移脚本；GA 发布后再按 §4.6 执行向前兼容（Expand-Contract）版本化迁移。
+   - **GA 前原地精简 DDL，禁写 `DROP COLUMN` / `ALTER` 迁移**：在 OceanBase GA（正式发布）前，`schema-drift-guard` 开启 `forbidAlterMigrations` 静态强断言每张表的 `oceanbase/table.ts` 与 `oceanbase/migrations/registry.ts` 初始建表 DDL 经归一化后逐字一致，调整未发布表列结构（含清理三态哨兵列）直接同步原地更新二者，**严禁**新增 `ALTER TABLE` / `DROP COLUMN` 迁移；首个 OB GA 版本发版时将已发布迁移 SHA-256 冻结至 `FROZEN_PUBLISHED_OCEANBASE_MIGRATION_CHECKSUMS`，之后历史迁移不可篡改，所有改表按 §4.6 追加向前兼容（Expand-Contract）版本化迁移。
    - **方案 A 两态边界例外**：在 OceanBase 存储与读侧，允许将历史缺失（`undefined`）与显式空值（`null`）统一归并为同一 SQL `NULL` / 两态语义（与有效零值 `0`、`false`、`''` 区分）；不得为了 1:1 复刻 MongoDB 的 `undefined` vs `null` 差异而引入额外的三态哨兵列。写入 Patch 语义仍须严格区分三态（见 [代码规范 · 空值、缺省与增量更新语义](./syntax.md#空值缺省与增量更新语义)）。
 
 ---
@@ -41,8 +41,9 @@
 2. **反过度抽象，对齐已合入标杆**
    - 严禁在单个 PR 内自研通用「Mongo Filter → SQL 翻译器」、动态字段映射 DSL、装饰器或额外的中间抽象基类。
    - 优先平铺直白的 Kysely 查询，显式维护 `SELECT_COLUMNS` 常量与私有 `mapRow` 映射；新建仓储前先对照已合入标杆 `packages/dal/db/repos/openApi/oceanbase/` 与 `openApiTag/oceanbase/` 保持结构、命名与错误处理风格统一。
-3. **单 PR 改动面严格收敛**
-   - 限于目标域的 OceanBase 实现、表与索引、Token 挂载、DDL 与版本迁移登记、双库测试及必要的方言收尾。核对同一事务的全部仓储后再清理临时方言指定。
+3. **单 PR 改动面严格收敛与增量清债授权**
+   - 限于目标域的 OceanBase 实现、表与索引、Token 挂载、DDL/迁移/TTL 注册、双库测试及必要的方言收尾。**增量适配流水线 PR 显式授权同步清债**：收紧来源普通 PR 留下的 `repo.type.ts` 过渡 `?:` 为必选、删除已退役的过渡回退方法与 `oceanbase/repo.ts` 残留死方法、移除 `@ob-pending`、解锁 `skipIf` / 合并历史 `*.mongo.test.ts`、并清理同一事务全部适配后上层 Service/API 的过渡期能力探测与临时方言指定（不视为夹带业务改造）。
+   - **跨仓合入顺序**。先在 Pro 分支准备兼容改动（补齐 Mock，保留过渡判空），主仓引用该提交，按同一对提交验证。配套 PR 两端均就绪后先合主仓，紧接着合 Pro 并确保主仓指针可从 Pro 主干到达。任一端未就绪均不启动合入。只有可独立发布、与本次配套变更无依赖的前置 PR 才能单独合入。
    - 所有 PR 均不得夹带无关业务改造或改动无关契约。MongoDB 变更范围见 §0.1。
 4. **方法与契约对齐，零预测性方法**
    - 契约纯净度及类型按 [DAL §2](./dal.md#2-仓储契约repotypets) 核对，不得泄露 `Kysely`、`mysql2`、SQL 或物理列名。
@@ -225,7 +226,7 @@ MySQL / OceanBase `utf8mb4_bin` 按 `PAD SPACE` 忽略尾部空格（`'abc' = 'a
         - `reverseLimits`：允许无筛选联表逆序 `LIMIT` 驱动扫描（须 `Reverse` 且根 `LIMIT` 算子或本算子详情含 `limit(N)`，仅接受 `'PRIMARY'` 或显式 `fg_*` 索引）；
         - `hashJoinTables`：允许优化器在无 `teamId` 检索中选择 `HASH JOIN` 的显式登记关联裸表（该全扫算子自身所属的最近 `JOIN` 算子须为 `HASH [(LEFT|RIGHT|FULL) OUTER] JOIN`，中间仅允许单子透明包装算子）。
      - 除上述显式声明的窄例外外，任何带 `WHERE` 过滤查询、带 `team_id`/`_id` 锚点的查询、裸基表全扫、`PRIMARY` 全扫、未登记索引、无 `LIMIT` 倒扫或含 `SORT` 的无筛选扫描仍一律拒绝 `TABLE FULL SCAN`。
-3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），按[对抗用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检适用项。
+3. **提交前自查**。按 [DAL §7](./dal.md#7-测试要求) 执行通用门禁与混合测试隔离。用 `git diff --name-status "$MERGE_BASE"..HEAD` 及 Pro 新旧指针间的差异核对 §0.1（含 `**/mongo/**`、`mongoCollectionNames.ts` 与其他 MongoDB 变更），运行 `pnpm --silent db:ob:inspect -- --gaps` 核对目标域缺口清零，核查目标物理表是否被主仓/Pro 跨表 CQRS 视图（`adminTeamSelector`、`datasetTrainingError`、`evaluationRecovery`、`adminTeamSearch`、`adminUserSearch`）直查，并按[对抗用例库](../skills/system/pr-review/references/oceanbase-verify-cases.md) 自检适用项。
 
 ### 5.2 审查触发条件、一审输出与二审分工
 

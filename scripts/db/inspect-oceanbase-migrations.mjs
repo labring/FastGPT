@@ -81,6 +81,17 @@ const exitCode = await runOceanBaseMigrationInspectCli({
     }
     const proMod = await import(pathToFileURL(PRO_MIGRATION_REGISTRY_PATH).href);
     return proMod.proOceanBaseDdlMigrations;
+  },
+  inspectGaps: async ({ scopes, requestedScope }) => {
+    const { inspectWorkspaceOceanBaseGaps, formatOceanBaseGapReport } = await import(
+      pathToFileURL(path.join(REPO_ROOT, 'packages/dal/testing/oceanbaseGaps.ts')).href
+    );
+    const report = inspectWorkspaceOceanBaseGaps({ repoRoot: REPO_ROOT, scopes });
+    if (requestedScope === 'pro' && !report.scopes.length) return undefined;
+    return {
+      report,
+      formattedText: formatOceanBaseGapReport(report)
+    };
   }
 });
 

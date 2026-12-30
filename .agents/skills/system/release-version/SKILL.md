@@ -98,6 +98,7 @@ $release-version v4.17.6
 
 - 检查 `projects/app/src/migration/tasks/` 在本发布范围内是否有新增或修改的迁移脚本，核对自动执行与手动触发（`manual: true`）属性、前置依赖及失败重试边界。
 - 检查是否涉及新增/废弃环境变量、默认值变化、数据库索引变更或破坏性 API/行为兼容影响，确保与发布文档「重要说明」「升级指南」一致。
+- 运行 `pnpm --silent db:ob:inspect -- --gaps` 按 [扫描结果与销项协议](../oceanbase-adapt/SKILL.md#扫描结果与销项协议) 核查完整性及适配缺口。OB GA 前仅盘点汇总不阻断；首个 OB GA 发版时同步将已发布迁移 SHA-256 冻结至 `FROZEN_PUBLISHED_OCEANBASE_MIGRATION_CHECKSUMS`；OB GA 后涉及核心链路、权限或计费的未适配缺口默认阻断发版（除非发布文档明确声明暂不支持且入口已 fail-closed）。
 
 ### 检查 5：中英文发布文档完整性核查
 
