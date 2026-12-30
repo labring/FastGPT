@@ -126,6 +126,9 @@ export const InstallPluginFromUrlInstalledItemSchema = z
   .meta({
     description: '单个插件包安装成功标识'
   });
+export type InstallPluginFromUrlInstalledItemType = z.infer<
+  typeof InstallPluginFromUrlInstalledItemSchema
+>;
 
 export const InstallPluginFromUrlResponseSchema = z
   .object({

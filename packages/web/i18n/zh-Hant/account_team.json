@@ -628,6 +628,7 @@
   "create_tool_secret": "建立工具金鑰",
   "update_tool_secret": "更新工具金鑰",
   "delete_tool_secret": "刪除工具金鑰",
+  "install_team_plugin": "安裝團隊外掛",
   "audit_detail_tool_secret_rotated": "已輪換憑證",
   "audit_detail_tool_secret_share_cleared": "已清空分享範圍",
   "create_model_channel": "新增渠道",

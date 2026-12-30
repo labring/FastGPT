@@ -12,6 +12,7 @@ import {
   MarketplacePluginTypeReadSchema,
   MarketplacePluginTypeStrictSchema
 } from '../../../../core/plugin/marketplace/type';
+import { MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS } from '../../../../core/plugin/marketplace/utils';
 import { I18nStringSchema } from '../../../../common/i18n/type';
 
 export const MarketplaceOfficialSource = 'official';
@@ -326,6 +327,82 @@ export const GetMarketplaceDownloadUrlsResponseSchema = z.array(
 );
 export type GetMarketplaceDownloadUrlsResponseType = z.infer<
   typeof GetMarketplaceDownloadUrlsResponseSchema
+>;
+
+/* ============================================================================
+ * API: 批量流式打包下载 Marketplace 插件 (.zip)
+ * Route: GET/POST /marketplace/api/tool/batchDownload/{filename}
+ * Method: GET, POST
+ * Description: 将多个插件的 .pkg 文件按无压缩方式（STORE）流式打包为单个 .zip 下载，兼容浏览器与 plugin-server URL 安装
+ * Tags: ['系统工具', 'Read']
+ * ============================================================================ */
+
+export const BatchDownloadMarketplaceFilenameSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9._-]{1,128}\.zip$/i, 'Invalid zip filename')
+  .meta({
+    example: 'fastgpt-plugins.zip',
+    description: '下载的 zip 归档文件名（需以 .zip 结尾且仅包含安全 ASCII 字符）'
+  });
+
+const dedupeToolIds = (ids: string[]) => Array.from(new Set(ids));
+
+const normalizeBatchToolIdsInput = (value: unknown): unknown => {
+  const rawList = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  if (!Array.isArray(value) && typeof value !== 'string') return value;
+
+  return rawList.flatMap((item) =>
+    typeof item === 'string'
+      ? item
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : [item]
+  );
+};
+
+export const BatchDownloadMarketplaceToolsQuerySchema = z.object({
+  filename: BatchDownloadMarketplaceFilenameSchema,
+  toolIds: z
+    .preprocess(
+      normalizeBatchToolIdsInput,
+      z
+        .array(z.string().trim().min(1))
+        .min(1)
+        .max(MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS)
+        .transform(dedupeToolIds)
+    )
+    .meta({
+      example: ['fastgpt-web-search', 'fastgpt-image-tool'],
+      description: '需要打包下载的工具 ID 列表（支持逗号分隔或重复 query 参数）'
+    }),
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
+    example: 'tool',
+    description: '插件类型 (tool 或 moderation)'
+  })
+});
+export type BatchDownloadMarketplaceToolsQueryType = z.infer<
+  typeof BatchDownloadMarketplaceToolsQuerySchema
+>;
+
+export const BatchDownloadMarketplaceToolsBodySchema = z.object({
+  toolIds: z
+    .array(z.string().trim().min(1))
+    .min(1)
+    .max(MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS)
+    .transform(dedupeToolIds)
+    .meta({
+      example: ['fastgpt-web-search', 'fastgpt-image-tool'],
+      description: '需要打包下载的工具 ID 列表'
+    }),
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
+    example: 'tool',
+    description: '插件类型 (tool 或 moderation)'
+  })
+});
+export type BatchDownloadMarketplaceToolsBodyType = z.infer<
+  typeof BatchDownloadMarketplaceToolsBodySchema
 >;
 
 // Upload marketplace pkg

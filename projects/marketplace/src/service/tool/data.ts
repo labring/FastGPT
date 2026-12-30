@@ -12,6 +12,8 @@ export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
   id: string;
   downloadCount: number;
   downloadUrl?: string;
+  downloadObjectKey?: string;
+  filename?: string;
   readme?: string;
   readmeUrls?: Partial<Record<localeType, string>>;
   parentId?: string;
@@ -66,6 +68,8 @@ const getMarketplaceToolFromRecord = ({
     isToolset: record.type === 'tool' ? Boolean(tool.children?.length) : false,
     downloadCount,
     downloadUrl: record.downloadUrl,
+    downloadObjectKey: record.downloadObjectKey,
+    filename: record.filename,
     readme: record.readmeUrl,
     readmeUrl: record.readmeUrl,
     readmeUrls: record.readmeUrls ?? tool.readmeUrls
@@ -104,6 +108,8 @@ const getMarketplaceChildToolsFromRecord = ({
       isLatestVersion,
       isToolset: false,
       downloadUrl: record.downloadUrl,
+      downloadObjectKey: record.downloadObjectKey,
+      filename: record.filename,
       downloadCount: 0
     };
   }) as MarketplaceToolListDataItem[];

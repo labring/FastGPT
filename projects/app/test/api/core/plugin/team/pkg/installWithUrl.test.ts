@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -6,12 +7,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { formatPluginInstallFailureReasons } from '@fastgpt/global/core/plugin/utils';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
+import enApp from '@fastgpt/web/i18n/en/app.json';
+import zhCNApp from '@fastgpt/web/i18n/zh-CN/app.json';
+import zhHantApp from '@fastgpt/web/i18n/zh-Hant/app.json';
+import koKRApp from '@fastgpt/web/i18n/ko-KR/app.json';
+import trTRApp from '@fastgpt/web/i18n/tr-TR/app.json';
+import arApp from '@fastgpt/web/i18n/ar/app.json';
 
 const mocks = vi.hoisted(() => ({
   authUserPer: vi.fn(),
   assertTeamPluginInstallEnabled: vi.fn(),
   assertTeamPluginSourceReady: vi.fn(),
   upsertTeamInstalledPluginPolicy: vi.fn(),
+  addAuditLogs: vi.fn(),
   installPlugins: vi.fn()
 }));
 
@@ -33,6 +44,10 @@ vi.mock('@fastgpt/service/core/plugin/teamPluginPolicy', async (importOriginal) 
     upsertTeamInstalledPluginPolicy: mocks.upsertTeamInstalledPluginPolicy
   };
 });
+
+vi.mock('@fastgpt/service/support/user/audit/util', () => ({
+  addAuditLogs: mocks.addAuditLogs
+}));
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
   pluginClient: {
@@ -59,6 +74,7 @@ describe('install team plugin from URL handler', () => {
     mocks.installPlugins.mockResolvedValue({ failed: [] });
     mocks.assertTeamPluginSourceReady.mockResolvedValue(undefined);
     mocks.upsertTeamInstalledPluginPolicy.mockResolvedValue(undefined);
+    mocks.addAuditLogs.mockResolvedValue(undefined);
   });
 
   it('checks the feature gate before installing marketplace plugins', async () => {
@@ -168,5 +184,393 @@ describe('install team plugin from URL handler', () => {
         pluginId: 'weather'
       })
     );
+  });
+
+  it('installs multiple plugins from a single .zip bundle URL and writes policies only for installed items on partial success', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=weather,search';
+    const searchPlugin = {
+      pluginId: 'search',
+      version: '1.0.0',
+      etag: 'etag-search',
+      permission: []
+    };
+    const failed = [
+      {
+        url: zipUrl,
+        reason: { en: 'Invalid pkg', 'zh-CN': '插件包无效' }
+      }
+    ];
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' }],
+      failed
+    });
+
+    const res = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [plugin, searchPlugin]
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data).toEqual({
+      installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' }],
+      failed
+    });
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledTimes(1);
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: 'weather' })
+    );
+  });
+
+  it('writes policies for all plugins on full .zip bundle success and rejects full failure without writing policies', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=weather,search';
+    const searchPlugin = {
+      pluginId: 'search',
+      version: '1.0.0',
+      etag: 'etag-search',
+      permission: []
+    };
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [
+        { pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' },
+        { pluginId: 'search', version: '1.0.0', etag: 'etag-search' }
+      ]
+    });
+
+    const okRes = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [plugin, searchPlugin]
+      }
+    });
+    expect(okRes.code).toBe(200);
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledTimes(2);
+
+    mocks.upsertTeamInstalledPluginPolicy.mockClear();
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [],
+      failed: [{ url: zipUrl, reason: { en: 'Download failed', 'zh-CN': '下载失败' } }]
+    });
+    const failRes = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=zh-CN' },
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [plugin, searchPlugin]
+      }
+    });
+    expect(failRes.code).toBe(500);
+    expect(failRes.error).toBeInstanceOf(UserError);
+    expect(mocks.upsertTeamInstalledPluginPolicy).not.toHaveBeenCalled();
+  });
+
+  it('rejects mismatched downloadUrls and plugins lengths when URLs are not .zip bundles', async () => {
+    const res = await Call(handler, {
+      body: {
+        downloadUrls: ['https://marketplace.fastgpt.io/plugin/weather.pkg'],
+        plugins: [plugin, { ...plugin, pluginId: 'search' }]
+      }
+    });
+
+    // 测试态 mock NextAPI 会返回 { code: 500, error }；真实入口通过 inputSource: 'body' 映射为 HTTP 400。
+    expect(getZodParseErrorInputSource(res.error)).toEqual({ inputSource: 'body' });
+    expect(mocks.installPlugins).not.toHaveBeenCalled();
+  });
+
+  it('rejects requests exceeding 100 plugins or 100 downloadUrls', async () => {
+    const tooManyPlugins = Array.from({ length: 101 }, (_, index) => ({
+      ...plugin,
+      pluginId: `tool-${index}`
+    }));
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=tool-0';
+
+    const resPlugins = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: tooManyPlugins
+      }
+    });
+    expect(getZodParseErrorInputSource(resPlugins.error)).toEqual({ inputSource: 'body' });
+
+    const tooManyUrls = Array.from(
+      { length: 101 },
+      (_, index) =>
+        `https://marketplace.fastgpt.io/api/tool/batchDownload/part-${index}.zip?toolIds=tool-${index}`
+    );
+    const resUrls = await Call(handler, {
+      body: {
+        downloadUrls: tooManyUrls,
+        plugins: [plugin]
+      }
+    });
+    expect(getZodParseErrorInputSource(resUrls.error)).toEqual({ inputSource: 'body' });
+    expect(mocks.installPlugins).not.toHaveBeenCalled();
+  });
+
+  it('uses actual installed version/etag for readback and ledger on same-version republish', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=weather';
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'weather', version: '1.0.1', etag: 'etag-republished' }],
+      failed: []
+    });
+
+    const res = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [
+          {
+            ...plugin,
+            version: '1.0.0',
+            etag: 'etag-stale',
+            marketplaceSource: 'official'
+          }
+        ]
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(mocks.assertTeamPluginSourceReady).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      tools: [{ pluginId: 'weather', version: '1.0.1' }]
+    });
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'weather',
+        version: '1.0.1',
+        etag: 'etag-republished',
+        packageSource: expect.objectContaining({
+          downloadUrlHash: crypto.createHash('sha256').update(zipUrl).digest('hex')
+        })
+      })
+    );
+    expect(mocks.addAuditLogs).toHaveBeenCalledWith([
+      {
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        params: {
+          pluginId: 'weather',
+          version: '1.0.1'
+        }
+      }
+    ]);
+  });
+
+  it('attributes downloadUrlHash to the exact chunk URL across multiple .zip bundles', async () => {
+    const chunk1Url =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=weather';
+    const chunk2Url =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=search';
+    const searchPlugin = {
+      pluginId: 'search',
+      version: '2.0.0',
+      etag: 'etag-search',
+      permission: []
+    };
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [
+        { pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' },
+        { pluginId: 'search', version: '2.0.0', etag: 'etag-search' }
+      ],
+      failed: []
+    });
+
+    const res = await Call(handler, {
+      body: {
+        downloadUrls: [chunk1Url, chunk2Url],
+        plugins: [plugin, searchPlugin]
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'weather',
+        packageSource: expect.objectContaining({
+          downloadUrlHash: crypto.createHash('sha256').update(chunk1Url).digest('hex')
+        })
+      })
+    );
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'search',
+        packageSource: expect.objectContaining({
+          downloadUrlHash: crypto.createHash('sha256').update(chunk2Url).digest('hex')
+        })
+      })
+    );
+  });
+
+  it('settles all local writes and reports partial failure with audit only for committed plugins', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=a,b,c';
+    const plugins = [
+      { pluginId: 'a', version: '1.0.0', etag: 'etag-a', permission: [] },
+      { pluginId: 'b', version: '1.0.0', etag: 'etag-b', permission: [] },
+      { pluginId: 'c', version: '1.0.0', etag: 'etag-c', permission: [] }
+    ];
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [
+        { pluginId: 'a', version: '1.0.0', etag: 'etag-a' },
+        { pluginId: 'b', version: '1.0.0', etag: 'etag-b' },
+        { pluginId: 'c', version: '1.0.0', etag: 'etag-c' }
+      ],
+      failed: []
+    });
+    mocks.upsertTeamInstalledPluginPolicy.mockImplementation(async ({ pluginId }) => {
+      if (pluginId === 'b') {
+        throw new Error('DB write failed on test_collection');
+      }
+    });
+
+    const res = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data).toEqual({
+      installed: [
+        { pluginId: 'a', version: '1.0.0', etag: 'etag-a' },
+        { pluginId: 'c', version: '1.0.0', etag: 'etag-c' }
+      ],
+      failed: [
+        {
+          url: zipUrl,
+          reason: {
+            en: enApp.team_plugin_finalize_failed,
+            'zh-CN': zhCNApp.team_plugin_finalize_failed,
+            'zh-Hant': zhHantApp.team_plugin_finalize_failed,
+            'ko-KR': koKRApp.team_plugin_finalize_failed,
+            'tr-TR': trTRApp.team_plugin_finalize_failed,
+            ar: arApp.team_plugin_finalize_failed
+          }
+        }
+      ]
+    });
+    const returnedFailed = res.data.failed;
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'en' })).toBe(
+      enApp.team_plugin_finalize_failed
+    );
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'zh-CN' })).toBe(
+      zhCNApp.team_plugin_finalize_failed
+    );
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'zh-Hant' })).toBe(
+      zhHantApp.team_plugin_finalize_failed
+    );
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'ko-KR' })).toBe(
+      koKRApp.team_plugin_finalize_failed
+    );
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'tr-TR' })).toBe(
+      trTRApp.team_plugin_finalize_failed
+    );
+    expect(formatPluginInstallFailureReasons({ failed: returnedFailed, lang: 'ar' })).toBe(
+      arApp.team_plugin_finalize_failed
+    );
+    expect(JSON.stringify(res.data)).not.toContain('test_collection');
+    expect(mocks.upsertTeamInstalledPluginPolicy).toHaveBeenCalledTimes(3);
+    expect(mocks.addAuditLogs).toHaveBeenCalledTimes(1);
+    expect(mocks.addAuditLogs).toHaveBeenCalledWith([
+      {
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        params: { pluginId: 'a', version: '1.0.0' }
+      },
+      {
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        params: { pluginId: 'c', version: '1.0.0' }
+      }
+    ]);
+  });
+
+  it('sanitizes unexpected local write errors on full failure and passes through explicit UserError', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=weather';
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' }],
+      failed: []
+    });
+    mocks.upsertTeamInstalledPluginPolicy.mockRejectedValueOnce(
+      new Error('DB write failed on test_collection')
+    );
+
+    const internalFailRes = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=zh-CN' },
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [{ ...plugin, marketplaceSource: 'client-snapshot' }]
+      }
+    });
+    expect(internalFailRes.code).toBe(500);
+    expect(internalFailRes.error).toBeInstanceOf(UserError);
+    expect(internalFailRes.error?.displayMessage).toBe(zhCNApp.team_plugin_finalize_failed);
+    expect(internalFailRes.error?.displayMessage).not.toContain('test_collection');
+    expect(mocks.addAuditLogs).not.toHaveBeenCalled();
+
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' }],
+      failed: []
+    });
+    mocks.assertTeamPluginSourceReady.mockRejectedValueOnce('plugin.team_source_install_failed');
+    const verifyFailRes = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=ko-KR' },
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [plugin]
+      }
+    });
+    expect(verifyFailRes.code).toBe(500);
+    expect(verifyFailRes.error).toBeInstanceOf(UserError);
+    expect(verifyFailRes.error?.displayMessage).toBe(koKRApp.team_plugin_source_verify_failed);
+
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'etag-weather' }],
+      failed: []
+    });
+    mocks.upsertTeamInstalledPluginPolicy.mockRejectedValueOnce(
+      new UserError('policy quota exceeded', '插件配额已满')
+    );
+    const userErrRes = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=zh-CN' },
+      body: {
+        downloadUrls: [zipUrl],
+        plugins: [plugin]
+      }
+    });
+    expect(userErrRes.code).toBe(500);
+    expect(userErrRes.error).toBeInstanceOf(UserError);
+    expect(userErrRes.error?.displayMessage).toBe('插件配额已满');
+  });
+
+  it('does not write audit logs when all remote installs fail', async () => {
+    const failedUrl = 'https://marketplace.fastgpt.io/plugin/weather.pkg';
+    mocks.installPlugins.mockResolvedValueOnce({
+      failed: [
+        {
+          url: failedUrl,
+          reason: { en: 'Download failed', 'zh-CN': '下载失败' }
+        }
+      ]
+    });
+
+    const res = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=zh-CN' },
+      body: {
+        downloadUrls: [failedUrl],
+        plugins: [plugin]
+      }
+    });
+
+    expect(res.code).toBe(500);
+    expect(mocks.addAuditLogs).not.toHaveBeenCalled();
   });
 });

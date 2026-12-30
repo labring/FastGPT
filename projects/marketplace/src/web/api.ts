@@ -10,6 +10,10 @@ import {
   type GetMarketplaceToolDetailQueryType,
   type GetMarketplaceDownloadUrlQueryType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import {
+  buildMarketplaceBatchDownloadChunks,
+  DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+} from '@fastgpt/global/core/plugin/marketplace/utils';
 import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
 import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
@@ -88,3 +92,22 @@ export const getDownloadURL = ({ toolId, version, type }: GetMarketplaceDownload
     GetMarketplaceDownloadUrlResponseSchema
   );
 };
+
+export const buildBatchDownloadUrls = ({
+  toolIds,
+  type,
+  filename = 'fastgpt-plugins.zip',
+  maxUrlLength = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+}: {
+  toolIds: readonly string[];
+  type?: MarketplacePluginType;
+  filename?: string;
+  maxUrlLength?: number;
+}): string[] =>
+  buildMarketplaceBatchDownloadChunks({
+    baseUrl: '',
+    toolIds,
+    type,
+    filename,
+    maxUrlLength
+  }).map((chunk) => chunk.url);

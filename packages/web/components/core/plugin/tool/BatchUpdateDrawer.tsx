@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Box,
   Button,
@@ -40,16 +40,24 @@ export type BatchUpdateFailure = {
   reason: string;
 };
 
+export type BatchUpdateResult =
+  | BatchUpdateFailure[]
+  | {
+      failures: BatchUpdateFailure[];
+      allSucceeded: boolean;
+    };
+
 type BatchUpdateDrawerProps = {
   isOpen: boolean;
   onClose: () => void;
   updatableTools: ToolCardItemType[];
-  onBatchUpdate: (toolIds: string[]) => Promise<BatchUpdateFailure[]>;
+  onBatchUpdate: (toolIds: string[]) => Promise<BatchUpdateResult>;
   onUpdate: (tool: ToolCardItemType, version?: string) => Promise<void>;
   onDelete: (tool: ToolCardItemType) => void | Promise<void>;
   isBatchUpdating: boolean;
   singleUpdatingToolIds?: ReadonlySet<string>;
   deletingToolIds?: ReadonlySet<string>;
+  canDeleteTool?: (tool: ToolCardItemType) => boolean;
   onFetchDetail?: (toolId: string, version?: string) => Promise<ToolDetailFetchResponse>;
   onFetchVersions?: (toolId: string) => Promise<ToolDetailVersionType[]>;
 };
@@ -64,6 +72,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   isBatchUpdating,
   singleUpdatingToolIds,
   deletingToolIds,
+  canDeleteTool,
   onFetchDetail,
   onFetchVersions
 }) => {
@@ -74,22 +83,101 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   const [selectedVersion, setSelectedVersion] = useState<string>();
   const [isUpdatingSingle, setIsUpdatingSingle] = useState(false);
   const [failureReasons, setFailureReasons] = useState<Record<string, string>>({});
-  const [updatingToolIds, setUpdatingToolIds] = useState<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+  const drawerSessionIdRef = useRef(0);
+  const pendingBatchCountRef = useRef(0);
+  const pendingAutoCloseRef = useRef(false);
+  const failureReasonsRef = useRef<Record<string, string>>({});
+  const selectedItemsRef = useRef<ToolCardItemType[]>([]);
+  const busyToolIdsRef = useRef<Set<string>>(new Set());
+  const updatableToolIdsRef = useRef<Set<string>>(new Set());
+  const viewModeRef = useRef<ViewMode>(viewMode);
+  const selectedToolForDetailRef = useRef<ToolCardItemType | null>(selectedToolForDetail);
+
+  const isToolBusy = useCallback(
+    (toolId: string) => Boolean(singleUpdatingToolIds?.has(toolId) || deletingToolIds?.has(toolId)),
+    [deletingToolIds, singleUpdatingToolIds]
+  );
+
+  // 仅允许当前不在途的可更新项参与勾选与全选，同时在列表中保留在途项以便展示进度和查看详情。
+  const selectableUpdatableTools = useMemo(
+    () => updatableTools.filter((tool) => !isToolBusy(tool.id)),
+    [isToolBusy, updatableTools]
+  );
+  const selectableToolIdSet = useMemo(
+    () => new Set(selectableUpdatableTools.map((tool) => tool.id)),
+    [selectableUpdatableTools]
+  );
 
   // Use table multiple select hook
-  const {
-    selectedItems,
-    isSelecteAll,
-    selectAllTrigger,
-    hasSelections,
-    toggleSelect,
-    isSelected,
-    getRowSelectionProps,
-    setSelectedItems
-  } = useTableMultipleSelect<ToolCardItemType>({
-    list: updatableTools,
-    getItemId: (tool: ToolCardItemType) => tool.id
-  });
+  const { selectedItems, isSelecteAll, isSelected, getRowSelectionProps, setSelectedItems } =
+    useTableMultipleSelect<ToolCardItemType>({
+      list: selectableUpdatableTools,
+      getItemId: (tool: ToolCardItemType) => tool.id
+    });
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    selectedItemsRef.current = selectedItems;
+  }, [selectedItems]);
+
+  useEffect(() => {
+    const nextBusy = new Set<string>();
+    singleUpdatingToolIds?.forEach((id) => nextBusy.add(id));
+    deletingToolIds?.forEach((id) => nextBusy.add(id));
+    busyToolIdsRef.current = nextBusy;
+  }, [deletingToolIds, singleUpdatingToolIds]);
+
+  useEffect(() => {
+    updatableToolIdsRef.current = new Set(updatableTools.map((tool) => tool.id));
+  }, [updatableTools]);
+
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+    selectedToolForDetailRef.current = selectedToolForDetail;
+  }, [selectedToolForDetail, viewMode]);
+
+  const visibleSelectedItems = useMemo(
+    () => selectedItems.filter((tool) => selectableToolIdSet.has(tool.id)),
+    [selectableToolIdSet, selectedItems]
+  );
+
+  const handleToggleSelect = useCallback(
+    (tool: ToolCardItemType) => {
+      if (isToolBusy(tool.id)) return;
+      pendingAutoCloseRef.current = false;
+      const exists = selectedItemsRef.current.some((item) => item.id === tool.id);
+      const next = exists
+        ? selectedItemsRef.current.filter((item) => item.id !== tool.id)
+        : [...selectedItemsRef.current, tool];
+      selectedItemsRef.current = next;
+      setSelectedItems(next);
+    },
+    [isToolBusy, setSelectedItems]
+  );
+
+  const handleSelectAll = useCallback(() => {
+    pendingAutoCloseRef.current = false;
+    if (isSelecteAll) {
+      const next = selectedItemsRef.current.filter((tool) => !selectableToolIdSet.has(tool.id));
+      selectedItemsRef.current = next;
+      setSelectedItems(next);
+      return;
+    }
+    const existingIds = new Set(selectedItemsRef.current.map((tool) => tool.id));
+    const next = [
+      ...selectedItemsRef.current,
+      ...selectableUpdatableTools.filter((tool) => !existingIds.has(tool.id))
+    ];
+    selectedItemsRef.current = next;
+    setSelectedItems(next);
+  }, [isSelecteAll, selectableToolIdSet, selectableUpdatableTools, setSelectedItems]);
 
   const {
     data: toolVersionsResult,
@@ -124,6 +212,10 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   const isSelectedToolDeleting = selectedToolForDetail
     ? (deletingToolIds?.has(selectedToolForDetail.id) ?? false)
     : false;
+  const isSelectedToolBusy = isSelectedToolUpdating || isSelectedToolDeleting || isUpdatingSingle;
+  const canDeleteSelectedTool = selectedToolForDetail
+    ? (canDeleteTool?.(selectedToolForDetail) ?? true)
+    : false;
   const isDetailView =
     viewMode === 'detail' &&
     Boolean(
@@ -140,20 +232,75 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   });
 
   const handleClose = useCallback(() => {
+    drawerSessionIdRef.current += 1;
+    pendingBatchCountRef.current = 0;
+    pendingAutoCloseRef.current = false;
+    failureReasonsRef.current = {};
+    selectedItemsRef.current = [];
     setViewMode('list');
     setSelectedToolForDetail(null);
     setSelectedVersion(undefined);
     setSelectedItems([]);
     setFailureReasons({});
-    setUpdatingToolIds(new Set());
     onClose();
   }, [onClose, setSelectedItems]);
 
   const handleViewDetail = useCallback((tool: ToolCardItemType) => {
+    pendingAutoCloseRef.current = false;
     setSelectedVersion(undefined);
     setSelectedToolForDetail(tool);
     setViewMode('detail');
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || !pendingAutoCloseRef.current || pendingBatchCountRef.current > 0) return;
+
+    if (Object.keys(failureReasons).length > 0 || visibleSelectedItems.length > 0) {
+      pendingAutoCloseRef.current = false;
+      return;
+    }
+
+    const hasBusyUpdatable = updatableTools.some(
+      (tool) => singleUpdatingToolIds?.has(tool.id) || deletingToolIds?.has(tool.id)
+    );
+    if (hasBusyUpdatable) return;
+
+    const isViewingDetail =
+      viewMode === 'detail' &&
+      Boolean(
+        selectedToolForDetail && updatableTools.some((tool) => tool.id === selectedToolForDetail.id)
+      );
+    if (isViewingDetail) return;
+
+    if (updatableTools.length === 0) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (
+          cancelled ||
+          !isMountedRef.current ||
+          !pendingAutoCloseRef.current ||
+          pendingBatchCountRef.current > 0
+        ) {
+          return;
+        }
+        pendingAutoCloseRef.current = false;
+        handleClose();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [
+    deletingToolIds,
+    failureReasons,
+    handleClose,
+    isOpen,
+    selectedToolForDetail,
+    singleUpdatingToolIds,
+    updatableTools,
+    viewMode,
+    visibleSelectedItems.length
+  ]);
 
   const handleBack = useCallback(() => {
     setViewMode('list');
@@ -161,80 +308,136 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     setSelectedVersion(undefined);
   }, []);
 
-  /** 执行选中插件更新，并把插件级失败原因留在当前列表中供用户重试。 */
+  /** 执行选中插件更新，按本批 ID 合并失败原因与勾选态，仅在当前抽屉会话全部清空时自动关闭。 */
   const handleUpdateTools = useCallback(
     async (toolIds: string[]) => {
-      if (toolIds.length === 0) return [];
+      const targetToolIds = toolIds.filter((toolId) => selectableToolIdSet.has(toolId));
+      if (targetToolIds.length === 0) return [];
 
-      setUpdatingToolIds((previous) => new Set([...previous, ...toolIds]));
-      setFailureReasons((previous) => {
-        const next = { ...previous };
-        toolIds.forEach((toolId) => delete next[toolId]);
-        return next;
-      });
+      const targetIdSet = new Set(targetToolIds);
+      const submitSessionId = drawerSessionIdRef.current;
+      pendingBatchCountRef.current += 1;
+
+      const clearedReasons = { ...failureReasonsRef.current };
+      targetToolIds.forEach((toolId) => delete clearedReasons[toolId]);
+      failureReasonsRef.current = clearedReasons;
+      setFailureReasons(clearedReasons);
 
       try {
-        const failures = await onBatchUpdate(toolIds);
+        const rawResult = await onBatchUpdate(targetToolIds);
+        const { failures, allSucceeded } = Array.isArray(rawResult)
+          ? { failures: rawResult, allSucceeded: rawResult.length === 0 }
+          : rawResult;
+
+        if (!isMountedRef.current || submitSessionId !== drawerSessionIdRef.current) {
+          return failures;
+        }
+
+        pendingBatchCountRef.current = Math.max(0, pendingBatchCountRef.current - 1);
         const failedToolIds = new Set(failures.map((failure) => failure.toolId));
 
-        setFailureReasons((previous) => ({
-          ...previous,
-          ...Object.fromEntries(failures.map((failure) => [failure.toolId, failure.reason]))
-        }));
-        setSelectedItems((previous) =>
-          previous.filter((tool) => !toolIds.includes(tool.id) || failedToolIds.has(tool.id))
+        const nextFailureReasons = { ...failureReasonsRef.current };
+        targetToolIds.forEach((toolId) => delete nextFailureReasons[toolId]);
+        failures.forEach((failure) => {
+          nextFailureReasons[failure.toolId] = failure.reason;
+        });
+        failureReasonsRef.current = nextFailureReasons;
+        setFailureReasons(nextFailureReasons);
+
+        const nextSelectedItems = selectedItemsRef.current.filter(
+          (tool) => !targetIdSet.has(tool.id) || failedToolIds.has(tool.id)
         );
+        selectedItemsRef.current = nextSelectedItems;
+        setSelectedItems(nextSelectedItems);
+
+        const hasOtherPendingBatch = pendingBatchCountRef.current > 0;
+        const hasOtherBusyTool = Array.from(busyToolIdsRef.current).some(
+          (id) => !targetIdSet.has(id) && updatableToolIdsRef.current.has(id)
+        );
+        const hasRemainingFailures = Object.keys(nextFailureReasons).length > 0;
+        const hasRemainingSelections = nextSelectedItems.some((tool) =>
+          updatableToolIdsRef.current.has(tool.id)
+        );
+        const isViewingOtherDetail =
+          viewModeRef.current === 'detail' &&
+          Boolean(
+            selectedToolForDetailRef.current &&
+            !targetIdSet.has(selectedToolForDetailRef.current.id)
+          );
+
+        if (
+          allSucceeded &&
+          !hasOtherPendingBatch &&
+          !hasRemainingFailures &&
+          !hasRemainingSelections &&
+          !isViewingOtherDetail
+        ) {
+          if (!hasOtherBusyTool) {
+            pendingAutoCloseRef.current = false;
+            handleClose();
+          } else {
+            pendingAutoCloseRef.current = true;
+          }
+        } else {
+          pendingAutoCloseRef.current = false;
+        }
 
         return failures;
       } catch (error) {
         const reason = getErrText(error, t('app:toolkit_update_failed'));
-        const failures = toolIds.map((toolId) => ({ toolId, reason }));
+        const failures = targetToolIds.map((toolId) => ({ toolId, reason }));
 
-        setFailureReasons((previous) => ({
-          ...previous,
+        if (!isMountedRef.current || submitSessionId !== drawerSessionIdRef.current) {
+          return failures;
+        }
+
+        pendingAutoCloseRef.current = false;
+        pendingBatchCountRef.current = Math.max(0, pendingBatchCountRef.current - 1);
+        const nextFailureReasons = {
+          ...failureReasonsRef.current,
           ...Object.fromEntries(failures.map((failure) => [failure.toolId, failure.reason]))
-        }));
+        };
+        failureReasonsRef.current = nextFailureReasons;
+        setFailureReasons(nextFailureReasons);
         return failures;
-      } finally {
-        setUpdatingToolIds((previous) => {
-          const next = new Set(previous);
-          toolIds.forEach((toolId) => next.delete(toolId));
-          return next;
-        });
       }
     },
-    [onBatchUpdate, setSelectedItems, t]
+    [handleClose, onBatchUpdate, selectableToolIdSet, setSelectedItems, t]
   );
 
   const handleUpdateSingle = useCallback(async () => {
-    if (!selectedToolForDetail) return;
+    if (!selectedToolForDetail || isSelectedToolBusy) return;
 
+    const targetId = selectedToolForDetail.id;
+    const submitSessionId = drawerSessionIdRef.current;
     setIsUpdatingSingle(true);
     try {
       await onUpdate(selectedToolForDetail, activeVersion);
-      setFailureReasons((previous) => {
-        const next = { ...previous };
-        delete next[selectedToolForDetail.id];
-        return next;
-      });
-      toast({
-        title: t('common:update_success'),
-        status: 'success'
-      });
+      if (!isMountedRef.current || submitSessionId !== drawerSessionIdRef.current) return;
+      const nextFailureReasons = { ...failureReasonsRef.current };
+      delete nextFailureReasons[targetId];
+      failureReasonsRef.current = nextFailureReasons;
+      setFailureReasons(nextFailureReasons);
     } catch (error) {
       const reason = getErrText(error, t('app:toolkit_update_failed'));
-      setFailureReasons((previous) => ({
-        ...previous,
-        [selectedToolForDetail.id]: reason
-      }));
+      if (isMountedRef.current && submitSessionId === drawerSessionIdRef.current) {
+        const nextFailureReasons = {
+          ...failureReasonsRef.current,
+          [targetId]: reason
+        };
+        failureReasonsRef.current = nextFailureReasons;
+        setFailureReasons(nextFailureReasons);
+      }
       toast({
         title: reason,
         status: 'error'
       });
     } finally {
-      setIsUpdatingSingle(false);
+      if (isMountedRef.current) {
+        setIsUpdatingSingle(false);
+      }
     }
-  }, [activeVersion, onUpdate, selectedToolForDetail, t, toast]);
+  }, [activeVersion, isSelectedToolBusy, onUpdate, selectedToolForDetail, t, toast]);
 
   return (
     <Drawer isOpen={isOpen} onClose={handleClose} placement="right">
@@ -316,7 +519,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
 
               {updatableTools.map((tool) => {
                 const failureReason = failureReasons[tool.id];
-                const isUpdating = updatingToolIds.has(tool.id);
+                const isBusy = isToolBusy(tool.id);
 
                 return (
                   <Grid
@@ -326,14 +529,14 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                     alignItems="center"
                     borderBottom="1px solid"
                     borderColor="myGray.200"
-                    {...getRowSelectionProps(tool, { isDisabled: isUpdating })}
+                    {...getRowSelectionProps(tool, { isDisabled: isBusy })}
                   >
                     <Flex px={3} align="center">
                       <Checkbox
                         size="sm"
-                        isChecked={isSelected(tool)}
-                        isDisabled={isUpdating}
-                        onChange={() => toggleSelect(tool)}
+                        isChecked={!isBusy && isSelected(tool)}
+                        isDisabled={isBusy}
+                        onChange={() => handleToggleSelect(tool)}
                       />
                     </Flex>
                     <Flex
@@ -365,7 +568,11 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                       </Box>
                     </Flex>
                     <Flex px={3} align="center" gap={1} minW={0}>
-                      {failureReason ? (
+                      {isBusy ? (
+                        <Flex align="center" gap={1} color="myGray.600" fontSize="xs">
+                          <Spinner size="xs" color="primary.500" />
+                        </Flex>
+                      ) : failureReason ? (
                         <>
                           <Box color="red.600" fontSize="xs" lineHeight="16px" whiteSpace="nowrap">
                             {t('app:toolkit_update_failed')}
@@ -375,26 +582,41 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                               <MyIcon name="infoRounded" w={3} h={3} color="red.600" />
                             </Box>
                           </MyTooltip>
-                          <MyIconButton
-                            icon="common/refreshLight"
-                            size="12px"
-                            w="16px"
-                            h="16px"
-                            minW="16px"
-                            p={0}
-                            isLoading={isUpdating}
-                            tip={t('app:toolkit_retry_update')}
-                            aria-label={t('app:toolkit_retry_update')}
-                            onClick={() => handleUpdateTools([tool.id])}
-                          />
+                          <MyTooltip
+                            label={t('app:toolkit_retry_update')}
+                            shouldWrapChildren={false}
+                          >
+                            <Button
+                              type="button"
+                              variant="unstyled"
+                              display="inline-flex"
+                              alignItems="center"
+                              justifyContent="center"
+                              w="16px"
+                              h="16px"
+                              minW="16px"
+                              p={0}
+                              borderRadius="sm"
+                              color="myGray.500"
+                              _hover={{ bg: 'myGray.05', color: 'primary.600' }}
+                              _focusVisible={{
+                                outline: '2px solid',
+                                outlineColor: 'primary.600',
+                                outlineOffset: '2px'
+                              }}
+                              aria-label={t('app:toolkit_retry_update')}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleUpdateTools([tool.id]);
+                              }}
+                            >
+                              <MyIcon name="common/refreshLight" w="12px" h="12px" />
+                            </Button>
+                          </MyTooltip>
                         </>
                       ) : (
                         <Flex align="center" gap={1} color="myGray.600" fontSize="xs">
-                          {isUpdating ? (
-                            <Spinner size="xs" color="primary.500" />
-                          ) : (
-                            <Box whiteSpace="nowrap">{t('app:toolkit_update_pending')}</Box>
-                          )}
+                          <Box whiteSpace="nowrap">{t('app:toolkit_update_pending')}</Box>
                         </Flex>
                       )}
                     </Flex>
@@ -420,8 +642,8 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                   <Checkbox
                     size="sm"
                     isChecked={isSelecteAll}
-                    isDisabled={isBatchUpdating}
-                    onChange={selectAllTrigger}
+                    isDisabled={selectableUpdatableTools.length === 0}
+                    onChange={handleSelectAll}
                   />
                   <Box fontSize="sm" color="myGray.700">
                     {t('common:Select_all')}
@@ -429,13 +651,13 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                 </Flex>
                 <Button
                   variant="primary"
-                  isLoading={isBatchUpdating}
-                  isDisabled={!hasSelections}
+                  isLoading={isBatchUpdating && selectableUpdatableTools.length === 0}
+                  isDisabled={visibleSelectedItems.length === 0}
                   onClick={() =>
-                    handleUpdateTools(selectedItems.map((tool: ToolCardItemType) => tool.id))
+                    handleUpdateTools(visibleSelectedItems.map((tool: ToolCardItemType) => tool.id))
                   }
                 >
-                  {t('app:toolkit_update_selected', { count: selectedItems.length })}
+                  {t('app:toolkit_update_selected', { count: visibleSelectedItems.length })}
                 </Button>
               </Flex>
             </VStack>
@@ -452,21 +674,23 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                     minW={0}
                     variant="primary"
                     isLoading={isUpdatingSingle || isSelectedToolUpdating || loadingDetail}
-                    isDisabled={isSelectedToolDeleting}
+                    isDisabled={isSelectedToolBusy}
                     onClick={handleUpdateSingle}
                   >
                     {t('app:custom_plugin_update')}
                   </Button>
-                  <Button
-                    flex="0 0 62px"
-                    minW={0}
-                    variant="dangerOutline"
-                    isLoading={isSelectedToolDeleting}
-                    isDisabled={isUpdatingSingle || isSelectedToolUpdating}
-                    onClick={() => selectedToolForDetail && onDelete(selectedToolForDetail)}
-                  >
-                    {t('app:toolkit_uninstall')}
-                  </Button>
+                  {canDeleteSelectedTool && (
+                    <Button
+                      flex="0 0 62px"
+                      minW={0}
+                      variant="dangerOutline"
+                      isLoading={isSelectedToolDeleting}
+                      isDisabled={isUpdatingSingle || isSelectedToolUpdating}
+                      onClick={() => selectedToolForDetail && onDelete(selectedToolForDetail)}
+                    >
+                      {t('app:toolkit_uninstall')}
+                    </Button>
+                  )}
                 </Flex>
               }
             />

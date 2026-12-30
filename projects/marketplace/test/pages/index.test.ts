@@ -47,6 +47,12 @@ vi.mock('next/head', () => ({
 }));
 
 vi.mock('next-i18next', () => ({
+  Trans: ({ i18nKey, values }: { i18nKey: string; values?: { count?: number } }) =>
+    React.createElement(
+      'span',
+      { 'data-testid': 'trans-count' },
+      `${i18nKey}:${values?.count ?? ''}`
+    ),
   useTranslation: () => ({
     t: (key: string) => key,
     i18n: { language: 'en' }
@@ -76,8 +82,31 @@ vi.mock('@chakra-ui/react', () => {
   return {
     Box: createEl('div'),
     Button: createEl('button'),
+    Checkbox: ({
+      children,
+      isChecked,
+      isIndeterminate,
+      onChange
+    }: {
+      children?: React.ReactNode;
+      isChecked?: boolean;
+      isIndeterminate?: boolean;
+      onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+    }) =>
+      React.createElement(
+        'label',
+        { 'data-testid': 'checkbox' },
+        React.createElement('input', {
+          type: 'checkbox',
+          checked: Boolean(isChecked),
+          'data-indeterminate': Boolean(isIndeterminate),
+          onChange
+        }),
+        children
+      ),
     Flex: createEl('div'),
     Grid: createEl('div'),
+    HStack: createEl('div'),
     Input: createEl('input'),
     InputGroup: createEl('div'),
     Text: createEl('span'),
@@ -104,10 +133,27 @@ vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
 }));
 
 vi.mock('@fastgpt/web/components/core/plugin/tool/ToolCard', () => ({
-  default: ({ item, onClickCard }: { item: { id: string }; onClickCard?: () => void }) =>
+  default: ({
+    item,
+    onClickCard,
+    isBatchMode,
+    isSelected,
+    onToggleSelect
+  }: {
+    item: { id: string };
+    onClickCard?: () => void;
+    isBatchMode?: boolean;
+    isSelected?: boolean;
+    onToggleSelect?: () => void;
+  }) =>
     React.createElement(
       'button',
-      { 'data-testid': `card-${item.id}`, onClick: onClickCard },
+      {
+        'data-testid': `card-${item.id}`,
+        'data-batch-mode': String(Boolean(isBatchMode)),
+        'data-selected': String(Boolean(isSelected)),
+        onClick: isBatchMode ? onToggleSelect : onClickCard
+      },
       item.id
     )
 }));
@@ -178,6 +224,19 @@ vi.mock('@/web/common/i18n/utils', () => ({
 }));
 
 vi.mock('@/web/api', () => ({
+  buildBatchDownloadUrls: ({
+    toolIds,
+    type,
+    filename = 'fastgpt-plugins.zip'
+  }: {
+    toolIds: string[];
+    type?: string;
+    filename?: string;
+  }) => {
+    const params = new URLSearchParams({ toolIds: toolIds.join(',') });
+    if (type) params.set('type', type);
+    return [`api/tool/batchDownload/${filename}?${params.toString()}`];
+  },
   getDownloadURL: vi.fn(),
   getMarketplaceToolDetail: vi.fn(),
   getMarketplaceToolVersions: vi.fn(),
@@ -301,6 +360,97 @@ describe('ToolkitMarketplace same-page URL query navigation', () => {
     );
     expect(window.location.search).toBe('?tags=A&pluginId=remote-only');
 
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('supports App List style batch selection, select-all, filter reset, and .zip download', async () => {
+    const clickedLinks: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      clickedLinks.push({
+        href: this.getAttribute('href') ?? '',
+        download: this.getAttribute('download') ?? ''
+      });
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    routerState.query = {};
+    window.history.replaceState({}, '', '/');
+    await act(async () => {
+      root.render(React.createElement(ToolkitMarketplace));
+    });
+
+    const findButtonsByText = (text: string) =>
+      Array.from(host.querySelectorAll('button')).filter((btn) => btn.textContent === text);
+
+    // 1. 进入批量下载模式，出现底部悬浮操作栏
+    const batchToggle = findButtonsByText('marketplace:batch_download')[0];
+    expect(batchToggle).toBeTruthy();
+    await act(async () => {
+      batchToggle!.click();
+    });
+
+    expect(host.querySelector('[data-testid="card-A"]')?.getAttribute('data-batch-mode')).toBe(
+      'true'
+    );
+    expect(host.querySelector('[data-testid="trans-count"]')?.textContent).toBe(
+      'common:selected_items:0'
+    );
+
+    // 2. 点击卡片选中 A，筛选变更后自动清空已选项
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="card-A"]')?.click();
+    });
+    expect(host.querySelector('[data-testid="card-A"]')?.getAttribute('data-selected')).toBe(
+      'true'
+    );
+    expect(host.querySelector('[data-testid="trans-count"]')?.textContent).toBe(
+      'common:selected_items:1'
+    );
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="set-local-tag"]')?.click();
+    });
+    expect(host.querySelector('[data-testid="trans-count"]')?.textContent).toBe(
+      'common:selected_items:0'
+    );
+
+    // 3. 全选并点击批量下载，触发无压缩 .zip 下载链接并退出批量模式
+    const selectAllInput = host.querySelector<HTMLInputElement>(
+      '[data-testid="checkbox"] input[type="checkbox"]'
+    );
+    expect(selectAllInput).toBeTruthy();
+    await act(async () => {
+      selectAllInput!.click();
+    });
+    expect(host.querySelector('[data-testid="trans-count"]')?.textContent).toBe(
+      'common:selected_items:2'
+    );
+
+    const downloadButtons = findButtonsByText('marketplace:batch_download');
+    const downloadButton = downloadButtons[downloadButtons.length - 1];
+    expect(downloadButton).toBeTruthy();
+    await act(async () => {
+      downloadButton!.click();
+    });
+
+    expect(clickedLinks).toEqual([
+      {
+        href: 'api/tool/batchDownload/fastgpt-plugins.zip?toolIds=A%2CB&type=tool',
+        download: 'fastgpt-plugins.zip'
+      }
+    ]);
+    expect(host.querySelector('[data-testid="card-A"]')?.getAttribute('data-batch-mode')).toBe(
+      'false'
+    );
+
+    clickSpy.mockRestore();
     await act(async () => {
       root.unmount();
     });

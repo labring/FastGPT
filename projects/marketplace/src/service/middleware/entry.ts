@@ -10,6 +10,24 @@ export type NextApiHandler<T = any> = (
   res: NextApiResponse<T>
 ) => unknown | Promise<unknown>;
 
+const getErrorStatusCode = (error: unknown): number => {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof error.status === 'number' &&
+    Number.isInteger(error.status) &&
+    error.status >= 400 &&
+    error.status < 600
+  ) {
+    return error.status;
+  }
+  return 500;
+};
+
+const canWriteJsonResponse = (res: NextApiResponse) =>
+  !res.headersSent && !res.writableFinished && !res.destroyed;
+
 /**
  * Marketplace 专用的轻量级 API 包装器
  * 避免引入主应用中的 MongoDB 和认证相关依赖
@@ -30,13 +48,13 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
       let response = null;
       for await (const handler of handlers) {
         response = await handler(req, res);
-        if (res.writableFinished) {
+        if (res.headersSent || res.writableFinished || res.destroyed) {
           break;
         }
       }
 
-      // 如果响应还未结束，返回 JSON 格式
-      if (!res.writableFinished) {
+      // 如果响应还未结束且尚未发送流式响应头，返回 JSON 格式
+      if (canWriteJsonResponse(res)) {
         res.status(200).json({
           code: 200,
           data: response
@@ -44,7 +62,7 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
       }
     } catch (error) {
       if (getZodParseErrorInputSource(error)) {
-        if (!res.writableFinished) {
+        if (canWriteJsonResponse(res)) {
           res.status(400).json({
             code: 400,
             message: error instanceof Error ? error.message : 'Invalid request parameters'
@@ -53,12 +71,15 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
         return;
       }
 
-      logger.error('Marketplace API Error', { error });
+      const statusCode = getErrorStatusCode(error);
+      if (statusCode >= 500) {
+        logger.error('Marketplace API Error', { error });
+      }
 
-      if (!res.writableFinished) {
-        res.status(500).json({
-          code: 500,
-          message: (error as Error)?.message || 'Internal Server Error'
+      if (canWriteJsonResponse(res)) {
+        res.status(statusCode).json({
+          code: statusCode,
+          message: error instanceof Error ? error.message : 'Internal Server Error'
         });
       }
     }

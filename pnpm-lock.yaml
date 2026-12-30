@@ -1978,6 +1978,9 @@ importers:
       '@t3-oss/env-core':
         specifier: 'catalog:'
         version: 0.13.10(typescript@6.0.3)(zod@4.6.7)
+      archiver:
+        specifier: ^8.0.0
+        version: 8.0.0
       axios:
         specifier: 'catalog:'
         version: 1.23.0
@@ -2009,6 +2012,9 @@ importers:
       '@svgr/webpack':
         specifier: 'catalog:'
         version: 6.5.1
+      '@types/archiver':
+        specifier: ^8.0.0
+        version: 8.0.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.13.3

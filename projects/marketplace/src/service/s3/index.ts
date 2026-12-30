@@ -318,6 +318,17 @@ export const downloadBufferFromS3 = async (objectKey: string) => {
   return streamToBuffer(result.body);
 };
 
+export const downloadStreamFromS3 = async (
+  objectKey: string,
+  abortSignal?: AbortSignal
+): Promise<Readable> => {
+  const result = await getPublicStorage().downloadObject({
+    key: objectKey,
+    ...(abortSignal ? { abortSignal } : {})
+  });
+  return result.body;
+};
+
 export const uploadJsonToS3 = async ({ objectKey, data }: { objectKey: string; data: unknown }) => {
   const content = JSON.stringify(data);
   await getPublicStorage().uploadObject({
@@ -345,8 +356,12 @@ export const uploadPkgToS3 = async (params: {
   filename: string;
 }) => uploadBufferToS3(params);
 
+export const getPkgFallbackObjectKey = (toolId: string) => {
+  return `pkgs/${encodeObjectKeyPart(toolId)}.pkg`;
+};
+
 export const getPkgdownloadURL = (toolId: string) => {
-  return getPublicURLByKey(`pkgs/${encodeObjectKeyPart(toolId)}.pkg`);
+  return getPublicURLByKey(getPkgFallbackObjectKey(toolId));
 };
 
 export const getReadmeURL = (toolId: string) => {

@@ -1085,6 +1085,13 @@ export const formatAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
+    case AuditEventEnum.INSTALL_TEAM_PLUGIN: {
+      const pluginId = typeof metadata?.pluginId === 'string' ? metadata.pluginId : '';
+      const version = typeof metadata?.version === 'string' ? metadata.version : '';
+      const summary = [pluginId, version].filter(Boolean).join(' · ');
+      return summary || '-';
+    }
+
     default:
       return (
         formatSharedModelAuditSummary({
