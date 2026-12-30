@@ -9,8 +9,9 @@ import { ScheduledTaskClientItemSchema } from '@fastgpt/global/core/app/schedule
 import { createAppVersionDoc, deleteAppVersionDocs } from '@test/utils/appVersionFixture';
 import {
   assertPublishScheduledTasks,
-  hasAnyScheduledTaskRows,
+  hasEffectivePublishedScheduledTasks,
   parseScheduledTasksPayload,
+  resolveLegacyTriggerHandover,
   resolveVersionScheduledTasks
 } from '@/service/core/app/scheduledTask';
 
@@ -170,7 +171,54 @@ describe('publish scheduled task validation', () => {
   });
 });
 
-describe('legacy single trigger handover', () => {
+describe('legacy single trigger handover decision', () => {
+  it.each([
+    {
+      title: '未迁移的纯旧应用：旧调度继续生效',
+      args: {
+        isPublish: true,
+        legacyConfigExists: true,
+        legacyConfigInRequest: true,
+        newTaskSystemEffective: false
+      },
+      expected: { useLegacyTrigger: true, clearLegacyTrigger: false }
+    },
+    {
+      title: '新版任务接管：旧调度清除并让位',
+      args: {
+        isPublish: true,
+        legacyConfigExists: true,
+        legacyConfigInRequest: true,
+        newTaskSystemEffective: true
+      },
+      expected: { useLegacyTrigger: false, clearLegacyTrigger: true }
+    },
+    {
+      title: '已完成迁移（旧配置已被清除）：旧调度不复活',
+      args: {
+        isPublish: true,
+        legacyConfigExists: false,
+        legacyConfigInRequest: true,
+        newTaskSystemEffective: true
+      },
+      expected: { useLegacyTrigger: false, clearLegacyTrigger: false }
+    },
+    {
+      title: '草稿保存（未发布）：不动旧调度',
+      args: {
+        isPublish: false,
+        legacyConfigExists: true,
+        legacyConfigInRequest: true,
+        newTaskSystemEffective: false
+      },
+      expected: { useLegacyTrigger: false, clearLegacyTrigger: false }
+    }
+  ])('$title', ({ args, expected }) => {
+    expect(resolveLegacyTriggerHandover(args)).toEqual(expected);
+  });
+});
+
+describe('new task system effective state', () => {
   const appId = createEntityId();
   const teamId = createEntityId();
 
@@ -178,16 +226,12 @@ describe('legacy single trigger handover', () => {
     await injectRepo(ScheduledTaskRepoToken).deleteByAppId({ appId });
   });
 
-  it('reports an app without task rows as not yet on the new task system', async () => {
-    expect(await hasAnyScheduledTaskRows({ appId })).toBe(false);
-  });
-
-  it('reports an app with task rows as on the new task system', async () => {
+  it('does not treat an unpublished draft row as effective', async () => {
     const versionId = await createAppVersionDoc({
       appId,
       tmbId: createEntityId(),
       time: new Date('2026-01-01T00:00:00.000Z'),
-      versionName: 'v1'
+      versionName: 'draft'
     }).then((version) => String(version._id));
     await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
       appId,
@@ -196,7 +240,33 @@ describe('legacy single trigger handover', () => {
       tasks: [makeTask()]
     });
 
-    expect(await hasAnyScheduledTaskRows({ appId })).toBe(true);
+    expect(
+      await hasEffectivePublishedScheduledTasks({ appId, publishedVersionId: versionId })
+    ).toBe(false);
+  });
+
+  it('treats a published enabled row as effective', async () => {
+    const versionId = await createAppVersionDoc({
+      appId,
+      tmbId: createEntityId(),
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      versionName: 'published'
+    }).then((version) => String(version._id));
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId,
+      tasks: [makeTask()]
+    });
+    await injectRepo(ScheduledTaskRepoToken).markVersionPublished({
+      appId,
+      versionId,
+      now: new Date()
+    });
+
+    expect(
+      await hasEffectivePublishedScheduledTasks({ appId, publishedVersionId: versionId })
+    ).toBe(true);
   });
 });
 

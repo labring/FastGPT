@@ -66,20 +66,54 @@ export const parseScheduledTasksPayload = (tasks: unknown): ScheduledTaskClientI
 };
 
 /**
- * 该应用是否已进入新版定时任务体系（任一版本存在任务行）。
- * 用于判定旧的应用级单定时器是否还应继续生效：已进入新版体系的旧单定时器会被清除，
- * 避免同一规则被「旧 scheduleTrigger」与「新任务」两条调度路径重复触发。
+ * 新版定时任务是否已对该应用生效：当前已发布版本下存在「已发布」的启用任务行。
+ * 未发布的草稿任务行不算生效——未迁移的应用可能只有草稿，旧单定时器仍应继续生效。
  */
-export const hasAnyScheduledTaskRows = async ({
+export const hasEffectivePublishedScheduledTasks = async ({
   appId,
+  publishedVersionId,
   tx
 }: {
   appId: string;
+  publishedVersionId?: string;
   tx?: DbSession;
 }): Promise<boolean> => {
+  if (!publishedVersionId) return false;
   const repo = injectRepo(ScheduledTaskRepoToken);
-  const versionIds = await repo.listVersionIdsWithData({ appId, tx });
-  return versionIds.length > 0;
+  const rows = await repo.listByAppId({ appId, versionId: String(publishedVersionId), tx });
+  return rows.some((row) => row.isPublished);
+};
+
+/**
+ * 旧的应用级单定时器（scheduleTrigger）与新版任务的交接判定。
+ *
+ * - `legacyConfigExists`：旧单定时器仍写在应用记录上（尚未被迁移或主动清除）。
+ * - `legacyConfigInRequest`：本次提交的 chatConfig 仍带旧单定时器。
+ * - `newTaskSystemEffective`：新版任务已接管该应用（已发布版本的启用任务行已发布，
+ *   或本次发布带出启用任务行）。
+ *
+ * 判定：旧单定时器只在「本次提交仍带旧配置、且新版任务尚未接管」时继续生效——未迁移的
+ * 纯旧应用保留存量调度，直到迁移把旧配置转成任务行；新版任务一旦接管（或本次发布带出
+ * 启用任务），旧单定时器一律清除，已清除的旧配置也不会被 chatConfig 里残留的旧值复活。
+ */
+export const resolveLegacyTriggerHandover = ({
+  isPublish,
+  legacyConfigExists,
+  legacyConfigInRequest,
+  newTaskSystemEffective
+}: {
+  isPublish: boolean;
+  legacyConfigExists: boolean;
+  legacyConfigInRequest: boolean;
+  newTaskSystemEffective: boolean;
+}): { useLegacyTrigger: boolean; clearLegacyTrigger: boolean } => {
+  if (!isPublish) return { useLegacyTrigger: false, clearLegacyTrigger: false };
+
+  const useLegacyTrigger = legacyConfigInRequest && !newTaskSystemEffective;
+  return {
+    useLegacyTrigger,
+    clearLegacyTrigger: !useLegacyTrigger && legacyConfigExists
+  };
 };
 
 /** 行 DTO → 编辑器工作副本任务项（剔除调度与归属字段）。 */
