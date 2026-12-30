@@ -1,0 +1,4 @@
+interface:
+  display_name: "FastGPT 验收用例设计"
+  short_description: '盘点和维护接口、UI 与集成验收用例，仅盘点时只读'
+  default_prompt: '使用 $fastgpt-test-design 盘点已有用例，为本次需求补齐可复现的集成验收用例，默认不执行。'

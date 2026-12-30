@@ -1,0 +1,4 @@
+interface:
+  display_name: 'FastGPT 发布部署验收'
+  short_description: "在隔离主机验证部署与中文 UI，交付截图报告并按约定保留或清理环境"
+  default_prompt: "使用 $fastgpt-release-verify 按指定模板与版本在隔离主机验收，交付截图报告，按约定保留或清理环境。"

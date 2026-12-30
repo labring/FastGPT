@@ -10,7 +10,7 @@
 
 ## PR 分工
 
-主仓与 Pro 的普通 PR 优先实现 MongoDB、不改 OceanBase；首次接入与后续增量适配均由独立 OceanBase 流水线（`$oceanbase-adapt`）提交 PR。
+主仓与 Pro 的普通 PR 优先实现 MongoDB、不改 OceanBase；首次接入与后续增量适配均由独立 OceanBase 适配流水线提交 PR。
 
 ### 普通 PR（MongoDB 优先）分类与留口红线
 
@@ -32,7 +32,7 @@
 
 ### OceanBase 流水线 PR
 
-运行 `pnpm --silent db:ob:inspect -- --gaps` 发现缺口并按业务域合批领单，按 `$oceanbase-adapt` 与 [OceanBase 规范](./oceanbase.md) 补齐实现、收紧契约与清理过渡降级，双库验证通过后独立提 PR，不修改 MongoDB。例如给已有双库仓储增加游标分页，普通 PR 验证 MongoDB 结果与首页/续页执行计划，独立适配 PR 再对拍双库并验证 SeekDB 首页/续页执行计划。两者均须遵守 DAL 边界与批量操作规范。
+运行 `pnpm --silent db:ob:inspect -- --gaps` 发现缺口并按业务域合批领单，按 [OceanBase 规范](./oceanbase.md) 补齐实现、收紧契约与清理过渡降级，双库验证通过后独立提 PR，不修改 MongoDB。例如给已有双库仓储增加游标分页，普通 PR 验证 MongoDB 结果与首页/续页执行计划，独立适配 PR 再对拍双库并验证 SeekDB 首页/续页执行计划。两者均须遵守 DAL 边界与批量操作规范。
 
 ## 0. 核心不变量
 
@@ -155,8 +155,10 @@ Mongo 的过滤、计数、排序与原子更新在 `ReadSchema` 之前按原始
 
 ### 3.8 Schema 与索引
 
-- 集合通过 `defineMongoCollection({ name, datasource, schema, indexes })` 声明，集合名与数据源和历史物理集合逐字符一致，并登记 `packages/dal/db/repos/registry.ts`（Pro 登记 `proMongoCollections`）。
-- 索引只写在 `indexes` 数组，新增索引命名 `fg_<table_short>_<purpose>[_vN]`（≤63 ASCII 字节）；禁止字段内联索引、`schema.index()` 与 `deprecated: true` 墓碑。删除索引按 [AGENTS.md · 数据库与索引规范](../../AGENTS.md#数据库与索引规范) 两版本收缩。校验 `requiredIndexes` 替代索引已就绪，兼容 DBA 已隐藏的旧索引。
+- 新建或迁移的集合通过 `@fastgpt/dal/db/mongo/collection` 导出的 `defineMongoCollection({ name, datasource, schema, indexes })` 声明，传入原生 `Schema` 和显式 `indexes`。存量未迁移 Schema 用 `defineIndex`。集合名与数据源和历史物理集合逐字符一致，并登记 `packages/dal/db/repos/registry.ts`（Pro 登记 `proMongoCollections`）。
+- 索引只写在 `indexes` 数组，新增索引命名 `fg_<table_short>_<purpose>[_vN]`（≤63 ASCII 字节）；存量无前缀索引冻结。禁止字段内联索引、`schema.index()` 和新增 `deprecated: true` 永久标记。
+- Mongo 启动时仅异步补建索引，不自动删除。删除或变更索引属性分两版完成。N 版移除旧声明及查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 添加统一清理迁移。
+- 复用 `createMongoIndexCleanupMigration` 与 `dropManagedMongoIndexIfExists`，精确匹配名称、键和选项。遵守 `MONGO_DEPRECATE_INDEX`，确认 `requiredIndexes` 替代索引已就绪，兼容 DBA 已隐藏的旧索引，保留客户自建及来源不明的索引。见[多库仓储架构](../design/common/dal/multi-db-repository-architecture.md)和[索引同步设计](../design/common/mongo-index-sync-strategy.md)。
 - 新增或改动查询条件、排序时，用真实 Mongo 的 `explain('executionStats')` 确认命中预期索引、无 `COLLSCAN` 与阻塞排序；小表例外须写明理由。
 
 ## 4. 事务、并发与副作用

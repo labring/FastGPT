@@ -1,0 +1,4 @@
+interface:
+  display_name: 'FastGPT PR 回补'
+  short_description: "核对回补范围与 Pro 兼容性，按授权推送并单独处理版本文档"
+  default_prompt: "使用 $fastgpt-pr-backport 将本次指定的已合入 PR 回补到指定维护分支，验证后按授权处理推送和版本文档。"

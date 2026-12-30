@@ -37,3 +37,14 @@ pnpm test packages/global/test/common/error/s3.test.ts -- -t 'raw string EntityT
 - `pnpm lint` 通过 Turbo 执行各 workspace 已声明的 lint 脚本；`pnpm lint:diff` 对当前变更行执行根目录 ESLint 增量门禁（支持 `--base <ref>` 与 `--staged`）。
 - `pnpm initIcon` 更新图标资源，`pnpm gen:theme-typings` 生成 Chakra UI 主题类型。
 - 新增语言或翻译命名空间后，用 `pnpm generate:i18n-loaders` 更新加载器，`pnpm check:i18n-loaders` 验证生成结果。
+
+## 代码目录
+
+| 改动 | 位置 |
+| --- | --- |
+| 主应用页面、API 与应用侧服务 | `projects/app/src/`，其中 Next.js API 路由在 `pages/api/`，业务页面组件在 `pageComponents/` |
+| 共享业务类型与 API 合约 | `packages/global/`，接口专用 Schema 和 OpenAPI Path 在 `packages/global/openapi/` |
+| 服务端业务、MongoDB 模型、向量库与工作流执行 | `packages/service/`。Redis 数据访问在 `packages/dal/`，工作流定义与编辑工具在 `packages/workflow-core/` |
+| 共享 UI 与翻译 | `packages/web/`。语言资源在 `i18n/`，支持的语言以 [LocaleList](../../packages/global/common/i18n/type.ts) 为准 |
+| CLI、SDK 与独立服务 | 官方 CLI 在 `cli/`，SDK 在 `sdk/`。代码沙箱在 `projects/code-sandbox/`，MCP 服务在 `projects/mcp_server/`，插件市场在 `projects/marketplace/`。外部插件见 [FastGPT-plugin](https://github.com/labring/fastgpt-plugin) |
+| 商业版、产品文档与部署 | `pro/` 是 Git 子模块，文档站在 `document/`，Compose 模板、生成脚本和 Kubernetes 清单在 [deploy/](../../deploy/) |

@@ -1,0 +1,7 @@
+interface:
+  display_name: "FastGPT PR 审查"
+  short_description: "审查 FastGPT PR 的需求、设计、规范、行为风险和改动范围"
+  default_prompt: "使用 $fastgpt-pr-review 审查这个 PR。核对完整讨论、主仓和 Pro 的实际改动，按证据区分必须修复项、讨论项和建议。只输出报告，不发布评论。"
+
+policy:
+  allow_implicit_invocation: false

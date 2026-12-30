@@ -23,7 +23,7 @@ Follow [the domain glossary](./CONTEXT.md). Use these page contracts:
 - Reference: responsibility, inputs, configuration, outputs, boundaries, verified example.
 - Concept: object relationships, selection criteria, links to tasks and references.
 
-Frontmatter supports `title`, `description`, `icon`, `draft`, `releaseTime`, `sidebarTag`, and `upgradeTags`. Setting `draft: true` excludes a locale page from routes, navigation, search, sitemap, static index, and LLM exports; run `pnpm --dir document initDocToc` when publishing a draft. Quote values containing a colon. Use `<Alert context="info">` from `@/components/docs/Alert` for reader notices and tips instead of plain Markdown `>` blockquotes (use `context="warning"` or `context="error"` only for warnings/risks). Capture full-screen UI screenshots with clear red highlight boxes marking the relevant controls, use descriptive image alt text, inspect media for credentials and private data, and keep research screenshots separate from approved public assets. Keep every committed image and generated optimized asset within 200 KB—by resizing (for example scaling HiDPI captures to ~1200–1500 px wide), tuning compression, or converting formats such as via `node document/script/prepareScreenshots.mjs`—without sacrificing readability; if an image cannot stay under 200 KB without becoming too blurry, stop and notify the user instead of over-compressing it.
+Frontmatter supports `title`, `description`, `icon`, `draft`, `releaseTime`, `sidebarTag`, and `upgradeTags`. Setting `draft: true` excludes a locale page from routes, navigation, search, sitemap, static index, and LLM exports; run `pnpm --dir document initDocToc` when publishing a draft. Quote values containing a colon. Use `<Alert context="info">` from `@/components/docs/Alert` for reader notices and tips instead of plain Markdown `>` blockquotes (use `context="warning"` or `context="error"` only for warnings/risks). See [Screenshots and media](#screenshots-and-media) for image requirements.
 
 ```mdx
 ---
@@ -35,6 +35,12 @@ description: Choose Chat Agent, Chat Agent V2, or Workflow for a task.
 ```
 
 Use explicit locale routes for internal content links. Preserve useful heading IDs when reorganizing sections. Existing links should reach the same topic or a precise successor. For a justified consolidation, add a direct permanent redirect in `document/middleware.ts` and update callers. Deployment YAML edits require explicit user confirmation.
+
+## Screenshots and media
+
+- Capture the full application screen with enough navigation context to locate the action. Mark the relevant controls with complete red outlines. Hide development overlays, extensions, internal addresses, credentials and personal data. Keep research captures separate from approved public assets.
+- Store originals in `document/public/imgs/<topic>/`. Run `node document/script/prepareScreenshots.mjs` from the repository root. Prefer the optimized `/imgs/optimized/<topic>/<name>.png.webp` in MDX, retain the original for zoom and write descriptive alt text.
+- Keep each committed original and optimized file at or below 200,000 bytes. Try resizing HiDPI captures to 1200–1500 pixels wide, tuning compression or changing format. Inspect text, values and outlines at reading size. If clarity would suffer, report the smallest readable size and suggest splitting the steps or agreeing on a size exception.
 
 ## Navigation and discovery
 

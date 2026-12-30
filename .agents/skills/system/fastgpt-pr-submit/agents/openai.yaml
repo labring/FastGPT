@@ -1,0 +1,4 @@
+interface:
+  display_name: "FastGPT PR 提交"
+  short_description: "核对目标分支、主仓与 Pro 差异，验证后创建或更新 PR"
+  default_prompt: "使用 $fastgpt-pr-submit 按本次要求创建或更新 PR，先核对目标基线、实际差异及关联 Pro 改动，验证后推送并回读。"
