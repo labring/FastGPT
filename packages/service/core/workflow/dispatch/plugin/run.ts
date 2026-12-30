@@ -52,6 +52,8 @@ export const loadPluginWorkflowTool = async ({
   pluginId,
   version,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   lang
 }: {
   source: AppToolSourceEnum.personal | AppToolSourceEnum.commercial;
@@ -59,6 +61,8 @@ export const loadPluginWorkflowTool = async ({
   pluginId: string;
   version?: string;
   tmbId?: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   lang?: RunWorkflowProps['lang'];
 }): Promise<{
   workflowTool: AppToolRuntimeType;
@@ -74,6 +78,8 @@ export const loadPluginWorkflowTool = async ({
       appId,
       versionId: version,
       tmbId: tmbId ?? '',
+      hasVerifiedMember,
+      isAnonymousVisitor,
       type: 'tool'
     });
 
@@ -461,6 +467,8 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       pluginId,
       version,
       tmbId: props.runningUserInfo?.tmbId,
+      hasVerifiedMember: props.runningUserInfo?.hasVerifiedMember,
+      isAnonymousVisitor: props.runningUserInfo?.isAnonymousVisitor,
       lang: props.lang
     });
     workflowTool = loaded.workflowTool;

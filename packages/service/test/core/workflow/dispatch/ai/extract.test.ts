@@ -74,7 +74,9 @@ const createProps = () =>
     ],
     externalProvider: {},
     runningUserInfo: {
-      teamId: 'team_1'
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      hasVerifiedMember: true
     },
     nodeSummary: createNodeSummary(),
     usagePush: vi.fn(),

@@ -195,6 +195,7 @@ const createRawBaseProps = (): RawDispatchSubAgentProps => ({
   runningUserInfo: {
     teamId: TEAM_ID,
     tmbId: 'tmb_1',
+    hasVerifiedMember: true,
     username: 'tester',
     teamName: 'Team',
     memberName: 'Tester',

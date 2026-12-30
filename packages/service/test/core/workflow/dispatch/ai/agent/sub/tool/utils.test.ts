@@ -4,6 +4,7 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import {
@@ -16,8 +17,16 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import type { AppRepository } from '@fastgpt/dal/db/repos/app/repo.type';
-import { getAgentRuntimeTools } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool/utils';
+import { getAgentRuntimeTools as getAgentRuntimeToolsRaw } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool/utils';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
+
+const getAgentRuntimeTools = (
+  params: Parameters<typeof getAgentRuntimeToolsRaw>[0]
+): ReturnType<typeof getAgentRuntimeToolsRaw> =>
+  getAgentRuntimeToolsRaw({
+    hasVerifiedMember: true,
+    ...params
+  });
 
 const {
   authAppByTmbIdMock,
@@ -655,7 +664,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       tools: [
         {
           id: 'workflow_with_external_variable',
-          inputs: [{ key: 'external', mode: 'manual' }],
+          inputs: [{ key: 'external', mode: AgentToolInputModeEnum.manual }],
           config: { external: 'configured value' }
         }
       ]
@@ -773,6 +782,7 @@ describe('getAgentRuntimeTools schema loading', () => {
           config: {},
           toolConfig: {
             mcpToolSet: {
+              toolId: 'mcp_app',
               toolList: [mcpTool]
             }
           }
@@ -807,7 +817,7 @@ describe('getAgentRuntimeTools schema loading', () => {
           inputs: [
             {
               key: 'query',
-              mode: 'agentGenerated'
+              mode: AgentToolInputModeEnum.agentGenerated
             }
           ]
         }
@@ -995,7 +1005,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       getModelToolSchema(httpRequestSchema)
     );
     expect(tools[0].requestSchema.function.parameters).not.toEqual(httpInputSchema);
-    expect(tools[0].toolConfig?.httpTool?.toolId).toBe('http-http_app/create');
+    expect(tools[0].toolConfig?.httpTool).toMatchObject({ toolId: 'http-http_app/create' });
     expect(tools[0].version).toBe('');
     expect(tools[0].promptReference).toEqual({
       name: 'http_app name',
@@ -1091,8 +1101,13 @@ describe('getAgentRuntimeTools schema loading', () => {
 
     expect(tools).toHaveLength(1);
     const mcpTool = tools[0].toolConfig?.mcpTool;
+    const httpTool = tools[0].toolConfig?.httpTool;
     const toolId =
-      mcpTool && 'toolId' in mcpTool ? mcpTool.toolId : tools[0].toolConfig?.httpTool?.toolId;
+      mcpTool && 'toolId' in mcpTool
+        ? mcpTool.toolId
+        : httpTool && 'toolId' in httpTool
+          ? httpTool.toolId
+          : undefined;
     expect(toolId).toContain(`/${tool.name}`);
     expect(authAppByTmbIdMock).not.toHaveBeenCalled();
   });
@@ -1112,7 +1127,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       getModelToolSchema(httpRequestSchema)
     );
     expect(tools[0].requestSchema.function.parameters).not.toEqual(httpInputSchema);
-    expect(tools[0].toolConfig?.httpTool?.toolId).toBe('http-http_app/create');
+    expect(tools[0].toolConfig?.httpTool).toMatchObject({ toolId: 'http-http_app/create' });
   });
 
   it('filters HTTP model schema by inputSchema mode before using requestSchema properties', async () => {
@@ -1134,7 +1149,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       },
       required: ['generated']
     });
-    expect(tools[0].requestSchema.function.parameters.properties).not.toHaveProperty('manual');
+    expect(tools[0].requestSchema.function.parameters?.properties).not.toHaveProperty('manual');
     expect(tools[0].agentGeneratedInputKeys).toEqual(['generated']);
     expect(tools[0].params).toEqual({ manual: 'fixed value' });
   });
@@ -1158,10 +1173,10 @@ describe('getAgentRuntimeTools schema loading', () => {
         })
       ])
     );
-    expect(tools[0].requestSchema.function.parameters.properties).toEqual({
+    expect(tools[0].requestSchema.function.parameters?.properties).toEqual({
       generated: expect.any(Object)
     });
-    expect(tools[0].requestSchema.function.parameters.required).toEqual(['generated']);
+    expect(tools[0].requestSchema.function.parameters?.required).toEqual(['generated']);
   });
 
   it('falls back to member permissions when an MCP tool is not in the resource snapshot', async () => {
@@ -1239,7 +1254,7 @@ describe('getAgentRuntimeTools schema loading', () => {
     expect(tools).toHaveLength(1);
     expect(tools[0].id).toBe('http_slash_apptest');
     expect(tools[0].name).toBe('/test');
-    expect(tools[0].toolConfig?.httpTool?.toolId).toBe('http-http_slash_app//test');
+    expect(tools[0].toolConfig?.httpTool).toMatchObject({ toolId: 'http-http_slash_app//test' });
   });
 
   it('loads system toolset children with parent prompt reference name', async () => {
@@ -1367,7 +1382,13 @@ describe('getAgentRuntimeTools schema loading', () => {
     expect(tools[0].name).toBe('Document search');
     expect(tools[0].inputs.find((input) => input.key === 'query')?.label).toBe('Query');
     expect(tools[0].requestSchema.function.description).toBe('Document search: Search summary');
-    expect(tools[0].requestSchema.function.parameters?.properties?.query).toEqual({
+    expect(
+      (
+        tools[0].requestSchema.function.parameters?.properties as
+          | Record<string, unknown>
+          | undefined
+      )?.query
+    ).toEqual({
       type: 'string'
     });
 
@@ -1432,8 +1453,8 @@ describe('getAgentRuntimeTools schema loading', () => {
         {
           id: 'systemTool-search',
           inputs: [
-            { key: 'manual', mode: 'manual' },
-            { key: 'generated', mode: 'agentGenerated' }
+            { key: 'manual', mode: AgentToolInputModeEnum.manual },
+            { key: 'generated', mode: AgentToolInputModeEnum.agentGenerated }
           ],
           config: {
             manual: 'fixed value',
@@ -1467,7 +1488,7 @@ describe('getAgentRuntimeTools schema loading', () => {
       },
       required: ['generated', 'newInput']
     });
-    expect(tools[0].requestSchema.function.parameters.properties).not.toHaveProperty('manual');
+    expect(tools[0].requestSchema.function.parameters?.properties).not.toHaveProperty('manual');
     expect(tools[0].params).toEqual({ manual: 'fixed value' });
   });
 
@@ -1671,10 +1692,10 @@ describe('getAgentRuntimeTools schema loading', () => {
           id: 'commercial-workflow-tool',
           source: 'system',
           inputs: [
-            { key: 'payload', mode: 'manual' },
-            { key: 'label', mode: 'manual' },
-            { key: 'nullable', mode: 'manual' },
-            { key: 'optionalBlank', mode: 'manual' }
+            { key: 'payload', mode: AgentToolInputModeEnum.manual },
+            { key: 'label', mode: AgentToolInputModeEnum.manual },
+            { key: 'nullable', mode: AgentToolInputModeEnum.manual },
+            { key: 'optionalBlank', mode: AgentToolInputModeEnum.manual }
           ],
           config: {
             payload: '{"enabled":true}',
@@ -1730,7 +1751,7 @@ describe('getAgentRuntimeTools schema loading', () => {
         {
           id: 'commercial-workflow-tool',
           source: 'system',
-          inputs: [{ key: 'payload', mode: 'manual' }],
+          inputs: [{ key: 'payload', mode: AgentToolInputModeEnum.manual }],
           config: { payload: '{"enabled":' }
         }
       ]
@@ -1778,7 +1799,7 @@ describe('getAgentRuntimeTools schema loading', () => {
         {
           id: 'commercial-workflow-tool',
           source: 'system',
-          inputs: [{ key: 'externalVariable', mode: 'manual' }],
+          inputs: [{ key: 'externalVariable', mode: AgentToolInputModeEnum.manual }],
           config: { externalVariable: 'configured value' }
         }
       ]

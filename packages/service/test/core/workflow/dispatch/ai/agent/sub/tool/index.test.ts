@@ -132,7 +132,8 @@ const createDispatchToolProps = (
       memberName: 'Caller member',
       contact: '',
       teamId: 'attacker-team',
-      tmbId: 'caller-tmb'
+      tmbId: 'caller-tmb',
+      hasVerifiedMember: true
     },
     chatId: 'chat',
     uid: 'uid',

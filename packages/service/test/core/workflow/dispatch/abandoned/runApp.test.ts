@@ -5,6 +5,7 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   NodeInputKeyEnum,
   WorkflowIOValueTypeEnum,
@@ -46,7 +47,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'team',
       tmbId: 'parent-tmb',
       name: 'parent'
@@ -160,7 +162,8 @@ describe('abandoned dispatchAppRequest', () => {
       },
       runningUserInfo: {
         tmbId: 'parent-tmb',
-        teamId: 'team'
+        teamId: 'team',
+        hasVerifiedMember: true
       },
       workflowStreamResponse: vi.fn(),
       histories: [],

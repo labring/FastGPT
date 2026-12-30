@@ -812,6 +812,7 @@ describe('InvokeProcessor.handleGetUserInfo', () => {
       uId: String(user._id),
       teamId: String(team._id),
       tmbId: String(member._id),
+      hasVerifiedMember: true,
       permissions: [PluginPermissionEnum['userInfo:read']]
     });
 
@@ -823,5 +824,32 @@ describe('InvokeProcessor.handleGetUserInfo', () => {
       }
     ]);
     expect(userInfo.groups).toEqual([{ name: 'Invoke UserInfo Team' }]);
+  });
+
+  it('拒绝匿名访客和应用级 API Key 通过 handleGetUserInfo 读取发布者用户信息', async () => {
+    const baseSession = {
+      appId: String(new Types.ObjectId()),
+      chatId: String(new Types.ObjectId()),
+      uId: 'external-visitor',
+      teamId: String(new Types.ObjectId()),
+      tmbId: String(new Types.ObjectId()),
+      permissions: [PluginPermissionEnum['userInfo:read']]
+    };
+
+    const anonymousProcessor = new InvokeProcessor({
+      ...baseSession,
+      isAnonymousVisitor: true
+    });
+    const appApiKeyProcessor = new InvokeProcessor({
+      ...baseSession,
+      hasVerifiedMember: false
+    });
+    const unverifiedProcessor = new InvokeProcessor({
+      ...baseSession
+    });
+
+    await expect(anonymousProcessor.handleGetUserInfo()).rejects.toBe(ERROR_ENUM.unAuthorization);
+    await expect(appApiKeyProcessor.handleGetUserInfo()).rejects.toBe(ERROR_ENUM.unAuthorization);
+    await expect(unverifiedProcessor.handleGetUserInfo()).rejects.toBe(ERROR_ENUM.unAuthorization);
   });
 });

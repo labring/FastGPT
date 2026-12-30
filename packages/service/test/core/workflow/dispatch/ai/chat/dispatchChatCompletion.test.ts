@@ -156,7 +156,7 @@ describe('dispatchChatCompletion token summary', () => {
       const result = await dispatchChatCompletion({
         node: { name: 'Chat', inputs: [] },
         histories: [],
-        runningUserInfo: { teamId: 'team' },
+        runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
         runningAppInfo: { teamId: 'team' },
         externalProvider: {},
         params: { userChatInput: 'question' },
@@ -183,7 +183,7 @@ describe('dispatchChatCompletion token summary', () => {
     const result = await dispatchChatCompletion({
       node: { name: 'Chat', inputs: [] },
       histories: [],
-      runningUserInfo: { teamId: 'team' },
+      runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
       runningAppInfo: { teamId: 'team' },
       externalProvider: {},
       params: { userChatInput: 'question' },
@@ -299,7 +299,7 @@ describe('dispatchChatCompletion media file inputs', () => {
               inputs: [{ key: NodeInputKeyEnum.fileUrlList, value: ['global', 'file'] }]
             },
             histories: [],
-            runningUserInfo: { teamId: 'team', tmbId: 'member' },
+            runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
             runningAppInfo: { teamId: 'team' },
             externalProvider: {},
             chatConfig: {
@@ -389,7 +389,8 @@ describe('dispatchChatCompletion media file inputs', () => {
         memberName: 'Member',
         contact: '',
         teamId: 'team',
-        tmbId: 'member'
+        tmbId: 'member',
+        hasVerifiedMember: true
       },
       uid: 'user-1',
       chatId: 'chat-1',
@@ -824,7 +825,7 @@ describe('dispatchChatCompletion empty input guard', () => {
     return dispatchChatCompletion({
       node: { name: 'Chat', inputs: [] },
       histories: [],
-      runningUserInfo: { teamId: 'team' },
+      runningUserInfo: { teamId: 'team', tmbId: 'member', hasVerifiedMember: true },
       runningAppInfo: { teamId: 'team' },
       externalProvider: {},
       params,

@@ -891,7 +891,8 @@ describe('WorkflowCheckpoint runtime integration', () => {
             memberName: 'm',
             contact: '',
             teamId: '654a4107c32f3bf5f998452f',
-            tmbId: '65ab7007462ada7dbb899948'
+            tmbId: '65ab7007462ada7dbb899948',
+            hasVerifiedMember: true
           },
           timezone: 'Asia/Shanghai',
           uid: 'u1',

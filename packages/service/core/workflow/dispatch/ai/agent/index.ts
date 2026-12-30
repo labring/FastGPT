@@ -424,6 +424,8 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       selectedDataset: datasetParams?.datasets,
       authTmbId: datasetParams?.authTmbId,
       tmbId: runningUserInfo.tmbId,
+      hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+      isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
       timezone,
       maxFileAmount: fileContext.limits.maxFileAmount
     });
@@ -439,6 +441,8 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         userId: sandboxContext.userId,
         chatId: sandboxContext.chatId,
         tmbId: runningUserInfo.tmbId,
+        hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+        isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         needSandboxRuntime: effectiveUseAgentSandbox,
         sandboxEntrypoint: effectiveSandboxEntrypoint,
         sandboxEntrypointScope: `${runningAppInfo.sourceType}:${runningAppInfo.sourceId}:node:${nodeId}`,
@@ -486,6 +490,8 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
     } = await getSubapps({
       tools: selectedTools,
       tmbId: runningUserInfo.tmbId,
+      hasVerifiedMember: runningUserInfo.hasVerifiedMember,
+      isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
       lang
     });
     const loopMessages = buildAgentLoopCoreRequestMessages({ messages: requestMessages });

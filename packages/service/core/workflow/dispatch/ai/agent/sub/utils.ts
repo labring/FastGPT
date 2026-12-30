@@ -29,10 +29,14 @@ export type RuntimePromptRefMeta = {
  */
 export const getSubapps = async ({
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   tools,
   lang
 }: {
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   tools: AgentToolType[];
   lang?: localeType;
 }): Promise<{
@@ -48,6 +52,8 @@ export const getSubapps = async ({
   const formatTools = await getAgentRuntimeTools({
     tools,
     tmbId,
+    hasVerifiedMember,
+    isAnonymousVisitor,
     lang
   });
   const registerPromptReference = (

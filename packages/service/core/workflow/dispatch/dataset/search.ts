@@ -14,6 +14,7 @@ import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
+import { canUseMemberAcl } from '../../../../support/permission/utils';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import { filterDatasetsByTmbId } from '../../../dataset/utils';
@@ -105,10 +106,11 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg
     }
   } = props as DatasetSearchProps;
-  const { tmbId, isAnonymousVisitor } = runningUserInfo;
+  const { tmbId, hasVerifiedMember, isAnonymousVisitor } = runningUserInfo;
   const userInfo = {
     teamId: runningUserInfo.teamId || teamId,
     tmbId,
+    ...(hasVerifiedMember !== undefined ? { hasVerifiedMember } : {}),
     ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
   };
 
@@ -142,6 +144,9 @@ export const dispatchDatasetSearch = async (
 
   try {
     const requestedDatasetIds = toUniqueNormalizedIds(datasets.map((item) => item.datasetId));
+    if (authTmbId && !canUseMemberAcl(userInfo)) {
+      return emptyResult;
+    }
     const datasetIds = authTmbId
       ? await filterDatasetsByTmbId({
           datasetIds: requestedDatasetIds,
@@ -167,7 +172,11 @@ export const dispatchDatasetSearch = async (
     // 全量加载并鉴权所有目标知识库；检索模型按搜索模式解析（纯全文仅解析首库模型，语义/混合严格校验全部库）。
     const resolvedDatasets = await loadWorkflowDatasetResources({
       datasetIds,
-      tmbId
+      tmbId,
+      ...(userInfo.hasVerifiedMember !== undefined
+        ? { hasVerifiedMember: userInfo.hasVerifiedMember }
+        : {}),
+      ...(userInfo.isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
     });
     if (resolvedDatasets.length === 0) {
       return emptyResult;

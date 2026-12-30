@@ -479,12 +479,16 @@ export const getInlineMcpToolSetRuntimeNodes = async ({
 export const rewriteRuntimeWorkFlow = async ({
   teamId,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   nodes,
   edges,
   lang
 }: {
   teamId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   nodes: RuntimeNodeItemType[];
   edges: RuntimeEdgeItemType[];
   lang?: localeType;
@@ -539,7 +543,13 @@ export const rewriteRuntimeWorkFlow = async ({
 
   const getAuthorizedToolSet = async (toolSetId: string) => {
     try {
-      return await loadWorkflowAppResource({ appId: toolSetId, tmbId, type: 'tool' });
+      return await loadWorkflowAppResource({
+        appId: toolSetId,
+        tmbId,
+        hasVerifiedMember,
+        isAnonymousVisitor,
+        type: 'tool'
+      });
     } catch {
       return undefined;
     }

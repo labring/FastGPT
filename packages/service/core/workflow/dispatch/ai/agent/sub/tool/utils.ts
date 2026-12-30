@@ -106,10 +106,14 @@ const getAgentRuntimeToolId = ({ pluginId, source }: { pluginId: string; source?
 export const getAgentRuntimeTools = async ({
   tools,
   tmbId,
+  hasVerifiedMember,
+  isAnonymousVisitor,
   lang
 }: {
   tools: AgentToolType[];
   tmbId: string;
+  hasVerifiedMember?: boolean;
+  isAnonymousVisitor?: boolean;
   lang?: localeType;
 }): Promise<SubAppInitType[]> => {
   const resourceContext = getWorkflowResourceContext();
@@ -520,6 +524,8 @@ export const getAgentRuntimeTools = async ({
 
     return loadWorkflowAppResource({
       tmbId,
+      hasVerifiedMember,
+      isAnonymousVisitor,
       appId: toolSetId,
       type: 'tool'
     });
@@ -534,6 +540,8 @@ export const getAgentRuntimeTools = async ({
         const authAppPromise = authAppId
           ? loadWorkflowAppResource({
               tmbId,
+              hasVerifiedMember,
+              isAnonymousVisitor,
               appId: authAppId,
               type: 'tool',
               ...(idSource === AppToolSourceEnum.mcp || idSource === AppToolSourceEnum.http
