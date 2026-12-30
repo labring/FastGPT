@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
+import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { createAppVersionDoc, deleteAppVersionDocs } from '@test/utils/appVersionFixture';
@@ -13,7 +15,17 @@ import {
 const TASKS_COLLECTION_NAME = 'app_scheduled_tasks';
 const LEGACY_CRON = '0 8 * * *';
 
+/** 本文件用到的应用主键：清理只覆盖这些应用，不影响同库其它测试。 */
+const TEST_APP_IDS = [
+  '65f000000000000000000001',
+  '65f000000000000000000002',
+  '65f000000000000000000003',
+  '65f000000000000000000004',
+  '65f000000000000000000005'
+];
+
 const getTasksCollection = () => connectionMongo.connection.collection(TASKS_COLLECTION_NAME);
+const getAppsCollection = () => connectionMongo.connection.collection('apps');
 
 const createVersion = async ({ appId, time }: { appId: string; time: string }) =>
   String(
@@ -62,14 +74,16 @@ const listRows = (appId: string, versionId: string) =>
 describe('migrateScheduledTaskVersionApp', () => {
   beforeEach(async () => {
     await Promise.all([
-      deleteAppDocs({}),
-      deleteAppVersionDocs({}),
-      getTasksCollection().deleteMany({})
+      deleteAppDocs({ _id: { $in: TEST_APP_IDS } }),
+      deleteAppVersionDocs({ appId: { $in: TEST_APP_IDS } }),
+      getTasksCollection().deleteMany({
+        appId: { $in: TEST_APP_IDS.map((id) => new Types.ObjectId(id)) }
+      })
     ]);
   });
 
   it('replays an interrupted app without duplicating rows or rewriting row identity', async () => {
-    const appId = '65f000000000000000000001';
+    const appId = TEST_APP_IDS[0]!;
     const teamId = '65f0000000000000000000a1';
     const publishedVersionId = await createVersion({
       appId,
@@ -131,7 +145,7 @@ describe('migrateScheduledTaskVersionApp', () => {
   });
 
   it('applies the version published inside the transaction instead of a stale scan pointer', async () => {
-    const appId = '65f000000000000000000002';
+    const appId = TEST_APP_IDS[1]!;
     const teamId = '65f0000000000000000000a2';
     const oldPublishedVersionId = await createVersion({
       appId,
@@ -191,8 +205,117 @@ describe('migrateScheduledTaskVersionApp', () => {
     expect(await listRows(appId, oldPublishedVersionId)).toHaveLength(0);
   });
 
+  it('converges on a version published while the migration is running', async () => {
+    const appId = TEST_APP_IDS[3]!;
+    const teamId = '65f0000000000000000000a4';
+    const stalePublishedVersionId = await createVersion({
+      appId,
+      time: '2026-01-01T00:00:00.000Z'
+    });
+    const concurrentPublishedVersionId = await createVersion({
+      appId,
+      time: '2026-01-02T00:00:00.000Z'
+    });
+    await insertAppDoc({
+      _id: appId,
+      teamId,
+      publishedVersionId: stalePublishedVersionId
+    });
+    // 并发发布的新版本已经带了一条已发布任务行。
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId: concurrentPublishedVersionId,
+      tasks: [
+        {
+          id: createEntityId(),
+          name: '并发发布任务',
+          enabled: true,
+          rule: { type: 'daily', timezone: 'Asia/Shanghai', time: '11:00' },
+          globalVariables: [],
+          presetText: '',
+          files: []
+        }
+      ]
+    });
+    await getTasksCollection().updateMany(
+      { versionId: concurrentPublishedVersionId },
+      { $set: { isPublished: true, nextRunAt: new Date('2026-01-02T03:00:00.000Z') } }
+    );
+    const unboundRowId = await insertUnboundTaskRow({ appId, teamId, name: '历史任务' });
+
+    // 在事务读到应用之后、写入之前并发发布：事务应因读冲突中止并重跑，
+    // 重跑后按新的发布指针落位，不会把并发发布的新版撤下。
+    const appVersionRepo = resolveRepoInstance(AppVersionRepoToken, getDbRuntime('mongo'));
+    const originalFindLatestByAppId = appVersionRepo.findLatestByAppId.bind(appVersionRepo);
+    let injected = false;
+    appVersionRepo.findLatestByAppId = async (params) => {
+      const result = await originalFindLatestByAppId(params);
+      if (!injected) {
+        injected = true;
+        await getAppsCollection().updateOne(
+          { _id: new Types.ObjectId(appId) },
+          { $set: { publishedVersionId: new Types.ObjectId(concurrentPublishedVersionId) } }
+        );
+      }
+      return result;
+    };
+    try {
+      await migrateScheduledTaskVersionApp({ appId });
+    } finally {
+      appVersionRepo.findLatestByAppId = originalFindLatestByAppId;
+    }
+
+    // 未绑定行落到并发发布后的生效版本上，旧指针版本没有拿到行。
+    const concurrentRows = await listRows(appId, concurrentPublishedVersionId);
+    expect(concurrentRows.map((row) => row.clientId)).toContain('legacy-row:' + unboundRowId);
+    expect(concurrentRows.every((row) => row.isPublished)).toBe(true);
+    expect(await listRows(appId, stalePublishedVersionId)).toHaveLength(0);
+  });
+
+  it('keeps the schedule of apps that need no backfill', async () => {
+    const appId = TEST_APP_IDS[4]!;
+    const teamId = '65f0000000000000000000a5';
+    const publishedVersionId = await createVersion({ appId, time: '2026-01-01T00:00:00.000Z' });
+    await insertAppDoc({ _id: appId, teamId, publishedVersionId });
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId: publishedVersionId,
+      tasks: [
+        {
+          id: createEntityId(),
+          name: '间隔任务',
+          enabled: true,
+          rule: {
+            type: 'interval',
+            timezone: 'Asia/Shanghai',
+            intervalValue: 30,
+            intervalUnit: 'minute'
+          },
+          globalVariables: [],
+          presetText: '',
+          files: []
+        }
+      ]
+    });
+    const nextRunAt = new Date('2026-01-01T10:30:00.000Z');
+    await getTasksCollection().updateMany(
+      { appId: new Types.ObjectId(appId) },
+      { $set: { isPublished: true, nextRunAt } }
+    );
+
+    const outcome = await migrateScheduledTaskVersionApp({ appId });
+    expect(outcome.rowsRewritten).toBe(false);
+    expect(outcome.skipped).toBe(false);
+
+    // 未改动的应用不被重算下次执行时间：间隔规则的时间槽不会被整体平移。
+    const rows = await listRows(appId, publishedVersionId);
+    expect(rows[0]!.nextRunAt?.getTime()).toBe(nextRunAt.getTime());
+  });
+
   it('treats a dangling published pointer as no published version and keeps the content', async () => {
-    const appId = '65f000000000000000000003';
+    const appId = TEST_APP_IDS[2]!;
     const teamId = '65f0000000000000000000a3';
     const draftVersionId = await createVersion({ appId, time: '2026-01-01T00:00:00.000Z' });
     await insertAppDoc({

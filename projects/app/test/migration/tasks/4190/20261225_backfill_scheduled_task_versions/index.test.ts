@@ -41,7 +41,10 @@ vi.mock(
 );
 
 import { backfillScheduledTaskVersions } from '@/migration/tasks/4190/20261225_backfill_scheduled_task_versions';
-import { migrateScheduledTaskVersionApp } from '@/migration/tasks/4190/20261225_backfill_scheduled_task_versions/service';
+import {
+  migrateScheduledTaskVersionApp,
+  readScheduledTaskVersionValidationBatch
+} from '@/migration/tasks/4190/20261225_backfill_scheduled_task_versions/service';
 
 type MigrationState = {
   checkpoint: Record<string, unknown> | undefined;
@@ -161,5 +164,35 @@ describe('backfillScheduledTaskVersions failure handling', () => {
     expect(retryFail).not.toHaveBeenCalled();
     expect(state.failedRecords).toEqual([]);
     expect(result.scannedApps).toBe(2);
+  });
+
+  it('fails with the validation snapshot when the completion check reports violations', async () => {
+    await createLegacyApp(APP_ID_A);
+
+    const actualService = await vi.importActual<
+      typeof import('@/migration/tasks/4190/20261225_backfill_scheduled_task_versions/service')
+    >('@/migration/tasks/4190/20261225_backfill_scheduled_task_versions/service');
+    vi.mocked(migrateScheduledTaskVersionApp).mockImplementation(async ({ appId }) =>
+      actualService.migrateScheduledTaskVersionApp({ appId })
+    );
+    // 完成校验不通过：应用阶段成功，但校验阶段必须按快照失败。
+    vi.mocked(readScheduledTaskVersionValidationBatch).mockImplementationOnce(async () => ({
+      lastId: APP_ID_A,
+      scanned: 1,
+      violations: [APP_ID_A]
+    }));
+
+    const state: MigrationState = { checkpoint: undefined, failedRecords: [] };
+    const { context, fail } = createContext(state);
+
+    await expect(backfillScheduledTaskVersions(context)).rejects.toThrow('validation failed');
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(state.failedRecords).toEqual([
+      {
+        stageKey: 'validation',
+        data: { appId: APP_ID_A },
+        reason: { message: 'Legacy trigger not cleared or task version binding missing' }
+      }
+    ]);
   });
 });

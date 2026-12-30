@@ -1,4 +1,5 @@
 import { resolveRepoInstance } from '@fastgpt/dal/db/container';
+import { DbTransactionConflictError } from '@fastgpt/dal/db/errors';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
@@ -321,8 +322,11 @@ export const migrateScheduledTaskVersionApp = async ({
         await tasks.deleteMany({ appId: appOid, ...emptyVersionFilter }, { session });
       }
 
-      // 发布语义：以事务内核对过的发布指针为准，并发发布由事务冲突重试后重新读取收敛。
-      if (effectivePublishedVersionId !== undefined) {
+      // 发布语义：只在本次确实改写了任务行时才重新标记。
+      // 未改动的应用保持既有 nextRunAt —— markVersionPublished 会按 now 重算，
+      // 对间隔规则等于整体平移时间槽，迁移不该改动与本次回填无关的应用。
+      // 以事务内核对过的发布指针为准，并发发布由事务冲突重试后重新读取收敛。
+      if (effectivePublishedVersionId !== undefined && rowsRewritten) {
         await taskRepo.markVersionPublished({
           appId,
           versionId: effectivePublishedVersionId,
@@ -335,6 +339,22 @@ export const migrateScheduledTaskVersionApp = async ({
           { $set: { enabled: false, updatedAt: new Date() } },
           { session }
         );
+      }
+
+      // 切换生效版前用「最新已提交状态」复核发布指针。
+      // 事务内的快照读看不到事务外已提交的并发发布：Mongo 只在写冲突时中止事务，
+      // 同值写还会被优化掉，因此这里用非会话读复核 —— 指针已变说明期间发生过发布，
+      // 本次事务必须中止并按新指针重跑，避免用旧指针把新版撤下。
+      if (rowsRewritten || legacyTrigger) {
+        const latestPublishedVersionId = await apps
+          .findOne({ _id: appOid }, { projection: { publishedVersionId: 1 } })
+          .then((doc) => (doc?.publishedVersionId ? String(doc.publishedVersionId) : undefined));
+        if (latestPublishedVersionId !== publishedVersionId) {
+          throw new DbTransactionConflictError(
+            undefined,
+            'Concurrent publish detected during scheduled task version backfill'
+          );
+        }
       }
 
       return { appId, legacyMigrated, backfilled, rowsRewritten, skipped: false };
