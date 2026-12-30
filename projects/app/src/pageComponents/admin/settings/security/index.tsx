@@ -1,10 +1,12 @@
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import React, { useEffect, useMemo } from 'react';
-import { Box, Textarea, SimpleGrid } from '@chakra-ui/react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Box, Button, Textarea, SimpleGrid } from '@chakra-ui/react';
 import { useForm, Controller, useWatch } from 'react-hook-form';
 import { useDomainConfig } from '@/web/common/system/useDomainConfig';
 import AdminSettingPage from '@/pageComponents/admin/settings/AdminSettingPage';
 import AdminSettingSection from '@/pageComponents/admin/settings/AdminSettingSection';
+import AllowlistModal from './AllowlistModal';
+import { InternalIpAllowlistSchema } from '@fastgpt/global/common/system/internalIpAllowlist';
 import AdminSwitchRow from '@/pageComponents/admin/settings/AdminSwitchRow';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
@@ -38,6 +40,7 @@ const SecuritySettingComponent = () => {
   const form = useForm<SecurityConfigForm>({
     defaultValues: {
       checkInternalIp: false,
+      internalIpAllowlist: [],
       csrfEnabled: true,
       authCookieSecure: false,
       skipFileTypeCheck: false,
@@ -50,29 +53,29 @@ const SecuritySettingComponent = () => {
   });
   const { control, handleSubmit, reset, register } = form;
 
+  const allowlist = useWatch({ control, name: 'internalIpAllowlist' });
+  const [editingAllowlist, setEditingAllowlist] = useState(false);
   const checkExternalFile = useWatch({ control, name: 'checkExternalFile' });
   const allowedOriginsEnabled = useWatch({ control, name: 'allowedOriginsEnabled' });
 
   useEffect(() => {
     if (effectiveConfig && Object.keys(effectiveConfig).length > 0) {
       /** 读取保留的非法旧值也要能显示和编辑；不在页面初始化时丢弃或写回数据库。 */
-      const toListText = (value: unknown): string => {
-        if (value === undefined) return '';
-        if (typeof value === 'string') return value;
-        if (Array.isArray(value)) {
-          return value
-            .map((item) => (typeof item === 'string' ? item : JSON.stringify(item)))
-            .join('\n');
-        }
-        return JSON.stringify(value) ?? '';
+      const toList = (value: unknown): string[] => {
+        if (value === undefined) return [];
+        const items = Array.isArray(value) ? value : [value];
+        return items.map((item) =>
+          typeof item === 'string' ? item : (JSON.stringify(item) ?? '')
+        );
       };
 
       reset({
         ...effectiveConfig,
         allowedOriginsEnabled:
           effectiveConfig.allowedOriginsEnabled ?? Boolean(effectiveConfig.allowedOrigins?.length),
-        allowedOriginsText: toListText(effectiveConfig.allowedOrigins),
-        fileUrlWhitelistText: toListText(effectiveConfig.fileUrlWhitelist)
+        internalIpAllowlist: toList(effectiveConfig.internalIpAllowlist),
+        allowedOriginsText: toList(effectiveConfig.allowedOrigins).join('\n'),
+        fileUrlWhitelistText: toList(effectiveConfig.fileUrlWhitelist).join('\n')
       });
     }
   }, [effectiveConfig, reset]);
@@ -85,7 +88,18 @@ const SecuritySettingComponent = () => {
         .map((item) => item.trim())
         .filter(Boolean);
 
+    const { internalIpAllowlist } = formData;
+    const changed = form.getFieldState('internalIpAllowlist').isDirty;
+    if (
+      formData.checkInternalIp &&
+      !InternalIpAllowlistSchema.safeParse(internalIpAllowlist).success
+    ) {
+      setEditingAllowlist(true);
+      return;
+    }
+
     const payload = {
+      ...(changed && formData.checkInternalIp ? { internalIpAllowlist } : {}),
       checkInternalIp: Boolean(formData.checkInternalIp),
       csrfEnabled: Boolean(formData.csrfEnabled),
       authCookieSecure: Boolean(formData.authCookieSecure),
@@ -125,6 +139,27 @@ const SecuritySettingComponent = () => {
                 name={field.name}
                 label={t('admin:internal_ip_access_blocking_ssrf')}
                 tooltip={t('admin:when_enabled_outgoing_http_requests_from_the_main_site_are_b')}
+                beforeSwitch={
+                  field.value && (
+                    <Button
+                      variant={'link'}
+                      size={'sm'}
+                      color="primary.600"
+                      _hover={{ textDecoration: 'none' }}
+                      _focusVisible={{
+                        outline: '2px solid',
+                        outlineColor: 'primary.500',
+                        outlineOffset: '2px'
+                      }}
+                      aria-haspopup="dialog"
+                      onClick={() => setEditingAllowlist(true)}
+                    >
+                      {t('admin:internal_ip_allowlist_count', {
+                        count: allowlist.length
+                      })}
+                    </Button>
+                  )
+                }
                 isChecked={field.value}
                 onChange={field.onChange}
               />
@@ -173,6 +208,17 @@ const SecuritySettingComponent = () => {
             )}
           />
         </SimpleGrid>
+
+        {editingAllowlist && (
+          <AllowlistModal
+            rules={allowlist}
+            onClose={() => setEditingAllowlist(false)}
+            onConfirm={(rules) => {
+              form.setValue('internalIpAllowlist', rules, { shouldDirty: true });
+              setEditingAllowlist(false);
+            }}
+          />
+        )}
 
         <Box mb={6}>
           <SimpleGrid columns={[1, 2]} spacingX={16}>

@@ -665,6 +665,9 @@ importers:
       timezones-list:
         specifier: ^3.0.2
         version: 3.1.0
+      tldts:
+        specifier: 6.1.86
+        version: 6.1.86
       zod:
         specifier: 'catalog:'
         version: 4.6.7

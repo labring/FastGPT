@@ -1,12 +1,16 @@
 import z from 'zod';
+import { InternalIpAllowlistSchema } from '../../internalIpAllowlist';
 import { positiveInteger } from './primitives';
 
 const WorkflowHttpNodeSecuritySchema = z.strictObject({
   ignoreHttpsCertificate: z.boolean().default(false)
 });
 
-export const SecurityConfigSchema = z.strictObject({
+export const SecurityConfigSchema = z.object({
   checkInternalIp: z.boolean().default(false),
+  internalIpAllowlist: InternalIpAllowlistSchema.default([]).meta({
+    description: '启用内网拦截时允许访问的 HTTP(S) 来源，支持单层子域通配符'
+  }),
   csrfEnabled: z.boolean().default(true),
   authCookieSecure: z.boolean().default(false).meta({
     description: '登录 Cookie 仅通过 HTTPS 传输；默认关闭以兼容 HTTP 自部署环境'

@@ -351,6 +351,7 @@ SANDBOX_MAX_MEMORY_MB
 SANDBOX_MAX_TMP_MB
 SANDBOX_MAX_OUTPUT_MB
 CHECK_INTERNAL_IP
+INTERNAL_IP_ALLOWLIST
 SANDBOX_REQUEST_MAX_COUNT
 SANDBOX_REQUEST_TIMEOUT
 SANDBOX_REQUEST_MAX_RESPONSE_MB
@@ -360,6 +361,8 @@ SANDBOX_PYTHON_ALLOWED_MODULES
 ```
 
 原因不是它们永远不能进入数据库，而是它们由独立进程在启动时创建进程池、加载隔离策略和生成 worker。若要迁移，需要先让 Sandbox 拥有配置中心客户端，并定义配置变更后的 worker 重建策略。迁移前不要出现“主站 DB 已更新，但 Sandbox 仍使用旧 env”的隐式不一致。
+
+沙箱启用 `CHECK_INTERNAL_IP` 时，JS 和 Python 共用 `INTERNAL_IP_ALLOWLIST`。多个 HTTP(S) 来源用英文逗号分隔，默认空名单。主站和沙箱各自最多 100 条，每条最多 1000 个字符。超限时主站拒绝保存，沙箱启动校验失败。修改后重启沙箱生效。沙箱配置独立于主站的 `security.internalIpAllowlist`，主站不随代码任务下发白名单。
 
 `packages/service/worker/env.ts` 中的 `MAX_HTML_TRANSFORM_CHARS` 和 `XLSX_PARSE_MAX_*` 不应继续维护第二份独立来源。迁移后它们归属主站 `config.performance.parse`，主站启动 worker 时显式注入经过校验的运行时配置；worker 自身只保留进程通信、`NODE_ENV` 和代理等启动环境。
 
@@ -794,6 +797,7 @@ SANDBOX_MAX_MEMORY_MB
 SANDBOX_MAX_TMP_MB
 SANDBOX_MAX_OUTPUT_MB
 CHECK_INTERNAL_IP
+INTERNAL_IP_ALLOWLIST
 SANDBOX_REQUEST_MAX_COUNT
 SANDBOX_REQUEST_TIMEOUT
 SANDBOX_REQUEST_MAX_RESPONSE_MB
@@ -1090,7 +1094,7 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 
 ### 13.6 逐字段版本、表单与页面映射
 
-本表逐项覆盖注册表的 **206 个配置叶子**，不使用通配符或虚构的聚合字段。字段定义与默认值以 `schemas/*.ts` 为准，版本、敏感项和 SaaS 显示条件以 `registry.ts` 为准；页面归属与 `pageFields.ts`、实际表单保持一致。支付宝仅使用 V2 gateway，未被支付、查询和退款调用的 V3 endpoint 已移除；旧版商业内置文本审查（`security.censor.*`）已由内容审核插件策略体系（`/admin/moderation/policy`）取代，历史覆盖项由可重入清理迁移删除。
+本表按注册表中的配置叶子逐项列出版本、表单与页面归属，不使用通配符或虚构的聚合字段。字段定义与默认值以 `schemas/*.ts` 为准，版本、敏感项和 SaaS 显示条件以 `registry.ts` 为准；页面归属与 `pageFields.ts`、实际表单保持一致。支付宝仅使用 V2 gateway，未被支付、查询和退款调用的 V3 endpoint 已移除；旧版商业内置文本审查（`security.censor.*`）已由内容审核插件策略体系（`/admin/moderation/policy`）取代，历史覆盖项由可重入清理迁移删除。
 
 - 社区版／商业版的勾选表示配置 API 的读写权限；商业版按是否配置 `PRO_URL` 判定，不依赖 License 是否激活。
 - “仅 SaaS 显示”表示 `ENABLE_SAAS_ADMIN_CONFIG=true` 才显示对应控件，**不收紧商业版 API 权限**。标为“仅 API”的字段当前没有新表单，开启显示开关也不会产生控件。
@@ -1176,7 +1180,8 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 | `auth.loginProviders.microsoft.secret` | Microsoft Client Secret | — | ✅ | — | ✅ | 可编辑：`/admin/settings/auth` |
 | `auth.loginProviders.wecom.providerSecret` | 服务商 Secret | — | ✅ | ✅ | ✅ | 可编辑：`/admin/settings/auth` |
 | `auth.loginProviders.wecom.paySecret` | 企微支付密钥 | — | ✅ | ✅ | ✅ | 可编辑：`/admin/settings/auth` |
-| `security.checkInternalIp` | 内网 IP 访问拦截 (SSRF) | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
+| `security.checkInternalIp` | 内网访问拦截 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
+| `security.internalIpAllowlist` | 内网访问白名单 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security`，开启内网访问拦截后显示，保存后在主站生效 |
 | `security.csrfEnabled` | CSRF 严格校验 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
 | `security.authCookieSecure` | 登录 Cookie 的 Secure 属性；重新签发时生效 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
 | `security.passwordLoginMinuteLimitCount` | 密码登录分钟限流次数 | — | ✅ | — | — | 可编辑：`/admin/settings/auth` |

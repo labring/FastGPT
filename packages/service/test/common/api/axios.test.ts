@@ -81,6 +81,28 @@ describe('axios.ts', () => {
     }
   };
 
+  it('按当前来源向直连 Agent 授予私网例外，规则撤销后拒绝', async () => {
+    clearProxyEnv();
+    const security = getTestInstanceConfig().security;
+    const previous = security.internalIpAllowlist;
+    const url = 'https://a.apps.example.org:8443/path';
+    security.checkInternalIp = true;
+    security.internalIpAllowlist = ['https://*.apps.example.org:8443'];
+    mockDnsRebinding({
+      initialIpv4: ['10.20.30.40'],
+      rebindAddresses: [{ address: '10.20.30.40', family: 4 }]
+    });
+    try {
+      const agents = await resolveSafeRequestAgents({ url });
+      expect(agents.https).toBeInstanceOf(https.Agent);
+      agents.https?.destroy();
+      security.internalIpAllowlist = [];
+      await expect(resolveSafeRequestAgents({ url })).rejects.toThrow(PRIVATE_URL_TEXT);
+    } finally {
+      security.internalIpAllowlist = previous;
+    }
+  });
+
   const startServer = <T extends http.Server | https.Server>(server: T, host = '127.0.0.1') =>
     new Promise<T>((resolve) => {
       server.listen(0, host, () => resolve(server));

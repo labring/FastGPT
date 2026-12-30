@@ -208,11 +208,25 @@ Linux 环境同样固定启用 native chroot、`no_new_privs` 和降权，chroot
 
 | 变量                              | 说明                                   | 默认值  |
 | --------------------------------- | -------------------------------------- | ------- |
-| `CHECK_INTERNAL_IP`               | 是否阻止访问内网、回环、链路本地等地址 | `true`  |
+| `CHECK_INTERNAL_IP`               | 是否拦截普通私网地址                   | `true`  |
+| `INTERNAL_IP_ALLOWLIST`           | 沙箱允许的内网 HTTP(S) 来源，逗号分隔，最多 100 条，每条最多 1000 个字符  | 空      |
 | `SANDBOX_REQUEST_MAX_COUNT`       | 单次执行最大 HTTP 请求数               | `30`    |
 | `SANDBOX_REQUEST_TIMEOUT`         | 单次 HTTP 请求超时（ms）               | `60000` |
 | `SANDBOX_REQUEST_MAX_RESPONSE_MB` | 最大响应体大小（MB）                   | `10`    |
 | `SANDBOX_REQUEST_MAX_BODY_MB`     | 最大请求体大小（MB）                   | `5`     |
+
+### 代码沙箱内网白名单
+
+JS 和 Python 共用代码沙箱的环境变量，独立于主站管理后台。修改后重启沙箱服务。
+
+```dotenv
+CHECK_INTERNAL_IP=true
+INTERNAL_IP_ALLOWLIST=https://api.example.org,https://*.apps.example.org:8443
+```
+
+- 开启内网拦截时，空名单不放行任何私网来源。填写完整协议、域名或 IP 和可选端口，逗号两侧空格及空项会被忽略。无效规则会导致启动校验失败。
+- `*.` 只匹配一级子域，不含父域或更深子域。协议和有效端口须一致，规则中不能带路径。只填写受信任的来源。
+- 白名单只能放行普通私网和 IPv6 ULA。回环、链路本地和元数据地址仍受强制拦截。
 
 ## 项目结构
 
