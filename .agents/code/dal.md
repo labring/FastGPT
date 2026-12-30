@@ -25,7 +25,7 @@
 | **Type 4** 契约删减 / 方法替换 | 删除旧方法或用新可选方法替换旧方法 | 需为 OB 保留过渡回退的旧方法在 `repo.type.ts` 降级为可选（Mongo 删实现、OB 暂留）；彻底删除的方法无需顺手改 OB，由 `pnpm db:ob:inspect -- --gaps` 检出 OB 死方法并在适配 PR 统一清理 | 是 |
 
 - **测试写法红线**：双库仓储的新增/变更测试统一写在 `repo.contract.test.ts` 的 `describe.each(createContractBackends(...))` 中。未适配 OceanBase 时须使用显式 `describe.skipIf(backend.dialect !== 'mongo')` 或 `(backend.dialect === 'mongo' ? it : it.skip)`，**禁止**写 `if (ctx.dialect !== 'mongo') return;` 制造虚假通过，也禁止为双库仓储另建 `*.mongo.test.ts`。纯 Mongo 物理特性（BSON 脏形态、`ClientSession`、Mongo `explain`）独立成块。
-- **收尾与 PR 提醒（AI / Agent / 人工）**：只要改动命中 **Type 1–4**，完成开发后必须在最终回复末尾输出简明「OceanBase 适配提醒」（列出涉及域、Type 1–4 未适配项、OB 当前运行期行为与建议优先级 `P0` 主链路/安全/计费、`P1` 新特性安全降级、`P2` 边缘能力），并在提交 PR 时按 `create-pr` 写入正文 `OceanBase 适配待办` 与建议标签 `needs-oceanbase-adapt`。`Type 0` 不提醒。无法在不碰 OB 前提下保持编译或已有功能可用时，先拆兼容前置步骤并说明合入顺序。
+- **收尾与 PR 提醒（AI / Agent / 人工）**：只要改动命中 **Type 1–4**，完成开发后必须在最终回复末尾输出简明「OceanBase 适配提醒」（列出涉及域、Type 1–4 未适配项、OB 当前运行期行为与建议优先级 `P0` 主链路/安全/计费、`P1` 新特性安全降级、`P2` 边缘能力），并在提交 PR 时于正文「明确不考虑（Out of Scope）」写明 `OceanBase 适配待办` 及建议打上 `needs-oceanbase-adapt` 标签以便合批排期（不逐 PR 自动建碎片 Issue）。`Type 0` 不提醒。无法在不碰 OB 前提下保持编译或已有功能可用时，先拆兼容前置步骤并说明合入顺序。
 
 ### OceanBase 流水线 PR
 

@@ -1,6 +1,6 @@
 ---
 name: oceanbase-adapt
-description: 当需要把已合入的 MongoDB-only 新功能、表结构、契约或方法增量适配到 OceanBase，或按缺口清单清理 OceanBase 适配债时使用。提供从缺口发现、差异拆解、实现清债、实库对拍到独立 PR 与销项的标准编排流水线，所有技术红线引用 oceanbase.md。
+description: 仅在用户显式调用 `$oceanbase-adapt` 或 OceanBase 适配流水线主动触发时使用，按缺口清单将已合入的 MongoDB 增量变更适配到 OceanBase。
 ---
 
 # OceanBase 新功能增量适配流水线
@@ -10,7 +10,7 @@ description: 当需要把已合入的 MongoDB-only 新功能、表结构、契�
 ## Stage 0：缺口发现与合批领单
 
 1. 拉取最新 `upstream/main`（含最新 `packages/dal/db/oceanbase/base.ts`）并核对 `pro` 指针，禁止在旧基线上适配。
-2. 运行 `pnpm --silent db:ob:inspect -- --gaps`（或 `--json`）并结合带 `needs-oceanbase-adapt` 标签的已合入 PR，定位待适配域。
+2. 流水线或人工运行 `pnpm --silent db:ob:inspect -- --gaps`（或 `--json`）定位缺口（自动化流水线可在 `hasGaps: true` 时主动触发本 Skill 并传入目标域），并结合带 `needs-oceanbase-adapt` 标签的已合入 PR 确认来源范围。
 3. **按业务域或强耦合事务合批**：同域多个已合入 PR 合并适配，跨无关域拆独立 PR；确认所有来源普通 PR 均已合入目标基线后新建工作分支。
 
 ## Stage 1：差异拆解与方案核对
