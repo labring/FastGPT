@@ -26,6 +26,8 @@ async function handler(req: ApiRequestProps): Promise<GetSystemModelConfigJsonRe
       models.map((model) =>
         ImportedSystemModelSchema.parse({
           ...formatDbModelToDocumentData(model),
+          // 无日期的旧预警应可直接回导，保留 null 给管理员显式清空。
+          plannedDeprecationAt: model.plannedDeprecationAt ?? undefined,
           modelId: model._id
         })
       ),

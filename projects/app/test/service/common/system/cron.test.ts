@@ -99,7 +99,6 @@ it('registers one recovery loop and keeps vector cleanup independent', async () 
       datasetTraining: expect.any(Function),
       datasetTrainingPause: expect.any(Function),
       modelIssueScan: expect.any(Function),
-      modelDeprecation: expect.any(Function),
       wechatPolling: expect.any(Function),
       teamDelete: expect.any(Function),
       collectionPermissions: expect.any(Function),

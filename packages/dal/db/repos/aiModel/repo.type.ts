@@ -82,7 +82,7 @@ export const AIModelDefaultCheckReadSchema = z.object({
 });
 export type AIModelDefaultCheckDTO = z.infer<typeof AIModelDefaultCheckReadSchema>;
 
-/** JSON 覆盖导入时对齐本地身份，保留变更前的状态及下架日期以撤销旧任务。 */
+/** JSON 覆盖导入时按本地身份区分已排期的模型与无日期的历史预警。 */
 export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   model: true,
@@ -167,7 +167,7 @@ export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
 });
 export type AIModelDeprecationConfigDTO = z.infer<typeof AIModelDeprecationConfigReadSchema>;
 
-/** 仅有原生下架时间的启用系统模型参与任务恢复和每日通知。 */
+/** 仅有原生下架时间的启用系统模型参与每日状态同步和通知。 */
 export const ScheduledSystemModelReadSchema = AIModelDeprecationConfigReadSchema.pick({
   _id: true,
   name: true,
@@ -175,12 +175,12 @@ export const ScheduledSystemModelReadSchema = AIModelDeprecationConfigReadSchema
 }).extend({ plannedDeprecationAt: PersistedDateSchema });
 export type ScheduledSystemModelDTO = z.infer<typeof ScheduledSystemModelReadSchema>;
 
-/** 延迟任务只允许预警和停用两个动作。条件更新成功后返回变更前的最小状态。 */
+/** 每日扫描仅修改预警、启停开关，保留下架日期。 */
 export const ScheduledModelDeprecationWriteSchema = z.object({
   modelId: EntityIdStringSchema,
   plannedDeprecationAt: PersistedDateSchema,
-  action: strictEnum(['warn', 'disable'], {
-    reason: '模型下架任务直接修改模型可用状态，拒绝未知动作'
+  action: strictEnum(['warn', 'clearWarning', 'disable'], {
+    reason: '模型下架直接修改模型可用状态，拒绝未知动作'
   })
 });
 export const ModelDeprecationPreviousStatusReadSchema = AIModelDomainReadSchema.pick({

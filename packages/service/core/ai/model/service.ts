@@ -38,7 +38,7 @@ import {
   removeModelsFromChannels
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
-import { getSystemModelDeprecationUpdate, scheduleModelDeprecation } from './deprecation';
+import { getSystemModelDeprecationUpdate } from './deprecation';
 import { importSystemModels as importSystemModelRecords } from './import';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { refreshModelTemplates } from './template';
@@ -159,14 +159,8 @@ export const updateModel = async ({
       if (updated.matchedCount !== 1) throw new UserError(ModelErrEnum.unExist);
       const after = {
         isActive: patch.set.isActive ?? existing.isActive,
-        isUpcomingDeprecation: patch.set.isUpcomingDeprecation ?? existing.isUpcomingDeprecation,
-        plannedDeprecationAt: patch.set.plannedDeprecationAt
+        isUpcomingDeprecation: patch.set.isUpcomingDeprecation ?? existing.isUpcomingDeprecation
       };
-      if (context.scope === ModelScopeEnum.system) {
-        tx.afterCommit(() =>
-          scheduleModelDeprecation({ modelId: canonicalModelId, before: existing, after })
-        );
-      }
       return {
         change: { modelId: canonicalModelId, oldModel: existing.model, newModel },
         issueChanges: collectModelStatusChange({
@@ -256,7 +250,6 @@ export const updateModelStatus = async ({
           };
           isUpcomingDeprecation = after.isUpcomingDeprecation ?? isUpcomingDeprecation;
           scheduled.push({ kind: 'updateExisting' as const, modelId, patch: { set: after } });
-          tx.afterCommit(() => scheduleModelDeprecation({ modelId, before: record, after }));
         } else {
           plainIds.push(modelId);
         }
@@ -400,7 +393,7 @@ export const createModel = async ({
       assertTeamModelQuota({ existingCount, addCount: 1 });
     }
 
-    const created = await aiModelRepo.create({
+    return aiModelRepo.create({
       data: {
         ...(context.scope === ModelScopeEnum.team
           ? sanitizeTeamModelData(data)
@@ -417,10 +410,6 @@ export const createModel = async ({
       },
       tx
     });
-    if (context.scope === ModelScopeEnum.system) {
-      tx.afterCommit(() => scheduleModelDeprecation({ modelId: created._id, after: created }));
-    }
-    return created;
   });
   await refreshMutationCatalog(context);
   const modelId = model._id;
@@ -603,11 +592,6 @@ export const deleteModels = async ({
       records.map((record) => record._id),
       tx
     );
-    if (context.scope === ModelScopeEnum.system) {
-      for (const record of records) {
-        tx.afterCommit(() => scheduleModelDeprecation({ modelId: record._id, before: record }));
-      }
-    }
     return {
       models: records,
       issueChanges: records.flatMap((record) =>

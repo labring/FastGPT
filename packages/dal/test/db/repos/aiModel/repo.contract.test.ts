@@ -2106,7 +2106,7 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
           isActive: false,
           isUpcomingDeprecation: false
         });
-        // 旧库软删数据可能仍有日期和启用标记。非原生日期也不能进入下架任务。
+        // 旧库软删数据可能仍有日期和启用标记。非原生日期也不能参与每日扫描。
         for (const [name, fields] of Object.entries({
           tombstone: { deleteTime: new Date(), plannedDeprecationAt },
           invalidDate: { plannedDeprecationAt: plannedDeprecationAt.toISOString() }
@@ -2168,6 +2168,18 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
         expect(explain.usesIndex('_id_')).toBe(true);
         expect(explain.hasCollscan || explain.hasSort).toBe(false);
         expect(await repo.applyScheduledDeprecation({ data })).toBeNull();
+        const clearWarning = { ...data, action: 'clearWarning' as const };
+        expect(await repo.applyScheduledDeprecation({ data: clearWarning })).toEqual({
+          _id: modelId,
+          isActive: true,
+          isUpcomingDeprecation: true
+        });
+        expect(await repo.applyScheduledDeprecation({ data: clearWarning })).toBeNull();
+        expect(await repo.applyScheduledDeprecation({ data })).toEqual({
+          _id: modelId,
+          isActive: true,
+          isUpcomingDeprecation: false
+        });
         expect(
           await repo.applyScheduledDeprecation({ data: { ...data, action: 'disable' } })
         ).toEqual({

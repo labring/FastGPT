@@ -522,6 +522,7 @@ export class MongoAIModelRepository
     const txOpts = this.txOpts(tx);
     const { modelId, plannedDeprecationAt, action } =
       ScheduledModelDeprecationWriteSchema.parse(data);
+    const disable = action === 'disable';
     const warn = action === 'warn';
     const before = await this.model
       .findOneAndUpdate(
@@ -531,12 +532,10 @@ export class MongoAIModelRepository
           deleteTime: null,
           isActive: true,
           plannedDeprecationAt,
-          ...(warn && { isUpcomingDeprecation: { $ne: true } })
+          ...(!disable && { isUpcomingDeprecation: warn ? { $ne: true } : true })
         },
         {
-          $set: warn
-            ? { isUpcomingDeprecation: true }
-            : { isActive: false, isUpcomingDeprecation: false }
+          $set: { ...(disable && { isActive: false }), isUpcomingDeprecation: warn }
         },
         {
           ...txOpts,

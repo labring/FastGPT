@@ -1,14 +1,14 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { NEW_MODEL_SORT_ORDER } from '@fastgpt/global/core/ai/model/order';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { type ParsedSystemModelsWithJsonBody } from '@fastgpt/global/openapi/core/ai/model/api';
 import { deleteModelRecords } from './cleanup';
-import { getSystemModelDeprecationUpdate, scheduleModelDeprecation } from './deprecation';
+import { getSystemModelDeprecationUpdate } from './deprecation';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { updatedReloadSystemModel } from './catalog/service';
 import { getModelConfigUpdate } from './utils';
@@ -66,23 +66,25 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
     });
 
     const resolvedModels = importedModels.map(
-      ({ data: { modelId: _ignoredModelId, ...importedData }, existingModel }) => {
+      ({ data: { modelId, ...importedData }, existingModel }) => {
         const { sortOrder: _sortOrder, ...normalized } = normalizeModelReasoningEffortForSave(
           normalizeModelPricingForSave(importedData)
         );
-        // JSON 是全量替换。缺省日期清空原计划，旧文件的预警布尔值不参与计算。
+        // 缺省日期撤销已存在的排期。没有排期的旧预警沿用本地值，只有显式 null 才清除。
         const modelData = {
           ...normalized,
           ...getSystemModelDeprecationUpdate({
             existing: existingModel,
-            plannedDeprecationAt: normalized.plannedDeprecationAt ?? null,
+            plannedDeprecationAt:
+              normalized.plannedDeprecationAt === undefined && existingModel?.plannedDeprecationAt
+                ? null
+                : normalized.plannedDeprecationAt,
             isActive: normalized.isActive,
             restoreDisabledHistory: true
           })
         };
         return {
-          // 新建项预分配本地 ID，让提交后的任务使用实际写入的 ID，而非外部源实例的 ID。
-          modelId: existingModel?.modelId ?? createEntityId(),
+          modelId: existingModel?.modelId ?? modelId,
           model: modelData.model,
           modelData,
           isExistingModel: existingModel !== undefined
@@ -111,9 +113,6 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
       removedModels.map(({ _id }) => _id),
       tx
     );
-    for (const record of removedModels) {
-      tx.afterCommit(() => scheduleModelDeprecation({ modelId: record._id, before: record }));
-    }
 
     if (resolvedModels.length > 0) {
       await aiModelRepo.bulkSyncSystemModels({
@@ -128,7 +127,6 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
                 kind: 'upsertNew' as const,
                 data: {
                   ...modelData,
-                  _id: modelId,
                   scope: ModelScopeEnum.system,
                   sortOrder: NEW_MODEL_SORT_ORDER
                 }
@@ -136,16 +134,6 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
         ),
         tx
       });
-      for (const { modelId, modelData } of resolvedModels) {
-        const before = existingModelMap.get(modelId);
-        tx.afterCommit(() =>
-          scheduleModelDeprecation({
-            modelId,
-            before,
-            after: { ...modelData, isActive: modelData.isActive ?? before?.isActive }
-          })
-        );
-      }
     }
     const updatedCount = resolvedModels.filter((model) => model.isExistingModel).length;
     return {

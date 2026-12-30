@@ -1,6 +1,4 @@
 import { initModelIssueScanWorker } from '@fastgpt/service/core/ai/model/issueScan';
-import { modelDeprecationMQService } from '@fastgpt/dal/redis/bullmq/services/modelDeprecation';
-import { processModelDeprecation } from '@fastgpt/service/core/ai/model/deprecation';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { initS3MQWorker } from '@fastgpt/service/common/s3';
 import { initCollectionDeleteWorker } from '@fastgpt/service/core/dataset/collection/delete';
@@ -59,7 +57,6 @@ export const initBullMQWorkers = () => {
     initSandboxDiskCheckWorker(),
     initDatasetPermissionSyncWorker(),
     initWechatPollWorker(wechatProvider),
-    modelDeprecationMQService.getWorker(processModelDeprecation),
     initModelIssueScanWorker(scanModelIssues)
   ]);
 };

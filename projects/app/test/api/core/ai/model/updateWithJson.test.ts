@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { UpdateSystemModelsWithJsonBodySchema } from '@fastgpt/global/openapi/core/ai/model/api';
 import {
   clearAIModelCollections,
   countAIModelDocs,
@@ -99,6 +100,37 @@ describe('admin settings model updateWithJson api', () => {
   beforeEach(() => {
     configMocks.updatedReloadSystemModel.mockReset().mockResolvedValue(undefined);
   });
+
+  it.each([{}, { plannedDeprecationAt: null }])(
+    'preserves an undated legacy warning through a JSON rename until explicitly cleared (%j)',
+    async (legacy) => {
+      const { _id } = await insertAIModelRawDoc({
+        ...buildStoredLlm('legacy-warning'),
+        ...legacy,
+        isUpcomingDeprecation: true
+      });
+      const root = await getRootUser();
+      const response = await Call<string>(getConfigJsonApi, { auth: root });
+      const { config } = UpdateSystemModelsWithJsonBodySchema.parse({ config: response.data });
+      const renamed = config.map((record) =>
+        record.modelId === _id.toHexString() ? { ...record, name: 'Renamed' } : record
+      );
+      expect((await callUpdateWithJson(JSON.stringify(renamed))).code).toBe(200);
+      expect(await findAIModelDocById(_id)).toMatchObject({
+        name: 'Renamed',
+        isUpcomingDeprecation: true
+      });
+
+      const cleared = renamed.map((record) =>
+        record.modelId === _id.toHexString() ? { ...record, plannedDeprecationAt: null } : record
+      );
+      expect((await callUpdateWithJson(JSON.stringify(cleared))).code).toBe(200);
+      expect(await findAIModelDocById(_id)).toMatchObject({
+        plannedDeprecationAt: null,
+        isUpcomingDeprecation: false
+      });
+    }
+  );
 
   it('keeps K-tier limits and million-unit rates across an export/import round trip', async () => {
     const { _id: modelId } = await insertAIModelRawDoc({
