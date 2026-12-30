@@ -1176,7 +1176,7 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 | `auth.loginProviders.microsoft.secret` | Microsoft Client Secret | — | ✅ | — | ✅ | 可编辑：`/admin/settings/auth` |
 | `auth.loginProviders.wecom.providerSecret` | 服务商 Secret | — | ✅ | ✅ | ✅ | 可编辑：`/admin/settings/auth` |
 | `auth.loginProviders.wecom.paySecret` | 企微支付密钥 | — | ✅ | ✅ | ✅ | 可编辑：`/admin/settings/auth` |
-| `security.checkInternalIp` | 内网 IP 访问拦截 (SSRF) | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
+| `security.checkInternalIp` | 内网访问拦截 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
 | `security.csrfEnabled` | CSRF 严格校验 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
 | `security.authCookieSecure` | 登录 Cookie 的 Secure 属性；重新签发时生效 | ✅ | ✅ | — | — | 可编辑：`/admin/settings/security` |
 | `security.passwordLoginMinuteLimitCount` | 密码登录分钟限流次数 | — | ✅ | — | — | 可编辑：`/admin/settings/auth` |

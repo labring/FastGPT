@@ -521,7 +521,7 @@
   "internal_ip_allowlist_count": "İzin listesi ({{count}})",
   "internal_ip_allowlist_tip": "Her satıra isteğe bağlı bağlantı noktasıyla bir HTTP veya HTTPS adresi girin. *. tek düzey alt alan adıyla eşleşir. Boş liste tüm özel ağ isteklerini engeller. Genel erişim değişmez. Yalnızca yönettiğiniz alan adlarını ekleyin.",
   "internal_ip_allowlist_invalid": "Her satırdaki protokolü, alan adını veya IP adresini ve bağlantı noktasını kontrol edin. *. yalnızca alan adının başında kullanılabilir. Yol eklemeyin.",
-  "internal_ip_access_blocking_ssrf": "İç ağ IP erişimini engelle (SSRF)",
+  "internal_ip_access_blocking_ssrf": "İç ağ erişimini engelle",
   "category_name": "Kategori adı",
   "category_management": "Kategori yönetimi",
   "created_at": "Oluşturulma zamanı",

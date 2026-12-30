@@ -520,7 +520,7 @@
   "internal_ip_allowlist_count": "허용 목록 ({{count}})",
   "internal_ip_allowlist_tip": "한 줄에 HTTP 또는 HTTPS 주소를 하나씩 입력하세요. 포트를 지정할 수 있습니다. *.는 한 단계의 하위 도메인과 일치합니다. 비워 두면 내부 요청만 모두 차단됩니다. 관리하는 도메인만 추가하세요.",
   "internal_ip_allowlist_invalid": "각 줄의 프로토콜, 도메인 또는 IP와 포트를 확인하세요. *.는 도메인 앞에만 사용할 수 있으며 경로는 허용되지 않습니다.",
-  "internal_ip_access_blocking_ssrf": "내부 IP 접근 차단 (SSRF)",
+  "internal_ip_access_blocking_ssrf": "내부망 접근 차단",
   "category_name": "카테고리 이름",
   "category_management": "카테고리 관리",
   "created_at": "생성 시간",
