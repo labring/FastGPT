@@ -132,7 +132,8 @@ export const DevApiTagsMap = {
   adminAuth: '认证',
   adminAudit: '审计日志',
   adminOpsPerformance: '运维性能分析',
-  adminOpsAgentSandbox: 'Agent 沙盒运维'
+  adminOpsAgentSandbox: 'Agent 沙盒运维',
+  adminOpsQueue: '后台任务运维'
 };
 
 /** Scalar 文档导航中的标签展示名，key 保持 OpenAPI 内部标签唯一。 */

@@ -1,5 +1,6 @@
 import { initModelIssueScanWorker } from '@fastgpt/service/core/ai/model/issueScan';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { registerQueueOpsObserver } from '@fastgpt/service/common/opsQueue/events';
 import { initS3MQWorker } from '@fastgpt/service/common/s3';
 import { initCollectionDeleteWorker } from '@fastgpt/service/core/dataset/collection/delete';
 import { initDatasetDeleteWorker } from '@fastgpt/service/core/dataset/delete';
@@ -41,6 +42,7 @@ const wechatProvider = createWechatOutlinkProvider({
 
 export const initBullMQWorkers = () => {
   logger.info('BullMQ workers initialization started');
+  registerQueueOpsObserver();
   return Promise.all([
     initS3MQWorker(),
     initCollectionDeleteWorker(),
