@@ -1,0 +1,47 @@
+---
+title: Connect a RAGFlow Dataset
+description: Connect a read-only RAGFlow external Dataset in FastGPT, including compatible RAGFlow versions, API key setup, fallback handling, and troubleshooting.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**Prerequisites and Version Compatibility**
+
+- **FastGPT**: v4.18 or later with the **RAGFlow** (`ragflow-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **RAGFlow**: Plugin `v1.0.0` supports RAGFlow `v0.13+` through `v0.20+` over the `/api/v1` HTTP API.
+
+</Alert>
+
+## 1. Create an API Key in RAGFlow
+
+1. Sign in to RAGFlow and open **API** from the top-right account menu.
+2. Create and copy a RAGFlow Bearer API key.
+3. Note the RAGFlow server base URL (for example `http://ragflow.example.com`; entering it with or without `/api/v1` works).
+
+## 2. Create the External Dataset in FastGPT
+
+1. Open **Datasets** in FastGPT and choose **New > External Dataset > RAGFlow**.
+2. Complete the connection fields:
+
+| Field                            | Required | Description                                                                                                         |
+| -------------------------------- | :------: | ------------------------------------------------------------------------------------------------------------------- |
+| **RAGFlow Base URL** (`baseUrl`) |   Yes    | RAGFlow server base URL (for example `http://ragflow.example.com`; `/api/v1` is appended automatically if omitted). |
+| **API Key** (`apiKey`)           |   Yes    | RAGFlow Bearer API key (encrypted at rest).                                                                         |
+
+3. Click **Test Connection**, pick your remote RAGFlow Dataset, and save.
+
+![Create RAGFlow external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-ragflow-modal.png.webp)
+
+## 3. Retrieval and version compatibility
+
+The plugin sends `question`, the target `dataset_ids` and `page: 1` to `POST /api/v1/retrieval`. Citations load in batches per dataset and document previews support pagination.
+
+Some versions, including 0.20.5, lack a single-chunk route. On HTTP 404, HTTP 405 or an explicit route error, the plugin requests `/chunks?id={chunkId}` and verifies the returned ID. Authentication failures, `ModelNotFound` and timeouts do not trigger this fallback.
+
+## 4. Troubleshooting
+
+- **`RAGFlow API error (code=109)` or auth failure**: Confirm the API key is valid and its owner has read access to the target RAGFlow Dataset.
+- **Empty retrieval results**: Make sure documents have finished parsing inside RAGFlow and return hits in RAGFlow's own retrieval test.
+- **No original link**. The file API requires server credentials. Use the chunk and document previews or open the file in RAGFlow.

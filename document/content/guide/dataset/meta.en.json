@@ -7,6 +7,7 @@
     "template",
     "websync",
     "third-party",
+    "external-dataset",
     "!dataset_engine",
     "test-retrieval",
     "!rag",

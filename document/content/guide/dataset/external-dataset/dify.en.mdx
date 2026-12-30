@@ -1,0 +1,53 @@
+---
+title: Connect a Dify Dataset
+description: Connect a read-only Dify external Dataset in FastGPT, including compatible Dify versions, Dataset API key setup, retrieval behavior, and troubleshooting.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**Prerequisites and Version Compatibility**
+
+- **FastGPT**: v4.18 or later with the **Dify** (`dify-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- Plugin `1.0.0` uses the Dify knowledge base API. Set the base URL to `https://api.dify.ai/v1` or your own server’s `/v1` endpoint. Verified with Dify 1.13.3.
+
+</Alert>
+
+## 1. Create a Dataset API Key in Dify
+
+1. Sign in to Dify and open the **Knowledge** section.
+2. Open **API** in the left navigation and note the **API Server** URL (ending in `/v1`, such as `https://api.dify.ai/v1` or `http://your-dify-host/v1`).
+3. Click **API Key > Create Secret Key** and copy the **Dataset API key** (prefixed with `dataset-`).
+
+<Alert context="warning">
+
+Use a **Dataset API key** (`dataset-*`), not a Dify App API key. App keys fail connectivity checks and Dataset listing with HTTP `401` or `403`.
+
+</Alert>
+
+## 2. Create the External Dataset in FastGPT
+
+1. Open **Datasets** in FastGPT and choose **New > External Dataset > Dify**.
+2. Fill in the connection fields:
+
+| Field                          | Required | Description                                                                                                                       |
+| ------------------------------ | :------: | --------------------------------------------------------------------------------------------------------------------------------- |
+| **API Base URL** (`baseUrl`)   |   Yes    | Defaults to `https://api.dify.ai/v1`. For self-hosted Dify, enter the `/v1` base URL reachable from the `fastgpt-plugin` service. |
+| **Dataset API Key** (`apiKey`) |   Yes    | `dataset-` prefixed Dify Dataset API key (encrypted with AES-256-GCM at rest).                                                    |
+
+3. Click **Test Connection**, select the Dify Dataset from the dropdown, and save. If the Dataset is missing, click **Load more** and search again.
+
+![Create Dify external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-dify-modal.png.webp)
+
+## 3. Retrieval and citations
+
+The plugin sends the query and uses Dify's retrieval and reranking settings. Hovering loads one segment, the citation list loads batches per dataset, and the document view pages through segments.
+
+On the first preview page, the plugin reads a JSON link or redirect location from `/download`. Only HTTP 404 or 405 triggers `/upload-file`. Authorized viewers can open the link in their browser. The preview remains available if the link is missing.
+
+## 4. Troubleshooting
+
+- **HTTP `401` or `403` errors**: Verify that the credential starts with `dataset-` and comes from Dify's Knowledge API settings rather than an App.
+- **Connection timeout on self-hosted Dify**: Confirm `baseUrl` includes `/v1` and is routable from the `fastgpt-plugin` container (avoid `127.0.0.1` inside containerized deployments).
+- **Missing or expired original link**. Manually created documents, synced pages and older servers may lack a link. For uploaded files, check that users can reach Dify's file host. Reopen the preview to refresh an expired link.

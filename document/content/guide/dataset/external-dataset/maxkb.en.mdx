@@ -1,0 +1,50 @@
+---
+title: Connect a MaxKB Dataset
+description: Connect a read-only MaxKB external Dataset in FastGPT, comparing MaxKB v1/v2/v3 capabilities across Admin Tokens and chat- API keys with setup steps.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+<Alert context="info">
+
+**Prerequisites and Version Compatibility**
+
+- **FastGPT**: v4.18 or later with the **MaxKB** (`maxkb-dataset`) Plugin installed and enabled under **Admin > System Resources > External Datasets**.
+- **MaxKB**: Plugin `v1.0.0` supports **MaxKB v2 / v3** (default `apiVersion=v2`, automatically supporting `PUT` hit-test on early v2 releases like `2.4.1` and `POST` on `v2.10+` / `v3.0+`) and legacy **MaxKB v1** (`apiVersion=v1`, using `PUT` hit-test).
+
+</Alert>
+
+## 1. Version and Credential Capability Matrix
+
+Enter the admin token without a `Bearer` prefix. The plugin selects the authentication scheme according to the API version.
+
+| MaxKB                                  | `apiVersion` | Retrieval                                                                     | Chunk and document preview |
+| -------------------------------------- | ------------ | ----------------------------------------------------------------------------- | -------------------------- |
+| v1 admin login token                   | `v1`         | Raw token with PUT                                                            | Supported                  |
+| v2/v3 admin token                      | `v2`         | Bearer with POST. Retries with PUT only if the method is explicitly rejected. | Supported                  |
+| v3 chat user key starting with `chat-` | `v2`         | List via MCP and search                                                       | Unavailable                |
+
+Chat keys cannot read admin paragraph endpoints. Use an admin token with appropriate access to read cited chunks and browse documents.
+
+## 2. Create the External Dataset in FastGPT
+
+1. Open **Datasets** in FastGPT and choose **New > External Dataset > MaxKB**.
+2. Fill in the configuration fields:
+
+| Field                            | Required | Description                                                                                          |
+| -------------------------------- | :------: | ---------------------------------------------------------------------------------------------------- |
+| **MaxKB Base URL** (`baseUrl`)   |   Yes    | MaxKB server base URL, for example `http://maxkb.example.com:8080`.                                  |
+| **API Key / Token** (`apiKey`)   |   Yes    | MaxKB admin login token or MaxKB v3 `chat-` API key (search-only), encrypted at rest.                |
+| **API Version** (`apiVersion`)   |   Yes    | Select `v2` for MaxKB v2/v3 (auto-detects `chat-` keys vs Admin Tokens) or `v1` for legacy MaxKB v1. |
+| **Workspace ID** (`workspaceId`) |    No    | MaxKB v2/v3 workspace ID (default: `default`; applies when using an Admin Token).                    |
+
+3. Click **Test Connection**, select your target MaxKB Dataset, and save.
+
+![Create MaxKB external Dataset dialog with red highlight boxes on the configuration form and Test Connection button](/imgs/optimized/external-dataset/create-maxkb-modal.png.webp)
+
+## 3. Troubleshooting
+
+- **`Folder not found` or empty list with a v2/v3 Admin Token**: Verify `workspaceId` matches the MaxKB workspace owning your target Datasets (`default` on Community Edition).
+- **`chat-` key validation fails**: Confirm external retrieval is enabled in MaxKB v3 and the chat user has permission to access at least one Dataset.
+- **No original link**. Admins can preview paragraphs and documents. The plugin has no original file URL for browsers to open directly.
+- **Expired Admin Token**: Generate a fresh Admin Token in MaxKB and update `apiKey` via **Edit Config** on the Dataset detail page.
