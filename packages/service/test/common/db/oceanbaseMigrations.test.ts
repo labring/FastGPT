@@ -52,30 +52,10 @@ describe('@fastgpt/service/common/db/oceanbaseMigrations', () => {
     });
 
     const expectedAppliedIds = coreOceanBaseDdlMigrations.map((migration) => migration.id);
-    expect(expectedAppliedIds).toEqual(
-      expect.arrayContaining([
-        '20261208_0001_app_registrations',
-        '20261215_0100_infra_locks',
-        '20261215_0200_s3_moderation',
-        '20261215_0300_plugin_config',
-        '20261215_0400_migration_ai_models',
-        '20261215_0500_app_aux_outlinks',
-        '20261215_0600_openapi_mcp_chat_pref',
-        '20261215_0701_tracks_main',
-        '20261215_0702_telemetry_log',
-        '20261215_0800_dataset_tags_synonyms',
-        '20261215_1100_eval_sandbox',
-        '20261215_1200_usage_coupon_sub',
-        '20261215_1300_cancel_group_org',
-        '20261215_1400_resource_permissions',
-        '20261215_1500_identity_team_core',
-        '20261215_1600_chat_checkpoints',
-        '20261215_1700_app_core',
-        '20261215_1800_agent_skills',
-        '20261215_1900_dataset_collections',
-        '20261215_2000_dataset_datas_qa'
-      ])
-    );
+    expect(expectedAppliedIds).toEqual([
+      '20261230_0001_baseline_main',
+      '20261230_0002_baseline_log'
+    ]);
     expect(report).toEqual({
       scope: 'core',
       logMode: 'shared',
