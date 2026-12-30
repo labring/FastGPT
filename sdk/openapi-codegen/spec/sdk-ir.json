@@ -30260,6 +30260,16 @@
                       },
                       "required": true,
                       "description": "网站选择器"
+                    },
+                    {
+                      "name": "saveUrlPrefix",
+                      "schema": {
+                        "kind": "primitive",
+                        "type": "string",
+                        "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
+                      },
+                      "required": false,
+                      "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
                     }
                   ],
                   "additionalProperties": false,
@@ -35560,6 +35570,25 @@
                       },
                       "required": true,
                       "description": "网站选择器"
+                    },
+                    {
+                      "name": "saveUrlPrefix",
+                      "schema": {
+                        "kind": "union",
+                        "variants": [
+                          {
+                            "kind": "primitive",
+                            "type": "string"
+                          },
+                          {
+                            "kind": "primitive",
+                            "type": "null"
+                          }
+                        ],
+                        "description": "仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制"
+                      },
+                      "required": false,
+                      "description": "仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制"
                     }
                   ],
                   "description": "网站知识库配置"
@@ -38324,6 +38353,16 @@
                                 },
                                 "required": true,
                                 "description": "网站选择器"
+                              },
+                              {
+                                "name": "saveUrlPrefix",
+                                "schema": {
+                                  "kind": "primitive",
+                                  "type": "string",
+                                  "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
+                                },
+                                "required": false,
+                                "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
                               }
                             ],
                             "additionalProperties": false,
@@ -75526,6 +75565,16 @@
                         },
                         "required": true,
                         "description": "网站选择器"
+                      },
+                      {
+                        "name": "saveUrlPrefix",
+                        "schema": {
+                          "kind": "primitive",
+                          "type": "string",
+                          "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
+                        },
+                        "required": false,
+                        "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
                       }
                     ],
                     "additionalProperties": false,
@@ -79403,6 +79452,16 @@
                   },
                   "required": true,
                   "description": "网站选择器"
+                },
+                {
+                  "name": "saveUrlPrefix",
+                  "schema": {
+                    "kind": "primitive",
+                    "type": "string",
+                    "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
+                  },
+                  "required": false,
+                  "description": "仅保存此地址及其子路径的页面，未设置时保存同域名页面"
                 }
               ],
               "additionalProperties": false,
@@ -84689,6 +84748,25 @@
                   },
                   "required": true,
                   "description": "网站选择器"
+                },
+                {
+                  "name": "saveUrlPrefix",
+                  "schema": {
+                    "kind": "union",
+                    "variants": [
+                      {
+                        "kind": "primitive",
+                        "type": "string"
+                      },
+                      {
+                        "kind": "primitive",
+                        "type": "null"
+                      }
+                    ],
+                    "description": "仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制"
+                  },
+                  "required": false,
+                  "description": "仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制"
                 }
               ],
               "description": "网站知识库配置"

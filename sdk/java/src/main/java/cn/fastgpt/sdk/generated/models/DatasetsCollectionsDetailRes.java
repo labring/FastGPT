@@ -837,6 +837,9 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("selector")
     private String selector;
 
+    @JsonProperty("saveUrlPrefix")
+    private String saveUrlPrefix;
+
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
     private DatasetsCollectionsDetailResDatasetWebsiteConfig() {}
@@ -855,6 +858,14 @@ public final class DatasetsCollectionsDetailRes {
     @JsonProperty("selector")
     public String selector() {
       return selector;
+    }
+
+    /**
+     * 仅保存此地址及其子路径的页面，未设置时保存同域名页面
+     */
+    @JsonProperty("saveUrlPrefix")
+    public String saveUrlPrefix() {
+      return saveUrlPrefix;
     }
 
     @JsonAnySetter

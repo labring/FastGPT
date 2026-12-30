@@ -216,7 +216,8 @@ pageComponents/dataset/       # 页面组件
 
   websiteConfig?: {                   // 网站配置
     url: string,
-    selector: string
+    selector: string,
+    saveUrlPrefix?: string            // 限制入库的完整 URL，缺省时不限制同域路径
   },
 
   chunkSettings: {                    // 分块配置
@@ -240,6 +241,10 @@ pageComponents/dataset/       # 页面组件
 teamId_1
 type_1
 ```
+
+站点同步时，根地址决定爬取入口，选择器决定正文区域。可选的 `websiteConfig.saveUrlPrefix` 只限制入库。爬虫先从整页发现同主机链接，再按跳转后的协议、主机、端口和路径过滤。例如 `https://docs.example.com/hap` 包含 `/hap` 和 `/hap/guide`，不包含 `/hap2` 和 `/en/hap`。页面的查询参数与锚点不影响匹配。范围外页面仍占用爬取页数。仅在抓取完整、无失败且至少成功同步一页时清理未命中的历史页面。
+
+存量配置无需迁移。更新接口省略该字段时保留原值，传 `null` 关闭。先升级 Pro 同步服务，再升级应用，全部副本升级后再启用。旧 Pro 会忽略限制，旧应用保存站点配置时可能丢弃新字段，回滚前应暂停相关同步。
 
 ### 2. DatasetCollection Schema (dataset_collections 集合)
 ```typescript
