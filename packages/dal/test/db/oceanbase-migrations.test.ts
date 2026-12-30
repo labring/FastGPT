@@ -230,41 +230,49 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
         migrations: coreOceanBaseDdlMigrations
       })
     ).not.toThrow();
-    const initialAppRegMigration = coreOceanBaseDdlMigrations.find(
-      (migration) => migration.id === '20261208_0001_app_registrations'
-    );
-    expect(initialAppRegMigration).toBeDefined();
-    expect(initialAppRegMigration?.datasource).toBe('main');
-    expect(computeOceanBaseMigrationChecksum(initialAppRegMigration!)).toBe(
-      '6d2ae99001d2d09c7f6112bf987d5fe7aeabe345e7da6dcd5aa1be431430e7e9'
-    );
-    expect(coreOceanBaseDdls.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))).toContain(
-      'app_registrations'
-    );
-    const appCoreMigration = coreOceanBaseDdlMigrations.find(
-      (migration) => migration.id === '20261215_1700_app_core'
-    );
-    expect(appCoreMigration).toBeDefined();
-    expect(appCoreMigration?.datasource).toBe('main');
-    expect(appCoreMigration?.up.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))).toEqual([
-      'app_versions',
-      'app_version_resources',
-      'apps',
-      'app_ancestors',
-      'app_model_issues'
+    expect(coreOceanBaseDdlMigrations.map((migration) => migration.id)).toEqual([
+      '20261230_0001_baseline_main',
+      '20261230_0002_baseline_log'
     ]);
-    const allRegisteredTables = coreOceanBaseDdls.flatMap((ddl) =>
-      extractOceanBaseCreateTableNames(ddl)
+    const mainBaselineMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261230_0001_baseline_main'
     );
+    const logBaselineMigration = coreOceanBaseDdlMigrations.find(
+      (migration) => migration.id === '20261230_0002_baseline_log'
+    );
+    expect(mainBaselineMigration?.datasource).toBe('main');
+    expect(logBaselineMigration?.datasource).toBe('log');
+
+    const mainBaselineTables =
+      mainBaselineMigration?.up.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl)) ?? [];
+    const logBaselineTables =
+      logBaselineMigration?.up.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl)) ?? [];
     for (const table of [
+      'app_registrations',
       'app_versions',
       'app_version_resources',
       'apps',
       'app_ancestors',
       'app_model_issues'
     ]) {
-      expect(allRegisteredTables).toContain(table);
+      expect(mainBaselineTables).toContain(table);
     }
+    expect(logBaselineTables).toEqual([
+      'llm_request_records',
+      'operationlogs',
+      'ops_perf_buckets',
+      'ops_perf_events',
+      'ops_perf_event_resources',
+      'app_chat_logs',
+      'ops_events'
+    ]);
+
+    const allRegisteredTables = coreOceanBaseDdls.flatMap((ddl) =>
+      extractOceanBaseCreateTableNames(ddl)
+    );
+    expect([...mainBaselineTables, ...logBaselineTables].sort()).toEqual(
+      [...allRegisteredTables].sort()
+    );
 
     // 校验和忽略 CRLF 与首尾空白，且不受 description 或 down 变动影响；up 变更立即改变校验和
     const baseMigration: OceanBaseDdlMigration = {
