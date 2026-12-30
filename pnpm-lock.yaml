@@ -199,8 +199,8 @@ catalogs:
       specifier: ^12.1.0
       version: 12.1.0
     mongoose:
-      specifier: ^8.24.10
-      version: 8.24.12
+      specifier: ^8.24.14
+      version: 8.24.15
     nanoid:
       specifier: ^5.1.16
       version: 5.1.16
@@ -588,7 +588,7 @@ importers:
         version: 0.29.9
       mongoose:
         specifier: 'catalog:'
-        version: 8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+        version: 8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       mysql2:
         specifier: ^3.27.0
         version: 3.27.0(@types/node@24.13.3)
@@ -833,7 +833,7 @@ importers:
         version: 3.0.2
       mongoose:
         specifier: 'catalog:'
-        version: 8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+        version: 8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       multer:
         specifier: 2.5.0
         version: 2.5.0
@@ -1253,7 +1253,7 @@ importers:
         version: 4.18.1
       mongoose:
         specifier: 'catalog:'
-        version: 8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+        version: 8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       nanoid:
         specifier: 'catalog:'
         version: 5.1.16
@@ -1708,7 +1708,7 @@ importers:
         version: 4.1.0
       mongoose:
         specifier: 'catalog:'
-        version: 8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+        version: 8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       nanoid:
         specifier: 'catalog:'
         version: 5.1.16
@@ -2022,7 +2022,7 @@ importers:
         version: 26.3.4(typescript@6.0.3)
       mongoose:
         specifier: 'catalog:'
-        version: 8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
+        version: 8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10)
       next:
         specifier: 'catalog:'
         version: 16.4.6(@babel/core@7.29.13)(@opentelemetry/api@1.9.0)(@playwright/test@1.64.1)(@types/node@24.13.3)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sass@1.85.1)
@@ -11077,8 +11077,8 @@ packages:
       socks:
         optional: true
 
-  mongoose@8.24.12:
-    resolution: {integrity: sha512-Mr36sdQfeh7u33UiWSr1A8gN6it+PWNI7evEYNejmE7xXk8gEAqfzR7yyK53c/DvmMrkdxVHjz6Lj09Ihp2ylA==}
+  mongoose@8.24.15:
+    resolution: {integrity: sha512-u3mYTQMI9MikXU0zIEwgp3ZKtZc+M4eZVBGjKv1xb9gj9UBiwWuZbpPCveGUyDnOobO/KKg8gpJkL6JBhxSXmQ==}
     engines: {node: '>=16.20.1'}
 
   mpath@0.9.0:
@@ -24895,7 +24895,7 @@ snapshots:
       gcp-metadata: 5.3.0(encoding@0.1.13)
       socks: 2.8.10
 
-  mongoose@8.24.12(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
+  mongoose@8.24.15(gcp-metadata@5.3.0(encoding@0.1.13))(socks@2.8.10):
     dependencies:
       bson: 6.10.4
       kareem: 2.6.3
