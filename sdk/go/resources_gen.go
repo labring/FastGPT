@@ -478,7 +478,7 @@ var datasetsCreateSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"parentId", "type", "name", "intro", "avatar", "vectorModelId", "vectorModel", "agentModelId", "agentModel", "vlmModelId", "vlmModel", "apiDatasetServer", "sangforFileParseConfig", "inheritPermission"},
+	BodyParams:         []string{"parentId", "type", "name", "intro", "avatar", "vectorModelId", "vectorModel", "agentModelId", "agentModel", "vlmModelId", "vlmModel", "audioModelId", "videoModelId", "apiDatasetServer", "externalDatasetConfig", "sangforFileParseConfig", "inheritPermission"},
 }
 
 var datasetsDataDeleteSpec = operationSpec{
@@ -548,7 +548,7 @@ var datasetsDataUpdateSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"dataId", "q", "a", "indexes", "imageId", "indexPrefix"},
+	BodyParams:         []string{"dataId", "q", "a", "indexes", "imageId", "indexPrefix", "title"},
 }
 
 var datasetsDeleteSpec = operationSpec{
@@ -618,7 +618,7 @@ var datasetsUpdateSpec = operationSpec{
 	IdentityCarrier:    carrierNone,
 	PathParams:         nil,
 	QueryParams:        nil,
-	BodyParams:         []string{"id", "parentId", "name", "avatar", "intro", "agentModelId", "agentModel", "vlmModelId", "vlmModel", "websiteConfig", "externalReadUrl", "apiDatasetServer", "autoSync", "syncAll", "chunkSettings", "sangforFileParseConfig"},
+	BodyParams:         []string{"id", "parentId", "name", "avatar", "intro", "agentModelId", "agentModel", "vlmModelId", "vlmModel", "audioModelId", "videoModelId", "websiteConfig", "externalReadUrl", "apiDatasetServer", "externalDatasetConfig", "autoSync", "syncAll", "chunkSettings", "sangforFileParseConfig"},
 }
 
 var modelsCatalogSpec = operationSpec{

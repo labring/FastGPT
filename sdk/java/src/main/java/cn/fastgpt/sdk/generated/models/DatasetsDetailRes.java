@@ -48,6 +48,9 @@ public final class DatasetsDetailRes {
   @JsonProperty("inheritPermission")
   private Boolean inheritPermission;
 
+  @JsonProperty("collectionPermissionTask")
+  private DatasetsDetailResCollectionPermissionTask collectionPermissionTask;
+
   @JsonProperty("collectionPermissionEnabled")
   private Boolean collectionPermissionEnabled;
 
@@ -72,6 +75,12 @@ public final class DatasetsDetailRes {
   @JsonProperty("vlmModelId")
   private String vlmModelId;
 
+  @JsonProperty("audioModelId")
+  private String audioModelId;
+
+  @JsonProperty("videoModelId")
+  private String videoModelId;
+
   @JsonProperty("websiteConfig")
   private DatasetsDetailResWebsiteConfig websiteConfig;
 
@@ -83,6 +92,9 @@ public final class DatasetsDetailRes {
 
   @JsonProperty("apiDatasetServer")
   private DatasetsDetailResApiDatasetServer apiDatasetServer;
+
+  @JsonProperty("externalDatasetConfig")
+  private DatasetsDetailResExternalDatasetConfig externalDatasetConfig;
 
   @JsonProperty("deleteTime")
   private String deleteTime;
@@ -140,6 +152,15 @@ public final class DatasetsDetailRes {
 
   @JsonProperty("vlmModel")
   private DatasetsDetailResVlmModel vlmModel;
+
+  @JsonProperty("audioModel")
+  private DatasetsDetailResAudioModel audioModel;
+
+  @JsonProperty("videoModel")
+  private DatasetsDetailResVideoModel videoModel;
+
+  @JsonProperty("externalDatasetMeta")
+  private DatasetsDetailResExternalDatasetMeta externalDatasetMeta;
 
   @JsonProperty("permission")
   private DatasetsDetailResPermission permission;
@@ -207,6 +228,14 @@ public final class DatasetsDetailRes {
   }
 
   /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonProperty("collectionPermissionTask")
+  public DatasetsDetailResCollectionPermissionTask collectionPermissionTask() {
+    return collectionPermissionTask;
+  }
+
+  /**
    * collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）
    */
   @JsonProperty("collectionPermissionEnabled")
@@ -240,7 +269,7 @@ public final class DatasetsDetailRes {
 
   /**
    * 数据集类型
-   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown".
+   * Allowed values: "folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown".
    */
   @JsonProperty("type")
   public String type() {
@@ -269,6 +298,22 @@ public final class DatasetsDetailRes {
   @JsonProperty("vlmModelId")
   public String vlmModelId() {
     return vlmModelId;
+  }
+
+  /**
+   * 音频理解模型 ID
+   */
+  @JsonProperty("audioModelId")
+  public String audioModelId() {
+    return audioModelId;
+  }
+
+  /**
+   * 视频理解模型 ID
+   */
+  @JsonProperty("videoModelId")
+  public String videoModelId() {
+    return videoModelId;
   }
 
   /**
@@ -301,6 +346,14 @@ public final class DatasetsDetailRes {
   @JsonProperty("apiDatasetServer")
   public DatasetsDetailResApiDatasetServer apiDatasetServer() {
     return apiDatasetServer;
+  }
+
+  /**
+   * 第三方只读知识库插件配置
+   */
+  @JsonProperty("externalDatasetConfig")
+  public DatasetsDetailResExternalDatasetConfig externalDatasetConfig() {
+    return externalDatasetConfig;
   }
 
   /**
@@ -454,6 +507,30 @@ public final class DatasetsDetailRes {
   }
 
   /**
+   * 音频理解模型
+   */
+  @JsonProperty("audioModel")
+  public DatasetsDetailResAudioModel audioModel() {
+    return audioModel;
+  }
+
+  /**
+   * 视频理解模型
+   */
+  @JsonProperty("videoModel")
+  public DatasetsDetailResVideoModel videoModel() {
+    return videoModel;
+  }
+
+  /**
+   * 第三方知识库关联插件的实时可用状态与能力声明
+   */
+  @JsonProperty("externalDatasetMeta")
+  public DatasetsDetailResExternalDatasetMeta externalDatasetMeta() {
+    return externalDatasetMeta;
+  }
+
+  /**
    * 权限对象序列化后的 JSON 结构
    */
   @JsonProperty("permission")
@@ -471,6 +548,39 @@ public final class DatasetsDetailRes {
   @JsonAnyGetter
   public Map<String, Object> additionalProperties() {
     return Collections.unmodifiableMap(additionalProperties);
+  }
+
+  /**
+   * 文档权限切换中，仅公开方向
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResCollectionPermissionTask {
+    @JsonProperty("enable")
+    private Boolean enable;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResCollectionPermissionTask() {}
+
+    /**
+     * 正在开启文档权限，false 表示正在清理
+     */
+    @JsonProperty("enable")
+    public Boolean enable() {
+      return enable;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
   }
 
   /**
@@ -1064,6 +1174,83 @@ public final class DatasetsDetailRes {
     @JsonProperty("permissionSync")
     public Boolean permissionSync() {
       return permissionSync;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 第三方只读知识库插件配置
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResExternalDatasetConfig {
+    @JsonProperty("pluginId")
+    private String pluginId;
+
+    @JsonProperty("source")
+    private String source;
+
+    @JsonProperty("remoteDatasetId")
+    private String remoteDatasetId;
+
+    @JsonProperty("remoteDatasetName")
+    private String remoteDatasetName;
+
+    @JsonProperty("secrets")
+    private Map<String, Object> secrets;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResExternalDatasetConfig() {}
+
+    /**
+     * 第三方知识库插件 ID
+     */
+    @JsonProperty("pluginId")
+    public String pluginId() {
+      return pluginId;
+    }
+
+    /**
+     * 插件来源，默认 system
+     */
+    @JsonProperty("source")
+    public String source() {
+      return source;
+    }
+
+    /**
+     * 远端平台知识库 ID（支持 listDatasets 的插件）
+     */
+    @JsonProperty("remoteDatasetId")
+    public String remoteDatasetId() {
+      return remoteDatasetId;
+    }
+
+    /**
+     * 远端平台知识库名称（仅展示）
+     */
+    @JsonProperty("remoteDatasetName")
+    public String remoteDatasetName() {
+      return remoteDatasetName;
+    }
+
+    /**
+     * 插件实例配置（密文字段入库加密、接口返回脱敏）
+     */
+    @JsonProperty("secrets")
+    public Map<String, Object> secrets() {
+      return secrets;
     }
 
     @JsonAnySetter
@@ -2505,6 +2692,1025 @@ public final class DatasetsDetailRes {
     @JsonProperty("avatar")
     public String avatar() {
       return avatar;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResAudioModelPricingTiersItem {
+    @JsonProperty("maxInputTokensK")
+    private Long maxInputTokensK;
+
+    @JsonProperty("inputPrice")
+    private Double inputPrice;
+
+    @JsonProperty("outputPrice")
+    private Double outputPrice;
+
+    @JsonProperty("cacheReadPrice")
+    private Double cacheReadPrice;
+
+    @JsonProperty("cacheCreationPrice")
+    private Double cacheCreationPrice;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResAudioModelPricingTiersItem() {}
+
+    /**
+     * 本档输入上限，单位 K Tokens；省略表示无限
+     */
+    @JsonProperty("maxInputTokensK")
+    public Long maxInputTokensK() {
+      return maxInputTokensK;
+    }
+
+    /**
+     * 每百万输入 Tokens 的积分单价
+     */
+    @JsonProperty("inputPrice")
+    public Double inputPrice() {
+      return inputPrice;
+    }
+
+    /**
+     * 每百万输出 Tokens 的积分单价
+     */
+    @JsonProperty("outputPrice")
+    public Double outputPrice() {
+      return outputPrice;
+    }
+
+    /**
+     * 每百万缓存读取 Tokens 的积分单价；缺省沿用输入价，0 表示免费
+     */
+    @JsonProperty("cacheReadPrice")
+    public Double cacheReadPrice() {
+      return cacheReadPrice;
+    }
+
+    /**
+     * 每百万缓存创建 Tokens 的积分单价；缺省沿用输入价，0 表示免费
+     */
+    @JsonProperty("cacheCreationPrice")
+    public Double cacheCreationPrice() {
+      return cacheCreationPrice;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * LLM 每百万 Tokens 阶梯价格；缺省免费
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResAudioModelPricing {
+    @JsonProperty("tiers")
+    private List<DatasetsDetailResAudioModelPricingTiersItem> tiers;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResAudioModelPricing() {}
+
+    /**
+     * LLM 阶梯价格，下限从上一档上限推导
+     */
+    @JsonProperty("tiers")
+    public List<DatasetsDetailResAudioModelPricingTiersItem> tiers() {
+      return tiers;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResAudioModelConfig {
+    @JsonProperty("maxContext")
+    private Double maxContext;
+
+    @JsonProperty("maxResponse")
+    private Double maxResponse;
+
+    @JsonProperty("quoteMaxToken")
+    private Double quoteMaxToken;
+
+    @JsonProperty("maxTemperature")
+    private Double maxTemperature;
+
+    @JsonProperty("showTopP")
+    private Boolean showTopP;
+
+    @JsonProperty("responseFormatList")
+    private List<String> responseFormatList;
+
+    @JsonProperty("showStopSign")
+    private Boolean showStopSign;
+
+    @Deprecated
+    @JsonProperty("censor")
+    private Boolean censor;
+
+    @JsonProperty("vision")
+    private Boolean vision;
+
+    @JsonProperty("audio")
+    private Boolean audio;
+
+    @JsonProperty("video")
+    private Boolean video;
+
+    @JsonProperty("reasoning")
+    private Boolean reasoning;
+
+    @JsonProperty("reasoningEffort")
+    private Boolean reasoningEffort;
+
+    @JsonProperty("reasoningEffortList")
+    private List<String> reasoningEffortList;
+
+    @JsonProperty("functionCall")
+    private Boolean functionCall;
+
+    @JsonProperty("toolChoice")
+    private Boolean toolChoice;
+
+    @JsonProperty("defaultSystemChatPrompt")
+    private String defaultSystemChatPrompt;
+
+    @JsonProperty("defaultConfig")
+    private Map<String, Object> defaultConfig;
+
+    @JsonProperty("fieldMap")
+    private Map<String, String> fieldMap;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResAudioModelConfig() {}
+
+    @JsonProperty("maxContext")
+    public Double maxContext() {
+      return maxContext;
+    }
+
+    @JsonProperty("maxResponse")
+    public Double maxResponse() {
+      return maxResponse;
+    }
+
+    @JsonProperty("quoteMaxToken")
+    public Double quoteMaxToken() {
+      return quoteMaxToken;
+    }
+
+    @JsonProperty("maxTemperature")
+    public Double maxTemperature() {
+      return maxTemperature;
+    }
+
+    @JsonProperty("showTopP")
+    public Boolean showTopP() {
+      return showTopP;
+    }
+
+    @JsonProperty("responseFormatList")
+    public List<String> responseFormatList() {
+      return responseFormatList;
+    }
+
+    @JsonProperty("showStopSign")
+    public Boolean showStopSign() {
+      return showStopSign;
+    }
+
+    /**
+     * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("censor")
+    public Boolean censor() {
+      return censor;
+    }
+
+    @JsonProperty("vision")
+    public Boolean vision() {
+      return vision;
+    }
+
+    @JsonProperty("audio")
+    public Boolean audio() {
+      return audio;
+    }
+
+    @JsonProperty("video")
+    public Boolean video() {
+      return video;
+    }
+
+    @JsonProperty("reasoning")
+    public Boolean reasoning() {
+      return reasoning;
+    }
+
+    @JsonProperty("reasoningEffort")
+    public Boolean reasoningEffort() {
+      return reasoningEffort;
+    }
+
+    /**
+     * 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
+     */
+    @JsonProperty("reasoningEffortList")
+    public List<String> reasoningEffortList() {
+      return reasoningEffortList;
+    }
+
+    @JsonProperty("functionCall")
+    public Boolean functionCall() {
+      return functionCall;
+    }
+
+    @JsonProperty("toolChoice")
+    public Boolean toolChoice() {
+      return toolChoice;
+    }
+
+    @JsonProperty("defaultSystemChatPrompt")
+    public String defaultSystemChatPrompt() {
+      return defaultSystemChatPrompt;
+    }
+
+    @JsonProperty("defaultConfig")
+    public Map<String, Object> defaultConfig() {
+      return defaultConfig;
+    }
+
+    @JsonProperty("fieldMap")
+    public Map<String, String> fieldMap() {
+      return fieldMap;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 音频理解模型
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResAudioModel {
+    @JsonProperty("pricing")
+    private DatasetsDetailResAudioModelPricing pricing;
+
+    @JsonProperty("provider")
+    private String provider;
+
+    @JsonProperty("model")
+    private String model;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("scope")
+    private String scope;
+
+    @JsonProperty("sortOrder")
+    private Long sortOrder;
+
+    @JsonProperty("tmbId")
+    private String tmbId;
+
+    @JsonProperty("teamId")
+    private String teamId;
+
+    @JsonProperty("isActive")
+    private Boolean isActive;
+
+    @JsonProperty("isUpcomingDeprecation")
+    private Boolean isUpcomingDeprecation;
+
+    @JsonProperty("requestUrl")
+    private String requestUrl;
+
+    @JsonProperty("requestAuth")
+    private String requestAuth;
+
+    @JsonProperty("testMode")
+    private Boolean testMode;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("config")
+    private DatasetsDetailResAudioModelConfig config;
+
+    @JsonProperty("modelId")
+    private String modelId;
+
+    @JsonProperty("avatar")
+    private String avatar;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResAudioModel() {}
+
+    /**
+     * LLM 每百万 Tokens 阶梯价格；缺省免费
+     */
+    @JsonProperty("pricing")
+    public DatasetsDetailResAudioModelPricing pricing() {
+      return pricing;
+    }
+
+    @JsonProperty("provider")
+    public String provider() {
+      return provider;
+    }
+
+    @JsonProperty("model")
+    public String model() {
+      return model;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    /**
+     * Allowed values: "system", "team".
+     */
+    @JsonProperty("scope")
+    public String scope() {
+      return scope;
+    }
+
+    /**
+     * 同一作用域内的模型展示 rank，数值越小越靠前
+     */
+    @JsonProperty("sortOrder")
+    public Long sortOrder() {
+      return sortOrder;
+    }
+
+    @JsonProperty("tmbId")
+    public String tmbId() {
+      return tmbId;
+    }
+
+    @JsonProperty("teamId")
+    public String teamId() {
+      return teamId;
+    }
+
+    @JsonProperty("isActive")
+    public Boolean isActive() {
+      return isActive;
+    }
+
+    /**
+     * 模型是否即将下架
+     */
+    @JsonProperty("isUpcomingDeprecation")
+    public Boolean isUpcomingDeprecation() {
+      return isUpcomingDeprecation;
+    }
+
+    @JsonProperty("requestUrl")
+    public String requestUrl() {
+      return requestUrl;
+    }
+
+    @JsonProperty("requestAuth")
+    public String requestAuth() {
+      return requestAuth;
+    }
+
+    @JsonProperty("testMode")
+    public Boolean testMode() {
+      return testMode;
+    }
+
+    /**
+     * Fixed value: "llm".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("config")
+    public DatasetsDetailResAudioModelConfig config() {
+      return config;
+    }
+
+    @JsonProperty("modelId")
+    public String modelId() {
+      return modelId;
+    }
+
+    @JsonProperty("avatar")
+    public String avatar() {
+      return avatar;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResVideoModelPricingTiersItem {
+    @JsonProperty("maxInputTokensK")
+    private Long maxInputTokensK;
+
+    @JsonProperty("inputPrice")
+    private Double inputPrice;
+
+    @JsonProperty("outputPrice")
+    private Double outputPrice;
+
+    @JsonProperty("cacheReadPrice")
+    private Double cacheReadPrice;
+
+    @JsonProperty("cacheCreationPrice")
+    private Double cacheCreationPrice;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResVideoModelPricingTiersItem() {}
+
+    /**
+     * 本档输入上限，单位 K Tokens；省略表示无限
+     */
+    @JsonProperty("maxInputTokensK")
+    public Long maxInputTokensK() {
+      return maxInputTokensK;
+    }
+
+    /**
+     * 每百万输入 Tokens 的积分单价
+     */
+    @JsonProperty("inputPrice")
+    public Double inputPrice() {
+      return inputPrice;
+    }
+
+    /**
+     * 每百万输出 Tokens 的积分单价
+     */
+    @JsonProperty("outputPrice")
+    public Double outputPrice() {
+      return outputPrice;
+    }
+
+    /**
+     * 每百万缓存读取 Tokens 的积分单价；缺省沿用输入价，0 表示免费
+     */
+    @JsonProperty("cacheReadPrice")
+    public Double cacheReadPrice() {
+      return cacheReadPrice;
+    }
+
+    /**
+     * 每百万缓存创建 Tokens 的积分单价；缺省沿用输入价，0 表示免费
+     */
+    @JsonProperty("cacheCreationPrice")
+    public Double cacheCreationPrice() {
+      return cacheCreationPrice;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * LLM 每百万 Tokens 阶梯价格；缺省免费
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResVideoModelPricing {
+    @JsonProperty("tiers")
+    private List<DatasetsDetailResVideoModelPricingTiersItem> tiers;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResVideoModelPricing() {}
+
+    /**
+     * LLM 阶梯价格，下限从上一档上限推导
+     */
+    @JsonProperty("tiers")
+    public List<DatasetsDetailResVideoModelPricingTiersItem> tiers() {
+      return tiers;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResVideoModelConfig {
+    @JsonProperty("maxContext")
+    private Double maxContext;
+
+    @JsonProperty("maxResponse")
+    private Double maxResponse;
+
+    @JsonProperty("quoteMaxToken")
+    private Double quoteMaxToken;
+
+    @JsonProperty("maxTemperature")
+    private Double maxTemperature;
+
+    @JsonProperty("showTopP")
+    private Boolean showTopP;
+
+    @JsonProperty("responseFormatList")
+    private List<String> responseFormatList;
+
+    @JsonProperty("showStopSign")
+    private Boolean showStopSign;
+
+    @Deprecated
+    @JsonProperty("censor")
+    private Boolean censor;
+
+    @JsonProperty("vision")
+    private Boolean vision;
+
+    @JsonProperty("audio")
+    private Boolean audio;
+
+    @JsonProperty("video")
+    private Boolean video;
+
+    @JsonProperty("reasoning")
+    private Boolean reasoning;
+
+    @JsonProperty("reasoningEffort")
+    private Boolean reasoningEffort;
+
+    @JsonProperty("reasoningEffortList")
+    private List<String> reasoningEffortList;
+
+    @JsonProperty("functionCall")
+    private Boolean functionCall;
+
+    @JsonProperty("toolChoice")
+    private Boolean toolChoice;
+
+    @JsonProperty("defaultSystemChatPrompt")
+    private String defaultSystemChatPrompt;
+
+    @JsonProperty("defaultConfig")
+    private Map<String, Object> defaultConfig;
+
+    @JsonProperty("fieldMap")
+    private Map<String, String> fieldMap;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResVideoModelConfig() {}
+
+    @JsonProperty("maxContext")
+    public Double maxContext() {
+      return maxContext;
+    }
+
+    @JsonProperty("maxResponse")
+    public Double maxResponse() {
+      return maxResponse;
+    }
+
+    @JsonProperty("quoteMaxToken")
+    public Double quoteMaxToken() {
+      return quoteMaxToken;
+    }
+
+    @JsonProperty("maxTemperature")
+    public Double maxTemperature() {
+      return maxTemperature;
+    }
+
+    @JsonProperty("showTopP")
+    public Boolean showTopP() {
+      return showTopP;
+    }
+
+    @JsonProperty("responseFormatList")
+    public List<String> responseFormatList() {
+      return responseFormatList;
+    }
+
+    @JsonProperty("showStopSign")
+    public Boolean showStopSign() {
+      return showStopSign;
+    }
+
+    /**
+     * 已弃用：敏感词校验已迁移至内容审查策略，运行时不再读取该字段
+     * @deprecated Deprecated endpoint or field.
+     */
+    @Deprecated
+    @JsonProperty("censor")
+    public Boolean censor() {
+      return censor;
+    }
+
+    @JsonProperty("vision")
+    public Boolean vision() {
+      return vision;
+    }
+
+    @JsonProperty("audio")
+    public Boolean audio() {
+      return audio;
+    }
+
+    @JsonProperty("video")
+    public Boolean video() {
+      return video;
+    }
+
+    @JsonProperty("reasoning")
+    public Boolean reasoning() {
+      return reasoning;
+    }
+
+    @JsonProperty("reasoningEffort")
+    public Boolean reasoningEffort() {
+      return reasoningEffort;
+    }
+
+    /**
+     * 模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置
+     */
+    @JsonProperty("reasoningEffortList")
+    public List<String> reasoningEffortList() {
+      return reasoningEffortList;
+    }
+
+    @JsonProperty("functionCall")
+    public Boolean functionCall() {
+      return functionCall;
+    }
+
+    @JsonProperty("toolChoice")
+    public Boolean toolChoice() {
+      return toolChoice;
+    }
+
+    @JsonProperty("defaultSystemChatPrompt")
+    public String defaultSystemChatPrompt() {
+      return defaultSystemChatPrompt;
+    }
+
+    @JsonProperty("defaultConfig")
+    public Map<String, Object> defaultConfig() {
+      return defaultConfig;
+    }
+
+    @JsonProperty("fieldMap")
+    public Map<String, String> fieldMap() {
+      return fieldMap;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 视频理解模型
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResVideoModel {
+    @JsonProperty("pricing")
+    private DatasetsDetailResVideoModelPricing pricing;
+
+    @JsonProperty("provider")
+    private String provider;
+
+    @JsonProperty("model")
+    private String model;
+
+    @JsonProperty("name")
+    private String name;
+
+    @JsonProperty("scope")
+    private String scope;
+
+    @JsonProperty("sortOrder")
+    private Long sortOrder;
+
+    @JsonProperty("tmbId")
+    private String tmbId;
+
+    @JsonProperty("teamId")
+    private String teamId;
+
+    @JsonProperty("isActive")
+    private Boolean isActive;
+
+    @JsonProperty("isUpcomingDeprecation")
+    private Boolean isUpcomingDeprecation;
+
+    @JsonProperty("requestUrl")
+    private String requestUrl;
+
+    @JsonProperty("requestAuth")
+    private String requestAuth;
+
+    @JsonProperty("testMode")
+    private Boolean testMode;
+
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("config")
+    private DatasetsDetailResVideoModelConfig config;
+
+    @JsonProperty("modelId")
+    private String modelId;
+
+    @JsonProperty("avatar")
+    private String avatar;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResVideoModel() {}
+
+    /**
+     * LLM 每百万 Tokens 阶梯价格；缺省免费
+     */
+    @JsonProperty("pricing")
+    public DatasetsDetailResVideoModelPricing pricing() {
+      return pricing;
+    }
+
+    @JsonProperty("provider")
+    public String provider() {
+      return provider;
+    }
+
+    @JsonProperty("model")
+    public String model() {
+      return model;
+    }
+
+    @JsonProperty("name")
+    public String name() {
+      return name;
+    }
+
+    /**
+     * Allowed values: "system", "team".
+     */
+    @JsonProperty("scope")
+    public String scope() {
+      return scope;
+    }
+
+    /**
+     * 同一作用域内的模型展示 rank，数值越小越靠前
+     */
+    @JsonProperty("sortOrder")
+    public Long sortOrder() {
+      return sortOrder;
+    }
+
+    @JsonProperty("tmbId")
+    public String tmbId() {
+      return tmbId;
+    }
+
+    @JsonProperty("teamId")
+    public String teamId() {
+      return teamId;
+    }
+
+    @JsonProperty("isActive")
+    public Boolean isActive() {
+      return isActive;
+    }
+
+    /**
+     * 模型是否即将下架
+     */
+    @JsonProperty("isUpcomingDeprecation")
+    public Boolean isUpcomingDeprecation() {
+      return isUpcomingDeprecation;
+    }
+
+    @JsonProperty("requestUrl")
+    public String requestUrl() {
+      return requestUrl;
+    }
+
+    @JsonProperty("requestAuth")
+    public String requestAuth() {
+      return requestAuth;
+    }
+
+    @JsonProperty("testMode")
+    public Boolean testMode() {
+      return testMode;
+    }
+
+    /**
+     * Fixed value: "llm".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    @JsonProperty("config")
+    public DatasetsDetailResVideoModelConfig config() {
+      return config;
+    }
+
+    @JsonProperty("modelId")
+    public String modelId() {
+      return modelId;
+    }
+
+    @JsonProperty("avatar")
+    public String avatar() {
+      return avatar;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * 第三方知识库关联插件的实时可用状态与能力声明
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class DatasetsDetailResExternalDatasetMeta {
+    @JsonProperty("available")
+    private Boolean available;
+
+    @JsonProperty("reason")
+    private String reason;
+
+    @JsonProperty("pluginName")
+    private Object pluginName;
+
+    @JsonProperty("pluginAvatar")
+    private String pluginAvatar;
+
+    @JsonProperty("secretSchema")
+    private Map<String, Object> secretSchema;
+
+    @JsonProperty("inputSchema")
+    private Map<String, Object> inputSchema;
+
+    @JsonProperty("supportedEvents")
+    private List<String> supportedEvents;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private DatasetsDetailResExternalDatasetMeta() {}
+
+    /**
+     * 绑定插件当前是否处于激活可用状态
+     */
+    @JsonProperty("available")
+    public Boolean available() {
+      return available;
+    }
+
+    /**
+     * 不可用原因说明
+     */
+    @JsonProperty("reason")
+    public String reason() {
+      return reason;
+    }
+
+    /**
+     * 插件多语言名称
+     */
+    @JsonProperty("pluginName")
+    public Object pluginName() {
+      return pluginName;
+    }
+
+    /**
+     * 插件图标 URL
+     */
+    @JsonProperty("pluginAvatar")
+    public String pluginAvatar() {
+      return pluginAvatar;
+    }
+
+    /**
+     * 插件单层配置 Schema
+     */
+    @JsonProperty("secretSchema")
+    public Map<String, Object> secretSchema() {
+      return secretSchema;
+    }
+
+    /**
+     * 插件检索参数能力 Schema
+     */
+    @JsonProperty("inputSchema")
+    public Map<String, Object> inputSchema() {
+      return inputSchema;
+    }
+
+    /**
+     * 插件声明支持的运行时事件集合
+     */
+    @JsonProperty("supportedEvents")
+    public List<String> supportedEvents() {
+      return supportedEvents;
     }
 
     @JsonAnySetter

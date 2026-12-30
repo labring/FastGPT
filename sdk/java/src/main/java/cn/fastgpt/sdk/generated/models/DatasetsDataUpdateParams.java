@@ -43,6 +43,9 @@ public final class DatasetsDataUpdateParams {
   @JsonProperty("indexPrefix")
   private final JsonField<String> indexPrefix;
 
+  @JsonProperty("title")
+  private final JsonField<String> title;
+
   private DatasetsDataUpdateParams(Builder builder) {
     this.dataId = Objects.requireNonNull(builder.dataId, "dataId must not be null");
     this.q = Objects.requireNonNull(builder.q, "q must not be null");
@@ -50,6 +53,7 @@ public final class DatasetsDataUpdateParams {
     this.indexes = builder.indexes;
     this.imageId = builder.imageId;
     this.indexPrefix = builder.indexPrefix;
+    this.title = builder.title;
   }
 
   public static Builder builder() {
@@ -64,6 +68,7 @@ public final class DatasetsDataUpdateParams {
     b.indexes = this.indexes;
     b.imageId = this.imageId;
     b.indexPrefix = this.indexPrefix;
+    b.title = this.title;
     return b;
   }
 
@@ -115,6 +120,14 @@ public final class DatasetsDataUpdateParams {
     return indexPrefix;
   }
 
+  /**
+   * 音视频分块章节标题（仅媒体集合生效，时间区间不可修改）
+   */
+  @JsonProperty("title")
+  public JsonField<String> title() {
+    return title;
+  }
+
   public static final class Builder {
     private String dataId;
     private String q;
@@ -122,6 +135,7 @@ public final class DatasetsDataUpdateParams {
     private JsonField<List<DatasetsDataUpdateParamsIndexesItem>> indexes = JsonField.ofMissing();
     private JsonField<String> imageId = JsonField.ofMissing();
     private JsonField<String> indexPrefix = JsonField.ofMissing();
+    private JsonField<String> title = JsonField.ofMissing();
 
     private Builder() {}
 
@@ -230,6 +244,29 @@ public final class DatasetsDataUpdateParams {
 
     public Builder omitIndexPrefix() {
       this.indexPrefix = JsonField.ofMissing();
+      return this;
+    }
+
+    /**
+     * 音视频分块章节标题（仅媒体集合生效，时间区间不可修改）
+     */
+    public Builder title(String value) {
+      this.title = JsonField.ofNullable(value);
+      return this;
+    }
+
+    public Builder titleField(JsonField<String> field) {
+      this.title = field == null ? JsonField.ofMissing() : field;
+      return this;
+    }
+
+    public Builder titleNull() {
+      this.title = JsonField.ofNull();
+      return this;
+    }
+
+    public Builder omitTitle() {
+      this.title = JsonField.ofMissing();
       return this;
     }
 

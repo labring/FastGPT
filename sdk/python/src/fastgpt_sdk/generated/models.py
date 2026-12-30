@@ -607,6 +607,7 @@ class ChatInitResVariant1AppChatConfigVariablesItemDatasetOptionsItem(FastGPTRes
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="可选知识库 ID")
     avatar: str | None = Field(default=None, description="可选知识库头像")
     name: str = Field(description="可选知识库名称")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset"] | None = Field(default=None, description="可选知识库类型快照")
     vector_model: ChatInitResVariant1AppChatConfigVariablesItemDatasetOptionsItemVectorModel = Field(validation_alias=AliasChoices("vector_model", "vectorModel"), serialization_alias="vectorModel")
     error: str | None = None
 
@@ -916,6 +917,13 @@ class ChatRecordsGetCollectionQuotesReq(FastGPTRequestModel):
     auth_proxy: ChatCompletionsV2ReqAuthProxyVariant1 | ChatCompletionsV2ReqAuthProxyVariant2 | None = Field(default=None, validation_alias=AliasChoices("auth_proxy", "authProxy"), serialization_alias="authProxy")
 
 
+class ChatRecordsGetCollectionQuotesResListItemMetadata(FastGPTResponseModel):
+    """音视频片段时间轴元数据"""
+    start_seconds: float = Field(validation_alias=AliasChoices("start_seconds", "startSeconds"), serialization_alias="startSeconds", description="媒体片段起始秒数")
+    end_seconds: float = Field(validation_alias=AliasChoices("end_seconds", "endSeconds"), serialization_alias="endSeconds", description="媒体片段结束秒数")
+    title: str | None = Field(default=None, description="章节标题")
+
+
 class ChatRecordsGetCollectionQuotesResListItemHistoryItem(FastGPTResponseModel):
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
@@ -928,6 +936,7 @@ class ChatRecordsGetCollectionQuotesResListItem(FastGPTResponseModel):
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
+    metadata: ChatRecordsGetCollectionQuotesResListItemMetadata | None = Field(default=None, description="音视频片段时间轴元数据")
     history: list[ChatRecordsGetCollectionQuotesResListItemHistoryItem] | None = Field(default=None, description="历史版本")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     index: int = Field(description="块索引")
@@ -960,6 +969,7 @@ class ChatRecordsGetQuotesResItem(FastGPTResponseModel):
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
+    metadata: ChatRecordsGetCollectionQuotesResListItemMetadata | None = Field(default=None, description="音视频片段时间轴元数据")
     history: list[ChatRecordsGetCollectionQuotesResListItemHistoryItem] | None = Field(default=None, description="历史版本")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     index: int = Field(description="块索引")
@@ -1002,14 +1012,37 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem(FastGPTRes
     index: float = Field(description="索引")
 
 
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourcePluginNameVariant1(FastGPTResponseModel):
+    en: str
+    zh_cn: str = Field(validation_alias=AliasChoices("zh_cn", "zh-CN"), serialization_alias="zh-CN")
+    zh_hant: str | None = Field(default=None, validation_alias=AliasChoices("zh_hant", "zh-Hant"), serialization_alias="zh-Hant")
+    ko_kr: str | None = Field(default=None, validation_alias=AliasChoices("ko_kr", "ko-KR"), serialization_alias="ko-KR")
+    tr_tr: str | None = Field(default=None, validation_alias=AliasChoices("tr_tr", "tr-TR"), serialization_alias="tr-TR")
+    ar: str | None = None
+
+
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourceCapabilities(FastGPTResponseModel):
+    get_chunks: bool | None = Field(default=None, validation_alias=AliasChoices("get_chunks", "getChunks"), serialization_alias="getChunks", description="允许回源读取引用分块")
+    get_document: bool | None = Field(default=None, validation_alias=AliasChoices("get_document", "getDocument"), serialization_alias="getDocument", description="允许预览文档")
+
+
+class ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource(FastGPTResponseModel):
+    """第三方知识库的文档、分块和可用回源能力"""
+    document_id: str | None = Field(default=None, validation_alias=AliasChoices("document_id", "documentId"), serialization_alias="documentId", description="远端文档 ID")
+    chunk_id: str | None = Field(default=None, validation_alias=AliasChoices("chunk_id", "chunkId"), serialization_alias="chunkId", description="远端分块 ID")
+    source_url: str | None = Field(default=None, validation_alias=AliasChoices("source_url", "sourceUrl"), serialization_alias="sourceUrl", description="浏览器可直接打开的第三方 HTTP(S) 链接")
+    plugin_name: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourcePluginNameVariant1 | str | None = Field(default=None, validation_alias=AliasChoices("plugin_name", "pluginName"), serialization_alias="pluginName", description="插件显示名称")
+    capabilities: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSourceCapabilities | None = None
+
+
 class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseModel):
     """搜索数据响应项"""
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
-    id: str = Field(description="数据 ID")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
-    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
+    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
     update_time: str | None = Field(default=None, validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
@@ -1018,21 +1051,27 @@ class ChatRecordsGetResponseDataResItemQuoteListItemVariant1(FastGPTResponseMode
     index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
+    collection_type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video"] | None = Field(default=None, validation_alias=AliasChoices("collection_type", "collectionType"), serialization_alias="collectionType", description="集合类型")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
 
 
 class ChatRecordsGetResponseDataResItemQuoteListItemVariant2(FastGPTResponseModel):
     """搜索数据引用响应项（精简）"""
-    id: str = Field(description="数据 ID")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     chunk_index: float = Field(validation_alias=AliasChoices("chunk_index", "chunkIndex"), serialization_alias="chunkIndex", description="块索引")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
-    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
+    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
+    collection_type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video"] | None = Field(default=None, validation_alias=AliasChoices("collection_type", "collectionType"), serialization_alias="collectionType", description="集合类型")
     source_id: str | None = Field(default=None, validation_alias=AliasChoices("source_id", "sourceId"), serialization_alias="sourceId", description="来源 ID")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
+    q: str | None = Field(default=None, description="历史快照或内存调试模式下的分块正文（新写入外部知识库不持久化正文）")
+    metadata: ChatRecordsGetCollectionQuotesResListItemMetadata | None = Field(default=None, description="音视频片段时间轴元数据")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] | float = Field(description="评分列表（兼容历史数值评分）")
 
 
@@ -1946,6 +1985,11 @@ class DatasetsCollectionsDetailResTagsItemVariant1(FastGPTResponseModel):
 DatasetsCollectionsDetailResTagsItem: TypeAlias = str | DatasetsCollectionsDetailResTagsItemVariant1
 
 
+class DatasetsCollectionsDetailResDatasetCollectionPermissionTask(FastGPTResponseModel):
+    """文档权限切换中，仅公开方向"""
+    enable: bool = Field(description="正在开启文档权限，false 表示正在清理")
+
+
 class DatasetsCollectionsDetailResDatasetWebsiteConfig(FastGPTResponseModel):
     """网站配置"""
     url: str = Field(description="网站 URL")
@@ -2021,6 +2065,15 @@ class DatasetsCollectionsDetailResDatasetApiDatasetServer(FastGPTResponseModel):
     permission_sync: bool | None = Field(default=None, validation_alias=AliasChoices("permission_sync", "permissionSync"), serialization_alias="permissionSync", description="外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL")
 
 
+class DatasetsCollectionsDetailResDatasetExternalDatasetConfig(FastGPTResponseModel):
+    """第三方只读知识库插件配置"""
+    plugin_id: str = Field(validation_alias=AliasChoices("plugin_id", "pluginId"), serialization_alias="pluginId", description="第三方知识库插件 ID")
+    source: str | None = Field(default=None, description="插件来源，默认 system")
+    remote_dataset_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_id", "remoteDatasetId"), serialization_alias="remoteDatasetId", description="远端平台知识库 ID（支持 listDatasets 的插件）")
+    remote_dataset_name: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_name", "remoteDatasetName"), serialization_alias="remoteDatasetName", description="远端平台知识库名称（仅展示）")
+    secrets: dict[str, Any] | None = Field(default=None, description="插件实例配置（密文字段入库加密、接口返回脱敏）")
+
+
 class DatasetsCollectionsDetailResDatasetApiServer(FastGPTResponseModel):
     """API 服务器配置"""
     base_url: str = Field(validation_alias=AliasChoices("base_url", "baseUrl"), serialization_alias="baseUrl")
@@ -2063,14 +2116,17 @@ class DatasetsCollectionsDetailResDataset(FastGPTResponseModel):
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     inherit_permission: bool = Field(validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="继承权限")
+    collection_permission_task: DatasetsCollectionsDetailResDatasetCollectionPermissionTask | None = Field(default=None, validation_alias=AliasChoices("collection_permission_task", "collectionPermissionTask"), serialization_alias="collectionPermissionTask", description="文档权限切换中，仅公开方向")
     collection_permission_enabled: bool | None = Field(default=None, validation_alias=AliasChoices("collection_permission_enabled", "collectionPermissionEnabled"), serialization_alias="collectionPermissionEnabled", description="collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）")
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown"] = Field(description="数据集类型")
     vector_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vector_model_id", "vectorModelId"), serialization_alias="vectorModelId", description="向量模型 ID")
     agent_model_id: str | None = Field(default=None, validation_alias=AliasChoices("agent_model_id", "agentModelId"), serialization_alias="agentModelId", description="AI 模型 ID")
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID")
+    audio_model_id: str | None = Field(default=None, validation_alias=AliasChoices("audio_model_id", "audioModelId"), serialization_alias="audioModelId", description="音频理解模型 ID")
+    video_model_id: str | None = Field(default=None, validation_alias=AliasChoices("video_model_id", "videoModelId"), serialization_alias="videoModelId", description="视频理解模型 ID")
     vector_model: str | None = Field(default=None, validation_alias=AliasChoices("vector_model", "vectorModel"), serialization_alias="vectorModel", description="向量模型", deprecated=True)
     agent_model: str | None = Field(default=None, validation_alias=AliasChoices("agent_model", "agentModel"), serialization_alias="agentModel", description="AI 模型", deprecated=True)
     vlm_model: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model", "vlmModel"), serialization_alias="vlmModel", description="视觉语言模型", deprecated=True)
@@ -2078,6 +2134,7 @@ class DatasetsCollectionsDetailResDataset(FastGPTResponseModel):
     chunk_settings: DatasetsCollectionsDetailResDatasetChunkSettings | None = Field(default=None, validation_alias=AliasChoices("chunk_settings", "chunkSettings"), serialization_alias="chunkSettings", description="分块配置")
     sangfor_file_parse_config: DatasetsCollectionsDetailResDatasetSangforFileParseConfig | None = Field(default=None, validation_alias=AliasChoices("sangfor_file_parse_config", "sangforFileParseConfig"), serialization_alias="sangforFileParseConfig", description="外部文档解析配置")
     api_dataset_server: DatasetsCollectionsDetailResDatasetApiDatasetServer | None = Field(default=None, validation_alias=AliasChoices("api_dataset_server", "apiDatasetServer"), serialization_alias="apiDatasetServer", description="API 服务器配置")
+    external_dataset_config: DatasetsCollectionsDetailResDatasetExternalDatasetConfig | None = Field(default=None, validation_alias=AliasChoices("external_dataset_config", "externalDatasetConfig"), serialization_alias="externalDatasetConfig", description="第三方只读知识库插件配置")
     delete_time: str | None = Field(default=None, validation_alias=AliasChoices("delete_time", "deleteTime"), serialization_alias="deleteTime", description="删除时间")
     auto_sync: bool | None = Field(default=None, validation_alias=AliasChoices("auto_sync", "autoSync"), serialization_alias="autoSync", description="自动同步")
     sync_all: bool | None = Field(default=None, validation_alias=AliasChoices("sync_all", "syncAll"), serialization_alias="syncAll", description="是否同步第三方知识库根目录下的新增文件与文件夹")
@@ -2130,7 +2187,7 @@ class DatasetsCollectionsDetailRes(FastGPTResponseModel):
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级 ID")
     name: str = Field(description="名称")
-    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown"] = Field(description="集合类型")
+    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video", "unknown"] = Field(description="集合类型")
     tags: list[DatasetsCollectionsDetailResTagsItem] | None = Field(default=None, description="标签。string 为标签名；新格式为 { tag, value }")
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
@@ -2206,7 +2263,7 @@ class DatasetsCollectionsListResListItem(FastGPTResponseModel):
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级 ID")
     tmb_id: str = Field(validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="团队成员 ID")
     name: str = Field(description="名称")
-    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "unknown"] = Field(description="集合类型")
+    type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video", "unknown"] = Field(description="集合类型")
     create_time: str = Field(validation_alias=AliasChoices("create_time", "createTime"), serialization_alias="createTime", description="创建时间")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     forbid: bool | None = Field(default=None, description="是否禁用")
@@ -2305,6 +2362,15 @@ class DatasetsCreateReqApiDatasetServer(FastGPTRequestModel):
     permission_sync: bool | None = Field(default=None, validation_alias=AliasChoices("permission_sync", "permissionSync"), serialization_alias="permissionSync", description="外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL")
 
 
+class DatasetsCreateReqExternalDatasetConfig(FastGPTRequestModel):
+    """基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）"""
+    plugin_id: str = Field(validation_alias=AliasChoices("plugin_id", "pluginId"), serialization_alias="pluginId", description="第三方知识库插件 ID")
+    source: str | None = Field(default=None, description="插件来源，默认 system")
+    remote_dataset_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_id", "remoteDatasetId"), serialization_alias="remoteDatasetId", description="远端平台知识库 ID（支持 listDatasets 的插件）")
+    remote_dataset_name: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_name", "remoteDatasetName"), serialization_alias="remoteDatasetName", description="远端平台知识库名称（仅展示）")
+    secrets: dict[str, Any] | None = Field(default=None, description="插件实例配置（密文字段入库加密、接口返回脱敏）")
+
+
 class DatasetsCreateReqSangforFileParseConfig(FastGPTRequestModel):
     """外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效"""
     keep_header_footer: bool | None = Field(default=None, description="是否保留页眉页脚，默认关闭（删除页眉页脚）")
@@ -2316,7 +2382,7 @@ class DatasetsCreateReqSangforFileParseConfig(FastGPTRequestModel):
 class DatasetsCreateReq(FastGPTRequestModel):
     """创建知识库 请求参数（POST /core/dataset/create）"""
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"), serialization_alias="parentId", description="父级文件夹 ID,不传则创建在根目录")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"] = Field(description="知识库类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset"] = Field(description="知识库类型")
     name: str = Field(description="知识库名称")
     intro: str = Field(description="知识库简介")
     avatar: str | None = Field(default=None, description="知识库头像，可不传，返回时使用默认图标")
@@ -2326,7 +2392,10 @@ class DatasetsCreateReq(FastGPTRequestModel):
     agent_model: str | None = Field(default=None, validation_alias=AliasChoices("agent_model", "agentModel"), serialization_alias="agentModel", description="知识库 Agent 模型标识，不传则使用默认模型", deprecated=True)
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID；未传沿用默认，null 或空字符串表示不设置")
     vlm_model: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model", "vlmModel"), serialization_alias="vlmModel", description="视觉语言模型标识", deprecated=True)
+    audio_model_id: str | None = Field(default=None, validation_alias=AliasChoices("audio_model_id", "audioModelId"), serialization_alias="audioModelId", description="音频理解模型 ID；未传或 null/空字符串表示不设置")
+    video_model_id: str | None = Field(default=None, validation_alias=AliasChoices("video_model_id", "videoModelId"), serialization_alias="videoModelId", description="视频理解模型 ID；未传或 null/空字符串表示不设置")
     api_dataset_server: DatasetsCreateReqApiDatasetServer | None = Field(default=None, validation_alias=AliasChoices("api_dataset_server", "apiDatasetServer"), serialization_alias="apiDatasetServer", description="第三方知识库服务器配置(API/飞书/语雀/钉钉)")
+    external_dataset_config: DatasetsCreateReqExternalDatasetConfig | None = Field(default=None, validation_alias=AliasChoices("external_dataset_config", "externalDatasetConfig"), serialization_alias="externalDatasetConfig", description="基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）")
     sangfor_file_parse_config: DatasetsCreateReqSangforFileParseConfig | None = Field(default=None, validation_alias=AliasChoices("sangfor_file_parse_config", "sangforFileParseConfig"), serialization_alias="sangforFileParseConfig", description="外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效")
     inherit_permission: bool | None = Field(default=None, validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="是否继承父级权限（默认 true）：true = 创建时合并父级权限快照，并跟随父级后续权限变更；false = 独立创建，仅写创建者 owner 权限，不合并父级权限，父级后续权限变更也不再传播到该节点")
 
@@ -2395,6 +2464,7 @@ class DatasetsDataListResListItem(FastGPTResponseModel):
     index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     updated: bool | None = Field(default=None, description="是否已更新")
+    metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
 
 
 class DatasetsDataListRes(FastGPTResponseModel):
@@ -2450,12 +2520,14 @@ class DatasetsDataUpdateReq(FastGPTRequestModel):
     indexes: list[DatasetsDataUpdateReqIndexesItem] | None = Field(default=None, description="向量索引列表")
     image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
     index_prefix: str | None = Field(default=None, validation_alias=AliasChoices("index_prefix", "indexPrefix"), serialization_alias="indexPrefix", description="索引前缀标题")
+    title: str | None = Field(default=None, description="音视频分块章节标题（仅媒体集合生效，时间区间不可修改）")
 
 
 class DatasetsDataUpdateRes(FastGPTResponseModel):
     """更新数据 响应数据（PUT /core/dataset/data/update）"""
     q: str | None = Field(default=None, description="展示态问题/主文本，内部 S3 图片会替换为签名访问地址")
     a: str | None = Field(default=None, description="展示态回答/补充文本，内部 S3 图片会替换为签名访问地址")
+    metadata: dict[str, Any] | None = Field(default=None, description="更新后的自定义元数据（如音视频章节标题）")
 
 
 class DatasetsDeleteReq(FastGPTRequestModel):
@@ -2584,6 +2656,59 @@ class DatasetsDetailResVlmModel(FastGPTResponseModel):
     avatar: str | None = None
 
 
+class DatasetsDetailResAudioModel(FastGPTResponseModel):
+    """音频理解模型"""
+    pricing: DatasetsDetailResAgentModelPricing | None = Field(default=None, description="LLM 每百万 Tokens 阶梯价格；缺省免费")
+    provider: str
+    model: str
+    name: str
+    scope: Literal["system", "team"]
+    sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
+    tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
+    team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
+    is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
+    request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
+    test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode")
+    type: Literal["llm"]
+    config: DatasetsDetailResAgentModelConfig
+    model_id: str = Field(validation_alias=AliasChoices("model_id", "modelId"), serialization_alias="modelId")
+    avatar: str | None = None
+
+
+class DatasetsDetailResVideoModel(FastGPTResponseModel):
+    """视频理解模型"""
+    pricing: DatasetsDetailResAgentModelPricing | None = Field(default=None, description="LLM 每百万 Tokens 阶梯价格；缺省免费")
+    provider: str
+    model: str
+    name: str
+    scope: Literal["system", "team"]
+    sort_order: int | None = Field(default=None, validation_alias=AliasChoices("sort_order", "sortOrder"), serialization_alias="sortOrder", description="同一作用域内的模型展示 rank，数值越小越靠前")
+    tmb_id: str | None = Field(default=None, validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId")
+    team_id: str | None = Field(default=None, validation_alias=AliasChoices("team_id", "teamId"), serialization_alias="teamId")
+    is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive")
+    is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
+    request_url: str | None = Field(default=None, validation_alias=AliasChoices("request_url", "requestUrl"), serialization_alias="requestUrl")
+    request_auth: str | None = Field(default=None, validation_alias=AliasChoices("request_auth", "requestAuth"), serialization_alias="requestAuth")
+    test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode")
+    type: Literal["llm"]
+    config: DatasetsDetailResAgentModelConfig
+    model_id: str = Field(validation_alias=AliasChoices("model_id", "modelId"), serialization_alias="modelId")
+    avatar: str | None = None
+
+
+class DatasetsDetailResExternalDatasetMeta(FastGPTResponseModel):
+    """第三方知识库关联插件的实时可用状态与能力声明"""
+    available: bool = Field(description="绑定插件当前是否处于激活可用状态")
+    reason: str | None = Field(default=None, description="不可用原因说明")
+    plugin_name: Any | None = Field(default=None, validation_alias=AliasChoices("plugin_name", "pluginName"), serialization_alias="pluginName", description="插件多语言名称")
+    plugin_avatar: str | None = Field(default=None, validation_alias=AliasChoices("plugin_avatar", "pluginAvatar"), serialization_alias="pluginAvatar", description="插件图标 URL")
+    secret_schema: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("secret_schema", "secretSchema"), serialization_alias="secretSchema", description="插件单层配置 Schema")
+    input_schema: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("input_schema", "inputSchema"), serialization_alias="inputSchema", description="插件检索参数能力 Schema")
+    supported_events: list[Literal["search", "validate", "listDatasets", "getDocument", "getChunks", "unknown"]] | None = Field(default=None, validation_alias=AliasChoices("supported_events", "supportedEvents"), serialization_alias="supportedEvents", description="插件声明支持的运行时事件集合")
+
+
 class DatasetsDetailRes(FastGPTResponseModel):
     """获取知识库详情 响应数据（GET /core/dataset/detail）"""
     id_: str = Field(validation_alias=AliasChoices("id_", "_id"), serialization_alias="_id", description="数据集 ID")
@@ -2593,18 +2718,22 @@ class DatasetsDetailRes(FastGPTResponseModel):
     tmb_id: str = Field(validation_alias=AliasChoices("tmb_id", "tmbId"), serialization_alias="tmbId", description="团队成员 ID")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     inherit_permission: bool = Field(validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="继承权限")
+    collection_permission_task: DatasetsCollectionsDetailResDatasetCollectionPermissionTask | None = Field(default=None, validation_alias=AliasChoices("collection_permission_task", "collectionPermissionTask"), serialization_alias="collectionPermissionTask", description="文档权限切换中，仅公开方向")
     collection_permission_enabled: bool | None = Field(default=None, validation_alias=AliasChoices("collection_permission_enabled", "collectionPermissionEnabled"), serialization_alias="collectionPermissionEnabled", description="collection 级权限开关：false 表示关闭态（默认，可读性等于 dataset）")
     avatar: str = Field(description="头像")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown"] = Field(description="数据集类型")
     vector_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vector_model_id", "vectorModelId"), serialization_alias="vectorModelId", description="向量模型 ID")
     agent_model_id: str | None = Field(default=None, validation_alias=AliasChoices("agent_model_id", "agentModelId"), serialization_alias="agentModelId", description="AI 模型 ID")
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID")
+    audio_model_id: str | None = Field(default=None, validation_alias=AliasChoices("audio_model_id", "audioModelId"), serialization_alias="audioModelId", description="音频理解模型 ID")
+    video_model_id: str | None = Field(default=None, validation_alias=AliasChoices("video_model_id", "videoModelId"), serialization_alias="videoModelId", description="视频理解模型 ID")
     website_config: DatasetsCollectionsDetailResDatasetWebsiteConfig | None = Field(default=None, validation_alias=AliasChoices("website_config", "websiteConfig"), serialization_alias="websiteConfig", description="网站配置")
     chunk_settings: DatasetsCollectionsDetailResDatasetChunkSettings | None = Field(default=None, validation_alias=AliasChoices("chunk_settings", "chunkSettings"), serialization_alias="chunkSettings", description="分块配置")
     sangfor_file_parse_config: DatasetsCollectionsDetailResDatasetSangforFileParseConfig | None = Field(default=None, validation_alias=AliasChoices("sangfor_file_parse_config", "sangforFileParseConfig"), serialization_alias="sangforFileParseConfig", description="外部文档解析配置")
     api_dataset_server: DatasetsCollectionsDetailResDatasetApiDatasetServer | None = Field(default=None, validation_alias=AliasChoices("api_dataset_server", "apiDatasetServer"), serialization_alias="apiDatasetServer", description="API 服务器配置")
+    external_dataset_config: DatasetsCollectionsDetailResDatasetExternalDatasetConfig | None = Field(default=None, validation_alias=AliasChoices("external_dataset_config", "externalDatasetConfig"), serialization_alias="externalDatasetConfig", description="第三方只读知识库插件配置")
     delete_time: str | None = Field(default=None, validation_alias=AliasChoices("delete_time", "deleteTime"), serialization_alias="deleteTime", description="删除时间")
     auto_sync: bool | None = Field(default=None, validation_alias=AliasChoices("auto_sync", "autoSync"), serialization_alias="autoSync", description="自动同步")
     sync_all: bool | None = Field(default=None, validation_alias=AliasChoices("sync_all", "syncAll"), serialization_alias="syncAll", description="是否同步第三方知识库根目录下的新增文件与文件夹")
@@ -2622,13 +2751,16 @@ class DatasetsDetailRes(FastGPTResponseModel):
     vector_model: DatasetsDetailResVectorModel | None = Field(default=None, validation_alias=AliasChoices("vector_model", "vectorModel"), serialization_alias="vectorModel", description="向量模型；模型已删除时为空，已停用模型仍返回展示数据")
     agent_model: DatasetsDetailResAgentModel | None = Field(default=None, validation_alias=AliasChoices("agent_model", "agentModel"), serialization_alias="agentModel", description="AI 模型；模型已删除时为空，已停用模型仍返回展示数据")
     vlm_model: DatasetsDetailResVlmModel | None = Field(default=None, validation_alias=AliasChoices("vlm_model", "vlmModel"), serialization_alias="vlmModel", description="视觉语言模型")
+    audio_model: DatasetsDetailResAudioModel | None = Field(default=None, validation_alias=AliasChoices("audio_model", "audioModel"), serialization_alias="audioModel", description="音频理解模型")
+    video_model: DatasetsDetailResVideoModel | None = Field(default=None, validation_alias=AliasChoices("video_model", "videoModel"), serialization_alias="videoModel", description="视频理解模型")
+    external_dataset_meta: DatasetsDetailResExternalDatasetMeta | None = Field(default=None, validation_alias=AliasChoices("external_dataset_meta", "externalDatasetMeta"), serialization_alias="externalDatasetMeta", description="第三方知识库关联插件的实时可用状态与能力声明")
     permission: DatasetsCollectionsDetailResPermission = Field(description="权限对象序列化后的 JSON 结构")
 
 
 class DatasetsListReq(FastGPTRequestModel):
     """获取知识库列表 V2 请求参数（POST /core/dataset/listV2）"""
     dataset_ids: list[str] | None = Field(default=None, validation_alias=AliasChoices("dataset_ids", "datasetIds"), serialization_alias="datasetIds", description="按知识库或文件夹 ID 精确查询，最多 500 个；优先匹配该分支，解析时过滤 parentId 和分页参数，保留公共筛选字段")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"] | list[Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk"]] | None = Field(default=None, description="知识库类型筛选")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset"] | list[Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset"]] | None = Field(default=None, description="知识库类型筛选")
     search_key: str | None = Field(default=None, validation_alias=AliasChoices("search_key", "searchKey"), serialization_alias="searchKey", description="搜索关键词,按名称和简介模糊匹配")
     sort: Literal["updateTimeDesc", "createTimeDesc", "createTimeAsc"] | None = Field(default=None, description="列表排序，缺省按最近修改倒序")
     tmb_ids: list[str] | None = Field(default=None, validation_alias=AliasChoices("tmb_ids", "tmbIds"), serialization_alias="tmbIds", description="按创建者筛选；空数组返回空列表")
@@ -2676,7 +2808,7 @@ class DatasetsListResListItem(FastGPTResponseModel):
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     name: str = Field(description="名称")
     intro: str = Field(description="简介")
-    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "unknown"] = Field(description="数据集类型")
+    type: Literal["folder", "dataset", "websiteDataset", "externalFile", "apiDataset", "feishu", "yuque", "dingtalk", "externalDataset", "unknown"] = Field(description="数据集类型")
     permission: DatasetsCollectionsDetailResPermission = Field(description="权限对象序列化后的 JSON 结构")
     app_count: int | None = Field(default=None, validation_alias=AliasChoices("app_count", "appCount"), serialization_alias="appCount", description="被正式应用引用的数量，开启引用统计时仅非文件夹资源的 Owner 返回")
     file_count: int | None = Field(default=None, validation_alias=AliasChoices("file_count", "fileCount"), serialization_alias="fileCount", description="知识库所有层级的非目录集合数量，不按文件权限过滤；仅 listV2 请求 withFileCount 时返回，folder 类型不返回")
@@ -2684,6 +2816,8 @@ class DatasetsListResListItem(FastGPTResponseModel):
     inherit_permission: bool = Field(validation_alias=AliasChoices("inherit_permission", "inheritPermission"), serialization_alias="inheritPermission", description="继承权限")
     private: bool | None = Field(default=None, description="是否私有")
     folder_access_mode: Literal["read", "navigate"] | None = Field(default=None, validation_alias=AliasChoices("folder_access_mode", "folderAccessMode"), serialization_alias="folderAccessMode", description="文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限")
+    external_dataset_plugin_name: str | None = Field(default=None, validation_alias=AliasChoices("external_dataset_plugin_name", "externalDatasetPluginName"), serialization_alias="externalDatasetPluginName", description="外部知识库关联插件展示名称（如 Dify 知识库）")
+    external_dataset_plugin_avatar: str | None = Field(default=None, validation_alias=AliasChoices("external_dataset_plugin_avatar", "externalDatasetPluginAvatar"), serialization_alias="externalDatasetPluginAvatar", description="外部知识库关联插件图标")
     source_member: DatasetsListResListItemSourceMember | None = Field(default=None, validation_alias=AliasChoices("source_member", "sourceMember"), serialization_alias="sourceMember", description="来源成员")
 
 
@@ -2813,9 +2947,9 @@ class DatasetsSearchResListItem(FastGPTResponseModel):
     q: str = Field(description="问题/主文本")
     a: str | None = Field(default=None, description="回答/补充文本")
     image_id: str | None = Field(default=None, validation_alias=AliasChoices("image_id", "imageId"), serialization_alias="imageId", description="图片 ID")
-    id: str = Field(description="数据 ID")
+    id: str = Field(description="数据 ID（原生知识库为 ObjectId，外部知识库为稳定引用 ID）")
     dataset_id: str = Field(validation_alias=AliasChoices("dataset_id", "datasetId"), serialization_alias="datasetId", description="数据集 ID")
-    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID")
+    collection_id: str = Field(validation_alias=AliasChoices("collection_id", "collectionId"), serialization_alias="collectionId", description="集合 ID（原生知识库为 ObjectId，外部知识库为虚拟来源标识）")
     image_preivew_url: str | None = Field(default=None, validation_alias=AliasChoices("image_preivew_url", "imagePreivewUrl"), serialization_alias="imagePreivewUrl", description="图片预览 URL")
     update_time: str = Field(validation_alias=AliasChoices("update_time", "updateTime"), serialization_alias="updateTime", description="更新时间")
     source_name: str = Field(validation_alias=AliasChoices("source_name", "sourceName"), serialization_alias="sourceName", description="来源名称")
@@ -2824,10 +2958,12 @@ class DatasetsSearchResListItem(FastGPTResponseModel):
     index_status: Literal["indexing", "indexed", "error", "rebuildIndexPending", "rebuildIndexRunning", "rebuildIndexFailed", "rebuildSynonymPending", "rebuildSynonymRunning", "rebuildSynonymFailed", "unknown"] | None = Field(default=None, validation_alias=AliasChoices("index_status", "indexStatus"), serialization_alias="indexStatus", description="索引状态，字段缺失表示已索引的历史数据")
     index_error_msg: str | None = Field(default=None, validation_alias=AliasChoices("index_error_msg", "indexErrorMsg"), serialization_alias="indexErrorMsg", description="索引错误信息")
     image_desc_map: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("image_desc_map", "imageDescMap"), serialization_alias="imageDescMap", description="图片描述映射")
+    collection_type: Literal["folder", "virtual", "file", "link", "externalFile", "apiFile", "images", "audio", "video"] | None = Field(default=None, validation_alias=AliasChoices("collection_type", "collectionType"), serialization_alias="collectionType", description="集合类型")
     score: list[ChatRecordsGetResponseDataResItemQuoteListItemVariant1ScoreItem] = Field(description="评分列表")
     metadata: dict[str, Any] | None = Field(default=None, description="自定义元数据")
     retrieval_rank: float | None = Field(default=None, validation_alias=AliasChoices("retrieval_rank", "retrievalRank"), serialization_alias="retrievalRank", description="检索排名")
     synonym_mappings: dict[str, str] | None = Field(default=None, validation_alias=AliasChoices("synonym_mappings", "synonymMappings"), serialization_alias="synonymMappings", description="分块或用户问题中出现的原词到标准词映射")
+    external_source: ChatRecordsGetResponseDataResItemQuoteListItemVariant1ExternalSource | None = Field(default=None, validation_alias=AliasChoices("external_source", "externalSource"), serialization_alias="externalSource", description="第三方知识库的文档、分块和可用回源能力")
 
 
 class DatasetsSearchResMeta(FastGPTResponseModel):
@@ -2847,6 +2983,15 @@ class DatasetsUpdateReqWebsiteConfig(FastGPTRequestModel):
     """网站知识库配置"""
     url: str = Field(description="网站 URL")
     selector: str = Field(description="网站选择器")
+
+
+class DatasetsUpdateReqExternalDatasetConfig(FastGPTRequestModel):
+    """基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）"""
+    plugin_id: str = Field(validation_alias=AliasChoices("plugin_id", "pluginId"), serialization_alias="pluginId", description="第三方知识库插件 ID")
+    source: str | None = Field(default=None, description="插件来源，默认 system")
+    remote_dataset_id: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_id", "remoteDatasetId"), serialization_alias="remoteDatasetId", description="远端平台知识库 ID（支持 listDatasets 的插件）")
+    remote_dataset_name: str | None = Field(default=None, validation_alias=AliasChoices("remote_dataset_name", "remoteDatasetName"), serialization_alias="remoteDatasetName", description="远端平台知识库名称（仅展示）")
+    secrets: dict[str, Any] | None = Field(default=None, description="插件实例配置（密文字段入库加密、接口返回脱敏）")
 
 
 class DatasetsUpdateReqChunkSettings(FastGPTRequestModel):
@@ -2888,9 +3033,12 @@ class DatasetsUpdateReq(FastGPTRequestModel):
     agent_model: str | None = Field(default=None, validation_alias=AliasChoices("agent_model", "agentModel"), serialization_alias="agentModel", description="旧版知识库 Agent 模型标识，仅未传 agentModelId 时使用", deprecated=True)
     vlm_model_id: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model_id", "vlmModelId"), serialization_alias="vlmModelId", description="视觉语言模型 ID；未传不修改，null 或空字符串表示清空")
     vlm_model: str | None = Field(default=None, validation_alias=AliasChoices("vlm_model", "vlmModel"), serialization_alias="vlmModel", description="旧版视觉语言模型标识，仅未传 vlmModelId 时使用；null 或空字符串表示清空", deprecated=True)
+    audio_model_id: str | None = Field(default=None, validation_alias=AliasChoices("audio_model_id", "audioModelId"), serialization_alias="audioModelId", description="音频理解模型 ID；未传不修改，null 或空字符串表示清空")
+    video_model_id: str | None = Field(default=None, validation_alias=AliasChoices("video_model_id", "videoModelId"), serialization_alias="videoModelId", description="视频理解模型 ID；未传不修改，null 或空字符串表示清空")
     website_config: DatasetsUpdateReqWebsiteConfig | None = Field(default=None, validation_alias=AliasChoices("website_config", "websiteConfig"), serialization_alias="websiteConfig", description="网站知识库配置")
     external_read_url: str | None = Field(default=None, validation_alias=AliasChoices("external_read_url", "externalReadUrl"), serialization_alias="externalReadUrl", description="外部读取 URL")
     api_dataset_server: DatasetsCreateReqApiDatasetServer | None = Field(default=None, validation_alias=AliasChoices("api_dataset_server", "apiDatasetServer"), serialization_alias="apiDatasetServer", description="第三方知识库服务器配置(API/飞书/语雀/钉钉)")
+    external_dataset_config: DatasetsUpdateReqExternalDatasetConfig | None = Field(default=None, validation_alias=AliasChoices("external_dataset_config", "externalDatasetConfig"), serialization_alias="externalDatasetConfig", description="基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）")
     auto_sync: bool | None = Field(default=None, validation_alias=AliasChoices("auto_sync", "autoSync"), serialization_alias="autoSync", description="是否自动同步")
     sync_all: bool | None = Field(default=None, validation_alias=AliasChoices("sync_all", "syncAll"), serialization_alias="syncAll", description="是否开启第三方知识库整库全量同步（仅 API 知识库生效；开启后会同时恢复库内所有已暂停同步的子目录）")
     chunk_settings: DatasetsUpdateReqChunkSettings | None = Field(default=None, validation_alias=AliasChoices("chunk_settings", "chunkSettings"), serialization_alias="chunkSettings", description="分块配置")
@@ -3174,6 +3322,9 @@ class ModelsSummaryResModelsItemVariant2(FastGPTResponseModel):
     model_id: str = Field(validation_alias=AliasChoices("model_id", "modelId"), serialization_alias="modelId", description="模型稳定 ID")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     type: Literal["llm", "embedding", "tts", "stt", "rerank"] | None = Field(default=None, description="模型类型，用于应用资源校验；旧版响应可能不包含此字段")
+    vision: bool | None = Field(default=None, description="语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段")
+    audio: bool | None = Field(default=None, description="语言模型是否开启音频识别能力；非语言模型或旧版响应不包含此字段")
+    video: bool | None = Field(default=None, description="语言模型是否开启视频识别能力；非语言模型或旧版响应不包含此字段")
     name: str = Field(description="模型展示名称；无权限时也用于提示")
     avatar: str | None = Field(default=None, description="模型 logo 地址")
     status: Literal["active", "disabled", "forbidden"] = Field(description="当前身份的可用状态；无权限优先于停用")

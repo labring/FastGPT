@@ -6,7 +6,11 @@ import type {
   IrSchema,
   SdkIrDocument
 } from './irTypes';
-import { getIrSchemaSignature, splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
+import {
+  getIrSchemaSignature,
+  isQuoteItemUnion,
+  splitArrayAndLegacyNumberUnion
+} from './schemaNormalizer';
 
 const GO_KEYWORDS = new Set<string>([
   'break',
@@ -578,18 +582,6 @@ const isDatasetsSearchTagFilterUnion = (schema: IrSchema): boolean => {
       v.kind === 'object' &&
       v.properties.some((p) => p.name === 'tag') &&
       v.properties.some((p) => p.name === 'op' && p.schema.kind === 'enum')
-  );
-};
-
-const isQuoteItemUnion = (schema: IrSchema): boolean => {
-  if (schema.kind !== 'union' || schema.variants.length !== 2) return false;
-  const [v0, v1] = schema.variants;
-  return (
-    v0?.kind === 'object' &&
-    v1?.kind === 'object' &&
-    v0.properties.some((p) => p.name === 'q' && p.required) &&
-    !v1.properties.some((p) => p.name === 'q') &&
-    v1.properties.some((p) => p.name === 'chunkIndex')
   );
 };
 
@@ -2673,11 +2665,12 @@ const describeVariantsForOutputUnion = ({
     });
   }
 
-  // 5. QuoteItem 风格：完整引用含 q 字段 vs 精简引用不含 q 字段
+  // 5. QuoteItem 风格：有正文时按完整引用解码，缺少正文时按精简引用解码。
   if (
-    variants.length === 2 &&
-    variants[0]!.properties.some((p) => p.name === 'q' && p.required) &&
-    !variants[1]!.properties.some((p) => p.name === 'q')
+    isQuoteItemUnion({
+      kind: 'union',
+      variants
+    })
   ) {
     return [
       {

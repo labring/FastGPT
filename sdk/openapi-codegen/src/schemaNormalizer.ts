@@ -936,6 +936,21 @@ export const normalizeRequestObjectToIr = ({
   });
 };
 
+/** 按 q 是否必填识别完整和精简引用。历史精简快照可携带可选的 q。 */
+export const isQuoteItemUnion = (
+  schema: IrSchema
+): schema is { kind: 'union'; variants: [IrRequestObjectSchema, IrRequestObjectSchema] } => {
+  if (schema.kind !== 'union' || schema.variants.length !== 2) return false;
+  const [v0, v1] = schema.variants;
+  return (
+    v0?.kind === 'object' &&
+    v1?.kind === 'object' &&
+    v0.properties.some((p) => p.name === 'q' && p.required) &&
+    !v1.properties.some((p) => p.name === 'q' && p.required) &&
+    v1.properties.some((p) => p.name === 'chunkIndex')
+  );
+};
+
 /**
  * 识别“对象数组主契约 + 历史标量数值兼容”两分支联合（如引用评分 `SearchScoreItem[] | number`）。
  */

@@ -1,5 +1,5 @@
 import type { IrOperation, IrProperty, IrResourceNode, IrSchema, SdkIrDocument } from './irTypes';
-import { splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
+import { isQuoteItemUnion, splitArrayAndLegacyNumberUnion } from './schemaNormalizer';
 
 const VALID_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
@@ -102,8 +102,18 @@ export const renderTsType = ({
       return `Record<string, ${valTs}>`;
     }
     case 'union': {
-      if (indent === '' && schema.variants.every((v) => v.kind === 'object')) {
-        return `\n${schema.variants
+      // 响应解码会给带 q 的引用补全 updateTime。保留 v0.1.0 消费方的 'q' in quote 收窄。
+      let variants = schema.variants;
+      if (
+        direction === 'output' &&
+        isQuoteItemUnion(schema) &&
+        isLegacyFullQuoteCompatObject(schema.variants[0].properties)
+      ) {
+        const [full, brief] = schema.variants;
+        variants = [full, { ...brief, properties: brief.properties.filter((p) => p.name !== 'q') }];
+      }
+      if (indent === '' && variants.every((v) => v.kind === 'object')) {
+        return `\n${variants
           .map(
             (variant) =>
               `  | ${renderTsType({
@@ -115,7 +125,7 @@ export const renderTsType = ({
           )
           .join('\n')}`;
       }
-      return schema.variants
+      return variants
         .map((variant) => renderTsType({ schema: variant, direction, isOctetStreamInput, indent }))
         .join(' | ');
     }
