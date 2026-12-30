@@ -1,7 +1,8 @@
 import {
   WORKFLOW_ASYNC_DEFAULT_CONCURRENCY,
   workflowAsyncMQService,
-  type WorkflowAsyncJobData
+  type WorkflowAsyncJobData,
+  type WorkflowAsyncScheduledTaskJobData
 } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import type { Job, Worker } from '@fastgpt/dal/redis/bullmq/types';
 import { isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
@@ -67,6 +68,19 @@ export const initWorkflowAsyncWorker = (): Worker<WorkflowAsyncJobData> => {
     concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
   });
   // `getWorker` 会复用同一单例 Worker；先 off 再 on 确保重复初始化不会叠加失败监听器。
+  worker.off('failed', onWorkflowAsyncJobFailed).on('failed', onWorkflowAsyncJobFailed);
+  return worker;
+};
+
+/**
+ * 注册并启动多定时任务 Worker（`QueueNames.workflowScheduledTask`，纳入两阶段优雅停机排空）。
+ * 与 `workflowAsync` 物理隔离：旧版本 Worker 只消费 `workflowAsync`，
+ * 滚动升级窗口内不会把多定时任务当成未知任务直接丢弃。
+ */
+export const initWorkflowScheduledTaskWorker = (): Worker<WorkflowAsyncScheduledTaskJobData> => {
+  const worker = workflowAsyncMQService.getScheduledTaskWorker(processWorkflowAsyncJob, {
+    concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY
+  });
   worker.off('failed', onWorkflowAsyncJobFailed).on('failed', onWorkflowAsyncJobFailed);
   return worker;
 };

@@ -131,6 +131,7 @@ import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   initWorkflowAsyncWorker,
+  initWorkflowScheduledTaskWorker,
   processWorkflowAsyncJob
 } from '@/service/core/workflow/asyncWorker';
 
@@ -1041,6 +1042,17 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     );
     // 不重复计费：沿用运行状态里的用量记录。
     expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
+  });
+
+  it('initWorkflowScheduledTaskWorker registers the dedicated scheduled task worker', () => {
+    const worker = initWorkflowScheduledTaskWorker();
+
+    expect(worker).toBeDefined();
+    expect(bullMQ.getWorker).toHaveBeenCalledWith(
+      QueueNames.workflowScheduledTask,
+      processWorkflowAsyncJob,
+      { ...workflowWorkerOptions, concurrency: WORKFLOW_ASYNC_DEFAULT_CONCURRENCY }
+    );
   });
 
   it('initWorkflowAsyncWorker registers workflowAsync worker with idempotent failed listener', () => {

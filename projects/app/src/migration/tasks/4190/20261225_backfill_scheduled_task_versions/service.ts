@@ -1,30 +1,72 @@
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
-import type { ScheduledTaskVersionWriteInput } from '@fastgpt/dal/db/repos/scheduledTask/repo.type';
+import type {
+  ScheduledTaskRecordDTO,
+  ScheduledTaskVersionWriteInput
+} from '@fastgpt/dal/db/repos/scheduledTask/repo.type';
+import { getSharedMongoConnection } from '@fastgpt/dal/db/mongo/runtime';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
+import { getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { isEqual } from 'lodash-es';
+import { Types } from 'mongoose';
 
-const getAppsCollection = () => connectionMongo.connection.collection('apps');
-const getAppVersionsCollection = () => connectionMongo.connection.collection('app_versions');
+const getAppsCollection = () => getSharedMongoConnection().connection.collection('apps');
+const getAppVersionsCollection = () =>
+  getSharedMongoConnection().connection.collection('app_versions');
 const getScheduledTasksCollection = () =>
-  connectionMongo.connection.collection('app_scheduled_tasks');
+  getSharedMongoConnection().connection.collection('app_scheduled_tasks');
 
+/** 旧单定时器迁移后的任务名（与历史实现保持一致，便于人工核对迁移结果）。 */
 const LEGACY_MIGRATED_TASK_NAME = '定时执行';
 
-export type ScheduledTaskVersionScanItem = {
-  appId: string;
-  teamId: string;
-  hasLegacyTrigger: boolean;
-  legacyTrigger?: {
-    cronString: string;
-    timezone: string;
-    defaultPrompt: string;
-  };
-  publishedVersionId?: string;
+/** 旧单定时器迁移后的确定性 clientId：同一应用重复执行不会追加第二条任务行。 */
+const legacyTriggerClientId = (appId: string) => 'legacy-trigger:' + appId;
+
+/** 未绑定历史行的确定性 clientId：带命名空间，避免与用户创建的 clientId 冲突。 */
+const legacyRowClientId = (rowId: string) => 'legacy-row:' + rowId;
+
+const emptyVersionFilter = {
+  $or: [{ versionId: { $exists: false } }, { versionId: { $in: [null, ''] } }]
 };
 
+type LegacyTrigger = {
+  cronString: string;
+  timezone: string;
+  defaultPrompt: string;
+};
+
+const parseLegacyTrigger = (config: unknown): LegacyTrigger | undefined => {
+  const legacy = config as
+    | { cronString?: unknown; timezone?: unknown; defaultPrompt?: unknown }
+    | undefined;
+  const cronString = typeof legacy?.cronString === 'string' ? legacy.cronString.trim() : '';
+  if (cronString.length === 0) return undefined;
+  return {
+    cronString,
+    timezone:
+      typeof legacy?.timezone === 'string' && legacy.timezone.trim().length > 0
+        ? legacy.timezone.trim()
+        : 'Asia/Shanghai',
+    defaultPrompt: typeof legacy?.defaultPrompt === 'string' ? legacy.defaultPrompt : ''
+  };
+};
+
+export type ScheduledTaskVersionAppOutcome = {
+  appId: string;
+  /** 旧单定时器是否已迁移为版本任务行。 */
+  legacyMigrated: boolean;
+  /** 复制到目标版本的未绑定行数（按目标版本累计）。 */
+  backfilled: number;
+  /** 是否改写了任务行。 */
+  rowsRewritten: boolean;
+  /** 是否因缺少版本记录而豁免迁移。 */
+  skipped: boolean;
+};
+
+/** 扫描上界：固定本轮处理的最高应用主键，保证断点续跑时范围稳定。 */
 export const readScheduledTaskVersionBounds = async (): Promise<{
   endId: string | null;
   total: number;
@@ -41,6 +83,10 @@ export const readScheduledTaskVersionBounds = async (): Promise<{
   return { endId: last[0]?._id ? String(last[0]._id) : null, total };
 };
 
+/**
+ * 按 `_id` 升序读取一批应用主键。
+ * 迁移所需的应用字段全部在事务内重读，扫描阶段只取主键，避免快照过期与无谓搬运。
+ */
 export const readScheduledTaskVersionBatchIds = async ({
   endId,
   lastId,
@@ -49,55 +95,23 @@ export const readScheduledTaskVersionBatchIds = async ({
   endId: string;
   lastId: string | null;
   limit: number;
-}): Promise<ScheduledTaskVersionScanItem[]> => {
+}): Promise<string[]> => {
   const apps = getAppsCollection();
   const idFilter: Record<string, unknown> = { $lte: new Types.ObjectId(endId) };
   if (lastId) idFilter.$gt = new Types.ObjectId(lastId);
   const docs = await apps
-    .find(
-      { _id: idFilter },
-      {
-        projection: {
-          _id: 1,
-          teamId: 1,
-          publishedVersionId: 1,
-          scheduledTriggerConfig: 1
-        }
-      }
-    )
+    .find({ _id: idFilter }, { projection: { _id: 1 } })
     .sort({ _id: 1 })
     .limit(limit)
     .toArray();
-  return docs.map((doc) => {
-    const legacy = doc.scheduledTriggerConfig;
-    const cronString = typeof legacy?.cronString === 'string' ? legacy.cronString.trim() : '';
-    return {
-      appId: String(doc._id),
-      teamId: doc.teamId ? String(doc.teamId) : String(doc._id),
-      hasLegacyTrigger: cronString.length > 0,
-      legacyTrigger:
-        cronString.length > 0
-          ? {
-              cronString,
-              timezone:
-                typeof legacy?.timezone === 'string' && legacy.timezone.trim()
-                  ? legacy.timezone.trim()
-                  : 'Asia/Shanghai',
-              defaultPrompt: typeof legacy?.defaultPrompt === 'string' ? legacy.defaultPrompt : ''
-            }
-          : undefined,
-      publishedVersionId: doc.publishedVersionId ? String(doc.publishedVersionId) : undefined
-    };
-  });
+  return docs.map((doc) => String(doc._id));
 };
 
-const emptyVersionFilter = {
-  $or: [{ versionId: { $exists: false } }, { versionId: { $in: [null, ''] } }]
-};
-
-/** 任务行（DTO 或原始文档）→ 版本写入契约（无客户端 ID 的历史行回退行主键）。 */
-const toVersionWriteInput = (row: Record<string, unknown>): ScheduledTaskVersionWriteInput => ({
-  id: typeof row.clientId === 'string' && row.clientId ? row.clientId : String(row._id),
+const toVersionWriteInput = (
+  row: Record<string, unknown>,
+  clientId: string
+): ScheduledTaskVersionWriteInput => ({
+  id: clientId,
   name: typeof row.name === 'string' ? row.name : '',
   enabled: row.enabled === true,
   rule: row.rule as ScheduledTaskVersionWriteInput['rule'],
@@ -108,134 +122,230 @@ const toVersionWriteInput = (row: Record<string, unknown>): ScheduledTaskVersion
   files: Array.isArray(row.files) ? (row.files as ScheduledTaskVersionWriteInput['files']) : []
 });
 
-/**
- * 单个应用批处理（幂等，可重复执行）：
- * 1. 旧 `apps.scheduledTriggerConfig` 单定时器 → 已发布版本（无发布指针时回退最新版本记录）下的任务行并清空旧字段；
- * 2. 无 `versionId` 的存量任务行 → 复制到最新版本记录与已发布版本（各自保留该版本现有行）后删除原行；
- * 3. 应用存在已发布版本时按发布语义标记任务行（其余版本退回未发布），并停用不再触发的启用行
- *    （once 已过期 / interval 已结束的启用任务无法给出 `nextRunAt`，停用以保证校验收敛）。
- * 应用没有任何版本记录时不做迁移（行与旧字段原样保留，校验豁免）。
- */
-export const processScheduledTaskVersionBatch = async ({
-  apps
-}: {
-  apps: ScheduledTaskVersionScanItem[];
-}): Promise<{
-  backfilledCount: number;
-  legacyMigratedCount: number;
-  failures: Map<string, string>;
-}> => {
-  const tasks = getScheduledTasksCollection();
-  const taskRepo = injectRepo(ScheduledTaskRepoToken);
-  const appVersionRepo = injectRepo(AppVersionRepoToken);
-  const failures = new Map<string, string>();
-  let backfilledCount = 0;
-  let legacyMigratedCount = 0;
+const existingToWriteInput = (row: ScheduledTaskRecordDTO): ScheduledTaskVersionWriteInput => ({
+  id: row.clientId,
+  name: row.name,
+  enabled: row.enabled,
+  rule: row.rule,
+  globalVariables: row.globalVariables,
+  presetText: row.presetText,
+  files: row.files
+});
 
-  for (const item of apps) {
-    try {
-      const latestVersion = await appVersionRepo.findLatestByAppId({ appId: item.appId });
-      const latestVersionId = latestVersion ? String(latestVersion._id) : undefined;
-      const publishedVersionId = item.publishedVersionId;
-      const hasVersionRecords = latestVersionId !== undefined;
-
-      // (ii) 旧单定时器 → 版本下的任务行。
-      if (item.hasLegacyTrigger && item.legacyTrigger) {
-        const targetVersionId = publishedVersionId ?? latestVersionId;
-        if (targetVersionId) {
-          const rule = {
-            type: 'cron' as const,
-            timezone: item.legacyTrigger.timezone,
-            cronString: item.legacyTrigger.cronString
-          };
-          const existingRows = await taskRepo.listByAppId({
-            appId: item.appId,
-            versionId: targetVersionId
-          });
-          const alreadyMigrated = existingRows.some(
-            (row) =>
-              row.name === LEGACY_MIGRATED_TASK_NAME &&
-              row.rule.type === 'cron' &&
-              row.rule.cronString === rule.cronString &&
-              row.rule.timezone === rule.timezone &&
-              row.presetText === item.legacyTrigger!.defaultPrompt
-          );
-          if (!alreadyMigrated) {
-            const legacyTask: ScheduledTaskVersionWriteInput = {
-              id: createEntityId(),
-              name: LEGACY_MIGRATED_TASK_NAME,
-              enabled: true,
-              rule,
-              globalVariables: [],
-              presetText: item.legacyTrigger.defaultPrompt,
-              files: []
-            };
-            await taskRepo.replaceByVersion({
-              appId: item.appId,
-              teamId: item.teamId,
-              versionId: targetVersionId,
-              tasks: [...existingRows.map(toVersionWriteInput), legacyTask]
-            });
-          }
-          await injectRepo(AppRepoToken).clearLegacyScheduledTrigger({ appId: item.appId });
-        }
-        legacyMigratedCount += 1;
-      }
-
-      // (i) 无版本绑定的存量行 → 复制到最新版本记录与已发布版本，然后删除原行。
-      const unboundRows = await tasks
-        .find({ appId: new Types.ObjectId(item.appId), ...emptyVersionFilter })
-        .toArray();
-      if (unboundRows.length > 0 && hasVersionRecords) {
-        const unboundTasks = unboundRows.map(toVersionWriteInput);
-        const targets = [...new Set([publishedVersionId, latestVersionId].filter(Boolean))] as [
-          string,
-          ...string[]
-        ];
-        for (const targetVersionId of targets) {
-          const rows = await taskRepo.listByAppId({
-            appId: item.appId,
-            versionId: targetVersionId
-          });
-          await taskRepo.replaceByVersion({
-            appId: item.appId,
-            teamId: item.teamId,
-            versionId: targetVersionId,
-            tasks: [...rows.map(toVersionWriteInput), ...unboundTasks]
-          });
-        }
-        backfilledCount += unboundTasks.length * targets.length;
-        await tasks.deleteMany({
-          appId: new Types.ObjectId(item.appId),
-          ...emptyVersionFilter
-        });
-      }
-
-      // (iii) 发布语义标记 + 停用不再触发的启用行。
-      if (publishedVersionId !== undefined) {
-        await taskRepo.markVersionPublished({
-          appId: item.appId,
-          versionId: publishedVersionId,
-          now: new Date()
-        });
-        await tasks.updateMany(
-          {
-            appId: new Types.ObjectId(item.appId),
-            enabled: true,
-            isPublished: true,
-            nextRunAt: null
-          },
-          { $set: { enabled: false, updatedAt: new Date() } }
-        );
-      }
-    } catch (error) {
-      failures.set(item.appId, error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  return { backfilledCount, legacyMigratedCount, failures };
+/** 目标版本的任务集合是否已与期望一致：一致则跳过写入，保留行主键与调度时间。 */
+const isSameTaskSet = (
+  existing: ScheduledTaskRecordDTO[],
+  desired: ScheduledTaskVersionWriteInput[]
+): boolean => {
+  if (existing.length !== desired.length) return false;
+  const existingByClientId = new Map(existing.map((row) => [row.clientId, row]));
+  return desired.every((task) => {
+    const row = existingByClientId.get(task.id);
+    if (row === undefined) return false;
+    return (
+      row.name === task.name &&
+      row.enabled === task.enabled &&
+      isEqual(row.rule, task.rule) &&
+      isEqual(row.globalVariables, task.globalVariables) &&
+      row.presetText === task.presetText &&
+      isEqual(row.files, task.files)
+    );
+  });
 };
 
+const buildLegacyTask = ({
+  appId,
+  trigger
+}: {
+  appId: string;
+  trigger: LegacyTrigger;
+}): ScheduledTaskVersionWriteInput => ({
+  id: legacyTriggerClientId(appId),
+  name: LEGACY_MIGRATED_TASK_NAME,
+  enabled: true,
+  rule: { type: 'cron', timezone: trigger.timezone, cronString: trigger.cronString },
+  globalVariables: [],
+  presetText: trigger.defaultPrompt,
+  files: []
+});
+
+/** 旧单定时器是否已存在于目标版本：同时兼容历史实现按内容写入的行。 */
+const hasLegacyTask = (
+  rows: ScheduledTaskRecordDTO[],
+  task: ScheduledTaskVersionWriteInput
+): boolean =>
+  rows.some((row) => {
+    if (row.clientId === task.id) return true;
+    if (row.rule.type !== 'cron' || task.rule.type !== 'cron') return false;
+    return (
+      row.name === task.name &&
+      row.enabled === task.enabled &&
+      row.rule.cronString === task.rule.cronString &&
+      row.rule.timezone === task.rule.timezone &&
+      row.presetText === task.presetText
+    );
+  });
+
+/** 未绑定历史行是否已复制到目标版本：同时兼容历史实现按行主键写入的 clientId。 */
+const hasUnboundRow = (rows: ScheduledTaskRecordDTO[], rowId: string): boolean =>
+  rows.some((row) => row.clientId === legacyRowClientId(rowId) || row.clientId === rowId);
+
+/**
+ * 单个应用的迁移（按应用一个事务）：
+ * 1. 事务内重读应用与版本记录，并核对发布指针指向的版本是否真实存在；
+ * 2. 旧 `apps.scheduledTriggerConfig` 单定时器 → 已发布版本（无发布指针时回退最新版本记录）下的任务行，
+ *    并在同事务内清空旧字段；
+ * 3. 无 `versionId` 的存量任务行 → 按稳定 clientId 幂等合并到最新版本记录与已发布版本，再删除原行；
+ * 4. 按发布语义标记任务行（其余版本退回未发布），并停用不再触发的启用行。
+ * 切换生效版与清理旧字段在同一个事务内提交：任一步失败都不会留下半成品，
+ * 重跑时按 clientId 幂等合并，不会出现同一 clientId 的重复行。
+ * 应用没有任何版本记录时不做迁移（行与旧字段原样保留，校验豁免）。
+ */
+export const migrateScheduledTaskVersionApp = async ({
+  appId
+}: {
+  appId: string;
+}): Promise<ScheduledTaskVersionAppOutcome> =>
+  runInTransaction(
+    async (tx) => {
+      const session = unwrapMongoSession(tx);
+      const mongoRuntime = getDbRuntime('mongo');
+      const taskRepo = resolveRepoInstance(ScheduledTaskRepoToken, mongoRuntime);
+      const appVersionRepo = resolveRepoInstance(AppVersionRepoToken, mongoRuntime);
+      const appRepo = resolveRepoInstance(AppRepoToken, mongoRuntime);
+      const apps = getAppsCollection();
+      const tasks = getScheduledTasksCollection();
+
+      const appOid = new Types.ObjectId(appId);
+      // 事务内重读应用：发布指针与旧单定时器以事务快照为准，绝不使用扫描阶段的旧值。
+      const appDoc = await apps.findOne(
+        { _id: appOid },
+        {
+          projection: {
+            _id: 1,
+            teamId: 1,
+            publishedVersionId: 1,
+            scheduledTriggerConfig: 1
+          },
+          session
+        }
+      );
+      if (!appDoc) {
+        return {
+          appId,
+          legacyMigrated: false,
+          backfilled: 0,
+          rowsRewritten: false,
+          skipped: true
+        };
+      }
+
+      const teamId = appDoc.teamId ? String(appDoc.teamId) : appId;
+      const legacyTrigger = parseLegacyTrigger(appDoc.scheduledTriggerConfig);
+      const publishedVersionId = appDoc.publishedVersionId
+        ? String(appDoc.publishedVersionId)
+        : undefined;
+
+      // 事务内核对版本记录：发布指针可能指向已删除的版本，核对失败按「无发布版本」处理。
+      const publishedVersion =
+        publishedVersionId !== undefined
+          ? await appVersionRepo.findByIdAndAppId({ id: publishedVersionId, appId, tx })
+          : null;
+      const effectivePublishedVersionId = publishedVersion ? publishedVersionId : undefined;
+      const latestVersion = await appVersionRepo.findLatestByAppId({ appId, tx });
+      const latestVersionId = latestVersion ? String(latestVersion._id) : undefined;
+      const legacyTargetVersionId = effectivePublishedVersionId ?? latestVersionId;
+
+      // 无任何版本记录的历史应用不做迁移（行与旧字段原样保留，校验豁免）。
+      if (legacyTargetVersionId === undefined) {
+        return {
+          appId,
+          legacyMigrated: false,
+          backfilled: 0,
+          rowsRewritten: false,
+          skipped: true
+        };
+      }
+
+      const targetVersionIds = [
+        ...new Set(
+          [effectivePublishedVersionId, latestVersionId].filter(
+            (versionId): versionId is string => versionId !== undefined
+          )
+        )
+      ];
+
+      const unboundRows = await tasks
+        .find({ appId: appOid, ...emptyVersionFilter }, { session })
+        .toArray();
+
+      let legacyMigrated = false;
+      let backfilled = 0;
+      let rowsRewritten = false;
+
+      for (const versionId of targetVersionIds) {
+        const existingRows = await taskRepo.listByAppId({ appId, versionId, tx });
+        const desired: ScheduledTaskVersionWriteInput[] = existingRows.map(existingToWriteInput);
+
+        // 旧单定时器 → 目标版本的任务行（确定性 clientId，重跑不会追加第二条）。
+        if (legacyTrigger && versionId === legacyTargetVersionId) {
+          const legacyTask = buildLegacyTask({ appId, trigger: legacyTrigger });
+          if (!hasLegacyTask(existingRows, legacyTask)) {
+            desired.push(legacyTask);
+          }
+          legacyMigrated = true;
+        }
+
+        // 未绑定历史行 → 按稳定 clientId 幂等合并（已有同 clientId 行则跳过）。
+        for (const row of unboundRows) {
+          const rowId = String(row._id);
+          if (hasUnboundRow(existingRows, rowId)) continue;
+          desired.push(toVersionWriteInput(row, legacyRowClientId(rowId)));
+          backfilled += 1;
+        }
+
+        // 集合已一致则跳过写入：避免无谓改写行主键与调度时间。
+        if (!isSameTaskSet(existingRows, desired)) {
+          await taskRepo.replaceByVersion({ appId, teamId, versionId, tasks: desired, tx });
+          rowsRewritten = true;
+        }
+      }
+
+      // 旧字段清理与任务行写入同事务提交：失败时旧字段仍在，旧单定时器不会丢。
+      if (legacyTrigger) {
+        await appRepo.clearLegacyScheduledTrigger({ appId, tx });
+      }
+
+      // 已复制的未绑定行在同事务内删除，避免出现「已复制未删除」的中间态。
+      if (unboundRows.length > 0) {
+        await tasks.deleteMany({ appId: appOid, ...emptyVersionFilter }, { session });
+      }
+
+      // 发布语义：以事务内核对过的发布指针为准，并发发布由事务冲突重试后重新读取收敛。
+      if (effectivePublishedVersionId !== undefined) {
+        await taskRepo.markVersionPublished({
+          appId,
+          versionId: effectivePublishedVersionId,
+          now: new Date(),
+          tx
+        });
+        // 停用不再触发的启用行（无可用下次执行时间）：保证校验收敛。
+        await tasks.updateMany(
+          { appId: appOid, enabled: true, isPublished: true, nextRunAt: null },
+          { $set: { enabled: false, updatedAt: new Date() } },
+          { session }
+        );
+      }
+
+      return { appId, legacyMigrated, backfilled, rowsRewritten, skipped: false };
+    },
+    { dialect: 'mongo' }
+  );
+
+/**
+ * 完成校验：按 `_id` 升序独立分批核验旧字段已清空、任务行均完成版本绑定、
+ * 已发布应用的启用发布行均有下次执行时间。
+ */
 export const readScheduledTaskVersionValidationBatch = async ({
   endId,
   lastId,

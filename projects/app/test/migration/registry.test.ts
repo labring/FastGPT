@@ -79,16 +79,20 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('manual');
     expect(task).not.toHaveProperty('delay');
   });
-  it('gates the scheduled task version backfill behind the legacy Mongo source', () => {
-    // 回填脚本直接读写 Mongo 原生集合，纯 OceanBase 部署必须按方言跳过而不是启动期报错。
+  it('switches the scheduled task version backfill manually behind the legacy Mongo source', () => {
+    // 回填脚本直接读写 Mongo 原生集合，纯 OceanBase 部署必须按方言跳过而不是启动期报错；
+    // 旧节点仍能回写已扫过的旧字段，滚动升级窗口内必须由管理员手动切换而不是自动执行。
     const task = systemMigrations.find(
       ({ id }) => id === '20261225_backfill_scheduled_task_versions'
     );
     expect(task).toMatchObject({
       version: '4.19.0',
-      independent: true,
+      manual: true,
       requiresLegacyMongo: true
     });
+    expect(task).not.toHaveProperty('independent');
+    expect(task).not.toHaveProperty('delay');
+    expect(task).not.toHaveProperty('resumable');
   });
 
   it('rejects delayed manual execution', () => {

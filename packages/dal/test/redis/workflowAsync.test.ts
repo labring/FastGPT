@@ -61,10 +61,16 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
   it('registers workflowRealtime and workflowAsync dual-lane queue names and predicate', () => {
     expect(QueueNames.workflowRealtime).toBe('workflowRealtime');
     expect(QueueNames.workflowAsync).toBe('workflowAsync');
-    expect(WORKFLOW_QUEUE_NAMES).toEqual([QueueNames.workflowRealtime, QueueNames.workflowAsync]);
+    expect(QueueNames.workflowScheduledTask).toBe('workflowScheduledTask');
+    expect(WORKFLOW_QUEUE_NAMES).toEqual([
+      QueueNames.workflowRealtime,
+      QueueNames.workflowAsync,
+      QueueNames.workflowScheduledTask
+    ]);
 
     expect(isWorkflowQueueName(QueueNames.workflowRealtime)).toBe(true);
     expect(isWorkflowQueueName(QueueNames.workflowAsync)).toBe(true);
+    expect(isWorkflowQueueName(QueueNames.workflowScheduledTask)).toBe(true);
     expect(isWorkflowQueueName(QueueNames.datasetSync)).toBe(false);
     expect(isWorkflowQueueName(QueueNames.evaluation)).toBe(false);
     expect(isWorkflowQueueName(QueueNames.wechatReply)).toBe(false);
@@ -201,6 +207,11 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
     );
 
     await workflowAsyncMQService.enqueueScheduledTask({ appId, taskId, slotTime });
+    // 多定时任务投递到独立队列：旧版本 Worker 只消费 workflowAsync，不会静默吞掉新任务。
+    expect(mocks.runtime.getQueue).toHaveBeenCalledWith(
+      QueueNames.workflowScheduledTask,
+      workflowQueueOptions
+    );
     expect(mocks.add).toHaveBeenNthCalledWith(
       1,
       WORKFLOW_ASYNC_SCHEDULED_TASK_JOB_NAME,
@@ -231,6 +242,22 @@ describe('Workflow dual-lane BullMQ config and WorkflowAsyncMQService', () => {
       workflowAsyncMQService.hasScheduledTaskJob({ appId, taskId, slotTime, epoch: 2 })
     ).resolves.toBe(false);
     expect(mocks.getJob).toHaveBeenCalledWith(epochJobId);
+  });
+
+  it('registers the dedicated scheduled task worker on its own queue', () => {
+    const processor = vi.fn();
+
+    expect(workflowAsyncMQService.getScheduledTaskWorker(processor)).toBe(mocks.worker);
+    expect(mocks.runtime.getWorker).toHaveBeenCalledWith(
+      QueueNames.workflowScheduledTask,
+      processor,
+      expect.objectContaining({
+        concurrency: 10,
+        maxStalledCount: 1,
+        lockDuration: 30_000,
+        stalledInterval: 10_000
+      })
+    );
   });
 
   it('configures workflowAsync worker with default concurrency 10 and overrides BullMQBinding stall/lock defaults', () => {
