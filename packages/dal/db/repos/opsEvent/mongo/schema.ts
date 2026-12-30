@@ -35,7 +35,7 @@ const OpsEventMongoSchema = new Schema(
     domain: {
       type: String,
       required: true,
-      enum: OpsEventDomainValues
+      enum: [...OpsEventDomainValues, 'queue']
     },
     createdAt: {
       type: Date,

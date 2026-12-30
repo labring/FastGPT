@@ -8,11 +8,12 @@ import type { OpsQueueName } from '@fastgpt/global/common/opsQueue/constants';
 import type { GetAdminOpsQueueOverviewResponse } from '@fastgpt/global/openapi/admin/ops/queue';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { EllipsisText, ErrorBanner, SURFACE_CARD_PROPS } from './components';
+import { EllipsisText } from '../agent-sandbox/components';
+import { ErrorBanner, SURFACE_CARD_PROPS } from './components';
+import { formatCompactCount } from '../agent-sandbox/utils';
 import {
   FAST_TRANSITION,
   FOCUS_VISIBLE_SX,
-  formatCompactCount,
   formatQueueWaitMs,
   getDistributionSegments,
   getQueueLagLevel,

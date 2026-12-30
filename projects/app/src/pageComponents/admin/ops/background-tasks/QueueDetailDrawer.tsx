@@ -44,20 +44,19 @@ import {
   getAdminOpsQueueJobs,
   getAdminOpsQueueSchedulers
 } from '@/web/admin/ops/queueOpsApi';
+import { EllipsisText } from '../agent-sandbox/components';
 import {
   CopyIconButton,
-  EllipsisText,
   ErrorBanner,
   EventLevelDot,
   NeutralTag,
   QueueStatusDot,
   SURFACE_CARD_PROPS
 } from './components';
+import { formatCompactCount, formatDateTime } from '../agent-sandbox/utils';
 import {
   FAST_TRANSITION,
   FOCUS_VISIBLE_SX,
-  formatCompactCount,
-  formatDateTime,
   formatDurationMs,
   formatQueueWaitMs,
   formatRelativeTime,

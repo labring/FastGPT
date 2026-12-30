@@ -1085,4 +1085,62 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat & ex
       await harness.close();
     }
   });
+
+  it('batches 501 evaluation names with narrow {_id, name} projection, skips invalid ids, guards empty & foreign tx, and uses _id_', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [evaluationMongoCollection]
+    });
+    try {
+      const repo = injectRepo(EvaluationRepoToken);
+      const model = harness.getModel(evaluationMongoCollection);
+      const teamOid = new Types.ObjectId(createEntityId());
+      const tmbOid = new Types.ObjectId(createEntityId());
+      const appOid = new Types.ObjectId(createEntityId());
+      const usageOid = new Types.ObjectId(createEntityId());
+      const createTime = new Date('2026-06-01T00:00:00.000Z');
+
+      const docs = Array.from({ length: 501 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        appId: appOid,
+        usageId: usageOid,
+        evalModel: 'gpt-4o-mini',
+        name: `eval-${idx}`,
+        createTime
+      }));
+      await model.collection.insertMany(docs);
+
+      const rows = await repo.listNamesByIds!({
+        ids: [...docs.map((d) => d._id.toHexString()), 'bad-eval-id'],
+        useReadReplica: true
+      });
+      expect(rows).toHaveLength(501);
+      expect(new Set(rows.map((r) => r._id)).size).toBe(501);
+      expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+
+      const findSpy = vi.spyOn(model, 'find');
+      expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
+      expect(findSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+
+      const foreignTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toThrow();
+
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listNamesByIds!({ ids: [docs[0]!._id.toHexString()] })
+      });
+      expect(plan.projection).toEqual({ _id: 1, name: 1 });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.usesIndex('_id_')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
 });

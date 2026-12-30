@@ -99,10 +99,11 @@ export async function getAdminOpsQueueOverviewData({
     inspector.inspectQueues(candidateNames),
     (async (): Promise<number> => {
       try {
-        return await injectRepo(OpsEventRepoToken).countRecent({
-          domain: 'queue',
-          since: since24h
-        });
+        const repo = injectRepo(OpsEventRepoToken);
+        if (!repo.countRecentQueueEvents) {
+          return 0;
+        }
+        return await repo.countRecentQueueEvents({ since: since24h });
       } catch (error) {
         logger.warn('Failed to load recent queue ops events count, falling back to 0', {
           error: sanitizeQueueErrorText(error, 300)
@@ -342,9 +343,15 @@ export async function listAdminOpsQueueEventsData(params: {
 
   const now = params.now ?? new Date();
   const since = new Date(now.getTime() - OPS_EVENT_TIME_RANGE_MS_MAP[params.range]);
+  const repo = injectRepo(OpsEventRepoToken);
+  if (!repo.findQueueEventsPage) {
+    throw new ApiHttpError(
+      501,
+      'Queue ops events query is not implemented in current database dialect yet'
+    );
+  }
 
-  const page = await injectRepo(OpsEventRepoToken).findPage({
-    domain: 'queue',
+  const page = await repo.findQueueEventsPage({
     since,
     level: params.level,
     operation: params.operation,

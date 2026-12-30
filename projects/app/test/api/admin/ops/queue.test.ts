@@ -52,8 +52,8 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       switch (token.name) {
         case 'OpsEventRepository':
           return {
-            countRecent: mocks.opsEventCountRecent,
-            findPage: mocks.opsEventFindPage
+            countRecentQueueEvents: mocks.opsEventCountRecent,
+            findQueueEventsPage: mocks.opsEventFindPage
           };
         case 'DatasetRepository':
           return { listNamesByIds: mocks.datasetListNamesByIds };

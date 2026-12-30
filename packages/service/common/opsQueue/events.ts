@@ -8,9 +8,9 @@
  */
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
-import type { CreateOpsEventWriteInput } from '@fastgpt/dal/db/repos/opsEvent/repo.type';
+import type { CreateQueueOpsEventWriteInput } from '@fastgpt/dal/db/repos/opsEvent/repo.type';
 import { bullMQ, UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
-import type { BullMQRuntimeObserver, Job } from '@fastgpt/dal/redis/bullmq/types';
+import type { BullMQObservedJob, BullMQRuntimeObserver } from '@fastgpt/dal/redis/bullmq/types';
 import type { OpsEventLevel } from '@fastgpt/global/common/opsEvent/type';
 import {
   isOpsQueueName,
@@ -81,7 +81,7 @@ const isJobRemovedOnFail = ({
   job
 }: {
   queueName: OpsQueueName;
-  job?: Job;
+  job?: BullMQObservedJob;
 }): boolean => {
   const opt = job?.opts?.removeOnFail;
   if (opt === true) return true;
@@ -90,7 +90,9 @@ const isJobRemovedOnFail = ({
   return OPS_QUEUE_METADATA_MAP[queueName].removesFailedJob;
 };
 
-const persistQueueOpsEvent = (data: CreateOpsEventWriteInput): void => {
+let warnedMissingQueueEventRepo = false;
+
+const persistQueueOpsEvent = (data: CreateQueueOpsEventWriteInput): void => {
   const handleFailure = (dbError: unknown) => {
     logger.warn('Failed to persist queue ops event', {
       queueName: data.resourceId,
@@ -102,8 +104,18 @@ const persistQueueOpsEvent = (data: CreateOpsEventWriteInput): void => {
 
   try {
     const repo = injectRepo(OpsEventRepoToken);
+    if (!repo.createQueueEvent) {
+      if (!warnedMissingQueueEventRepo) {
+        warnedMissingQueueEventRepo = true;
+        logger.warn(
+          'OpsEventRepository.createQueueEvent is not implemented in current dialect; skipping queue ops event persistence'
+        );
+      }
+      return;
+    }
+    const createQueueEvent = repo.createQueueEvent.bind(repo);
     void Promise.resolve()
-      .then(() => repo.create({ data }))
+      .then(() => createQueueEvent({ data }))
       .catch(handleFailure);
   } catch (dbError) {
     handleFailure(dbError);
@@ -134,7 +146,7 @@ export const createQueueOpsObserver = (options?: {
     sourceId?: string;
     teamId?: string;
     userId?: string;
-    detail?: Extract<CreateOpsEventWriteInput, { domain: 'queue' }>['detail'];
+    detail?: CreateQueueOpsEventWriteInput['detail'];
     nowMs?: number;
   }): void => {
     if (!shouldEmitEvent(params.dedupKey, params.nowMs)) {

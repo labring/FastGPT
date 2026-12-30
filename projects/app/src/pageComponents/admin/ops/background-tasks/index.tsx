@@ -41,11 +41,11 @@ import QueueDetailDrawer from './QueueDetailDrawer';
 import QueueEventsSection from './QueueEventsSection';
 import EventDetailDrawer from './EventDetailDrawer';
 import { FILTER_WRAP_PROPS } from './components';
+import { formatCompactCount } from '../agent-sandbox/utils';
 import {
   FAST_TRANSITION,
   FOCUS_VISIBLE_SX,
   formatClockTime,
-  formatCompactCount,
   getQueueLagLevel,
   OPS_QUEUE_EVENT_RANGE_LABEL_KEY_MAP,
   resolveDefaultQueueDrawerTab,

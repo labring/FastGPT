@@ -6436,3 +6436,72 @@ describe.each(obBackends)(
     });
   }
 );
+
+describe('DatasetCollectionRepository.listNamesByIds (Mongo narrow batch lookup)', () => {
+  it('batches 1001 ids across chunks with narrow {_id, name} projection, excludes soft-deleted docs, guards empty & foreign tx, and uses _id_', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [datasetCollectionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(DatasetCollectionRepoToken);
+      const model = harness.getModel(datasetCollectionMongoCollection);
+      const teamOid = new Types.ObjectId(createEntityId());
+      const datasetOid = new Types.ObjectId(createEntityId());
+      const tmbOid = new Types.ObjectId(createEntityId());
+
+      const docs = Array.from({ length: 1001 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        teamId: teamOid,
+        tmbId: tmbOid,
+        datasetId: datasetOid,
+        name: `col-${idx}`,
+        type: 'file',
+        rawTextLength: 100
+      }));
+      const deletedId = new Types.ObjectId();
+      await model.collection.insertMany([
+        ...docs,
+        {
+          _id: deletedId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          datasetId: datasetOid,
+          name: 'col-deleted',
+          type: 'file',
+          deleteTime: new Date()
+        }
+      ]);
+
+      const ids = [...docs.map((d) => d._id.toHexString()), deletedId.toHexString(), 'not-an-id'];
+      const rows = await repo.listNamesByIds!({ ids, useReadReplica: true });
+      expect(rows).toHaveLength(1001);
+      expect(new Set(rows.map((r) => r._id)).size).toBe(1001);
+      expect(rows.some((r) => r._id === deletedId.toHexString())).toBe(false);
+      expect(Object.keys(rows[0]!).sort()).toEqual(['_id', 'name']);
+
+      const findSpy = vi.spyOn(model, 'find');
+      expect(await repo.listNamesByIds!({ ids: [] })).toEqual([]);
+      expect(findSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+
+      const foreignTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(repo.listNamesByIds!({ ids: [], tx: foreignTx })).rejects.toThrow();
+
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listNamesByIds!({ ids: [docs[0]!._id.toHexString()] })
+      });
+      expect(plan.projection).toEqual({ _id: 1, name: 1 });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.usesIndex('_id_')).toBe(true);
+    } finally {
+      await harness.close();
+      await closeDbRuntime();
+    }
+  });
+});

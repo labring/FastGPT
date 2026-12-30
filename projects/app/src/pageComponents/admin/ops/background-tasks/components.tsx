@@ -9,8 +9,6 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { EllipsisText } from '../agent-sandbox/components';
 import { FAST_TRANSITION, FOCUS_VISIBLE_SX, getQueueEventLevelLabelKey } from './utils';
 
-export { EllipsisText };
-
 /** 浅冷灰画布上统一的纯白细线容器表面规范（外圆角 12px，8% 极细中性边线 + 轻阴影）。 */
 export const SURFACE_CARD_PROPS = {
   bg: 'white',

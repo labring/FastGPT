@@ -16,15 +16,10 @@ import {
 import type { AdminOpsQueueEventItem } from '@fastgpt/global/openapi/admin/ops/queue';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { EllipsisText } from '../agent-sandbox/components';
+import { CopyIconButton, EventLevelDot, NeutralTag, SURFACE_CARD_PROPS } from './components';
+import { formatDateTime } from '../agent-sandbox/utils';
 import {
-  CopyIconButton,
-  EllipsisText,
-  EventLevelDot,
-  NeutralTag,
-  SURFACE_CARD_PROPS
-} from './components';
-import {
-  formatDateTime,
   formatDurationMs,
   formatRelativeTime,
   getQueueErrorCategoryLabelKey,

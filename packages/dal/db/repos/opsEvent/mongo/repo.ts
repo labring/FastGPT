@@ -36,12 +36,16 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateOpsEventWriteSchema,
+  CreateQueueOpsEventWriteSchema,
   DEFAULT_OPS_EVENT_PAGE_SIZE,
   DEFAULT_OPS_EVENT_RECENT_LIMIT,
   MAX_OPS_EVENT_RECENT_LIMIT,
   OpsEventReadSchema,
+  QueueOpsEventReadSchema,
   type CreateOpsEventWriteInput,
+  type CreateQueueOpsEventWriteInput,
   type FindOpsEventsPageInput,
+  type FindQueueOpsEventsPageInput,
   type ListRecentOpsEventsByResourceInput,
   type OpsEventByDomainDTO,
   type OpsEventCategoryCountDTO,
@@ -49,7 +53,9 @@ import {
   type OpsEventDomainOperationMap,
   type OpsEventDTO,
   type OpsEventRepository,
+  type QueueOpsEventCategoryCountDTO,
   type QueueOpsEventDetailWriteSchema,
+  type QueueOpsEventDTO,
   type SandboxOpsEventDetailWriteSchema
 } from '../repo.type';
 import { opsEventMongoCollection, type OpsEventMongoDoc } from './schema';
@@ -125,23 +131,24 @@ const OPS_EVENT_DOMAIN_QUERY_CODECS: {
         count: row.count
       };
     }
-  },
-  queue: {
-    parseOperationFilter: (operation) => OpsQueueEventOperationWriteSchema.parse(operation),
-    buildCategoryFilter: (category) => {
-      const validCategory = OpsQueueErrorCategoryWriteSchema.parse(category);
-      if (validCategory === 'unknown') {
-        return { $nin: KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES };
-      }
-      return validCategory;
-    },
-    parseCategoryGroupRow: (rawRow) => {
-      const row = QueueEventCategoryGroupRowSchema.parse(rawRow);
-      return {
-        category: row._id,
-        count: row.count
-      };
+  }
+};
+
+const QUEUE_EVENT_QUERY_CODEC = {
+  parseOperationFilter: (operation: string) => OpsQueueEventOperationWriteSchema.parse(operation),
+  buildCategoryFilter: (category: string): FilterQuery<OpsEventMongoDoc>['category'] => {
+    const validCategory = OpsQueueErrorCategoryWriteSchema.parse(category);
+    if (validCategory === 'unknown') {
+      return { $nin: KNOWN_SPECIFIC_QUEUE_ERROR_CATEGORIES };
     }
+    return validCategory;
+  },
+  parseCategoryGroupRow: (rawRow: unknown) => {
+    const row = QueueEventCategoryGroupRowSchema.parse(rawRow);
+    return {
+      category: row._id,
+      count: row.count
+    };
   }
 };
 
@@ -206,10 +213,7 @@ export class MongoOpsEventRepository
     const parsed = CreateOpsEventWriteSchema.parse(data);
     const createdAt = parsed.createdAt ?? new Date();
     const expireAt = parsed.expireAt ?? new Date(createdAt.getTime() + OPS_EVENT_RETENTION_MS);
-    const detail =
-      parsed.domain === 'sandbox'
-        ? normalizeWriteSandboxDetail(parsed.detail)
-        : normalizeWriteQueueDetail(parsed.detail);
+    const detail = normalizeWriteSandboxDetail(parsed.detail);
 
     const doc: Record<string, unknown> = {
       _id: this.oid(createEntityId()),
@@ -394,5 +398,197 @@ export class MongoOpsEventRepository
     return this.parseList(docs).filter(
       (row): row is OpsEventByDomainDTO<D> => row.domain === domain
     );
+  }
+
+  /* ==================== Queue 域可选扩展（Type 2，仅 MongoDB 实现） ==================== */
+
+  async createQueueEvent({
+    data,
+    tx
+  }: { data: CreateQueueOpsEventWriteInput } & DbWriteOptions): Promise<QueueOpsEventDTO> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateQueueOpsEventWriteSchema.parse(data);
+    const createdAt = parsed.createdAt ?? new Date();
+    const expireAt = parsed.expireAt ?? new Date(createdAt.getTime() + OPS_EVENT_RETENTION_MS);
+    const detail = normalizeWriteQueueDetail(parsed.detail);
+
+    const doc: Record<string, unknown> = {
+      _id: this.oid(createEntityId()),
+      schemaVersion: 1,
+      domain: 'queue',
+      createdAt,
+      expireAt,
+      level: parsed.level,
+      operation: parsed.operation,
+      category: parsed.category,
+      message: parsed.message,
+      ...(parsed.resourceType !== undefined ? { resourceType: parsed.resourceType } : {}),
+      ...(parsed.resourceId !== undefined ? { resourceId: parsed.resourceId } : {}),
+      ...(parsed.sourceType !== undefined ? { sourceType: parsed.sourceType } : {}),
+      ...(parsed.sourceId !== undefined ? { sourceId: parsed.sourceId } : {}),
+      ...(parsed.teamId !== undefined ? { teamId: parsed.teamId } : {}),
+      ...(parsed.userId !== undefined ? { userId: parsed.userId } : {}),
+      ...(parsed.traceId !== undefined ? { traceId: parsed.traceId } : {}),
+      detail
+    };
+
+    const [created] = await this.model.create([doc], txOpts);
+    return this.parseRow(created.toObject(), QueueOpsEventReadSchema);
+  }
+
+  async countRecentQueueEvents({
+    since,
+    tx,
+    useReadReplica
+  }: { since: Date } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
+    const validSince = PersistedDateSchema.parse(since);
+    return this.model.countDocuments(
+      {
+        domain: 'queue',
+        createdAt: { $gte: validSince }
+      },
+      readOpts
+    );
+  }
+
+  async findQueueEventsPage({
+    since,
+    level,
+    operation,
+    category,
+    teamId,
+    resourceId,
+    keyword,
+    matchedUserIds,
+    offset,
+    pageSize,
+    tx,
+    useReadReplica
+  }: FindQueueOpsEventsPageInput & DbReadOptions): Promise<{
+    total: number;
+    list: QueueOpsEventDTO[];
+    summaryByCategory: QueueOpsEventCategoryCountDTO[];
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
+    const validSince = PersistedDateSchema.parse(since);
+
+    const baseFilter: FilterQuery<OpsEventMongoDoc> = {
+      domain: 'queue',
+      createdAt: { $gte: validSince }
+    };
+    if (level !== undefined) {
+      baseFilter.level = OpsEventLevelWriteSchema.parse(level);
+    }
+    if (operation !== undefined) {
+      baseFilter.operation = QUEUE_EVENT_QUERY_CODEC.parseOperationFilter(operation);
+    }
+    const trimmedTeamId = teamId?.trim();
+    if (trimmedTeamId !== undefined && trimmedTeamId.length > 0) {
+      baseFilter.teamId = trimmedTeamId;
+    }
+    const trimmedResourceId = resourceId?.trim();
+    if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
+      baseFilter.resourceId = trimmedResourceId;
+    }
+    const trimmedKeyword = keyword?.trim().slice(0, MAX_OPS_EVENT_KEYWORD_LENGTH);
+    const normalizedMatchedUserIds = matchedUserIds ? dedupeNonEmptyStrings(matchedUserIds) : [];
+    const keywordBranches: FilterQuery<OpsEventMongoDoc>[] = [];
+    if (trimmedKeyword !== undefined && trimmedKeyword.length > 0) {
+      const regex = new RegExp(replaceRegChars(trimmedKeyword), 'i');
+      keywordBranches.push({ resourceId: regex }, { sourceId: regex }, { message: regex });
+    }
+    if (normalizedMatchedUserIds.length > 0) {
+      keywordBranches.push({ userId: buildEqOrInFilter(normalizedMatchedUserIds) });
+    }
+    if (keywordBranches.length > 0) {
+      baseFilter.$or = keywordBranches;
+    }
+
+    const pageFilter: FilterQuery<OpsEventMongoDoc> =
+      category !== undefined
+        ? {
+            ...baseFilter,
+            category: QUEUE_EVENT_QUERY_CODEC.buildCategoryFilter(category)
+          }
+        : baseFilter;
+
+    const categoryPipeline: PipelineStage[] = [
+      { $match: baseFilter },
+      {
+        $group: {
+          _id: '$category',
+          count: { $sum: 1 }
+        }
+      }
+    ];
+
+    const [pageResult, rawCategoryRows] = await this.runMongoReadPair({
+      readOpts,
+      runFirst: () =>
+        this.findOffsetPage({
+          filter: pageFilter,
+          projection: OPS_EVENT_PROJECTION,
+          sort: { createdAt: -1, _id: -1 },
+          offset,
+          limit: pageSize,
+          defaultLimit: DEFAULT_OPS_EVENT_PAGE_SIZE,
+          maxLimit: PaginationPageSizeLimit,
+          allowDiskUse: true,
+          readSchema: QueueOpsEventReadSchema,
+          readOpts
+        }),
+      runSecond: () => this.model.aggregate(categoryPipeline, readOpts)
+    });
+
+    const categoryCountMap = new Map<QueueOpsEventCategoryCountDTO['category'], number>();
+    for (const rawRow of rawCategoryRows) {
+      const row = QUEUE_EVENT_QUERY_CODEC.parseCategoryGroupRow(rawRow);
+      categoryCountMap.set(row.category, (categoryCountMap.get(row.category) ?? 0) + row.count);
+    }
+
+    const summaryByCategory = Array.from(categoryCountMap.entries())
+      .map(([cat, count]) => ({ category: cat, count }))
+      .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+
+    return {
+      total: pageResult.total,
+      list: pageResult.list,
+      summaryByCategory
+    };
+  }
+
+  async listRecentQueueEventsByResource({
+    resourceId,
+    limit,
+    tx,
+    useReadReplica
+  }: { resourceId: string; limit?: number } & DbReadOptions): Promise<QueueOpsEventDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
+    const trimmedResourceId = resourceId.trim();
+    if (trimmedResourceId.length === 0) {
+      return [];
+    }
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_OPS_EVENT_RECENT_LIMIT,
+      maxLimit: MAX_OPS_EVENT_RECENT_LIMIT
+    });
+
+    const docs = await this.model
+      .find(
+        {
+          domain: 'queue',
+          resourceId: trimmedResourceId
+        },
+        OPS_EVENT_PROJECTION,
+        {
+          ...readOpts,
+          sort: { createdAt: -1, _id: -1 },
+          limit: safeLimit
+        }
+      )
+      .lean();
+
+    return this.parseList(docs, QueueOpsEventReadSchema);
   }
 }

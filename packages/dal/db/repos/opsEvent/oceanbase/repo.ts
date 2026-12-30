@@ -9,7 +9,6 @@ import {
   OpsEventLevelWriteSchema,
   type OpsEventDomain
 } from '@fastgpt/global/common/opsEvent/type';
-import { DbConfigurationError } from '../../../errors';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SandboxErrorCategoryValues } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
@@ -124,9 +123,9 @@ type OpsEventDomainQueryCodec<D extends OpsEventDomain> = {
   };
 };
 
-const OPS_EVENT_DOMAIN_QUERY_CODECS: Partial<{
+const OPS_EVENT_DOMAIN_QUERY_CODECS: {
   [K in OpsEventDomain]: OpsEventDomainQueryCodec<K>;
-}> = {
+} = {
   sandbox: {
     parseOperationFilter: (operation) => SandboxEventOperationWriteSchema.parse(operation),
     parseCategoryFilter: (category) => {
@@ -141,19 +140,6 @@ const OPS_EVENT_DOMAIN_QUERY_CODECS: Partial<{
       count: rawCount
     })
   }
-};
-
-/** 普通 PR 不混入 OceanBase 新域实现：未适配域在入口显式报错，交由独立 OceanBase 适配 PR 补齐。 */
-const getSupportedDomainCodec = <D extends OpsEventDomain>(
-  domain: D
-): OpsEventDomainQueryCodec<D> => {
-  const codec = OPS_EVENT_DOMAIN_QUERY_CODECS[domain];
-  if (!codec) {
-    throw new DbConfigurationError(
-      `OceanBase ops_events does not support domain "${domain}" yet (pending independent OceanBase adaptation PR)`
-    );
-  }
-  return codec;
 };
 
 const normalizeWriteSandboxDetail = (
@@ -293,11 +279,6 @@ export class OceanBaseOpsEventRepository
   }: { data: CreateOpsEventWriteInput } & DbWriteOptions): Promise<OpsEventDTO> {
     const db = this.db(tx);
     const parsed = CreateOpsEventWriteSchema.parse(data);
-    if (parsed.domain !== 'sandbox') {
-      throw new DbConfigurationError(
-        `OceanBase ops_events does not support domain "${parsed.domain}" yet (pending independent OceanBase adaptation PR)`
-      );
-    }
     const _id = createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
     const expireAt = parsed.expireAt ?? new Date(createdAt.getTime() + OPS_EVENT_RETENTION_MS);
@@ -361,7 +342,6 @@ export class OceanBaseOpsEventRepository
   }: { domain: OpsEventDomain; since: Date } & DbReadOptions): Promise<number> {
     const db = this.readDb({ tx, useReadReplica: useReadReplica ?? true });
     const validDomain = OpsEventDomainSchema.parse(domain);
-    getSupportedDomainCodec(validDomain);
     const validSince = PersistedDateSchema.parse(since);
 
     const row = await db
@@ -397,7 +377,7 @@ export class OceanBaseOpsEventRepository
     const db = this.readDb({ tx, useReadReplica: useReadReplica ?? true });
     const validDomain = OpsEventDomainSchema.parse(domain);
     const validSince = PersistedDateSchema.parse(since);
-    const codec = getSupportedDomainCodec(domain);
+    const codec: OpsEventDomainQueryCodec<D> = OPS_EVENT_DOMAIN_QUERY_CODECS[domain];
 
     const validLevel = level !== undefined ? OpsEventLevelWriteSchema.parse(level) : undefined;
     const validOperation =
@@ -611,7 +591,6 @@ export class OceanBaseOpsEventRepository
   }: ListRecentOpsEventsByResourceInput<D> & DbReadOptions): Promise<OpsEventByDomainDTO<D>[]> {
     const db = this.readDb({ tx, useReadReplica: useReadReplica ?? true });
     const validDomain = OpsEventDomainSchema.parse(domain);
-    getSupportedDomainCodec(validDomain);
     const trimmedResourceId = resourceId.trim();
     if (trimmedResourceId.length === 0) {
       return [];

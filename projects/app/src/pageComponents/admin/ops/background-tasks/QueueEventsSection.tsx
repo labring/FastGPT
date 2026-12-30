@@ -27,21 +27,19 @@ import {
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getAdminOpsQueueEvents } from '@/web/admin/ops/queueOpsApi';
+import { EllipsisText } from '../agent-sandbox/components';
 import {
-  EllipsisText,
   ErrorBanner,
   EventLevelDot,
   FILTER_WRAP_PROPS,
   NeutralTag,
   SURFACE_CARD_PROPS
 } from './components';
+import { formatCompactCount, formatDateTime, formatShortDateTime } from '../agent-sandbox/utils';
 import {
   FAST_TRANSITION,
   FOCUS_VISIBLE_SX,
-  formatCompactCount,
-  formatDateTime,
   formatRelativeTime,
-  formatShortDateTime,
   getQueueErrorCategoryLabelKey,
   getQueueEventLevelLabelKey,
   getQueueNameLabelKey,

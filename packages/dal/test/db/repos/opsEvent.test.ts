@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import type { Model } from 'mongoose';
+import type { Model, PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_OPS_EVENT_KEYWORD_LENGTH,
@@ -15,7 +15,6 @@ import {
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -28,6 +27,7 @@ import {
   createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
@@ -1998,40 +1998,16 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
       });
 
       if (backend.dialect === 'oceanbase') {
-        it('explicitly rejects domain=queue with DbConfigurationError until independent OceanBase adaptation PR lands', async () => {
-          const dbNow = await getDbServerNow();
-          const since = new Date(dbNow.getTime() - 3600_000);
-          await expect(
-            repo.create({
-              data: {
-                domain: 'queue',
-                level: 'error',
-                operation: 'job_failed',
-                category: 'job_final_failed',
-                resourceType: 'queue',
-                resourceId: 'collectionUpdate',
-                message: 'unsupported on OB pending follow-up PR'
-              }
-            })
-          ).rejects.toThrow(DbConfigurationError);
-          await expect(repo.countRecent({ domain: 'queue', since })).rejects.toThrow(
-            DbConfigurationError
-          );
-          await expect(
-            repo.findPage({ domain: 'queue', since, offset: 0, pageSize: 10 })
-          ).rejects.toThrow(DbConfigurationError);
-          await expect(
-            repo.listRecentByResource({
-              domain: 'queue',
-              resourceId: 'collectionUpdate',
-              limit: 10
-            })
-          ).rejects.toThrow(DbConfigurationError);
+        it('keeps optional Type 2 queue methods undefined on OceanBase without altering sandbox contract', async () => {
+          expect(repo.createQueueEvent).toBeUndefined();
+          expect(repo.countRecentQueueEvents).toBeUndefined();
+          expect(repo.findQueueEventsPage).toBeUndefined();
+          expect(repo.listRecentQueueEventsByResource).toBeUndefined();
         });
       }
 
       it.skipIf(backend.dialect === 'oceanbase')(
-        'supports domain=queue create, countRecent, findPage with summaryByCategory, listRecentByResource, rolling-upgrade unknown enums, and strict isolation from sandbox',
+        'supports optional queue event methods (createQueueEvent, countRecentQueueEvents, findQueueEventsPage, listRecentQueueEventsByResource) with rolling-upgrade unknown enums and strict isolation from sandbox',
         async () => {
           const dbNow = await getDbServerNow();
           const since = new Date(dbNow.getTime() - 3600_000);
@@ -2044,7 +2020,7 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             message: 'sandbox event sharing resourceId must remain isolated'
           });
 
-          const evTransient = await repo.create({
+          const evTransient = await repo.createQueueEvent!({
             data: {
               domain: 'queue',
               createdAt: new Date(dbNow.getTime() - 10_000),
@@ -2071,19 +2047,17 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             }
           });
           expect(evTransient.domain).toBe('queue');
-          if (evTransient.domain === 'queue') {
-            expect(evTransient.detail).toEqual({
-              jobId: 'collection-update-68ad85a7463006c963799a05',
-              jobName: 'updateCollection',
-              attemptsMade: 3,
-              maxAttempts: 3,
-              removeOnFail: true,
-              durationMs: 420,
-              targetSummary: 'collectionId=68ad85a7463006c963799a05'
-            });
-          }
+          expect(evTransient.detail).toEqual({
+            jobId: 'collection-update-68ad85a7463006c963799a05',
+            jobName: 'updateCollection',
+            attemptsMade: 3,
+            maxAttempts: 3,
+            removeOnFail: true,
+            durationMs: 420,
+            targetSummary: 'collectionId=68ad85a7463006c963799a05'
+          });
 
-          await repo.create({
+          await repo.createQueueEvent!({
             data: {
               domain: 'queue',
               createdAt: new Date(dbNow.getTime() - 5_000),
@@ -2109,11 +2083,10 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             detail: { jobId: 'j-future', attemptsMade: -5, removeOnFail: 'bad' }
           });
 
-          expect(await repo.countRecent({ domain: 'queue', since })).toBe(3);
+          expect(await repo.countRecentQueueEvents!({ since })).toBe(3);
           expect(await repo.countRecent({ domain: 'sandbox', since })).toBe(1);
 
-          const queuePage = await repo.findPage({
-            domain: 'queue',
+          const queuePage = await repo.findQueueEventsPage!({
             since,
             category: 'unknown',
             offset: 0,
@@ -2133,8 +2106,7 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
             { category: 'worker_disconnected', count: 1 }
           ]);
 
-          const recentByQueue = await repo.listRecentByResource({
-            domain: 'queue',
+          const recentByQueue = await repo.listRecentQueueEventsByResource!({
             resourceId: 'collectionUpdate',
             limit: 10
           });
@@ -2255,9 +2227,9 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
       const dbNow = await getMongoServerTime(logClient);
       const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
 
-      // 写入 55 条目标 queue 事件 + 其他队列/域干扰数据，验证第 1 页(50) 与第 2 页(5) 游标翻页与分类汇总计划。
+      // 写入 55 条目标 queue 事件 + 其他队列/域干扰数据，验证第 1 页(50) 与第 2 页(5) 真实 query/skip 与真实 aggregate 管道计划。
       for (let i = 0; i < 55; i += 1) {
-        await repo.create({
+        await repo.createQueueEvent!({
           data: {
             domain: 'queue',
             createdAt: new Date(dbNow.getTime() - i * 1_000),
@@ -2272,7 +2244,7 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
         });
       }
       for (let i = 0; i < 4; i += 1) {
-        await repo.create({
+        await repo.createQueueEvent!({
           data: {
             domain: 'queue',
             createdAt: new Date(dbNow.getTime() - (60 + i) * 1_000),
@@ -2303,82 +2275,126 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
       const boundModel = harness.getModel(opsEventMongoCollection);
       const since = new Date(dbNow.getTime() - 24 * 3600_000);
 
-      // 1. 分类过滤第 1 页（命中 fg_ops_evt_dom_cat_ct_id）
-      let page1Result: Awaited<ReturnType<typeof repo.findPage<'queue'>>> | undefined;
-      const page1Capture = await captureAndExplainMongoQuery({
-        model: boundModel,
-        method: 'find',
-        run: async () => {
-          page1Result = await repo.findPage({
-            domain: 'queue',
-            since,
-            category: 'job_final_failed',
-            offset: 0,
-            pageSize: 50
+      const runWithCapturedQueryAndPipeline = async <T>(fn: () => Promise<T>) => {
+        const capturedFinds: Array<ReturnType<typeof boundModel.find>> = [];
+        const capturedPipelines: PipelineStage[][] = [];
+
+        const origFind = boundModel.find.bind(boundModel);
+        const findSpy = vi
+          .spyOn(boundModel, 'find')
+          .mockImplementation((...args: Parameters<typeof boundModel.find>) => {
+            const query = origFind(...args);
+            const origLean = query.lean.bind(query);
+            vi.spyOn(query, 'lean').mockImplementation(
+              (...leanArgs: Parameters<typeof query.lean>) => {
+                capturedFinds.push(query.clone());
+                return origLean(...leanArgs);
+              }
+            );
+            return query;
           });
-          return page1Result;
+
+        const origAggregate = boundModel.aggregate.bind(boundModel);
+        const aggSpy = vi.spyOn(boundModel, 'aggregate').mockImplementation(((
+          pipeline?: PipelineStage[],
+          options?: unknown
+        ) => {
+          if (Array.isArray(pipeline)) {
+            capturedPipelines.push(pipeline);
+          }
+          return (
+            origAggregate as (
+              p?: PipelineStage[],
+              o?: unknown
+            ) => ReturnType<typeof boundModel.aggregate>
+          )(pipeline, options);
+        }) as typeof boundModel.aggregate);
+
+        try {
+          const result = await fn();
+          return { result, capturedFinds, capturedPipelines };
+        } finally {
+          findSpy.mockRestore();
+          aggSpy.mockRestore();
         }
-      });
-      expect(page1Result?.total).toBe(55);
-      expect(page1Result?.list).toHaveLength(50);
-      expect(page1Result?.summaryByCategory).toEqual([
+      };
+
+      // 1. 分类过滤第 1 页（命中 fg_ops_evt_dom_cat_ct_id，真实 skip=0）
+      const p1 = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          category: 'job_final_failed',
+          offset: 0,
+          pageSize: 50
+        })
+      );
+      expect(p1.result.total).toBe(55);
+      expect(p1.result.list).toHaveLength(50);
+      expect(p1.result.summaryByCategory).toEqual([
         { category: 'job_final_failed', count: 55 },
         { category: 'worker_error', count: 4 }
       ]);
-      expect(page1Capture.sort).toEqual({ createdAt: -1, _id: -1 });
-      expect(page1Capture.explain.hasCollscan).toBe(false);
-      expect(page1Capture.explain.hasSort).toBe(false);
-      expect(page1Capture.explain.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p1.capturedFinds).toHaveLength(1);
+      const p1RawExplain = (await p1.capturedFinds[0]!.explain('executionStats')) as {
+        executionStats?: { nReturned?: number; totalKeysExamined?: number };
+      };
+      const p1Inspected = inspectMongoExplainResult(p1RawExplain);
+      expect(p1Inspected.hasCollscan).toBe(false);
+      expect(p1Inspected.hasSort).toBe(false);
+      expect(p1Inspected.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p1RawExplain.executionStats?.nReturned).toBe(50);
 
-      // 2. 分类过滤第 2 页（实测 skip=50 续页，仍命中 fg_ops_evt_dom_cat_ct_id）
-      let page2Result: Awaited<ReturnType<typeof repo.findPage<'queue'>>> | undefined;
-      const page2Capture = await captureAndExplainMongoQuery({
-        model: boundModel,
-        method: 'find',
-        run: async () => {
-          page2Result = await repo.findPage({
-            domain: 'queue',
-            since,
-            category: 'job_final_failed',
-            offset: 50,
-            pageSize: 10
-          });
-          return page2Result;
-        }
-      });
-      expect(page2Result?.total).toBe(55);
-      expect(page2Result?.list).toHaveLength(5);
-      const page1Ids = new Set((page1Result?.list ?? []).map((item) => item._id));
-      for (const item of page2Result?.list ?? []) {
+      // 2. 分类过滤第 2 页（直接解释真实 skip=50 Query，断言返回 5 条且扫描 55 键）
+      const p2 = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          category: 'job_final_failed',
+          offset: 50,
+          pageSize: 10
+        })
+      );
+      expect(p2.result.total).toBe(55);
+      expect(p2.result.list).toHaveLength(5);
+      const page1Ids = new Set(p1.result.list.map((item) => item._id));
+      for (const item of p2.result.list) {
         expect(page1Ids.has(item._id)).toBe(false);
       }
-      expect(page2Capture.sort).toEqual({ createdAt: -1, _id: -1 });
-      expect(page2Capture.explain.hasCollscan).toBe(false);
-      expect(page2Capture.explain.hasSort).toBe(false);
-      expect(page2Capture.explain.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p2.capturedFinds).toHaveLength(1);
+      expect(p2.capturedFinds[0]!.getOptions().skip).toBe(50);
+      const p2RawExplain = (await p2.capturedFinds[0]!.explain('executionStats')) as {
+        executionStats?: { nReturned?: number; totalKeysExamined?: number };
+      };
+      const p2Inspected = inspectMongoExplainResult(p2RawExplain);
+      expect(p2Inspected.hasCollscan).toBe(false);
+      expect(p2Inspected.hasSort).toBe(false);
+      expect(p2Inspected.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p2RawExplain.executionStats?.nReturned).toBe(5);
+      expect(p2RawExplain.executionStats?.totalKeysExamined).toBe(55);
 
-      // 3. 按 resourceId 汇总聚合计划（命中 fg_ops_evt_dom_res_ct_id，零 COLLSCAN）
+      // 3. 捕获仓储真实 aggregate 管道并用 inspectMongoExplainResult 检查胜出计划（不含手写 expireAt）
+      const resAgg = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          resourceId: 'collectionUpdate',
+          offset: 0,
+          pageSize: 10
+        })
+      );
+      expect(resAgg.capturedPipelines).toHaveLength(1);
+      const realPipeline = resAgg.capturedPipelines[0]!;
+      expect(JSON.stringify(realPipeline)).not.toContain('expireAt');
       const aggExplain = await logDb.command({
         explain: {
           aggregate: OpsEventCollectionName,
-          pipeline: [
-            {
-              $match: {
-                domain: 'queue',
-                resourceId: 'collectionUpdate',
-                createdAt: { $gte: since },
-                expireAt: { $gt: dbNow }
-              }
-            },
-            { $group: { _id: '$category', count: { $sum: 1 } } }
-          ],
+          pipeline: realPipeline,
           cursor: {}
         },
         verbosity: 'executionStats'
       });
-      const aggPlanText = JSON.stringify(aggExplain);
-      expect(aggPlanText).toContain('fg_ops_evt_dom_res_ct_id');
-      expect(aggPlanText).not.toContain('"stage":"COLLSCAN"');
+      const aggInspected = inspectMongoExplainResult(aggExplain);
+      expect(aggInspected.hasCollscan).toBe(false);
+      expect(aggInspected.hasSort).toBe(false);
+      expect(aggInspected.usesIndex('fg_ops_evt_dom_res_ct_id')).toBe(true);
     } finally {
       await harness.close();
     }

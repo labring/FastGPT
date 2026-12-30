@@ -4929,4 +4929,86 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
       await harness.close();
     }
   });
+
+  it('batches 501 outLink names with narrow {shareId, name} projection, filters by channel type, guards empty & foreign tx, and uses shareId_-1', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [outLinkMongoCollection]
+    });
+    try {
+      const repo = injectRepo(OutLinkRepoToken);
+      const model = harness.getModel(outLinkMongoCollection);
+      const teamOid = new Types.ObjectId(createEntityId());
+      const tmbOid = new Types.ObjectId(createEntityId());
+      const appOid = new Types.ObjectId(createEntityId());
+
+      const docs = Array.from({ length: 501 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        shareId: `wx-share-${idx}`,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        appId: appOid,
+        type: PublishChannelEnum.wechat,
+        name: `微信渠道-${idx}`,
+        app: { secret: 'must-not-project' }
+      }));
+      const otherChannelShareId = 'wx-share-0';
+      await model.collection.insertMany([
+        ...docs,
+        {
+          _id: new Types.ObjectId(),
+          shareId: otherChannelShareId,
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          type: PublishChannelEnum.share,
+          name: '同名网页分享-应排除'
+        }
+      ]);
+
+      const rows = await repo.listNamesByShareIdsAndType!({
+        shareIds: docs.map((d) => d.shareId),
+        type: PublishChannelEnum.wechat,
+        useReadReplica: true
+      });
+      expect(rows).toHaveLength(501);
+      expect(new Set(rows.map((r) => r.shareId)).size).toBe(501);
+      expect(rows.some((r) => r.name === '同名网页分享-应排除')).toBe(false);
+      expect(Object.keys(rows[0]!).sort()).toEqual(['name', 'shareId']);
+
+      const findSpy = vi.spyOn(model, 'find');
+      expect(
+        await repo.listNamesByShareIdsAndType!({ shareIds: [], type: PublishChannelEnum.wechat })
+      ).toEqual([]);
+      expect(findSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+
+      const foreignTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(
+        repo.listNamesByShareIdsAndType!({
+          shareIds: [],
+          type: PublishChannelEnum.wechat,
+          tx: foreignTx
+        })
+      ).rejects.toThrow();
+
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listNamesByShareIdsAndType!({
+            shareIds: ['wx-share-0'],
+            type: PublishChannelEnum.wechat
+          })
+      });
+      expect(plan.projection).toEqual({ _id: 0, shareId: 1, name: 1 });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.usesIndex('shareId_-1')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
 });

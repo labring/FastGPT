@@ -8,10 +8,10 @@ import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { NeutralTag, QueueStatusDot, SURFACE_CARD_PROPS } from './components';
+import { formatCompactCount } from '../agent-sandbox/utils';
 import {
   FAST_TRANSITION,
   filterQueueSummaries,
-  formatCompactCount,
   formatDurationMs,
   formatQueueWaitMs,
   getQueueDomainLabelKey,

@@ -4,7 +4,7 @@ import type { OpsEventRepository } from '@fastgpt/dal/db/repos/opsEvent/repo.typ
 import type { BullMQOpsInspector } from '@fastgpt/dal/redis/bullmq/ops/inspector';
 import type { RawBullMQQueueSnapshot } from '@fastgpt/dal/redis/bullmq/ops/types';
 import { UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
-import type { BullMQRuntimeObserver } from '@fastgpt/dal/redis/bullmq/types';
+import type { BullMQObservedJob } from '@fastgpt/dal/redis/bullmq/types';
 import {
   OPS_QUEUE_METADATA_MAP,
   OpsQueueNameValues,
@@ -13,9 +13,9 @@ import {
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 const mocks = vi.hoisted(() => ({
-  opsEventCreate: vi.fn<OpsEventRepository['create']>(),
-  opsEventCountRecent: vi.fn<OpsEventRepository['countRecent']>(),
-  opsEventFindPage: vi.fn<OpsEventRepository['findPage']>(),
+  opsEventCreate: vi.fn<NonNullable<OpsEventRepository['createQueueEvent']>>(),
+  opsEventCountRecent: vi.fn<NonNullable<OpsEventRepository['countRecentQueueEvents']>>(),
+  opsEventFindPage: vi.fn<NonNullable<OpsEventRepository['findQueueEventsPage']>>(),
   loggerWarn: vi.fn(),
   getTraceLogContext: vi.fn()
 }));
@@ -27,9 +27,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     injectRepo: <TRepo extends object>(token: RepoToken<TRepo>) => {
       if (token.name === 'OpsEventRepository') {
         return {
-          create: mocks.opsEventCreate,
-          countRecent: mocks.opsEventCountRecent,
-          findPage: mocks.opsEventFindPage
+          createQueueEvent: mocks.opsEventCreate,
+          countRecentQueueEvents: mocks.opsEventCountRecent,
+          findQueueEventsPage: mocks.opsEventFindPage
         };
       }
       throw new Error(`Unexpected repo token in test: ${token.name}`);
@@ -96,19 +96,14 @@ const makeSnapshot = (
   ...overrides
 });
 
-type ObservedFailedJob = Parameters<NonNullable<BullMQRuntimeObserver['onJobFailed']>>[0]['job'];
-
-const makeJob = (overrides: Partial<NonNullable<ObservedFailedJob>> = {}): ObservedFailedJob =>
-  Object.assign(
-    {
-      id: 'job-1',
-      name: 'task',
-      data: {},
-      attemptsMade: 1,
-      opts: { attempts: 3 }
-    },
-    overrides
-  ) as NonNullable<ObservedFailedJob>;
+const makeJob = (overrides: BullMQObservedJob = {}): BullMQObservedJob => ({
+  id: 'job-1',
+  name: 'task',
+  data: {},
+  attemptsMade: 1,
+  opts: { attempts: 3 },
+  ...overrides
+});
 
 describe('opsQueue redactor', () => {
   it('projects allowlisted fields across queue domains and normalizes valid entity IDs', () => {
@@ -391,7 +386,7 @@ describe('opsQueue redactor', () => {
 describe('opsQueue events observer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    const createdEvent: Awaited<ReturnType<OpsEventRepository['create']>> = {
+    const createdEvent: Awaited<ReturnType<NonNullable<OpsEventRepository['createQueueEvent']>>> = {
       _id: ID_1,
       schemaVersion: 1,
       domain: 'queue',
