@@ -9,6 +9,7 @@ import { ScheduledTaskClientItemSchema } from '@fastgpt/global/core/app/schedule
 import { createAppVersionDoc, deleteAppVersionDocs } from '@test/utils/appVersionFixture';
 import {
   assertPublishScheduledTasks,
+  hasAnyScheduledTaskRows,
   parseScheduledTasksPayload,
   resolveVersionScheduledTasks
 } from '@/service/core/app/scheduledTask';
@@ -166,6 +167,36 @@ describe('publish scheduled task validation', () => {
       parseScheduledTasksPayload(Array.from({ length: 21 }, () => makeTask()))
     ).toThrow();
     expect(parseScheduledTasksPayload([task])).toHaveLength(1);
+  });
+});
+
+describe('legacy single trigger handover', () => {
+  const appId = createEntityId();
+  const teamId = createEntityId();
+
+  beforeEach(async () => {
+    await injectRepo(ScheduledTaskRepoToken).deleteByAppId({ appId });
+  });
+
+  it('reports an app without task rows as not yet on the new task system', async () => {
+    expect(await hasAnyScheduledTaskRows({ appId })).toBe(false);
+  });
+
+  it('reports an app with task rows as on the new task system', async () => {
+    const versionId = await createAppVersionDoc({
+      appId,
+      tmbId: createEntityId(),
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      versionName: 'v1'
+    }).then((version) => String(version._id));
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId,
+      versionId,
+      tasks: [makeTask()]
+    });
+
+    expect(await hasAnyScheduledTaskRows({ appId })).toBe(true);
   });
 });
 

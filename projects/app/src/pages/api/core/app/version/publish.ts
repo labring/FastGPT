@@ -353,7 +353,9 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
       // 旧的应用级单定时器（scheduleTrigger）与新版任务并存时，同一条规则会被两条调度路径重复触发。
       // 权威来源统一为新版任务：本次发布带出任务行、或该应用已有任务行（已迁移到新版体系）时，
-      // 旧单定时器一律清除；只有尚未迁移、且请求未带任务列表的纯旧应用才继续走旧入口。
+      // 旧单定时器一律清除。只有「该应用没有任何任务行、且本次发布也没带出任务行」的纯旧应用
+      // 才继续走旧入口——旧调度会一直存活到迁移把它转成任务行为止，避免迁移未完成时新客户端
+      // 的一次发布就把存量调度停掉（此时请求即使显式传空列表也不清除旧配置）。
       const useLegacyTrigger =
         isPublish && versionTasks.length === 0 && !(await hasAnyScheduledTaskRows({ appId, tx }));
       const hasScheduledTrigger = Boolean(useLegacyTrigger && scheduledConfig?.cronString);
