@@ -991,8 +991,7 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
       epoch: 1,
       usageId: 'usage-crash-a',
       chatId: 'chat-crash-a',
-      responseChatItemId: 'resp-crash-a',
-      humanDataId: 'human-crash-a'
+      responseChatItemId: 'resp-crash-a'
     });
     const enqueueSpy = vi
       .spyOn(workflowAsyncMQService, 'enqueueScheduledTask')
@@ -1017,6 +1016,31 @@ describe('scheduled trigger queue scheduling and workflowAsync worker', () => {
     expect(mocks.preChatRound).not.toHaveBeenCalled();
     expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // 4. 消费接力任务（epoch=2）：接管硬崩前的对话，复用同一 chatId 与用量记录。
+    mocks.preChatRound.mockImplementation(async (params: any) => ({
+      chatId: params.chatId,
+      responseChatItemId: params.responseChatItemId,
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true,
+      releaseGenerationLease: mocks.releaseGenerationLease
+    }));
+
+    await processWorkflowAsyncJob({
+      id: `${buildWorkflowScheduledTaskJobId({ appId, taskId: taskAId, slotTime })}-e2`,
+      data: { kind: 'scheduledTask', appId, taskId: taskAId, slotTime, epoch: 2 }
+    });
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
+    const epoch2Dispatch = mocks.dispatchWorkFlow.mock.calls[0]![0];
+    expect(epoch2Dispatch.chatId).toBe('chat-crash-a');
+    expect(epoch2Dispatch.usageId).toBe('usage-crash-a');
+    // 不新开对话：预置对话沿用硬崩前的 chatId。
+    expect(mocks.preChatRound).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 'chat-crash-a' })
+    );
+    // 不重复计费：沿用运行状态里的用量记录。
+    expect(mocks.createChatUsageRecord).not.toHaveBeenCalled();
   });
 
   it('initWorkflowAsyncWorker registers workflowAsync worker with idempotent failed listener', () => {
