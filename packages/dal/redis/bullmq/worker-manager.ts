@@ -5,7 +5,7 @@ import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from '
 import { delay } from './constants';
 import { BullMQLifecycleListeners } from './listeners';
 import { isWorkflowQueueName } from './names';
-import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from './options';
+import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS, getBullMQPrefix } from './options';
 import type {
   BullMQEventListener,
   BullMQRuntimeState,
@@ -48,6 +48,7 @@ export class BullMQWorkerManager {
   private readonly lifecycle: Required<BullMQWorkerLifecycleOptions>;
   private workflowWorkersDraining = false;
   private workflowDrainPromise: Promise<DrainWorkflowWorkersResult> | undefined;
+  private readonly queuePrefix?: string;
 
   constructor(
     private readonly options: {
@@ -56,9 +57,11 @@ export class BullMQWorkerManager {
       closeTimeoutMs: number;
       workerLifecycle: Required<BullMQWorkerLifecycleOptions>;
       getState: () => BullMQRuntimeState;
+      queuePrefix?: string;
     }
   ) {
     this.lifecycle = options.workerLifecycle;
+    this.queuePrefix = options.queuePrefix ?? getBullMQPrefix();
   }
 
   getWorker<DataType, ReturnType = void>(
@@ -273,8 +276,10 @@ export class BullMQWorkerManager {
   }): Worker<DataType, ReturnType> {
     const connection = this.options.redisRuntime.createWorkerConnection();
     try {
+      const prefix = opts?.prefix ?? this.queuePrefix;
       const worker = new Worker<DataType, ReturnType>(name, processor, {
         ...opts,
+        ...(prefix ? { prefix } : {}),
         connection
       });
       const lifecycleHandlers = new Set<BullMQEventListener>();

@@ -1,5 +1,11 @@
 import type { JobsOptions, QueueOptions, WorkerOptions } from 'bullmq';
 
+/** Optional BullMQ queue key prefix (`BULLMQ_QUEUE_PREFIX`); undefined falls back to BullMQ's default `'bull'`. */
+export const getBullMQPrefix = (value = process.env.BULLMQ_QUEUE_PREFIX): string | undefined => {
+  const trimmed = value?.trim();
+  return trimmed || undefined;
+};
+
 /** 统一的失败任务保留上限数量：10,000 条，不定时删除（不设 age） */
 export const DEFAULT_FAILED_JOB_RETENTION_COUNT = 10000;
 

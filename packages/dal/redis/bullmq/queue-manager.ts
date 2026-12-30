@@ -3,19 +3,24 @@ import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
 import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
 import { BullMQLifecycleListeners } from './listeners';
+import { getBullMQPrefix } from './options';
 
 /** 管理 Queue 的创建、复用、错误 listener 和有序关闭。 */
 export class BullMQQueueManager {
   private readonly queues = new Map<string, Queue>();
   private readonly listeners = new BullMQLifecycleListeners();
+  private readonly queuePrefix?: string;
 
   constructor(
     private readonly options: {
       redisRuntime: RedisRuntime;
       logger: RedisRuntimeLogger;
       closeTimeoutMs: number;
+      queuePrefix?: string;
     }
-  ) {}
+  ) {
+    this.queuePrefix = options.queuePrefix ?? getBullMQPrefix();
+  }
 
   getQueue<DataType, ReturnType = void>(
     name: string,
@@ -26,8 +31,10 @@ export class BullMQQueueManager {
 
     const connection = this.options.redisRuntime.createQueueConnection();
     try {
+      const prefix = opts?.prefix ?? this.queuePrefix;
       const queue = new Queue<DataType, ReturnType>(name, {
         ...opts,
+        ...(prefix ? { prefix } : {}),
         connection
       });
       const errorHandler = (error: Error) => {
