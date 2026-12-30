@@ -333,20 +333,27 @@ describe('opsQueue redactor', () => {
     );
   });
 
-  it('sanitizes URL credentials, Bearer tokens, secret key-values, length, and stacktrace frames', () => {
+  it('sanitizes URL credentials, Bearer/Basic auth, secret key-values, JSON-quoted secrets, length, and stacktrace frames', () => {
     const dirtyError = [
       'connect mongodb://admin:SuperPass123@mongo.local:27017/fastgpt failed',
+      'connect redis://:RedisSecretPass@10.0.0.1:6379 failed',
       'header Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload',
       'Authorization: Bearer nestedSecretToken999',
-      'password=myPlainPassword api_key: sk-secret-value-999 contextToken=ctx-123 cookie=sid=xyz'
+      'Authorization: Basic dXNlcjpwYXNzd29yZA==',
+      'password=myPlainPassword api_key: sk-secret-value-999 contextToken=ctx-123 cookie=sid=xyz',
+      '{"token":"jsonSecretToken123","contextToken": "jsonCtxToken456"}',
+      'apiKey="quotedApiKey789" access_token=accessTok321 refresh_token=refreshTok654'
     ].join(' | ');
 
     const cleaned = sanitizeQueueErrorText(dirtyError);
     expect(cleaned).toContain('mongodb://***:***@mongo.local:27017/fastgpt');
     expect(cleaned).not.toContain('SuperPass123');
+    expect(cleaned).toContain('redis://***:***@10.0.0.1:6379');
+    expect(cleaned).not.toContain('RedisSecretPass');
     expect(cleaned).toContain('Bearer [REDACTED]');
     expect(cleaned).not.toContain('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9');
     expect(cleaned).not.toContain('nestedSecretToken999');
+    expect(cleaned).not.toContain('dXNlcjpwYXNzd29yZA==');
     expect(cleaned).toContain('Authorization:[REDACTED]');
     expect(cleaned).toContain('password=[REDACTED]');
     expect(cleaned).toContain('api_key:[REDACTED]');
@@ -355,6 +362,14 @@ describe('opsQueue redactor', () => {
     expect(cleaned).not.toContain('myPlainPassword');
     expect(cleaned).not.toContain('sk-secret-value-999');
     expect(cleaned).not.toContain('ctx-123');
+    expect(cleaned).not.toContain('jsonSecretToken123');
+    expect(cleaned).not.toContain('jsonCtxToken456');
+    expect(cleaned).not.toContain('quotedApiKey789');
+    expect(cleaned).not.toContain('accessTok321');
+    expect(cleaned).not.toContain('refreshTok654');
+    expect(sanitizeQueueErrorText('http://localhost:3000/api/health')).toBe(
+      'http://localhost:3000/api/health'
+    );
 
     const truncated = sanitizeQueueErrorText('x'.repeat(1200), 100);
     expect(truncated).toHaveLength(101);

@@ -29,10 +29,10 @@ const MAX_STACKTRACE_FRAMES = 8;
 const MAX_STACKTRACE_LINE_LENGTH = 400;
 const MAX_SCALAR_DISPLAY_LENGTH = 128;
 
-const URL_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/g;
-const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const URL_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]*):([^/\s@]+)@/g;
+const AUTH_SCHEME_RE = /\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 const KV_SECRET_RE =
-  /\b(password|passwd|secret|token|apikey|api_key|authorization|contexttoken|cookie)\s*([=:])\s*([^\s,;'"`]+)/gi;
+  /\b((?:access_|refresh_|id_|auth_|client_)?(?:password|passwd|secret|token|apikey|api_key|authorization|contexttoken|cookie)["']?)\s*([=:])\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|[^\s,;'"`}]+)/gi;
 
 const toSafeString = (
   value: unknown,
@@ -451,7 +451,7 @@ export const sanitizeQueueErrorText = (
 
   const cleaned = raw
     .replace(URL_CREDENTIAL_RE, '$1***:***@')
-    .replace(BEARER_TOKEN_RE, '$1[REDACTED]')
+    .replace(AUTH_SCHEME_RE, '$1[REDACTED]')
     .replace(KV_SECRET_RE, '$1$2[REDACTED]')
     .trim();
 
