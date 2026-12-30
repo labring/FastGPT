@@ -278,6 +278,9 @@ export const systemMigrations = [
     version: '4.19.0',
     // 启动后在后台独立分批执行：旧单定时器迁移 + 存量定时任务回填版本绑定；写入幂等且与懒迁移兼容。
     independent: true,
+    // 任务脚本直接读写 Mongo 原生集合（apps / app_versions / app_scheduled_tasks），
+    // 纯 OceanBase 部署没有旧 Mongo 数据源，必须按方言门控跳过而不是在启动期报错。
+    requiresLegacyMongo: true,
     nameKey: i18nT('system_migration:migrations.20261225_backfill_scheduled_task_versions.name'),
     descriptionKey: i18nT(
       'system_migration:migrations.20261225_backfill_scheduled_task_versions.description'

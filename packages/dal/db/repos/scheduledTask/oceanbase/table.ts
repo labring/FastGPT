@@ -10,7 +10,7 @@ export type ScheduledTaskOceanBaseRow = {
   name: string;
   enabled: number;
   rule_json: ColumnType<unknown, string | null, string | null>;
-  version_id: string | null;
+  version_id: string;
   is_published: number;
   global_variables_json: ColumnType<unknown, string | null, string | null>;
   preset_text: string;
@@ -33,7 +33,7 @@ export const SCHEDULED_TASK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_sc
   \`name\` VARCHAR(100) NOT NULL,
   \`enabled\` TINYINT(1) NOT NULL DEFAULT 0,
   \`rule_json\` JSON NOT NULL,
-  \`version_id\` VARCHAR(24) NULL,
+  \`version_id\` VARCHAR(24) NOT NULL,
   \`is_published\` TINYINT(1) NOT NULL DEFAULT 0,
   \`global_variables_json\` JSON NOT NULL,
   \`preset_text\` MEDIUMTEXT NOT NULL,

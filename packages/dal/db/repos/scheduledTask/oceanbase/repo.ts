@@ -3,7 +3,9 @@ import { nextRunAt } from '@fastgpt/global/core/app/scheduledTask/schedule';
 import {
   OceanBaseRepositoryBase,
   parseOceanBaseJsonColumn,
-  sqlOceanBaseJson
+  parseOceanBaseTinyIntBoolean,
+  sqlOceanBaseJson,
+  sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -27,7 +29,7 @@ type ScheduledTaskSelectRow = {
   name: string;
   enabled: number;
   rule_json: unknown;
-  version_id: string | null;
+  version_id: string;
   is_published: number;
   global_variables_json: unknown;
   preset_text: string;
@@ -61,10 +63,11 @@ export class OceanBaseScheduledTaskRepository
       teamId: row.team_id,
       clientId: row.client_id ?? undefined,
       name: row.name,
-      enabled: Boolean(row.enabled),
+      // TINYINT(1) 列按 0/1 归一为布尔；其余取值原样交给读 Schema 校验（非法行被隔离跳过）。
+      enabled: parseOceanBaseTinyIntBoolean(row.enabled),
       rule: parseOceanBaseJsonColumn(row.rule_json),
-      versionId: row.version_id ?? '',
-      isPublished: Boolean(row.is_published),
+      versionId: row.version_id,
+      isPublished: parseOceanBaseTinyIntBoolean(row.is_published),
       globalVariables: parseOceanBaseJsonColumn(row.global_variables_json),
       presetText: row.preset_text,
       files: parseOceanBaseJsonColumn(row.files_json),
@@ -85,9 +88,11 @@ export class OceanBaseScheduledTaskRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ScheduledTaskRecordDTO[]> {
+    // 先解析执行器：事务句柄非法（跨方言 / 跨数据源 / 已销毁）必须 fail-closed 抛配置异常，
+    // 不能被「ID 非法直接返回空结果」的短路吞掉。
+    const executor = this.readDb({ tx, useReadReplica });
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return [];
-    const executor = this.readDb({ tx, useReadReplica });
     let query = executor
       .selectFrom(ScheduledTaskTableName)
       .selectAll()
@@ -104,9 +109,9 @@ export class OceanBaseScheduledTaskRepository
   }
 
   async countByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {
+    const executor = this.readDb({ tx });
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return 0;
-    const executor = this.readDb({ tx });
     const row = await executor
       .selectFrom(ScheduledTaskTableName)
       .select((eb) => eb.fn.countAll<string>().as('cnt'))
@@ -124,10 +129,10 @@ export class OceanBaseScheduledTaskRepository
     id: string;
     tx?: DbSession;
   }): Promise<ScheduledTaskRecordDTO | null> {
+    const executor = this.readDb({ tx });
     const normalizedAppId = this.tryNormalizeId(appId);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedAppId === null || normalizedId === null) return null;
-    const executor = this.readDb({ tx });
     const row = await executor
       .selectFrom(ScheduledTaskTableName)
       .selectAll()
@@ -151,11 +156,11 @@ export class OceanBaseScheduledTaskRepository
     tasks: ScheduledTaskVersionWriteInput[];
     tx?: DbSession;
   }): Promise<number> {
+    const executor = this.db(tx);
     const normalizedAppId = this.tryNormalizeId(appId);
     const normalizedTeamId = this.tryNormalizeId(teamId);
     if (normalizedAppId === null || normalizedTeamId === null) return 0;
 
-    const executor = this.db(tx);
     const now = new Date();
     const parsedTasks = tasks.map((task) => ScheduledTaskVersionWriteSchema.parse(task));
 
@@ -174,14 +179,15 @@ export class OceanBaseScheduledTaskRepository
           _id: createEntityId(),
           app_id: normalizedAppId,
           team_id: normalizedTeamId,
-          client_id: parsed.id,
-          name: parsed.name,
+          // 自由文本列按 UTF-8 字节绑定，规避会话 NO_BACKSLASH_ESCAPES 下反斜杠翻倍导致的写入改值。
+          client_id: sqlOceanBaseUtf8Bin(parsed.id),
+          name: sqlOceanBaseUtf8Bin(parsed.name),
           enabled: parsed.enabled ? 1 : 0,
           rule_json: sqlOceanBaseJson(parsed.rule),
           version_id: versionId,
           is_published: 0,
           global_variables_json: sqlOceanBaseJson(parsed.globalVariables),
-          preset_text: parsed.presetText,
+          preset_text: sqlOceanBaseUtf8Bin(parsed.presetText),
           files_json: sqlOceanBaseJson(parsed.files),
           next_run_at: null,
           created_at: now,
@@ -234,9 +240,9 @@ export class OceanBaseScheduledTaskRepository
     now: Date;
     tx?: DbSession;
   }): Promise<void> {
+    const executor = this.db(tx);
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return;
-    const executor = this.db(tx);
 
     // 该应用所有非目标版本的行一律退回未发布并清空调度时间。
     await executor
@@ -280,9 +286,9 @@ export class OceanBaseScheduledTaskRepository
     appId: string;
     tx?: DbSession;
   }): Promise<string[]> {
+    const executor = this.readDb({ tx });
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return [];
-    const executor = this.readDb({ tx });
     const rows = await executor
       .selectFrom(ScheduledTaskTableName)
       .select('version_id')
@@ -330,9 +336,9 @@ export class OceanBaseScheduledTaskRepository
     disable?: boolean;
     tx?: DbSession;
   }): Promise<boolean> {
+    const executor = this.db(tx);
     const normalizedId = this.tryNormalizeId(id);
     if (normalizedId === null) return false;
-    const executor = this.db(tx);
     const result = await executor
       .updateTable(ScheduledTaskTableName)
       .set({
@@ -349,9 +355,9 @@ export class OceanBaseScheduledTaskRepository
   }
 
   async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {
+    const executor = this.db(tx);
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return 0;
-    const executor = this.db(tx);
     return this.deleteInBoundedBatches({
       executeBatch: (limit) =>
         executor

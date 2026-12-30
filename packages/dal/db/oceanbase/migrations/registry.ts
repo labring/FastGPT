@@ -1751,5 +1751,33 @@ export const coreOceanBaseDdlMigrations: readonly OceanBaseDdlMigration[] = [
   KEY \`fg_ops_evt_dom_cat_ct_id\` (\`domain\`, \`category\`, \`created_at\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
     ]
+  },
+  {
+    id: '20261231_0003_app_scheduled_tasks',
+    datasource: 'main',
+    description: 'Create app_scheduled_tasks table',
+    up: [
+      `CREATE TABLE IF NOT EXISTS \`app_scheduled_tasks\` (
+  \`_id\` VARCHAR(24) NOT NULL,
+  \`app_id\` VARCHAR(24) NOT NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`client_id\` VARCHAR(64) NULL,
+  \`name\` VARCHAR(100) NOT NULL,
+  \`enabled\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`rule_json\` JSON NOT NULL,
+  \`version_id\` VARCHAR(24) NOT NULL,
+  \`is_published\` TINYINT(1) NOT NULL DEFAULT 0,
+  \`global_variables_json\` JSON NOT NULL,
+  \`preset_text\` MEDIUMTEXT NOT NULL,
+  \`files_json\` JSON NOT NULL,
+  \`next_run_at\` DATETIME(3) NULL,
+  \`created_at\` DATETIME(3) NOT NULL,
+  \`updated_at\` DATETIME(3) NOT NULL,
+  PRIMARY KEY (\`_id\`),
+  KEY \`fg_sched_task_app\` (\`app_id\`, \`created_at\`, \`_id\`),
+  KEY \`fg_sched_task_app_version\` (\`app_id\`, \`version_id\`),
+  KEY \`fg_sched_task_published_due\` (\`is_published\`, \`next_run_at\`, \`_id\`)
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`
+    ]
   }
 ];

@@ -65,7 +65,9 @@ describe('validateSystemMigrationRegistry', () => {
   });
 
   it('appends user external account backfill as an independent v4.19.0 task', () => {
-    const task = systemMigrations.find(({ id }) => id === '20261203_backfill_user_external_accounts');
+    const task = systemMigrations.find(
+      ({ id }) => id === '20261203_backfill_user_external_accounts'
+    );
     expect(task).toMatchObject({
       id: '20261203_backfill_user_external_accounts',
       version: '4.19.0',
@@ -77,6 +79,18 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('manual');
     expect(task).not.toHaveProperty('delay');
   });
+  it('gates the scheduled task version backfill behind the legacy Mongo source', () => {
+    // 回填脚本直接读写 Mongo 原生集合，纯 OceanBase 部署必须按方言跳过而不是启动期报错。
+    const task = systemMigrations.find(
+      ({ id }) => id === '20261225_backfill_scheduled_task_versions'
+    );
+    expect(task).toMatchObject({
+      version: '4.19.0',
+      independent: true,
+      requiresLegacyMongo: true
+    });
+  });
+
   it('rejects delayed manual execution', () => {
     expect(() =>
       validateSystemMigrationRegistry([

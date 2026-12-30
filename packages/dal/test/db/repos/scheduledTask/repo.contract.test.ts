@@ -248,6 +248,62 @@ describe.each(
     ).toBe(false);
   });
 
+  it('isolates rows whose versionId is not a valid entity id instead of failing the whole read', async () => {
+    const appId = createEntityId();
+    const teamId = createEntityId();
+    const versionId = createEntityId();
+    await repo.replaceByVersion({ appId, teamId, versionId, tasks: [makeTask()] });
+
+    // 手工写入一条 versionId 不是实体 ID 的脏行：读路径必须只隔离该行，其余行照常返回。
+    await ctx.insertRawRow(
+      ctx.dialect === 'mongo'
+        ? {
+            table: 'app_scheduled_tasks',
+            row: {
+              _id: new Types.ObjectId(createEntityId()),
+              appId: new Types.ObjectId(appId),
+              teamId: new Types.ObjectId(teamId),
+              clientId: createEntityId(),
+              name: '脏版本行',
+              enabled: true,
+              rule: { type: 'daily', timezone: 'UTC', time: '08:00' },
+              versionId: 'not-an-entity-id',
+              isPublished: false,
+              globalVariables: [],
+              presetText: '',
+              files: [],
+              nextRunAt: null,
+              createdAt: new Date(),
+              updatedAt: new Date()
+            }
+          }
+        : {
+            table: ScheduledTaskTableName,
+            row: {
+              _id: createEntityId(),
+              app_id: appId,
+              team_id: teamId,
+              client_id: createEntityId(),
+              name: '脏版本行',
+              enabled: 1,
+              rule_json: JSON.stringify({ type: 'daily', timezone: 'UTC', time: '08:00' }),
+              version_id: 'not-an-entity-id',
+              is_published: 0,
+              global_variables_json: '[]',
+              preset_text: '',
+              files_json: '[]',
+              next_run_at: null,
+              created_at: new Date(),
+              updated_at: new Date()
+            }
+          }
+    );
+
+    const rows = await repo.listByAppId({ appId });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.versionId).toBe(versionId);
+  });
+
   it('deleteByAppId removes every row of the app', async () => {
     const appId = createEntityId();
     const teamId = createEntityId();
