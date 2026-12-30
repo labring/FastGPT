@@ -1,24 +1,17 @@
 import React from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import NextHead from '@/components/common/NextHead';
-import { useSystemStore } from '@/web/common/system/useSystemStore';
 
 /** S3 文件链接与沙盒预览链接失效/过期的统一公开提示页。 */
 const LinkErrorPage = () => {
   const { t } = useSafeTranslation();
-  const { feConfigs } = useSystemStore();
   const title = t('common:error.link_invalid_or_expired_title');
   const desc = t('common:error.link_invalid_or_expired_desc');
 
   return (
     <>
-      <NextHead
-        title={title}
-        icon={getWebReqUrl(feConfigs?.favicon || '/favicon.ico')}
-        robots="noindex, nofollow"
-      />
+      <NextHead title={title} robots="noindex, nofollow" />
       <Flex
         as="main"
         minH="100dvh"

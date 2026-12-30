@@ -49,7 +49,6 @@ import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { homeChatFileSelectConfig } from '@fastgpt/global/core/chat/setting/constants';
 import type { FlowNodeTemplateType } from '@fastgpt/global/core/workflow/type/node';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -435,8 +434,8 @@ const HomeChatWindow = () => {
 
   return (
     <Flex h={'100%'} flexDirection={['column', 'row']}>
-      {/* set window title and icon */}
-      <NextHead title={chatSettings?.homeTabTitle} icon={getWebReqUrl(feConfigs?.favicon)} />
+      {/* set window title */}
+      <NextHead title={chatSettings?.homeTabTitle} />
 
       {/* show history slider */}
       {isPc ? (
