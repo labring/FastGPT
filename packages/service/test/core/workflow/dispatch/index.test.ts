@@ -1615,6 +1615,34 @@ describe('getWorkflowNodeRunParams', () => {
     expect(variableState.getToRuntimeRecordCount()).toBe(1);
   });
 
+  it('preserves stringified auto collectionFilterMatch on plugin tool nodes', () => {
+    const autoFilterString = JSON.stringify({
+      logic: 'AND',
+      mode: 'auto',
+      conditions: [],
+      collectionFilterModelId: 'tag-model-1'
+    });
+    const node = createNode('search-tool', FlowNodeTypeEnum.tool);
+    node.inputs = [
+      {
+        key: NodeInputKeyEnum.collectionFilterMatch,
+        label: '',
+        renderTypeList: [FlowNodeInputTypeEnum.hidden],
+        selectedType: FlowNodeInputTypeEnum.hidden,
+        valueType: WorkflowIOValueTypeEnum.string,
+        value: autoFilterString
+      }
+    ];
+
+    const params = getWorkflowNodeRunParams({
+      node,
+      runtimeNodesMap: new Map(),
+      variableState: createVariableState().state
+    });
+
+    expect(params[NodeInputKeyEnum.collectionFilterMatch]).toBe(autoFilterString);
+  });
+
   it('plugin input 密码 ref 也会解析为工作流变量值', () => {
     const variableState = createVariableState({ workflowToken: 'variable-token' });
     const node = createNode('plugin-input', FlowNodeTypeEnum.pluginInput);

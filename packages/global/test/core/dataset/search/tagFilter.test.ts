@@ -522,6 +522,21 @@ describe('isDatasetTagFilterOpen & getNextDatasetTagFilterValue', () => {
     };
     expect(isAutoDatasetTagFilterValue(autoFilter)).toBe(true);
     expect(isAutoDatasetTagFilterValue({ ...autoFilter, mode: undefined })).toBe(false);
+    // Plugin manifest inputs serialize auto markers to JSON strings; keep them recognizable
+    // so workflow runtime params pass the original string through unchanged.
+    const serializedAutoWithModel = JSON.stringify({
+      ...autoFilter,
+      collectionFilterModelId: 'model-123'
+    });
+    expect(isAutoDatasetTagFilterValue(serializedAutoWithModel)).toBe(true);
+    expect(isAutoDatasetTagFilterValue('{"logic":"AND","conditions":[]}')).toBe(false);
+    expect(isAutoDatasetTagFilterValue('not-json')).toBe(false);
+    expect(formatCollectionFilterMatchParam({ value: serializedAutoWithModel })).toBe(
+      serializedAutoWithModel
+    );
+    expect(formatCollectionFilterMatchParam({ value: autoFilter })).toBe(
+      JSON.stringify(autoFilter)
+    );
     expect(isDatasetTagFilterOpen(autoFilter)).toBe(true);
     expect(isDatasetTagFilterOpen({ ...autoFilter, open: false })).toBe(false);
 

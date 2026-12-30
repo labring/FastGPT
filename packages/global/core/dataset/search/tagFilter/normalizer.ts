@@ -321,6 +321,11 @@ export const formatCollectionFilterMatchParam = ({
 
   const structured = parseDatasetTagFilterValue(parsed);
 
+  // 自动过滤只保存模式标记（conditions 恒为空，且可能内嵌 collectionFilterModelId），不能按静态条件序列化（会丢成 undefined）。
+  if (structured?.mode === 'auto') {
+    return typeof sourceValue === 'string' ? sourceValue : JSON.stringify(parsed);
+  }
+
   // 1. 表单 AST 结构：解析 reference 模式下的引用变量并序列化为检索 JSON
   if (structured) {
     if (structured.open === false) return undefined;
@@ -420,10 +425,20 @@ export const formatCollectionFilterMatchParam = ({
   return undefined;
 };
 
-/** 是否为「自动过滤」值：条件在检索时按用户问题动态生成。 */
+/** 是否为「自动过滤」值：条件在检索时按用户问题动态生成。插件字符串入参同样识别。 */
 export const isAutoDatasetTagFilterValue = (
   value: unknown
 ): value is DatasetTagFilterValue & { mode: 'auto' } => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try {
+      const parsedJson: unknown = JSON.parse(trimmed);
+      return parseDatasetTagFilterValue(parsedJson)?.mode === 'auto';
+    } catch {
+      return false;
+    }
+  }
   const parsed = parseDatasetTagFilterValue(value);
   return parsed?.mode === 'auto';
 };
