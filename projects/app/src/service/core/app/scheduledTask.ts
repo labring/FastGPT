@@ -40,10 +40,12 @@ export const assertPublishScheduledTasks = (
       path: `scheduledTasks.${task.id}.${issue.path}`,
       message: `${task.name}: ${issue.message}`
     }));
-    if (task.rule.type === 'cron' && !nextRunAt(task.rule, { from: now })) {
+    // 启用任务必须能算出下次执行时间：时区非法、星期越界、Cron 表达式非法都会得到 null，
+    // 这样的任务发布后永远不会被触发，必须在发布阶段拦住。
+    if (!nextRunAt(task.rule, { from: now })) {
       issues.push({
-        path: `scheduledTasks.${task.id}.rule.cronString`,
-        message: `${task.name}: Cron 表达式格式错误（5 段：分 时 日 月 周）`
+        path: `scheduledTasks.${task.id}.rule`,
+        message: `${task.name}: 无法按当前规则计算下次执行时间，请检查执行时区与规则配置`
       });
     }
     if (issues.length > 0) throwValidationIssues(issues);
@@ -61,6 +63,23 @@ export const parseScheduledTasksPayload = (tasks: unknown): ScheduledTaskClientI
     ids.add(task.id);
   }
   return list;
+};
+
+/**
+ * 该应用是否已进入新版定时任务体系（任一版本存在任务行）。
+ * 用于判定旧的应用级单定时器是否还应继续生效：已进入新版体系的旧单定时器会被清除，
+ * 避免同一规则被「旧 scheduleTrigger」与「新任务」两条调度路径重复触发。
+ */
+export const hasAnyScheduledTaskRows = async ({
+  appId,
+  tx
+}: {
+  appId: string;
+  tx?: DbSession;
+}): Promise<boolean> => {
+  const repo = injectRepo(ScheduledTaskRepoToken);
+  const versionIds = await repo.listVersionIdsWithData({ appId, tx });
+  return versionIds.length > 0;
 };
 
 /** 行 DTO → 编辑器工作副本任务项（剔除调度与归属字段）。 */

@@ -209,7 +209,8 @@ export const getDueScheduledTasks = async () => {
       if (!expectedNextTime) return;
       const slotTime = expectedNextTime.getTime();
       const now = new Date();
-      const next = nextRunAt(task.rule, { from: now });
+      // 以刚领取的时间槽为基准整周期推进：扫描延迟时跳过已错过的槽位，执行时刻不再漂移。
+      const next = nextRunAt(task.rule, { from: now, previousRunAt: expectedNextTime });
       const disable = next === null;
 
       if (!next) {

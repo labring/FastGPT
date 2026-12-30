@@ -1,3 +1,4 @@
+import { isValidCronExpression, isValidTimezone } from './schedule';
 import type { ScheduledRuleType, ScheduledTaskInputType } from './type';
 
 const UNIT_BOUNDS = { minute: 59, hour: 23, day: 30 } as const;
@@ -15,6 +16,8 @@ export const validateScheduledRule = (rule: ScheduledRuleType): ValidationIssue[
 
   if (!rule.timezone.trim()) {
     issues.push({ path: 'rule.timezone', message: '请选择执行时区' });
+  } else if (!isValidTimezone(rule.timezone)) {
+    issues.push({ path: 'rule.timezone', message: '执行时区无效，请重新选择执行时区' });
   }
   if ((rule.type === 'daily' || rule.type === 'weekly') && !TIME_OF_DAY.test(rule.time)) {
     issues.push({ path: 'rule.time', message: '请选择执行时间' });
@@ -41,13 +44,26 @@ export const validateScheduledRule = (rule: ScheduledRuleType): ValidationIssue[
     if (seen.size !== rule.weekdays.length) {
       issues.push({ path: 'rule.weekdays', message: '重复日期不能重复选择' });
     }
+    // 星期取值必须落在 0-6（0=周日）：越界值转出来的 Cron 无法解析，任务会永远不触发。
+    if (rule.weekdays.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) {
+      issues.push({ path: 'rule.weekdays', message: '重复日期取值无效（0-6）' });
+    }
   }
 
-  if (rule.type === 'cron' && rule.cronString.trim().split(/\s+/).length !== 5) {
-    issues.push({
-      path: 'rule.cronString',
-      message: 'Cron 表达式格式错误（5 段：分 时 日 月 周）'
-    });
+  if (rule.type === 'cron') {
+    const fields = rule.cronString.trim().split(/\s+/).filter(Boolean);
+    if (fields.length !== 5) {
+      issues.push({
+        path: 'rule.cronString',
+        message: 'Cron 表达式格式错误（5 段：分 时 日 月 周）'
+      });
+    } else if (!isValidCronExpression(rule.cronString, rule.timezone)) {
+      // 段数正确但表达式非法（越界取值、非法时区、H 哈希等随机语法）同样无法调度。
+      issues.push({
+        path: 'rule.cronString',
+        message: 'Cron 表达式无效（不支持 H 哈希等随机语法）'
+      });
+    }
   }
 
   return issues;

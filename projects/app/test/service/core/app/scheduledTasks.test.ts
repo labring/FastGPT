@@ -211,3 +211,35 @@ describe('incomplete tasks are stored with a version and only validated on publi
     expect(() => assertPublishScheduledTasks(tasks)).toThrow(/未填完的任务/);
   });
 });
+
+describe('publish rejects rules that can never fire', () => {
+  it('rejects an unknown timezone on a daily rule', () => {
+    const task = ScheduledTaskClientItemSchema.parse(
+      makeTask({
+        name: '坏时区任务',
+        rule: { type: 'daily' as const, timezone: 'No/SuchZone', time: '08:00' }
+      })
+    );
+    expect(() => assertPublishScheduledTasks([task])).toThrow(/坏时区任务/);
+  });
+
+  it('rejects a hashed cron expression', () => {
+    const task = ScheduledTaskClientItemSchema.parse(
+      makeTask({
+        name: '哈希 Cron 任务',
+        rule: { type: 'cron' as const, timezone: 'UTC', cronString: 'H 9 * * *' }
+      })
+    );
+    expect(() => assertPublishScheduledTasks([task])).toThrow(/哈希 Cron 任务/);
+  });
+
+  it('rejects out-of-range weekdays', () => {
+    const task = ScheduledTaskClientItemSchema.parse(
+      makeTask({
+        name: '越界星期任务',
+        rule: { type: 'weekly' as const, timezone: 'UTC', time: '08:00', weekdays: [8] }
+      })
+    );
+    expect(() => assertPublishScheduledTasks([task])).toThrow(/越界星期任务/);
+  });
+});
