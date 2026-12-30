@@ -7,13 +7,10 @@ export type ValidationIssue = { path: string; message: string };
 const TIME_OF_DAY = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 /**
- * 完整语义校验：取值格式（时间、重复日期、Cron 段数等）+ 时间相关/跨字段校验。
+ * 完整语义校验：取值格式（时间、重复日期、Cron 段数等）+ 跨字段校验。
  * 随版本保存的任务只做字段类型校验，未填完的任务允许保存；本函数在「启用」与「发布」时调用。
  */
-export const validateScheduledRule = (
-  rule: ScheduledRuleType,
-  { now = new Date() }: { now?: Date } = {}
-): ValidationIssue[] => {
+export const validateScheduledRule = (rule: ScheduledRuleType): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
 
   if (!rule.timezone.trim()) {
@@ -33,15 +30,6 @@ export const validateScheduledRule = (
         path: 'rule.intervalValue',
         message: `间隔必须为整数（分钟 1-59 / 小时 1-23 / 天 1-30）`
       });
-    }
-  }
-
-  if (rule.type === 'once') {
-    const runAt = Date.parse(rule.runAt);
-    if (Number.isNaN(runAt)) {
-      issues.push({ path: 'rule.runAt', message: '请选择执行时间' });
-    } else if (runAt <= now.getTime()) {
-      issues.push({ path: 'rule.runAt', message: '一次性执行时间不可早于当前时间' });
     }
   }
 
@@ -65,11 +53,8 @@ export const validateScheduledRule = (
   return issues;
 };
 
-export const validateScheduledTask = (
-  task: ScheduledTaskInputType,
-  { now = new Date() }: { now?: Date } = {}
-): ValidationIssue[] => {
-  const issues = validateScheduledRule(task.rule, { now });
+export const validateScheduledTask = (task: ScheduledTaskInputType): ValidationIssue[] => {
+  const issues = validateScheduledRule(task.rule);
 
   if (!task.name.trim()) {
     issues.push({ path: 'name', message: '请填写任务名称' });

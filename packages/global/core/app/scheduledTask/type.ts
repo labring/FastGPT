@@ -12,10 +12,6 @@ const TimezoneSchema = z
   .min(1)
   .meta({ description: 'IANA timezone ID, e.g. Asia/Shanghai' });
 
-const IsoDatetime = z
-  .string()
-  .refine((v) => !Number.isNaN(Date.parse(v)), { message: 'invalid ISO datetime' });
-
 /** 5 段 Linux crontab（分 时 日 月 周），不含秒和年份 */
 const Cron5Field = z
   .string()
@@ -47,11 +43,6 @@ export const ScheduledRuleSchema = z.discriminatedUnion('type', [
     intervalUnit: strictEnum(['minute', 'hour', 'day'] as const, {
       reason: 'scheduled task interval unit is a persisted rule protocol field'
     })
-  }),
-  z.object({
-    type: z.literal('once'),
-    timezone: TimezoneSchema,
-    runAt: IsoDatetime
   }),
   z.object({
     type: z.literal('cron'),
@@ -87,11 +78,6 @@ export const ScheduledRuleDraftSchema = z.discriminatedUnion('type', [
     intervalUnit: strictEnum(['minute', 'hour', 'day'] as const, {
       reason: 'scheduled task interval unit is a persisted rule protocol field'
     })
-  }),
-  z.object({
-    type: z.literal('once'),
-    timezone: z.string(),
-    runAt: z.string()
   }),
   z.object({
     type: z.literal('cron'),

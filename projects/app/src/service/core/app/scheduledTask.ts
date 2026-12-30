@@ -36,7 +36,7 @@ export const assertPublishScheduledTasks = (
 ): void => {
   for (const task of tasks) {
     if (!task.enabled) continue;
-    const issues = validateScheduledTask(task, { now }).map((issue) => ({
+    const issues = validateScheduledTask(task).map((issue) => ({
       path: `scheduledTasks.${task.id}.${issue.path}`,
       message: `${task.name}: ${issue.message}`
     }));

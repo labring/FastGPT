@@ -127,15 +127,11 @@ describe.each(
 
     const daily = makeTask();
     const disabled = makeTask({ enabled: false, name: '停用任务' });
-    const oncePast = makeTask({
-      name: '过期一次性任务',
-      rule: { type: 'once', timezone: 'UTC', runAt: new Date(Date.now() - 60_000).toISOString() }
-    });
     await repo.replaceByVersion({
       appId,
       teamId,
       versionId: publishedVersion,
-      tasks: [daily, disabled, oncePast]
+      tasks: [daily, disabled]
     });
     const otherTask = makeTask();
     await repo.replaceByVersion({ appId, teamId, versionId: otherVersion, tasks: [otherTask] });
@@ -152,13 +148,6 @@ describe.each(
       isPublished: false,
       nextRunAt: null
     });
-    // 启用但不会再触发（once 已过期）的行保持发布语义，nextRunAt 为 null。
-    expect(byClientId.get(oncePast.id)).toMatchObject({
-      enabled: true,
-      isPublished: true,
-      nextRunAt: null
-    });
-
     const otherRows = await repo.listByAppId({ appId, versionId: otherVersion });
     expect(otherRows).toMatchObject([{ isPublished: false, nextRunAt: null }]);
   });
@@ -240,7 +229,7 @@ describe.each(
       })
     ).toBe(true);
 
-    // once 任务领取后已停用，且已发布的槽位被推进，再次领取失败。
+    // 任务领取后已停用，且已发布的槽位被推进，再次领取失败。
     expect(
       await repo.claimDue({
         id: due[0]!._id,

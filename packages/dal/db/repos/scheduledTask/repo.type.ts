@@ -93,7 +93,7 @@ export type ScheduledTaskRepository = {
   }) => Promise<ScheduledTaskRecordDTO[]>;
   /**
    * 原子推进到期槽位：仅当 `isPublished=true && enabled=true && nextRunAt == expectedNextTime` 时更新，
-   * `nextRunAt` 为 null 且 `disable=true` 时同时将 `enabled` 置为 false（一次性任务）。
+   * `nextRunAt` 为 null 且 `disable=true` 时同时将 `enabled` 置为 false（该任务不再有下一次执行）。
    */
   claimDue: (params: {
     id: string;

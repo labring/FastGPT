@@ -301,7 +301,7 @@ export const runScheduledTriggerApp = async ({
     const currentPublishedVersionId = app.publishedVersionId
       ? String(app.publishedVersionId)
       : undefined;
-    // once 任务在到期 claim 时即被置为 disabled（防重复领取），按已领取槽位放行该 job 的唯一执行机会；
+    // 任务在到期 claim 时若无下一次执行会被置为 disabled（防重复领取），该任务不会被 scan 再次领取；
     // 用户主动 disable 的任务不会被 scan 领取，不会产生 job。
     // 仅发布语义生效的任务（isPublished 且归属当前已发布版本）允许执行；其余（版本已更替/未发布）跳过。
     const taskVersionId = task?.versionId || currentPublishedVersionId;
@@ -309,7 +309,7 @@ export const runScheduledTriggerApp = async ({
       ? 'task_not_found'
       : !task.isPublished
         ? 'task_not_published'
-        : !task.enabled && task.rule.type !== 'once'
+        : !task.enabled
           ? 'task_disabled'
           : taskVersionId !== currentPublishedVersionId
             ? 'task_version_not_published'

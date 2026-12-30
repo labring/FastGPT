@@ -3,7 +3,7 @@ import type { ScheduledRuleType } from './type';
 
 const UNIT_MINUTES = { minute: 1, hour: 60, day: 1440 } as const;
 
-/** 规则转 5 段 cron；interval/once 无法用 cron 表达时返回 null */
+/** 规则转 5 段 cron；interval 无法用 cron 表达时返回 null */
 export const ruleToCron = (rule: ScheduledRuleType): string | null => {
   if (rule.type === 'cron') return rule.cronString.trim();
   if (rule.type === 'daily') {
@@ -45,20 +45,15 @@ const nextByCron = (cron: string, timezone: string, from: Date): Date | null => 
 };
 
 /**
- * 计算规则的下次执行时间；返回 null 表示不再执行（未启用/已过期/一次性已跑完）。
+ * 计算规则的下次执行时间；返回 null 表示不再执行（未启用/已过期）。
  * daily/weekly/cron 统一转 5 段 cron 用 cron-parser 求值（IANA 时区、夏令时正确）；
- * interval/once 用纯时间运算。
+ * interval 用纯时间运算。
  */
 export const nextRunAt = (
   rule: ScheduledRuleType,
   { from = new Date() }: { from?: Date } = {}
 ): Date | null => {
   const fromMs = from.getTime();
-
-  if (rule.type === 'once') {
-    const runAtMs = Date.parse(rule.runAt);
-    return runAtMs > fromMs ? new Date(runAtMs) : null;
-  }
 
   if (rule.type === 'interval') {
     // Figma annotation「下个小时0点执行」：间隔规则按下一个整点（时区内的 0 分）对齐，

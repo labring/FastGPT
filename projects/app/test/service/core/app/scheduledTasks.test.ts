@@ -129,36 +129,33 @@ describe('resolveVersionScheduledTasks inheritance order', () => {
 });
 
 describe('publish scheduled task validation', () => {
-  const futureOnce = () => ({
-    type: 'once' as const,
-    timezone: 'UTC',
-    runAt: new Date(Date.now() + 60_000).toISOString()
-  });
-
   it('fails publish when an enabled task is semantically invalid, naming task and field', () => {
     const invalid = ScheduledTaskClientItemSchema.parse({
       ...makeTask({
-        name: '过期一次性任务',
+        name: '缺重复日期任务',
         rule: {
-          type: 'once' as const,
+          type: 'weekly' as const,
           timezone: 'UTC',
-          runAt: new Date(Date.now() - 60_000).toISOString()
+          time: '08:00',
+          weekdays: []
         }
       })
     });
-    expect(() => assertPublishScheduledTasks([invalid])).toThrow(/过期一次性任务.*runAt|runAt/s);
+    expect(() => assertPublishScheduledTasks([invalid])).toThrow(
+      /缺重复日期任务.*weekdays|weekdays/s
+    );
   });
 
   it('skips semantic validation for disabled tasks and passes valid enabled tasks', () => {
     const disabledInvalid = ScheduledTaskClientItemSchema.parse(
       makeTask({
         enabled: false,
-        rule: { type: 'once', timezone: 'UTC', runAt: '2020-01-01T00:00:00.000Z' }
+        rule: { type: 'weekly' as const, timezone: 'UTC', time: '08:00', weekdays: [] }
       })
     );
     expect(() => assertPublishScheduledTasks([disabledInvalid])).not.toThrow();
 
-    const valid = ScheduledTaskClientItemSchema.parse(makeTask({ rule: futureOnce() }));
+    const valid = ScheduledTaskClientItemSchema.parse(makeTask());
     expect(() => assertPublishScheduledTasks([valid])).not.toThrow();
   });
 
