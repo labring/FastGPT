@@ -11,6 +11,8 @@ To reduce the risk of unauthorized access, FastGPT V4.18.5 and later allow only 
 
 If your integration sends `customUid` with a personal API key, switch to an app API key bound to the same app before upgrading. Keep the original `chatId` and `customUid` to continue an existing chat. You don't need to migrate existing sessions.
 
+If you deploy the optional System Plugin Remote Debugging Suite (`connection-gateway`), upgrade `connection-gateway`, `fastgpt-plugin`, and `@fastgpt-plugin/cli` together and configure `CONNECTION_GATEWAY_UPSTREAM_SINKS`. See [System Plugin Remote Debugging Suite Configuration](/en/self-host/config/remote-debug-suite) for upgrade steps. Deployments without this optional component require no action.
+
 ## 🐛 Bug fixes
 
 1. **[Workflows & Agents]** When you click **Restart** in a Workflow tool, the new chat keeps files added by URL. Files uploaded in the previous chat no longer carry over. If you uploaded files, you'll see a prompt to upload them again.

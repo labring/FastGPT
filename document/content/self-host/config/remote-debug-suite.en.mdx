@@ -23,13 +23,13 @@ The default Docker Compose deployment only includes the FastGPT main service and
 
 The remote debug flow includes these components:
 
-| Component            | Purpose                                                                                 |
-| -------------------- | --------------------------------------------------------------------------------------- |
-| FastGPT main service | Provides the UI and APIs for enabling, refreshing, and revoking a debug channel.        |
-| Plugin Server        | Manages `connectionKey`, debug source, and forwards debug invocations to Gateway.       |
-| Connection Gateway   | Maintains CLI WebSocket connections, sessions, mailboxes, and debug invocation streams. |
-| Redis                | Stores Gateway sessions, source owner leases, and mailbox data.                         |
-| `fastgpt-plugin dev` | Runs plugins locally and connects to Gateway through WebSocket.                         |
+| Component            | Purpose                                                                                                                                                                   |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FastGPT main service | Provides the UI and APIs for enabling, refreshing, and revoking a debug channel.                                                                                          |
+| Plugin Server        | Manages `connectionKey`, debug `source`, active connection state, and local plugin `metadata` cache; receives Gateway uplink callbacks and forwards debug invocations.   |
+| Connection Gateway   | Business-agnostic connection pool maintaining CLI WebSocket connections (`gw.ws.v2`), streaming invocations, and cross-Pod forwarding; pushes lifecycle and metadata events to Plugin Server via uplink callbacks. |
+| Redis                | Stores Gateway node heartbeats, lightweight connection routes (`gw:conn:*`), and Plugin Server debug caches (no longer stores mailboxes or requires Redis Stream).        |
+| `fastgpt-plugin dev` | Runs plugins locally and connects to Gateway through WebSocket.                                                                                                           |
 
 Main flow:
 
@@ -44,9 +44,9 @@ FastGPT exchanges the connection key and returns connection details to the CLI. 
 1. The FastGPT main service can access `fastgpt-plugin`, and `PLUGIN_TOKEN` / `AUTH_TOKEN` are the same on both sides.
 2. Your `fastgpt-plugin` version includes remote debugging. Use the plugin version required by your current FastGPT release.
 3. The Gateway WebSocket URL must be reachable from the developer's local machine. In production, expose it through HTTPS reverse proxy as `wss://`.
-4. The Gateway internal HTTP API should only be reachable from the Plugin Server's private network.
-5. The Redis used by Gateway must support Stream.
-6. All production secrets must be at least 32 characters and must not use example values, defaults, or weak passwords.
+4. The Gateway internal HTTP API should only be reachable from the Plugin Server and peer Gateway Pods on the private network.
+5. Gateway must be able to reach Plugin Server's `POST /api/internal/connection-gateway/events` callback endpoint over the private network. In multi-replica Gateway deployments, Gateway Pods must be able to reach each other on `CONNECTION_GATEWAY_PORT`.
+6. Production secrets must not use example values, defaults, or weak passwords: `AUTH_TOKEN` / `CONNECTION_GATEWAY_AUTH_TOKEN` must be at least 32 characters, and `JWT_SECRET` must be at least 16 characters (32+ random characters recommended).
 
 ## Deploy Connection Gateway
 
@@ -69,25 +69,32 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      CONNECTION_GATEWAY_STATE_DRIVER: redis
       REDIS_URL: redis://default:mypassword@fastgpt-redis:6379
+      CONNECTION_GATEWAY_REDIS_PREFIX: gw:
       AUTH_TOKEN: ${CONNECTION_GATEWAY_AUTH_TOKEN}
-      CONNECTION_GATEWAY_AUTH_TOKEN: ${CONNECTION_GATEWAY_AUTH_TOKEN}
       JWT_SECRET: ${CONNECTION_GATEWAY_JWT_SECRET}
       CONNECTION_GATEWAY_PORT: 3000
       CONNECTION_GATEWAY_WS_PORT: 3001
       CONNECTION_GATEWAY_WS_PATH: /connection-gateway/v1
+      CONNECTION_GATEWAY_ROLES: inbound,outbound
+      CONNECTION_GATEWAY_UPSTREAM_SINKS: '{"plugin-debug":{"type":"http","url":"http://fastgpt-plugin:3000/api/internal/connection-gateway/events"}}'
     ports:
       - '3020:3000'
       - '3021:3001'
 ```
 
+- **`CONNECTION_GATEWAY_UPSTREAM_SINKS` (required for remote debugging)**: Configures uplink event callbacks for the `plugin-debug` namespace. Use a private network URL (`http://fastgpt-plugin:3000/api/internal/connection-gateway/events`) whenever possible. Omitting `authToken` reuses Gateway's `AUTH_TOKEN` as the Bearer token.
+- **Multi-replica Pod-to-Pod forwarding (optional)**: When `CONNECTION_GATEWAY_INTERNAL_URL` is unset, Gateway resolves its private address from `POD_IP` (Kubernetes Downward API) and falls back to an auto-detected non-loopback IPv4 address (`eth0` preferred).
+- **Single-replica local development (optional)**: Set `CONNECTION_GATEWAY_STATE_DRIVER=memory` to run Gateway without Redis.
+
 Port notes:
 
-| Port   | Purpose                                                                                                | Exposure requirement                                                                                                        |
-| ------ | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `3020` | Gateway HTTP API, mapped to container port `3000`, including `/health`, `/internal/*`, and `/metrics`. | Public exposure is not required. Plugin Server only needs private network access (avoids port `3010` used by dev AI Proxy). |
-| `3021` | Gateway WebSocket, mapped to container port `3001`, default path `/connection-gateway/v1`.             | Must be reachable from the developer's local CLI, usually exposed as a public `wss://` URL through reverse proxy.           |
-| Redis  | Stores Gateway sessions, source owner leases, and mailboxes.                                           | Public exposure is not required. The Redis version must support Stream.                                                     |
+| Port   | Purpose                                                                                                | Exposure requirement                                                                                                                            |
+| ------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `3020` | Gateway HTTP API, mapped to container port `3000`, including `/health`, `/internal/*`, and `/metrics`. | Public exposure is not required. Plugin Server and peer Gateway Pods only need private network access (avoids port `3010` used by dev AI Proxy). |
+| `3021` | Gateway WebSocket, mapped to container port `3001`, default path `/connection-gateway/v1`.             | Must be reachable from the developer's local CLI, usually exposed as a public `wss://` URL through reverse proxy.                               |
+| Redis  | Stores Gateway node heartbeats, lightweight connection routes, leases, and Plugin Server debug caches. | Public exposure is not required. Redis Stream support is no longer required.                                                                    |
 
 ## Configure Plugin Server
 
@@ -100,12 +107,18 @@ CONNECTION_GATEWAY_BASE_URL=http://connection-gateway:3000
 # WebSocket address returned to the local CLI; it must be reachable from developer machines
 CONNECTION_GATEWAY_PUBLIC_URL=wss://debug-gateway.example.com/connection-gateway/v1
 
-# Bearer token used by Plugin Server for Gateway /internal/* and /metrics APIs
+# Bearer token used by Plugin Server for Gateway /internal/* and /metrics APIs, and to authenticate Gateway uplink callbacks (/api/internal/connection-gateway/events)
 CONNECTION_GATEWAY_AUTH_TOKEN=replace-with-a-random-token-at-least-32-chars
 
-# HMAC secret for Gateway connect tokens; must exactly match Connection Gateway
+# HMAC secret for Gateway connect tokens; must exactly match Connection Gateway (strictly enforced in production, 32+ chars recommended)
 JWT_SECRET=replace-with-a-random-jwt-secret-at-least-32-chars
 ```
+
+Optional tuning environment variables (defaults are usually sufficient):
+
+- `CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS`: Sliding TTL (ms) for active debug connection cache; default `86400000` (24 hours).
+- `CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS`: TTL (ms) for short-lived CLI `connectToken`; default `300000` (5 minutes).
+- `CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS`: Timeout (ms) waiting for streaming responses from the local debug plugin; default `120000` (2 minutes).
 
 Restart `fastgpt-plugin` after updating the configuration. When `CONNECTION_GATEWAY_BASE_URL` is unset, Plugin Server disables remote debugging.
 
@@ -172,7 +185,7 @@ curl http://localhost:3020/health
 - `CONNECTION_GATEWAY_AUTH_TOKEN` is only for Plugin Server. The local CLI does not need it and should never receive it.
 - `connectionKey` is a long-lived debug connection secret. It is returned in plaintext only when the debug channel is enabled or refreshed. Refresh or revoke the debug channel immediately if it leaks.
 - Debug source invocations use the remote debug path. If the connection or session is missing, the invocation fails instead of falling back to the production plugin runtime.
-- Multi-replica Gateway deployments must route session deletion requests to the node that owns the WebSocket, or accept that calls fail after the Redis session is deleted.
+- Multi-replica Gateway deployments natively forward status, `send`, `stream`, and `DELETE` requests directly across Gateway Pods using lightweight `podAddr` routes. Keep `CONNECTION_GATEWAY_PORT` reachable among Gateway Pods on the private network and isolated from the public internet.
 
 ## Connection and Invocation Troubleshooting
 
@@ -182,7 +195,11 @@ Check whether `CONNECTION_GATEWAY_PUBLIC_URL` is reachable from the developer's 
 
 ### The CLI is connected, but FastGPT shows disconnected
 
-Check whether Plugin Server can access `CONNECTION_GATEWAY_BASE_URL`, and confirm that `CONNECTION_GATEWAY_AUTH_TOKEN` matches the Gateway configuration.
+Check whether `CONNECTION_GATEWAY_UPSTREAM_SINKS` on `connection-gateway` maps `plugin-debug` to `fastgpt-plugin`'s `/api/internal/connection-gateway/events` endpoint. Also confirm Plugin Server can reach `CONNECTION_GATEWAY_BASE_URL` and that `CONNECTION_GATEWAY_AUTH_TOKEN` matches Gateway `AUTH_TOKEN`.
+
+### Legacy CLI is rejected (`gateway.unsupported_protocol`)
+
+Connection Gateway v2 uses `gw.ws.v2` and rejects legacy `connection-gateway.ws.v1` clients. Upgrade the local `@fastgpt-plugin/cli` package to the matching release and reconnect.
 
 ### Tool call times out after connection
 
@@ -191,3 +208,38 @@ Check Gateway Redis, WebSocket upgrade in the reverse proxy, `proxy_read_timeout
 ### connect token validation fails
 
 Check whether `JWT_SECRET` is exactly the same in Plugin Server and Connection Gateway.
+
+## Upgrading from Connection Gateway v1
+
+Follow this section only if you deploy the optional **Connection Gateway** component. Deployments without it require no action.
+
+### Breaking Changes and Prerequisites
+
+1. **Upgrade all three components together (no mixed versions)**: Upgrade `connection-gateway`, `fastgpt-plugin`, and `@fastgpt-plugin/cli` at the same time. Legacy CLI clients are rejected with `gateway.unsupported_protocol`. The FastGPT main service needs no code changes.
+2. **New required callback configuration**: Set `CONNECTION_GATEWAY_UPSTREAM_SINKS` on `connection-gateway` so `plugin-debug` points to `fastgpt-plugin`'s `POST /api/internal/connection-gateway/events` endpoint (private URL recommended).
+3. **New network path**: In addition to `fastgpt-plugin → connection-gateway` and `CLI → connection-gateway`, allow private HTTP traffic from `connection-gateway → fastgpt-plugin`. For multi-replica Gateway deployments, allow private HTTP traffic between Gateway Pods on `CONNECTION_GATEWAY_PORT`.
+4. **Strict production secret validation**: Both `connection-gateway` and remote-debug-enabled `fastgpt-plugin` strictly validate `JWT_SECRET` in production (at least 16 characters, no default value; 32+ random characters recommended), and both sides must match. `AUTH_TOKEN` and `CONNECTION_GATEWAY_AUTH_TOKEN` must match and be at least 32 characters.
+
+### Environment Variable Migration
+
+| Change | Variable | Notes |
+| --- | --- | --- |
+| Added (required) | `CONNECTION_GATEWAY_UPSTREAM_SINKS` | Maps `plugin-debug` to the uplink callback URL on `fastgpt-plugin`; omitting `authToken` reuses Gateway `AUTH_TOKEN`. |
+| Added (recommended) | `CONNECTION_GATEWAY_STATE_DRIVER` | `redis` (default for multi-replica production) or `memory` (single-replica local dev). |
+| Added (recommended) | `CONNECTION_GATEWAY_REDIS_PREFIX` | Dedicated Redis key prefix for Gateway; default `gw:`. |
+| Added (optional) | `CONNECTION_GATEWAY_ROLES` | Default `inbound,outbound`; can be split into separate `inbound` / `outbound` Deployments. |
+| Added (optional) | `CONNECTION_GATEWAY_INTERNAL_URL` / `POD_IP` | Address for cross-Pod direct forwarding; falls back to auto-detected non-loopback IPv4 (`eth0` preferred). |
+| Added (optional) | `CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS`, `CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS`, `CONNECTION_GATEWAY_LEASE_TTL_MS`, `CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS`, `CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION`, `CONNECTION_GATEWAY_MAX_FRAME_BYTES` | Ship with sensible defaults; adjust as needed. |
+| Removed (safe to delete) | `CONNECTION_GATEWAY_AUTH_TOKEN` (Gateway container only), `CONNECTION_GATEWAY_SESSION_TTL_MS`, `CONNECTION_GATEWAY_OWNER_LEASE_TTL_MS`, `CONNECTION_GATEWAY_MAILBOX_*`, `CONNECTION_GATEWAY_MAX_SESSIONS_PER_SUBJECT`, `CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_SESSION`, `CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES`, `CONNECTION_GATEWAY_TCP_PORT` | Gateway reads `AUTH_TOKEN` only. Keep `CONNECTION_GATEWAY_AUTH_TOKEN` on `fastgpt-plugin`. |
+
+### Upgrade Steps
+
+1. Update environment variables and secrets on `connection-gateway` and `fastgpt-plugin` (`CONNECTION_GATEWAY_UPSTREAM_SINKS`, matching `AUTH_TOKEN` / `CONNECTION_GATEWAY_AUTH_TOKEN`, and matching `JWT_SECRET`), and remove obsolete variables from Gateway.
+2. Upgrade and restart `fastgpt-plugin` first so `POST /api/internal/connection-gateway/events` is ready.
+3. Upgrade and restart `connection-gateway`. **No Redis data migration is required**: legacy `connection-gateway:sessions:*` and `connection-gateway:mailbox:*` keys expire naturally, existing `connectionKey` values stay valid, and Redis Stream support is no longer required.
+4. Have developers upgrade `@fastgpt-plugin/cli` to the matching release and reconnect with `fastgpt-plugin dev --connect '<connectionUrl>'`.
+5. Follow the **Verification** section above to confirm `/health` responds, the channel moves from `enabled` to `connected`, and a local tool call succeeds.
+
+### Rollback
+
+No destructive Redis schema changes are made and existing `connectionKey` values stay compatible. To roll back, revert `connection-gateway`, `fastgpt-plugin`, and `@fastgpt-plugin/cli` together to v1, restore v1 environment variables, restart both services, and have developers reconnect with the v1 CLI.
