@@ -78,11 +78,12 @@ export const getMarketplaceDownloadURL = ({
     }
   });
 
-export const getMarketplaceDownloadURLs = (toolIds: string[]) =>
+export const getMarketplaceDownloadURLs = (toolIds: string[], type?: MarketplacePluginType) =>
   POST<GetMarketplaceDownloadUrlsResponseType>({
     url: '/marketplace/api/tool/getDownloadUrl',
     data: {
-      toolIds
+      toolIds,
+      ...(type ? { type } : {})
     }
   });
 

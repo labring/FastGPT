@@ -11,11 +11,8 @@ import type {
   ChatHistoryItemResType,
   AIChatItemValueItemType
 } from '@fastgpt/global/core/chat/type';
-import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import {
   concatHistories,
-  filterNodeResponseTreeData,
-  filterPublicNodeResponseData,
   removeEmptyUserInput,
   getPluginOutputsFromChatResponses,
   getChatSourceByPublishChannel,
@@ -108,265 +105,6 @@ describe('hasContextCheckpoint', () => {
     };
 
     expect(hasContextCheckpoint(history)).toBe(false);
-  });
-});
-
-describe('filterPublicNodeResponseData', () => {
-  it('should filter to only public node types', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: '1',
-        nodeId: 'node1',
-        moduleName: 'Chat',
-        moduleType: FlowNodeTypeEnum.chatNode,
-        runningTime: 1
-      },
-      {
-        id: '2',
-        nodeId: 'node2',
-        moduleName: 'Dataset Search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        runningTime: 0.5
-      }
-    ];
-
-    const result = filterPublicNodeResponseData({ nodeRespones: nodeResponses });
-
-    expect(result).toHaveLength(1);
-    expect(result[0]).toEqual({
-      moduleType: FlowNodeTypeEnum.datasetSearchNode,
-      runningTime: 0.5
-    });
-  });
-
-  it('should return empty array for undefined input', () => {
-    const result = filterPublicNodeResponseData({});
-
-    expect(result).toHaveLength(0);
-  });
-
-  it('should include quoteList when responseDetail is true', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: '1',
-        nodeId: 'node1',
-        moduleName: 'Dataset Search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        runningTime: 0.5,
-        quoteList: [
-          {
-            id: 'q1',
-            q: 'test',
-            a: 'answer',
-            datasetId: 'ds1',
-            collectionId: 'col1',
-            sourceName: 'source1',
-            chunkIndex: 0,
-            score: []
-          }
-        ]
-      }
-    ];
-
-    const result = filterPublicNodeResponseData({
-      nodeRespones: nodeResponses,
-      responseDetail: true
-    });
-
-    expect(result[0].quoteList).toBeDefined();
-  });
-
-  it('should keep tool node type and toolId without exposing tool details', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: '1',
-        nodeId: 'node1',
-        moduleName: 'Sandbox',
-        moduleType: FlowNodeTypeEnum.tool,
-        runningTime: 0.8,
-        toolId: SANDBOX_SHELL_TOOL_NAME,
-        toolInput: {
-          command: 'ls'
-        },
-        toolRes: 'file.txt'
-      }
-    ];
-
-    const result = filterPublicNodeResponseData({ nodeRespones: nodeResponses });
-
-    expect(result).toEqual([
-      {
-        moduleType: FlowNodeTypeEnum.tool,
-        runningTime: 0.8,
-        toolId: SANDBOX_SHELL_TOOL_NAME
-      }
-    ]);
-  });
-
-  it('should recursively filter childrenResponses', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: 'agent',
-        nodeId: 'agent-node',
-        moduleName: 'Agent',
-        moduleType: FlowNodeTypeEnum.agent,
-        childResponseCount: 1,
-        childrenResponses: [
-          {
-            id: 'dataset',
-            parentId: 'agent',
-            nodeId: 'dataset-node',
-            moduleName: 'Dataset Search',
-            moduleType: FlowNodeTypeEnum.datasetSearchNode,
-            quoteList: [
-              {
-                id: 'quote-1',
-                q: 'private question',
-                a: 'private answer',
-                datasetId: 'dataset-1',
-                collectionId: 'collection-1',
-                sourceName: 'source',
-                chunkIndex: 0,
-                score: []
-              }
-            ]
-          },
-          {
-            id: 'hidden',
-            nodeId: 'hidden-node',
-            moduleName: 'Hidden',
-            moduleType: FlowNodeTypeEnum.chatNode,
-            textOutput: 'hidden'
-          }
-        ]
-      }
-    ];
-
-    const result = filterPublicNodeResponseData({
-      nodeRespones: nodeResponses,
-      responseDetail: true
-    });
-
-    expect(result).toHaveLength(1);
-    expect(result[0].childrenResponses).toEqual([
-      {
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [
-          {
-            id: 'quote-1',
-            q: 'private question',
-            a: 'private answer',
-            datasetId: 'dataset-1',
-            collectionId: 'collection-1',
-            sourceName: 'source',
-            chunkIndex: 0,
-            score: []
-          }
-        ]
-      }
-    ]);
-    expect(result[0]).toEqual({
-      moduleType: FlowNodeTypeEnum.agent,
-      childrenResponses: result[0].childrenResponses
-    });
-  });
-});
-
-describe('filterNodeResponseTreeData', () => {
-  it('keeps tree identity fields needed by SSE responseData merge', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: 'agent',
-        nodeId: 'agent-node',
-        moduleName: 'Agent',
-        moduleType: FlowNodeTypeEnum.agent,
-        totalPoints: 2,
-        childResponseCount: 1,
-        childrenResponses: [
-          {
-            id: 'dataset',
-            parentId: 'agent',
-            nodeId: 'dataset-node',
-            moduleName: 'Dataset Search',
-            moduleType: FlowNodeTypeEnum.datasetSearchNode,
-            quoteList: [
-              {
-                id: 'quote-1',
-                q: 'private question',
-                a: 'private answer',
-                datasetId: 'dataset-1',
-                collectionId: 'collection-1',
-                sourceName: 'source',
-                chunkIndex: 0,
-                score: []
-              }
-            ]
-          }
-        ]
-      }
-    ];
-
-    const result = filterNodeResponseTreeData({
-      nodeResponses,
-      responseDetail: true
-    });
-
-    expect(result).toEqual([
-      {
-        id: 'agent',
-        nodeId: 'agent-node',
-        moduleName: 'Agent',
-        moduleType: FlowNodeTypeEnum.agent,
-        totalPoints: 2,
-        childResponseCount: 1,
-        childrenResponses: [
-          {
-            id: 'dataset',
-            parentId: 'agent',
-            nodeId: 'dataset-node',
-            moduleName: 'Dataset Search',
-            moduleType: FlowNodeTypeEnum.datasetSearchNode,
-            quoteList: [
-              {
-                id: 'quote-1',
-                q: 'private question',
-                a: 'private answer',
-                datasetId: 'dataset-1',
-                collectionId: 'collection-1',
-                sourceName: 'source',
-                chunkIndex: 0,
-                score: []
-              }
-            ]
-          }
-        ]
-      }
-    ]);
-  });
-
-  it('keeps retrievalResults in step with quoteList under responseDetail', () => {
-    const nodeResponses: ChatHistoryItemResType[] = [
-      {
-        id: 'dataset',
-        nodeId: 'dataset-node',
-        moduleName: 'Dataset Search',
-        moduleType: FlowNodeTypeEnum.datasetSearchNode,
-        quoteList: [{ id: 'quote-1', q: 'reranked question', chunkIndex: 0, score: [] } as any],
-        retrievalResults: [
-          { id: 'recall-1', q: 'recalled question', chunkIndex: 1, score: [] } as any
-        ]
-      }
-    ];
-
-    // detail 打开时两者都保留，保持与 quoteList 一致
-    const withDetail = filterNodeResponseTreeData({ nodeResponses, responseDetail: true });
-    expect(withDetail[0].quoteList?.[0].id).toBe('quote-1');
-    expect(withDetail[0].retrievalResults?.[0].id).toBe('recall-1');
-
-    // detail 关闭时两者都剥掉，避免默认渠道多泄露候选集
-    const withoutDetail = filterNodeResponseTreeData({ nodeResponses, responseDetail: false });
-    expect(withoutDetail[0]).not.toHaveProperty('quoteList');
-    expect(withoutDetail[0]).not.toHaveProperty('retrievalResults');
   });
 });
 
@@ -846,6 +584,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         mkNode({
           id: 'sandbox-tool',
+          nodeId: 'sandbox-tool',
           moduleName: '虚拟机/列出目录',
           moduleType: FlowNodeTypeEnum.tool,
           errorText: 'File not found'
@@ -859,6 +598,7 @@ describe('findFailedResponseNode', () => {
       findFailedResponseNode([
         mkNode({
           id: 'catch-node',
+          nodeId: 'catch-node',
           moduleName: 'HTTP 请求',
           moduleType: FlowNodeTypeEnum.httpRequest468,
           errorText: 'Network timeout',
@@ -871,6 +611,7 @@ describe('findFailedResponseNode', () => {
   it('returns root node error when present', () => {
     const rootNode = mkNode({
       id: 'root-llm',
+      nodeId: 'root-llm',
       moduleName: '主模型',
       moduleType: FlowNodeTypeEnum.chatNode,
       errorText: 'Quota exhausted'
@@ -881,6 +622,7 @@ describe('findFailedResponseNode', () => {
   it('returns root toolCall node error when toolCall failed', () => {
     const toolCallNode = mkNode({
       id: 'root-tool-call',
+      nodeId: 'root-tool-call',
       moduleName: '工具调用',
       moduleType: FlowNodeTypeEnum.toolCall,
       errorText: 'Sandbox capacity exceeded'
@@ -891,12 +633,14 @@ describe('findFailedResponseNode', () => {
   it('prefers root node error over child node error', () => {
     const rootNode = mkNode({
       id: 'loop-run',
+      nodeId: 'loop-run',
       moduleName: '循环节点',
       moduleType: FlowNodeTypeEnum.loopRun,
       errorText: 'Loop failed'
     });
     const childNode = mkNode({
       id: 'child-step',
+      nodeId: 'child-step',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'loop-run',
@@ -908,6 +652,7 @@ describe('findFailedResponseNode', () => {
   it('falls back to orphan child node error when parent container crashed before writing nodeResponse', () => {
     const orphanChild = mkNode({
       id: 'orphan-code',
+      nodeId: 'orphan-code',
       moduleName: '代码节点',
       moduleType: FlowNodeTypeEnum.code,
       parentId: 'crashed-container',
@@ -919,6 +664,7 @@ describe('findFailedResponseNode', () => {
   it('returns standalone canvas pluginModule error', () => {
     const pluginNode = mkNode({
       id: 'canvas-plugin',
+      nodeId: 'canvas-plugin',
       moduleName: '工作流插件',
       moduleType: FlowNodeTypeEnum.pluginModule,
       toolInput: { text: 'test' },
@@ -930,11 +676,13 @@ describe('findFailedResponseNode', () => {
   it('does not promote child node error when parent container is present and succeeded', () => {
     const parentNode = mkNode({
       id: 'parent-container',
+      nodeId: 'parent-container',
       moduleName: '循环容器',
       moduleType: FlowNodeTypeEnum.loopRun
     });
     const childNode = mkNode({
       id: 'child-step',
+      nodeId: 'child-step',
       parentId: 'parent-container',
       moduleName: '子节点',
       moduleType: FlowNodeTypeEnum.code,

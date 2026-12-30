@@ -9,6 +9,7 @@ export type MarkdownRendererRuntimeContextValue = {
   markdownClassName?: string;
   chatAuthData?: AProps['chatAuthData'];
   allowedCitationIds?: AProps['allowedCitationIds'];
+  externalQuoteMap?: AProps['externalQuoteMap'];
   onOpenCiteModal?: AProps['onOpenCiteModal'];
   mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
   canDownloadMediaSource?: boolean;

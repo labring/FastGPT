@@ -19,8 +19,13 @@ export enum DatasetTypeEnum {
   apiDataset = 'apiDataset',
   feishu = 'feishu',
   yuque = 'yuque',
-  dingtalk = 'dingtalk'
+  dingtalk = 'dingtalk',
+  externalDataset = 'externalDataset'
 }
+
+/** 第三方知识库配置脱敏占位值，前端编辑态原样回传表示保留既有密文。 */
+export const ExternalDatasetSecretMaskedValue = '******';
+export const EXTERNAL_DATASET_LIST_PAGE_SIZE = 100;
 
 // @ts-expect-error ignore incomplete api dataset map
 export const ApiDatasetTypeMap: Record<
@@ -100,6 +105,13 @@ export const DatasetTypeMap: Record<
     avatar: 'core/dataset/externalDatasetColor',
     label: i18nT('dataset:external_file'),
     collectionLabel: i18nT('common:File')
+  },
+  [DatasetTypeEnum.externalDataset]: {
+    icon: 'core/dataset/pluginDatasetOutline',
+    avatar: 'core/dataset/pluginDatasetColor',
+    label: i18nT('dataset:external_dataset'),
+    collectionLabel: i18nT('common:File'),
+    courseUrl: '/guide/dataset/external-dataset/overview'
   }
 };
 

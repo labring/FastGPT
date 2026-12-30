@@ -338,5 +338,14 @@
   "sandbox_connection_closed": "샌드박스 연결이 종료되었습니다",
   "sandbox_invalid_file_name": "파일 이름이 올바르지 않습니다",
   "processing_parallel_tools": "도구 {{count}}개 병렬 실행 중",
-  "file_expired_reupload": "파일이 만료되었습니다. 다시 업로드해 주세요"
+  "file_expired_reupload": "파일이 만료되었습니다. 다시 업로드해 주세요",
+  "external_dataset_no_full_text_tip": "외부 지식 베이스는 원문 보기를 지원하지 않습니다",
+  "external_source_load_failed": "원문을 불러오지 못했습니다",
+  "external_source_open_link": "새 탭에서 원문 열기",
+  "external_source_view": "원문 보기",
+  "external_source_retry": "다시 시도",
+  "external_chunk_read_unsupported": "이 외부 지식 베이스는 청크 내용 보기를 지원하지 않습니다",
+  "external_chunk_not_found": "이 청크는 외부 지식 베이스에 더 이상 존재하지 않습니다",
+  "external_chunk_unavailable": "외부 지식 베이스 플러그인 또는 설정을 사용할 수 없어 청크를 읽을 수 없습니다",
+  "external_chunk_load_failed": "청크를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요"
 }

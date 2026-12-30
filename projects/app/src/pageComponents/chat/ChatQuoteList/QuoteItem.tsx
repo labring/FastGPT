@@ -1,9 +1,10 @@
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Flex, Link } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import type { IconNameType } from '@fastgpt/web/components/common/Icon/type';
 import Markdown from '@/components/Markdown';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
+import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import type { DatasetDataMediaMetaType } from '@fastgpt/global/core/dataset/type';
 import dynamic from 'next/dynamic';
@@ -16,6 +17,8 @@ const MediaSegmentPlayer = dynamic(() => import('@/components/core/dataset/Media
 const QuoteItem = ({
   icon,
   sourceName,
+  sourceUrl,
+  onViewSource,
   collectionId,
   mediaType,
   mediaMeta,
@@ -23,11 +26,14 @@ const QuoteItem = ({
   canPlayMedia = false,
   onClick,
   alwaysShowCopy = false,
+  statusTip,
   q,
   a
 }: {
   icon: IconNameType;
   sourceName: string;
+  sourceUrl?: string;
+  onViewSource?: () => void;
   collectionId?: string;
   mediaType?: 'audio' | 'video';
   mediaMeta?: DatasetDataMediaMetaType;
@@ -35,19 +41,21 @@ const QuoteItem = ({
   canPlayMedia?: boolean;
   onClick?: () => void;
   alwaysShowCopy?: boolean;
+  statusTip?: string;
   q: string;
   a?: string;
 }) => {
   const { t } = useTranslation();
   const { copyData } = useCopyData();
-  const isDeleted = !q;
+  const hasStatusTip = Boolean(statusTip);
+  const isDeleted = !hasStatusTip && !q;
   const mediaTitle = mediaMeta?.title;
   const mediaContent = q;
 
   return (
     <Box
       p={'12px'}
-      pb={alwaysShowCopy ? '40px' : '12px'}
+      pb={alwaysShowCopy && !hasStatusTip && !isDeleted ? '40px' : '12px'}
       position={'relative'}
       overflow={mediaType ? 'visible' : 'hidden'}
       borderRadius={'6px'}
@@ -98,8 +106,57 @@ const QuoteItem = ({
             </MyTooltip>
           </Flex>
         </Box>
+        {onViewSource ? (
+          <Box
+            as={'button'}
+            type={'button'}
+            fontSize={'10px'}
+            color={'primary.600'}
+            flexShrink={0}
+            ml={'auto'}
+            cursor={'pointer'}
+            _hover={{ textDecoration: 'underline' }}
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              onViewSource();
+            }}
+          >
+            {t('chat:external_source_view')}
+          </Box>
+        ) : (
+          sourceUrl &&
+          isValidHttpUrl(sourceUrl) && (
+            <Link
+              href={sourceUrl.trim()}
+              isExternal
+              rel={'noopener noreferrer'}
+              fontSize={'10px'}
+              color={'primary.600'}
+              flexShrink={0}
+              ml={'auto'}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {t('chat:external_source_view')}
+            </Link>
+          )
+        )}
       </Flex>
-      {!isDeleted ? (
+      {hasStatusTip ? (
+        <Flex
+          gap={1}
+          justifyContent={'center'}
+          alignItems={'center'}
+          h={'full'}
+          py={2}
+          px={2}
+          borderRadius={'sm'}
+          bg={'#FAFAFA'}
+          color={'myGray.500'}
+        >
+          <MyIcon name="common/info" w={'14px'} color={'myGray.500'} flexShrink={0} />
+          <Box>{statusTip}</Box>
+        </Flex>
+      ) : !isDeleted ? (
         <>
           {canPlayMedia && collectionId && mediaType && mediaMeta && (
             <Box mb={2} onClick={(e) => e.stopPropagation()}>
@@ -155,37 +212,39 @@ const QuoteItem = ({
           {t('chat:chat.quote.deleted')}
         </Flex>
       )}
-      <Flex
-        className="hover-data"
-        position={'absolute'}
-        bottom={2}
-        right={5}
-        gap={1.5}
-        visibility={alwaysShowCopy ? 'visible' : 'hidden'}
-      >
-        <MyTooltip label={t('common:Copy')}>
-          <Flex
-            alignItems={'center'}
-            fontSize={'10px'}
-            border={'1px solid'}
-            borderColor={'myGray.200'}
-            bg={'white'}
-            rounded={'sm'}
-            px={1}
-            py={1}
-            boxShadow={
-              '0px 1px 2px 0px rgba(19, 51, 107, 0.05), 0px 0px 1px 0px rgba(19, 51, 107, 0.08)'
-            }
-            cursor={'pointer'}
-            onClick={(e) => {
-              e.stopPropagation();
-              copyData([q, a].filter(Boolean).join('\n'));
-            }}
-          >
-            <MyIcon name="copy" w={'14px'} color={'myGray.500'} />
-          </Flex>
-        </MyTooltip>
-      </Flex>
+      {!hasStatusTip && !isDeleted && (
+        <Flex
+          className="hover-data"
+          position={'absolute'}
+          bottom={2}
+          right={5}
+          gap={1.5}
+          visibility={alwaysShowCopy ? 'visible' : 'hidden'}
+        >
+          <MyTooltip label={t('common:Copy')}>
+            <Flex
+              alignItems={'center'}
+              fontSize={'10px'}
+              border={'1px solid'}
+              borderColor={'myGray.200'}
+              bg={'white'}
+              rounded={'sm'}
+              px={1}
+              py={1}
+              boxShadow={
+                '0px 1px 2px 0px rgba(19, 51, 107, 0.05), 0px 0px 1px 0px rgba(19, 51, 107, 0.08)'
+              }
+              cursor={'pointer'}
+              onClick={(e) => {
+                e.stopPropagation();
+                copyData([q, a].filter(Boolean).join('\n'));
+              }}
+            >
+              <MyIcon name="copy" w={'14px'} color={'myGray.500'} />
+            </Flex>
+          </MyTooltip>
+        </Flex>
+      )}
     </Box>
   );
 };

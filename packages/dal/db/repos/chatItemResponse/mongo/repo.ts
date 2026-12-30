@@ -59,6 +59,7 @@ const CHAT_ITEM_RESPONSE_PREVIEW_PROJECTION: ProjectionType<ChatItemResponseMong
   'data.quoteList.datasetId': 1,
   'data.quoteList.sourceId': 1,
   'data.quoteList.sourceName': 1,
+  'data.quoteList.externalSource': 1,
   'data.quoteList.chunkIndex': 1,
   'data.quoteList.score': 1,
   'data.quoteList.metadata': 1,
@@ -84,6 +85,13 @@ const CHAT_ITEM_RESPONSE_QUOTE_AUTH_PROJECTION: ProjectionType<ChatItemResponseM
   'data.runEpoch': 1,
   'data.quoteList.id': 1,
   'data.quoteList.collectionId': 1,
+  'data.quoteList.datasetId': 1,
+  'data.quoteList.externalSource.documentId': 1,
+  'data.quoteList.externalSource.chunkId': 1,
+  'data.quoteList.externalSource.capabilities': 1,
+  'data.quoteList.externalTargetFingerprint': 1,
+  'data.quoteList.chunkIndex': 1,
+  'data.quoteList.sourceName': 1,
   ...Object.fromEntries(childrenResponseFields.map((field) => [`data.${field}`, 1] as const))
 };
 

@@ -4,6 +4,7 @@ import { normalizeFolderAccessModeItem } from '@/web/common/folder/readBoundary'
 import {
   normalizeDatasetDetail,
   normalizeDatasetListItem,
+  normalizeExternalDatasetPlugin,
   normalizeSearchDatasetResponse
 } from '@/web/core/dataset/readBoundary';
 import type {
@@ -29,6 +30,13 @@ import type {
   DisableCollectionPermissionBody,
   DisableCollectionPermissionResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
+import type {
+  GetExternalDatasetPluginListResponse,
+  ValidateExternalDatasetBody,
+  ValidateExternalDatasetResponse,
+  ListRemoteExternalDatasetsBody,
+  ListRemoteExternalDatasetsResponse
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import type {
   BatchResourceActionResponse,
   BatchResourceDeleteBody,
@@ -113,6 +121,21 @@ export const postDatasetSync = (data: PostDatasetSyncParams) =>
 
 export const postCreateDatasetFolder = (data: CreateDatasetFolderBody) =>
   POST<void>({ url: `/core/dataset/folder/create`, data });
+
+export const getExternalDatasetPlugins = async () =>
+  normalizeArrayResponse(
+    await GET<GetExternalDatasetPluginListResponse>({ url: '/core/dataset/external/pluginList' }),
+    normalizeExternalDatasetPlugin
+  );
+
+export const postValidateExternalDataset = (data: ValidateExternalDatasetBody) =>
+  POST<ValidateExternalDatasetResponse>({ url: `/core/dataset/external/validate`, data });
+
+export const postListRemoteExternalDatasets = (data: ListRemoteExternalDatasetsBody) =>
+  POST<ListRemoteExternalDatasetsResponse>({
+    url: `/core/dataset/external/listRemoteDatasets`,
+    data
+  });
 
 export const getDatasetPermission = (id?: string) =>
   GET<GetDatasetPermissionResponse>({ url: `/core/dataset/getPermission`, params: { id } });

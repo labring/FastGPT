@@ -28,6 +28,10 @@ import {
   uploadJsonToS3
 } from '../s3';
 import { getLogger, LogCategories } from '../logger';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import { MarketplaceOfficialSource } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { withMarketplaceVersionLock } from './versionLock';
 
@@ -63,7 +67,7 @@ export class MarketplaceDeleteConflictError extends Error {
 }
 
 type ToolIndexFilter = {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   toolId?: string;
   version?: string;
 };
@@ -160,9 +164,9 @@ export class PluginRepo {
   }
 
   /**
-   * 管理端全量索引查询：未指定 type 时返回 tool 与 moderation 两类全部版本索引。
+   * 管理端全量索引查询：未指定 type 时返回所有支持类型的全部版本索引。
    */
-  async listAllToolIndexes(filter: { type?: 'tool' | 'moderation'; pluginId?: string } = {}) {
+  async listAllToolIndexes(filter: { type?: MarketplacePluginType; pluginId?: string } = {}) {
     const indexes = await MongoMarketplaceTool.find({
       ...(filter.type ? { type: filter.type } : {}),
       ...(filter.pluginId ? { pluginId: filter.pluginId } : {})
@@ -178,7 +182,7 @@ export class PluginRepo {
   }: {
     pluginId: string;
     version: string;
-    type?: 'tool' | 'moderation';
+    type?: MarketplacePluginType;
   }) {
     const index = await MongoMarketplaceTool.findOne({
       type,
@@ -199,7 +203,7 @@ export class PluginRepo {
     pluginId: string;
     version: string;
     source?: string;
-    type?: 'tool' | 'moderation';
+    type?: MarketplacePluginType;
     etag?: string;
   }) {
     let promotedPendingCleanup = false;
@@ -320,7 +324,7 @@ export class PluginRepo {
     }
   }
 
-  async listToolVersionIndexes(toolId?: string, type?: 'tool' | 'moderation') {
+  async listToolVersionIndexes(toolId?: string, type?: MarketplacePluginType) {
     const indexes = await this.listToolIndexes(
       toolId ? { toolId, ...(type ? { type } : {}) } : type ? { type } : {}
     );
@@ -616,7 +620,7 @@ export class PluginRepo {
     if (
       parseError ||
       !parsedPkg ||
-      (parsedPkg.info.type !== 'tool' && parsedPkg.info.type !== 'moderation')
+      !MARKETPLACE_PLUGIN_TYPES.includes(parsedPkg.info.type as MarketplacePluginType)
     ) {
       throw new Error(`Parse marketplace pkg failed: ${index.pluginId}@${index.version}`);
     }

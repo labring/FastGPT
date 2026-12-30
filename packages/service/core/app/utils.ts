@@ -356,13 +356,14 @@ export async function rewriteAppWorkflowToDetail({
             ...(!isRoot && teamId ? { teamId: String(teamId) } : {})
           }),
         unAuthError: DatasetErrEnum.unAuthDataset,
-        formatLive: (dataset) => {
+        formatLive: (dataset): SelectedDatasetType => {
           const modelReference = getDatasetModelReference(dataset, 'embedding');
 
           return {
             datasetId: String(dataset._id),
             avatar: dataset.avatar ?? undefined,
             name: dataset.name,
+            type: dataset.type,
             // 详情接口只返回知识库绑定的模型引用，不因模型停用或下架阻断应用详情。
             vectorModel: {
               modelId: modelReference.modelId ?? undefined,
@@ -370,10 +371,11 @@ export async function rewriteAppWorkflowToDetail({
             }
           };
         },
-        formatFallback: (snapshot, error) => ({
+        formatFallback: (snapshot, error): SelectedDatasetType => ({
           datasetId,
           avatar: defaultDeletedDatasetAvatar,
           name: snapshot.name || 'Invalid',
+          type: snapshot.type,
           vectorModel: {
             modelId: snapshot.vectorModel?.modelId,
             model: snapshot.vectorModel?.model ?? ''

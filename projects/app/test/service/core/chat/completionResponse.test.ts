@@ -4,7 +4,7 @@ import {
   formatCompletionResponseContent,
   getChatItemValueType
 } from '@/service/core/chat/utils';
-import { sanitizeOutLinkChatHistoryItem } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 

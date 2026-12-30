@@ -3,8 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
+import {
+  normalizeSelectedDatasets,
+  parseSelectedDatasetSnapshots
+} from '@fastgpt/global/common/workflow/input';
 import { StoredSelectedDatasetSchema } from '@fastgpt/global/core/workflow/type/io';
+import { hasMultipleDatasetEmbeddingModels } from '@fastgpt/global/core/dataset/search/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 
 type MockDatasetItem = {
@@ -550,6 +554,170 @@ describe('DatasetSelectModal', () => {
     expect(searchMarkup).toContain('BGE-M3');
     expect(searchMarkup).toContain('Text Embedding 3');
     expect(searchMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+  });
+
+  it('allows selecting external datasets alongside native or other external datasets and shows auto-rerank tip', () => {
+    const extA = {
+      _id: 'ds-ext-a',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'Dify KB',
+      avatar: ''
+    };
+    const extB = {
+      _id: 'ds-ext-b',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'RAGFlow KB',
+      avatar: ''
+    };
+    mocks.datasets = [kbA, extA, extB];
+
+    const markup = renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [
+          {
+            datasetId: 'ds-a',
+            name: 'KB A',
+            avatar: '',
+            type: DatasetTypeEnum.dataset,
+            vectorModel: { modelId: 'model-a', model: 'bge-m3' }
+          },
+          {
+            datasetId: 'ds-ext-a',
+            name: 'Dify KB',
+            avatar: '',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        searchMode: DatasetSearchModeEnum.fullTextRecall,
+        onChange: mocks.onChange,
+        onClose: vi.fn()
+      })
+    );
+
+    expect(mocks.rowCheckboxesDisabled).toEqual([false, false, false]);
+    expect(mocks.selectAllCheckboxChecked).toBe(false);
+    expect(mocks.selectAllCheckboxDisabled).toBe(false);
+    expect(markup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+  });
+
+  it('round-trips external dataset type across stored snapshot parsing, folder switches, save and auto-rerank detection without vectorModel', async () => {
+    mocks.statefulMode = true;
+    const extDataset = {
+      _id: 'ds-ext-no-vec',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'Dify KB',
+      avatar: ''
+    };
+    // 旧快照缺少 type 且外部库无 vectorModel；新快照含 type
+    const parsedSnapshots = parseSelectedDatasetSnapshots([
+      StoredSelectedDatasetSchema.parse({
+        datasetId: 'ds-a',
+        name: 'KB A',
+        avatar: '',
+        type: DatasetTypeEnum.dataset,
+        vectorModel: { model: 'bge-m3' }
+      }),
+      StoredSelectedDatasetSchema.parse({
+        datasetId: 'ds-ext-no-vec',
+        name: 'Dify KB',
+        avatar: ''
+      })
+    ]);
+    expect(parsedSnapshots[0].type).toBe(DatasetTypeEnum.dataset);
+
+    const normalized = normalizeSelectedDatasets(parsedSnapshots);
+    expect(normalized[0].type).toBe(DatasetTypeEnum.dataset);
+    expect(normalized[0].vectorModel?.model).toBe('bge-m3');
+
+    const onChange = vi.fn();
+    const renderModal = () => {
+      mocks.hookIndex = 0;
+      const markup = renderToStaticMarkup(
+        React.createElement(DatasetSelectModal, {
+          defaultSelectedDatasets: normalized,
+          onChange,
+          onClose: vi.fn()
+        })
+      );
+      mocks.lastRequestOnSuccess?.({ datasets: mocks.datasets, paths: [] });
+      return markup;
+    };
+
+    // 第 1 次加载包含无 vectorModel 的外部库，验证被缓存并回填 type
+    mocks.datasets = [extDataset];
+    renderModal();
+
+    // 第 2 次切目录（外部库不在当前列表），确认回填的 type 仍保留，且触发多源自动重排提示
+    mocks.datasets = [kbA];
+    const secondMarkup = renderModal();
+    expect(secondMarkup).toContain('common:core.dataset.search.multi_embedding_auto_rerank_tip');
+
+    await mocks.confirm?.();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const saved = onChange.mock.calls[0]?.[0];
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          datasetId: 'ds-a',
+          type: DatasetTypeEnum.dataset
+        }),
+        expect.objectContaining({
+          datasetId: 'ds-ext-no-vec',
+          type: DatasetTypeEnum.externalDataset
+        })
+      ])
+    );
+
+    // 用保存后的快照验证多源自动重排判定（原生 + 无 vectorModel 外部库）
+    expect(hasMultipleDatasetEmbeddingModels(saved)).toBe(true);
+  });
+
+  it('blocks confirming mixed native + external datasets when default rerank model is unconfigured', async () => {
+    const extDataset = {
+      _id: 'ds-ext-1',
+      type: DatasetTypeEnum.externalDataset,
+      name: 'External KB',
+      avatar: ''
+    };
+    mocks.datasets = [kbA, extDataset];
+    await loadRerankCatalog({
+      version: 'v-no-rerank',
+      rerankModelIds: [],
+      autoRerankStatus: 'unconfigured'
+    });
+
+    const onChange = vi.fn();
+    const markup = renderToStaticMarkup(
+      React.createElement(DatasetSelectModal, {
+        defaultSelectedDatasets: [
+          {
+            datasetId: 'ds-a',
+            name: 'KB A',
+            avatar: '',
+            type: DatasetTypeEnum.dataset,
+            vectorModel: { modelId: 'model-a', model: 'bge-m3' }
+          },
+          {
+            datasetId: 'ds-ext-1',
+            name: 'External KB',
+            avatar: '',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        onChange,
+        onClose: vi.fn()
+      })
+    );
+
+    expect(markup).toContain('common:core.dataset.search.multi_embedding_rerank_unconfigured_tip');
+    await mocks.confirm?.();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'warning',
+      title: 'common:core.dataset.search.multi_embedding_select_rerank_unconfigured_toast'
+    });
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 

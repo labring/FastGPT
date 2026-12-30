@@ -1,14 +1,17 @@
+import type { ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
 import { findDatasetRawDoc } from '@test/utils/datasetModelIssueFixture';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 
-import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import updateHandler from '@/pages/api/core/dataset/update';
-import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
 import {
+  ExternalDatasetSecretMaskedValue,
   DatasetCollectionTypeEnum,
   DatasetTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import updateHandler from '@/pages/api/core/dataset/update';
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { UpdateDatasetBody } from '@fastgpt/global/openapi/core/dataset/api';
 import { RebuildEmbeddingBodySchema } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -85,6 +88,18 @@ vi.mock('@fastgpt/service/support/permission/model/auth', async (importOriginal)
   };
 });
 
+const { getExternalDatasetPluginDetail } = vi.hoisted(() => ({
+  getExternalDatasetPluginDetail: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@fastgpt/service/thirdProvider/fastgptPlugin/externalDataset')
+    >();
+  return { ...actual, getExternalDatasetPluginDetail };
+});
+
 vi.mock('@fastgpt/service/core/dataset/datasetPermissionSync', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@fastgpt/service/core/dataset/datasetPermissionSync')>();
@@ -105,15 +120,23 @@ const createDatasetWithOwnerSnapshot = async ({
   teamId,
   tmbId,
   name,
-  type
+  type,
+  externalDatasetConfig
 }: {
   teamId: string;
   tmbId: string;
   name: string;
   type: DatasetTypeEnum;
+  externalDatasetConfig?: ExternalDatasetConfigType;
 }) => {
   const dataset = await injectRepo(DatasetRepoToken).create({
-    data: { teamId: String(teamId), tmbId: String(tmbId), name, type }
+    data: {
+      teamId: String(teamId),
+      tmbId: String(tmbId),
+      name,
+      type,
+      ...(externalDatasetConfig && { externalDatasetConfig })
+    }
   });
   await runInTransaction((tx) =>
     createResourceDefaultCollaborators({
@@ -2252,5 +2275,244 @@ describe('configured move depth', () => {
       (await injectRepo(DatasetCollectionRepoToken).findById({ id: zeroAclCol._id }))?.tmbId
     ).toBe(target.tmbId);
     expect(await taskRepo.findById({ id: pendingTask._id, teamId })).toBeNull();
+  });
+});
+
+describe('external dataset updates', () => {
+  const unsupportedModels = [
+    { vectorModel: 'text-embedding-v4' },
+    { vectorModelId: 'vec-model-1' },
+    { agentModel: 'gpt-4o-mini' },
+    { vlmModel: 'gpt-4o' },
+    { audioModelId: 'audio-model-1' },
+    { videoModelId: 'video-model-1' }
+  ];
+  const difyConfig = (
+    remoteDatasetId: string,
+    apiKey: string | { secret: string },
+    baseUrl = 'https://dify.example.com'
+  ) => ({
+    pluginId: 'dify',
+    source: 'system',
+    remoteDatasetId,
+    secrets: { baseUrl, apiKey }
+  });
+  const mockDifyPlugin = () =>
+    getExternalDatasetPluginDetail.mockResolvedValue({
+      pluginId: 'dify',
+      type: 'externalDataset',
+      version: '1.0.0',
+      supportedEvents: ['search', 'validate', 'listDatasets'],
+      secretSchema: {
+        type: 'object',
+        required: ['baseUrl', 'apiKey'],
+        properties: {
+          baseUrl: { type: 'string' },
+          apiKey: { type: 'string', isSecret: true }
+        }
+      }
+    });
+
+  const setupMove = async (externalDatasetConfig?: ExternalDatasetConfigType) => {
+    const {
+      owner,
+      members: [reader]
+    } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const folder = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'Shared folder',
+      type: DatasetTypeEnum.folder
+    });
+    const parentId = String(folder._id);
+    const readerPermission = { tmbId: String(reader.tmbId), permission: ReadRoleVal };
+    await setDatasetCollaborators({
+      datasetId: parentId,
+      teamId,
+      type: folder.type,
+      collaborators: [{ tmbId, permission: OwnerRoleVal }, readerPermission]
+    });
+    const dataset = await createDatasetWithOwnerSnapshot({
+      teamId,
+      tmbId,
+      name: 'Movable External',
+      type: DatasetTypeEnum.externalDataset,
+      externalDatasetConfig
+    });
+    const id = String(dataset._id);
+    const permissions = async () =>
+      toPermissionRows(
+        await getResourceOwnedClbs({
+          teamId,
+          resourceId: id,
+          resourceType: PerResourceTypeEnum.dataset
+        })
+      );
+    const read = () => injectRepo(DatasetRepoToken).findById({ id: dataset._id });
+    const move = (patch: Record<string, unknown> = {}) =>
+      Call<Record<string, unknown>, Record<string, never>, string>(updateHandler, {
+        auth: owner,
+        body: { id, parentId, ...patch }
+      });
+    return { permissions, readerPermission, read, move, parentId };
+  };
+
+  it('preserves concurrently rotated secrets on masked update and audits target & credential changes without leaking secrets', async () => {
+    mockDifyPlugin();
+    const { owner } = await getFakeUsers(1);
+    const created = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'External Dify',
+      type: DatasetTypeEnum.externalDataset,
+      externalDatasetConfig: difyConfig('kb-old', { secret: encryptSecret('sk-old-secret') })
+    });
+    // 模拟并发：请求 A 已读取旧快照并完成插件详情读取，在进入事务前请求 B 完成密钥轮换。
+    beforeUpdateTransaction.current = async () => {
+      const rotateRes = await Call<UpdateDatasetBody, Record<string, never>, string>(
+        updateHandler,
+        {
+          auth: owner,
+          body: {
+            id: String(created._id),
+            externalDatasetConfig: difyConfig('kb-old', 'sk-rotated-secret')
+          }
+        }
+      );
+      expect(rotateRes.code).toBe(200);
+    };
+
+    const maskedRes = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(created._id),
+        externalDatasetConfig: difyConfig('kb-new', ExternalDatasetSecretMaskedValue)
+      }
+    });
+    expect(maskedRes.code).toBe(200);
+
+    const stored = await injectRepo(DatasetRepoToken).findById({ id: created._id });
+    expect(stored?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
+    const storedSecret = stored?.externalDatasetConfig?.secrets?.apiKey as { secret: string };
+    expect(decryptSecret(storedSecret.secret)).toBe('sk-rotated-secret');
+
+    // 验证审计日志既记录了凭据轮换也记录了目标切换，且不包含任何明文或密文（审计为 fire-and-forget 写入，轮询至 2 条落库）
+    let audits: Awaited<ReturnType<typeof findTeamAuditDocs>> = [];
+    for (let i = 0; i < 50; i++) {
+      audits = await findTeamAuditDocs({
+        teamId: String(owner.teamId),
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+      });
+      if (audits.length >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const changeItems = audits.map((doc) => doc.metadata?.changeItem);
+    expect(changeItems).toContain(
+      'account_team:dataset_config_item_externalDatasetConfig · credentials'
+    );
+    expect(changeItems).toContain(
+      'account_team:dataset_config_item_externalDatasetConfig · remoteDatasetId'
+    );
+    const serializedAudits = JSON.stringify(audits);
+    expect(serializedAudits).not.toContain('sk-old-secret');
+    expect(serializedAudits).not.toContain('sk-rotated-secret');
+    expect(serializedAudits).not.toContain(storedSecret.secret);
+  });
+
+  it('rejects local model fields on external datasets', async () => {
+    const { owner } = await getFakeUsers(1);
+    const created = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'External Readonly',
+      type: DatasetTypeEnum.externalDataset
+    });
+
+    for (const unsupportedPatch of unsupportedModels) {
+      const res = await Call<Record<string, unknown>, Record<string, never>, string>(
+        updateHandler,
+        {
+          auth: owner,
+          body: { id: String(created._id), ...unsupportedPatch }
+        }
+      );
+      expect(res.code).not.toBe(200);
+      expect(res.error).toBe(CommonErrEnum.invalidParams);
+    }
+  });
+
+  it('rejects model fields before moving or inheriting permissions, but allows a plain move', async () => {
+    const { move, read, permissions, parentId, readerPermission } = await setupMove();
+    const before = await permissions();
+    for (const patch of unsupportedModels) {
+      const res = await move(patch);
+      expect(res.code).not.toBe(200);
+      expect(res.error).toBe(CommonErrEnum.invalidParams);
+      expect((await read())?.parentId).toBeNull();
+      expect(await permissions()).toEqual(before);
+    }
+    expect((await move()).code).toBe(200);
+    expect(String((await read())?.parentId)).toBe(parentId);
+    expect(await permissions()).toContainEqual(readerPermission);
+  });
+
+  it('commits the move, ACL and target together only when masked credentials can be reused', async () => {
+    mockDifyPlugin();
+    const { move, read, permissions, parentId, readerPermission } = await setupMove(
+      difyConfig('kb-old', { secret: encryptSecret('sk-combo-secret') })
+    );
+    const before = await permissions();
+    expect(before).toHaveLength(1);
+
+    const rejected = await move({
+      externalDatasetConfig: difyConfig(
+        'kb-new',
+        ExternalDatasetSecretMaskedValue,
+        'https://changed-dify.example.com'
+      )
+    });
+    expect(rejected.code).not.toBe(200);
+    const unchanged = await read();
+    expect(unchanged?.parentId).toBeNull();
+    expect(unchanged?.externalDatasetConfig?.secrets?.baseUrl).toBe('https://dify.example.com');
+    expect(unchanged?.externalDatasetConfig?.remoteDatasetId).toBe('kb-old');
+    expect(await permissions()).toEqual(before);
+
+    const accepted = await move({
+      externalDatasetConfig: difyConfig('kb-new', ExternalDatasetSecretMaskedValue)
+    });
+    expect(accepted.code).toBe(200);
+    const updated = await read();
+    expect(String(updated?.parentId)).toBe(parentId);
+    expect(updated?.externalDatasetConfig?.remoteDatasetId).toBe('kb-new');
+    const after = await permissions();
+    expect(after).toHaveLength(2);
+    expect(after).toContainEqual(readerPermission);
+  });
+
+  it('still accepts the legacy vectorModel field on native datasets', async () => {
+    const { owner } = await getFakeUsers(1);
+    const nativeDataset = await createDatasetWithOwnerSnapshot({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      name: 'Native Dataset',
+      type: DatasetTypeEnum.dataset
+    });
+    const nativeRes = await Call<Record<string, unknown>, Record<string, never>, string>(
+      updateHandler,
+      {
+        auth: owner,
+        body: {
+          id: String(nativeDataset._id),
+          vectorModel: 'text-embedding-v4'
+        }
+      }
+    );
+    expect(nativeRes.code).toBe(200);
+    expect((await injectRepo(DatasetRepoToken).findById({ id: nativeDataset._id }))?.name).toBe(
+      'Native Dataset'
+    );
   });
 });

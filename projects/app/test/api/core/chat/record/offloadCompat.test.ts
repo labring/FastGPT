@@ -7,17 +7,17 @@ import {
   GetChatTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { PUBLIC_OUTLINK_ERROR_TEXT } from '@fastgpt/global/core/chat/utils';
 import {
-  PUBLIC_OUTLINK_ERROR_TEXT,
   filterNodeResponseTreeData,
   filterOutLinkPluginNodeResponseData
-} from '@fastgpt/global/core/chat/utils';
+} from '@fastgpt/service/core/chat/responseProjection';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   ApiHttpError,
   CHAT_RESPONSE_OFFLOAD_UNAVAILABLE_MESSAGE
 } from '@fastgpt/service/common/http/apiError';
-import { sanitizeOutLinkChatHistoryItem } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { filterWorkflowFinalResponseData } from '@/service/core/workflow/nodeResponse';
 
 const mocks = vi.hoisted(() => ({
@@ -344,5 +344,68 @@ describe('chat record & subagent offload API compatibility', () => {
     ]);
     mocks.hydrateSubagentRuns.mockRejectedValueOnce(new ApiHttpError(503, fail503.message));
     await expect(getSubagentItemsHandler(subReq())).rejects.toMatchObject(fail503);
+  });
+
+  it('prunes uncited external quotes, retrievalResults, fingerprint, and dataset textOutput on outLink workflowTool with showFullText=false', async () => {
+    const citedExt = {
+      id: 'ext-cited',
+      datasetId: 'ds-ext',
+      collectionId: 'external:ds-ext:doc-1',
+      sourceName: 'Cited.pdf',
+      q: 'should never appear',
+      chunkIndex: 0,
+      score: [],
+      externalTargetFingerprint: 'v1:fp-secret',
+      metadata: { internalOnly: 'leak' },
+      externalSource: {
+        documentId: 'doc-1',
+        sourceUrl: 'https://internal.example.com/secret',
+        chunkId: 'rc-1',
+        capabilities: { getChunks: true, getDocument: true }
+      }
+    };
+    const uncitedExt = { ...citedExt, id: 'ext-uncited', sourceName: 'Uncited.pdf' };
+    const pluginWithExternalQuotes = [
+      {
+        ...samplePluginResponses[1],
+        quoteList: [citedExt, uncitedExt],
+        retrievalResults: [{ ...citedExt, id: 'ext-cand' }]
+      },
+      samplePluginResponses[2]
+    ];
+
+    const filtered = filterOutLinkPluginNodeResponseData({
+      nodeResponses: pluginWithExternalQuotes,
+      responseDetail: true,
+      showFullText: false,
+      aiResponseValue: [{ text: { content: 'Answer from [ext-cited](CITE)' } }]
+    });
+
+    expect(filtered[0]).not.toHaveProperty('textOutput');
+    expect(filtered[0]).not.toHaveProperty('retrievalResults');
+    expect(filtered[0]?.quoteList).toEqual([
+      {
+        id: 'ext-cited',
+        datasetId: 'ds-ext',
+        collectionId: 'external:ds-ext:doc-1',
+        sourceName: 'Cited.pdf',
+        chunkIndex: 0,
+        score: [],
+        externalSource: { capabilities: { getChunks: true } }
+      }
+    ]);
+    expect(filtered[1]?.pluginOutput).toEqual({ answer: 'ok' });
+
+    const finalFiltered = filterWorkflowFinalResponseData({
+      responseData: pluginWithExternalQuotes,
+      responseAllData: false,
+      responseDetail: true,
+      isOutLink: true,
+      isPlugin: true,
+      showFullText: false,
+      aiResponseValue: [{ text: { content: 'Answer from [ext-cited](CITE)' } }]
+    });
+    expect(finalFiltered[0]?.quoteList).toEqual(filtered[0]?.quoteList);
+    expect(finalFiltered[0]).not.toHaveProperty('retrievalResults');
   });
 });

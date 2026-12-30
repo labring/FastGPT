@@ -1,5 +1,6 @@
+import { getExternalQuoteAction } from '@/web/core/chat/record/externalQuote';
 import React, { useMemo, useState } from 'react';
-import { Flex, useDisclosure, Box } from '@chakra-ui/react';
+import { Button, Flex, useDisclosure, Box } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import type { ToolCiteLinksType } from '@fastgpt/global/core/chat/type';
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
@@ -15,14 +16,19 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { useSize } from 'ahooks';
 import { useContextSelector } from 'use-context-selector';
 import { ChatBoxContext } from '../Provider';
-import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
+import {
+  ChatItemContext,
+  type OnOpenCiteModalProps
+} from '@/web/core/chat/context/chatItemContext';
 
 export type CitationRenderItem = {
   type: 'dataset' | 'link';
   key: string;
   displayText: string;
   icon?: string;
-  onClick: () => any;
+  disabled?: boolean;
+  tooltip?: string;
+  onClick?: () => any;
 };
 
 const WholeResponseModal = dynamic(() => import('../../../components/WholeResponseModal'));
@@ -119,34 +125,54 @@ const CitationListCard = React.memo(function CitationListCard({
             </Flex>
 
             <Flex mt={'4px'} flexWrap={'wrap'} gap={'4px'}>
-              {items.map((item) => (
-                <MyTooltip key={item.key} label={t('common:core.chat.quote.Read Quote')}>
-                  <Flex
-                    alignItems={'center'}
-                    minW={0}
-                    w={'max-content'}
-                    maxW={'100%'}
-                    px={'8px'}
-                    py={'6px'}
-                    borderRadius={'8px'}
-                    bg={'myGray.50'}
-                    color={'myGray.900'}
-                    fontSize={'14px'}
-                    lineHeight={'20px'}
-                    cursor={'pointer'}
-                    _hover={{ bg: 'myGray.100' }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      item.onClick?.();
-                    }}
-                  >
-                    <MyIcon name={item.icon as any} mr={2} flexShrink={0} w={'14px'} />
-                    <Box className={'textEllipsis'} minW={0}>
-                      {item.displayText}
-                    </Box>
-                  </Flex>
-                </MyTooltip>
-              ))}
+              {items.map((item) => {
+                const isUnavailable = Boolean(item.disabled || !item.onClick);
+                const actionTooltip = item.tooltip ?? t('common:core.chat.quote.Read Quote');
+                return (
+                  <MyTooltip key={item.key} label={actionTooltip} placement={'top'}>
+                    <Button
+                      type={'button'}
+                      variant={'unstyled'}
+                      display={'inline-flex'}
+                      alignItems={'center'}
+                      minW={0}
+                      w={'max-content'}
+                      maxW={'100%'}
+                      h={'auto'}
+                      px={'8px'}
+                      py={'6px'}
+                      borderRadius={'8px'}
+                      bg={'myGray.50'}
+                      color={isUnavailable ? 'myGray.600' : 'myGray.900'}
+                      fontSize={'14px'}
+                      lineHeight={'20px'}
+                      fontWeight={'normal'}
+                      cursor={isUnavailable ? 'default' : 'pointer'}
+                      aria-disabled={isUnavailable || undefined}
+                      aria-label={
+                        item.tooltip ? `${item.displayText} (${item.tooltip})` : item.displayText
+                      }
+                      _hover={isUnavailable ? undefined : { bg: 'myGray.100' }}
+                      _focusVisible={{ boxShadow: 'outline' }}
+                      onClick={
+                        isUnavailable
+                          ? undefined
+                          : (e) => {
+                              e.stopPropagation();
+                              item.onClick?.();
+                            }
+                      }
+                    >
+                      <MyIcon name={item.icon as any} mr={2} flexShrink={0} w={'14px'} />
+                      <MyTooltip label={item.displayText} showOnlyWhenOverflow placement={'bottom'}>
+                        <Box className={'textEllipsis'} minW={0}>
+                          {item.displayText}
+                        </Box>
+                      </MyTooltip>
+                    </Button>
+                  </MyTooltip>
+                );
+              })}
             </Flex>
           </Box>
 
@@ -195,13 +221,7 @@ const ResponseTags = ({
 }: {
   showTags: boolean;
   historyItem: ChatSiteItemType;
-  onOpenCiteModal: (e?: {
-    collectionId?: string;
-    sourceId?: string;
-    sourceName?: string;
-    datasetId?: string;
-    quoteId?: string;
-  }) => void;
+  onOpenCiteModal: (e?: OnOpenCiteModalProps) => void;
   showFooterMeta?: boolean;
 }) => {
   const { isPc } = useSystem();
@@ -210,6 +230,8 @@ const ResponseTags = ({
 
   const durationSeconds = historyItem.durationSeconds || 0;
   const isShowCite = useContextSelector(ChatItemContext, (v) => v.isShowCite);
+  const canDownloadSource = useContextSelector(ChatItemContext, (v) => v.canDownloadSource);
+  const isShowFullText = useContextSelector(ChatItemContext, (v) => v.isShowFullText);
   const showWholeResponse = useContextSelector(ChatItemContext, (v) => v.showWholeResponse ?? true);
   const responseTags = useMemo(() => {
     return {
@@ -247,27 +269,47 @@ const ResponseTags = ({
       }, {})
     )
       .flat()
-      .map((item) => ({
-        type: 'dataset' as const,
-        key: item.collectionId,
-        displayText: item.sourceName,
-        icon:
-          'imageId' in item && item.imageId
-            ? 'core/dataset/imageFill'
-            : getCollectionIcon({
-                type: item.collectionType,
-                sourceId: item.sourceId,
-                name: item.sourceName
-              }) || 'core/chat/quoteFill',
-        onClick: () => {
-          onOpenCiteModal({
-            collectionId: item.collectionId,
-            sourceId: item.sourceId,
-            sourceName: item.sourceName,
-            datasetId: item.datasetId
-          });
-        }
-      }));
+      .map((item) => {
+        const action = getExternalQuoteAction({
+          source: item.externalSource,
+          showFullText: isShowFullText,
+          canDownloadSource
+        });
+        const disabled = !!item.externalSource && !action;
+        return {
+          type: 'dataset' as const,
+          key: item.collectionId,
+          displayText: item.sourceName,
+          icon:
+            'imageId' in item && item.imageId
+              ? 'core/dataset/imageFill'
+              : getCollectionIcon({
+                  type: item.collectionType,
+                  sourceId: item.sourceId,
+                  name: item.sourceName
+                }) || 'core/chat/quoteFill',
+          ...(disabled
+            ? {
+                disabled: true,
+                tooltip: t('chat:external_dataset_no_full_text_tip')
+              }
+            : {
+                onClick: () => {
+                  if (action?.type === 'link') {
+                    window.open(action.url, '_blank', 'noopener,noreferrer');
+                    return;
+                  }
+                  onOpenCiteModal({
+                    collectionId: item.collectionId,
+                    sourceId: item.sourceId,
+                    sourceName: item.sourceName,
+                    datasetId: item.datasetId,
+                    ...(item.externalSource ? { quoteId: item.id } : {})
+                  });
+                }
+              })
+        };
+      });
 
     // Link citations
     const linkItems = toolCiteLinks.map((r, index) => ({
@@ -281,7 +323,7 @@ const ResponseTags = ({
     }));
 
     return [...datasetItems, ...linkItems];
-  }, [responseTags, onOpenCiteModal, isShowCite]);
+  }, [responseTags, onOpenCiteModal, isShowCite, isShowFullText, canDownloadSource, t]);
 
   const notEmptyTags =
     (showFooterMeta && notSharePage) || (showFooterMeta && isPc && durationSeconds > 0);

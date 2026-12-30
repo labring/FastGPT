@@ -18,6 +18,7 @@ type Props = {
 const datasetFilterTypes = [
   DatasetTypeEnum.dataset,
   DatasetTypeEnum.websiteDataset,
+  DatasetTypeEnum.externalDataset,
   DatasetTypeEnum.apiDataset,
   DatasetTypeEnum.feishu,
   DatasetTypeEnum.yuque,
@@ -27,6 +28,7 @@ const datasetFilterTypes = [
 const datasetFilterIconMap: Record<(typeof datasetFilterTypes)[number], IconNameType> = {
   [DatasetTypeEnum.dataset]: 'core/dataset/commonDatasetOutline',
   [DatasetTypeEnum.websiteDataset]: 'core/dataset/websiteDatasetOutline',
+  [DatasetTypeEnum.externalDataset]: 'core/dataset/pluginDatasetOutline',
   [DatasetTypeEnum.apiDataset]: 'core/dataset/externalDatasetOutline',
   [DatasetTypeEnum.feishu]: 'core/dataset/feishuDatasetOutline',
   [DatasetTypeEnum.yuque]: 'core/dataset/yuqueDatasetOutline',

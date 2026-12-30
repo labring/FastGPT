@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const toolDataMocks = vi.hoisted(() => ({
@@ -11,32 +12,21 @@ const s3Mocks = vi.hoisted(() => ({
 vi.mock('@/service/tool/data', () => toolDataMocks);
 vi.mock('@/service/s3', () => s3Mocks);
 
-const createResponse = () => {
-  const res = {
-    statusCode: 200,
-    body: undefined as unknown,
-    writableFinished: false,
-    setHeader: vi.fn(),
-    status: vi.fn((code: number) => {
-      res.statusCode = code;
-      return res;
-    }),
-    json: vi.fn((payload: unknown) => {
-      res.body = payload;
-      res.writableFinished = true;
-      return res;
-    }),
-    end: vi.fn(() => {
-      res.writableFinished = true;
-      return res;
-    })
-  };
-
-  return res;
+const requestList = async (filters: Record<string, unknown> = {}) => {
+  const { default: handler } = await import('@/pages/api/tool/list');
+  const { req, res } = createNextHttpContext({
+    url: '/api/tool/list',
+    body: { pageNum: 1, pageSize: 10, ...filters }
+  });
+  await handler(req, res);
+  return { statusCode: res.statusCode, body: vi.mocked(res.json).mock.calls[0]?.[0] };
 };
 
 const createTool = (override: Record<string, unknown> = {}) => ({
   type: 'tool',
+  version: '1.0.0',
+  etag: 'etag-1',
+  isToolset: false,
   pluginId: 'tool-a',
   toolId: 'tool-a',
   id: 'tool-a',
@@ -55,6 +45,40 @@ describe('/api/tool/list', () => {
     s3Mocks.getPkgdownloadURL.mockClear();
   });
 
+  it('projects list fields and preserves the requested type for legacy records', async () => {
+    const item = createTool({ type: undefined });
+    toolDataMocks.getToolList.mockResolvedValue([
+      {
+        ...item,
+        secretSchema: { properties: { apiKey: {} } },
+        readme: 'details only',
+        isLatestVersion: true
+      }
+    ]);
+    const res = await requestList({ type: 'externalDataset' });
+    expect(res.body).toEqual({
+      code: 200,
+      data: {
+        total: 1,
+        list: [
+          {
+            ...item,
+            type: 'externalDataset',
+            hasSecret: true,
+            downloadUrl: 'https://cdn.example.com/tool-a.pkg'
+          }
+        ]
+      }
+    });
+  });
+
+  it('rejects invalid tag lists as a server error', async () => {
+    toolDataMocks.getToolList.mockResolvedValue([createTool({ tags: 'bad' })]);
+    const res = await requestList();
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toMatchObject({ code: 500 });
+  });
+
   it('filters by tag without crashing when a marketplace tool has no tags', async () => {
     toolDataMocks.getToolList.mockResolvedValue([
       createTool({
@@ -66,22 +90,8 @@ describe('/api/tool/list', () => {
       createTool({ toolId: 'matched', id: 'matched', pluginId: 'matched', tags: ['search'] })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
-    const res = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        query: {},
-        body: {
-          pageNum: 1,
-          pageSize: 10,
-          tags: ['search']
-        }
-      } as any,
-      res as any
-    );
+    const res = await requestList({ tags: ['search'] });
 
-    expect(res.body).toMatchObject({ code: 200 });
     expect(res.body).toMatchObject({
       code: 200,
       data: {
@@ -108,19 +118,7 @@ describe('/api/tool/list', () => {
       })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
-    const res = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        query: {},
-        body: {
-          pageNum: 1,
-          pageSize: 10
-        }
-      } as any,
-      res as any
-    );
+    const res = await requestList();
 
     expect(res.body).toMatchObject({
       code: 200,
@@ -141,23 +139,15 @@ describe('/api/tool/list', () => {
     toolDataMocks.getToolList.mockResolvedValue([
       createTool({ toolId: 'legacy', id: 'legacy', pluginId: 'legacy', source: undefined }),
       createTool({ toolId: 'official', id: 'official', pluginId: 'official', source: 'official' }),
-      createTool({ toolId: 'community', id: 'community', pluginId: 'community', source: 'community' })
+      createTool({
+        toolId: 'community',
+        id: 'community',
+        pluginId: 'community',
+        source: 'community'
+      })
     ]);
 
-    const { default: handler } = await import('../../../../../src/pages/api/tool/list');
-    const officialRes = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        query: {},
-        body: {
-          pageNum: 1,
-          pageSize: 10,
-          source: 'official'
-        }
-      } as any,
-      officialRes as any
-    );
+    const officialRes = await requestList({ source: 'official' });
 
     expect(officialRes.body).toMatchObject({
       code: 200,
@@ -170,19 +160,7 @@ describe('/api/tool/list', () => {
       }
     });
 
-    const communityRes = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        query: {},
-        body: {
-          pageNum: 1,
-          pageSize: 10,
-          source: 'community'
-        }
-      } as any,
-      communityRes as any
-    );
+    const communityRes = await requestList({ source: 'community' });
 
     expect(communityRes.body).toMatchObject({
       code: 200,

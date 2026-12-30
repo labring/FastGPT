@@ -1,6 +1,7 @@
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
 import { resolveMemberWriteCheckModeFromAuthType } from '@fastgpt/service/support/user/memberWriteBarrier';
 import { createOneCollection } from '@fastgpt/service/core/dataset/collection/controller';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
@@ -23,6 +24,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionResponseTy
     datasetId: body.datasetId,
     parentId: body.parentId
   });
+  assertWritableDataset(dataset);
 
   const { _id } = await createOneCollection({
     ...body,

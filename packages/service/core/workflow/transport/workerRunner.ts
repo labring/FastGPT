@@ -316,8 +316,8 @@ export const loadWorkerPersistedHistories = async ({
 export type RealtimeWorkerLifecycleResult = {
   /** 业务回调在提交完 DB 终态并准备写终态帧前返回的终止帧载荷。 */
   terminalPayload: WorkflowStreamTerminalPayload;
-  /** 可选：在释放租约后、写入终止帧前发出的收尾控制帧（如 `answerStop`）。 */
-  writeBeforeTerminal?: () => void;
+  /** 可选：在释放租约后、写入终止帧前发出的收尾控制帧（如引用补丁帧、`answerStop`）；支持同步或异步，始终在 `writer.finish` 之前完成。 */
+  writeBeforeTerminal?: () => Promise<void> | void;
   /** 可选：终止帧落盘后执行的非关键后置回调（如计费累加、外链回调推送）。 */
   afterFinish?: () => Promise<void> | void;
   /** 为 true 时表示落库阶段命中代次 CAS 失配（被更新代次/轮次接管），须静默收口不发终态帧也不删共享载荷。 */
@@ -1309,8 +1309,8 @@ export const runRealtimeWorkerLifecycle = async ({
       await Promise.resolve(onBeforeLeaseRelease?.()).catch(() => undefined);
       await releaseOwnedLease();
 
-      // 写入 answerStop 等终态前控制帧，再写入终止帧并将流 TTL 缩至 30s。
-      outcome.writeBeforeTerminal?.();
+      // 写入引用补丁帧与 answerStop 等终态前控制帧，等待全部落入 writer 后再写入终止帧并将流 TTL 缩至 30s。
+      await outcome.writeBeforeTerminal?.();
       await writer.finish(outcome.terminalPayload);
 
       if (outcome.afterFinish) {

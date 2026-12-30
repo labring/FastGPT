@@ -1,10 +1,16 @@
+import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
+import { reportSearchUsage } from '../../../dataset/search.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   EmbeddingModelDataType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetSearchModeEnum,
+  DatasetTypeEnum,
+  SearchScoreTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +40,11 @@ const {
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
-  defaultSearchDatasetData: defaultSearchDatasetDataMock
+  defaultSearchDatasetData: async (props: DefaultSearchDatasetDataProps) => {
+    const result = await defaultSearchDatasetDataMock(props);
+    reportSearchUsage(props, result);
+    return result;
+  }
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search/vlm', () => ({
@@ -1165,6 +1175,110 @@ describe('dispatchAgentDatasetSearch', () => {
     expect(stoppedRes.usages).toEqual([
       expect.objectContaining({ modelId: 'embed-a', inputTokens: 11 })
     ]);
+  });
+
+  it('settles completed embedding usage once when external recall fails', async () => {
+    const {
+      embedA,
+      defaultRerank: rerankModel,
+      modelHandle
+    } = createAgentMultiEmbeddingTestCatalog();
+    formatModelChars2PointsMock.mockImplementation(({ inputTokens }: { inputTokens: number }) => ({
+      totalPoints: inputTokens,
+      modelName: 'model'
+    }));
+
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      {
+        _id: 'native_1',
+        type: 'dataset',
+        vectorModelId: embedA.modelId,
+        vectorModel: embedA.model
+      },
+      { _id: 'ext_1', type: 'externalDataset' }
+    ]);
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce(rerankModel);
+    defaultSearchDatasetDataMock.mockImplementationOnce(async (props) => {
+      props.onStageUsage?.({
+        embeddingUsages: [{ model: embedA, inputTokens: 45 }]
+      });
+      throw new Error('external search rejected');
+    });
+
+    const failedRes = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['hybrid failure'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'native_1',
+            name: 'Native KB',
+            type: DatasetTypeEnum.dataset,
+            vectorModel: { model: embedA.model }
+          },
+          {
+            datasetId: 'ext_1',
+            name: 'External KB',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(failedRes.errorMessage).toContain('external search rejected');
+    expect(failedRes.usages).toEqual([
+      expect.objectContaining({ modelId: 'embed-a', inputTokens: 45 })
+    ]);
+  });
+
+  it('keeps the Agent collection filter local', async () => {
+    const { modelHandle } = createAgentMultiEmbeddingTestCatalog();
+    getTeamModelHandleOverrideMock.mockResolvedValueOnce(modelHandle);
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'ext_1', type: 'externalDataset' }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValueOnce({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const explicitFilter = JSON.stringify({ tags: { $and: ['finance'] } });
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['filter check'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'ext_1',
+            name: 'External KB',
+            type: DatasetTypeEnum.externalDataset,
+            vectorModel: { model: '' }
+          }
+        ],
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        collectionFilterMatch: explicitFilter
+      }
+    });
+
+    const lastCall = defaultSearchDatasetDataMock.mock.calls.at(-1)?.[0];
+    expect(lastCall?.collectionFilterMatch).toContain('finance');
+    expect(lastCall).not.toHaveProperty('externalFilter');
   });
 });
 

@@ -8,17 +8,12 @@ import type {
 import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
-  PUBLIC_OUTLINK_ERROR_TEXT,
-  filterNodeResponseTreeData,
-  filterOutLinkPluginNodeResponseData,
-  filterPublicNodeResponseData,
+  extractAiResponseTextFromValue,
+  extractCitationIdsFromText,
   findFailedResponseNode,
-  getFlatAppResponses,
-  removeAIResponseCite
+  getFlatAppResponses
 } from '@fastgpt/global/core/chat/utils';
-import { extractMediaCiteIdsFromText } from '@fastgpt/global/core/dataset/mediaCitation';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { sandboxToolMap } from '@fastgpt/global/core/ai/sandbox/tools';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 
@@ -84,131 +79,6 @@ export const getChatItemErrorText = (
   };
 };
 
-export const getPublicChatItemErrorText = (
-  responseData: ChatHistoryItemResType[] = []
-): ErrorTextItemType | undefined => {
-  const failedNode = findFailedResponseNode(responseData);
-  if (!failedNode) return undefined;
-
-  const isPublicNode = filterNodeResponseTreeData({ nodeResponses: [failedNode] }).length > 0;
-  if (!isPublicNode) return undefined;
-
-  return {
-    moduleName: failedNode.moduleName,
-    errorText: PUBLIC_OUTLINK_ERROR_TEXT
-  };
-};
-
-/**
- * 匿名分享历史记录的公开裁剪边界（纯函数，供 `getRecords_v2` / `getPaginationRecords` / `resume` 共用）：
- * 剔除内部字段（`customFeedbacks`/`isFeedbackRead`/`deleteTime`），按 `showRunningStatus` / `showSkillReferences`
- * 裁剪 `tools`/`skills`，按 `!showCite` 剥离正文 `[24hex](CITE)` 并脱敏 `errorMsg`/`errorText` 与节点详情。
- */
-export const sanitizeOutLinkChatHistoryItem = <
-  T extends HistoricalChatItemWithResponsesType & {
-    customFeedbacks?: unknown;
-    isFeedbackRead?: unknown;
-    deleteTime?: unknown;
-  }
->(
-  item: T,
-  options:
-    | boolean
-    | {
-        showCite: boolean;
-        isPlugin?: boolean;
-        showRunningStatus?: boolean;
-        showSkillReferences?: boolean;
-      }
-): T => {
-  const publicItem: T = { ...item };
-  delete publicItem.customFeedbacks;
-  delete publicItem.isFeedbackRead;
-  delete publicItem.deleteTime;
-  if (item.obj !== ChatRoleEnum.AI) {
-    return publicItem;
-  }
-
-  const showCite = typeof options === 'boolean' ? options : options.showCite;
-  const isPlugin = typeof options === 'boolean' ? false : options.isPlugin === true;
-  const showRunningStatus = typeof options === 'boolean' ? undefined : options.showRunningStatus;
-  const showSkillReferences =
-    typeof options === 'boolean' ? undefined : options.showSkillReferences;
-  const publicErrorText = isPlugin
-    ? (() => {
-        const failedNode = findFailedResponseNode(item.responseData);
-        return failedNode
-          ? { moduleName: failedNode.moduleName, errorText: PUBLIC_OUTLINK_ERROR_TEXT }
-          : undefined;
-      })()
-    : getPublicChatItemErrorText(item.responseData);
-
-  let sanitizedValue = Array.isArray(item.value)
-    ? item.value.map((valueItem) => {
-        if (
-          !valueItem ||
-          (valueItem.contextCheckpointTail === undefined &&
-            valueItem.contextPrunedToolCalls === undefined)
-        ) {
-          return valueItem;
-        }
-        const {
-          contextCheckpointTail: _contextCheckpointTail,
-          contextPrunedToolCalls: _contextPrunedToolCalls,
-          ...publicValueItem
-        } = valueItem;
-        return publicValueItem;
-      })
-    : item.value;
-
-  if (Array.isArray(sanitizedValue)) {
-    if (!isPlugin) {
-      if (showRunningStatus === false) {
-        sanitizedValue = sanitizedValue.filter(
-          (v) =>
-            v.text?.content ||
-            v.reasoning?.content ||
-            v.interactive ||
-            v.plan ||
-            (!('tool' in v) && !v.tools && !v.skills)
-        );
-      } else if (showSkillReferences === false) {
-        sanitizedValue = sanitizedValue.filter((v) => !v.skills);
-      }
-    }
-    if (!showCite) {
-      sanitizedValue = removeAIResponseCite(sanitizedValue, false);
-    }
-  }
-
-  const sanitizedErrorText =
-    publicErrorText ??
-    (item.errorText
-      ? {
-          moduleName: item.errorText.moduleName,
-          errorText: PUBLIC_OUTLINK_ERROR_TEXT
-        }
-      : undefined);
-
-  return {
-    ...publicItem,
-    value: sanitizedValue,
-    errorText: sanitizedErrorText,
-    ...(item.errorMsg ? { errorMsg: PUBLIC_OUTLINK_ERROR_TEXT } : {}),
-    responseData: isPlugin
-      ? item.responseData
-        ? filterOutLinkPluginNodeResponseData({
-            nodeResponses: item.responseData,
-            responseDetail: showCite
-          })
-        : undefined
-      : filterPublicNodeResponseData({
-          nodeRespones: item.responseData,
-          responseDetail: showCite
-        })
-  };
-};
-
 export function transformPreviewHistories<T extends HistoricalChatItemWithResponsesType>(
   histories: T[],
   responseDetail: boolean
@@ -222,44 +92,9 @@ export function transformPreviewHistories<T extends HistoricalChatItemWithRespon
   });
 }
 
-const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
-  if (!Array.isArray(value)) return '';
-
-  return value
-    .map((item) => {
-      if (!isPlainRecord(item)) return '';
-      const text = item.text;
-      if (!isPlainRecord(text)) return '';
-      return typeof text.content === 'string' ? text.content : '';
-    })
-    .join('');
-};
-
-const extractCitationIdsFromText = (text: string): string[] => {
-  if (!text) return [];
-
-  const ids = new Set<string>();
-
-  // 1. Match [24-bit hexadecimal ID](CITE|QUOTE) format. Markdown rendering supports both.
-  const citeRegex = /\[([0-9a-fA-F]{24})\]\((?:CITE|QUOTE)\)/gi;
-  for (const match of text.matchAll(citeRegex)) {
-    const id = match[1];
-    if (id) {
-      ids.add(normalizeEntityId(id));
-    }
-  }
-
-  // 2. Match <video data-cite-ids="..."> / <audio data-cite-ids="..."> tags via shared parser so embedded media quotes remain in totalQuoteList and quote auth scope.
-  for (const id of extractMediaCiteIdsFromText(text)) {
-    ids.add(id);
-  }
-
-  return Array.from(ids);
-};
-
 /** 判断 AI 消息正文中是否包含合法的 `[24位hex](CITE|QUOTE)` 或 `<video>/<audio>` 媒体引文标记。 */
 export const hasCitationMarkersInValue = (value?: readonly unknown[]): boolean =>
-  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).length > 0;
+  extractCitationIdsFromText(extractAiResponseTextFromValue(value)).some(isValidEntityId);
 
 const filterCitedQuotesFromFlatResponses = ({
   value,

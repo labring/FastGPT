@@ -836,6 +836,24 @@ describe('hasMultipleDatasetEmbeddingModels', () => {
       ])
     ).toBe(false);
   });
+
+  it('treats each external dataset as an independent recall source', () => {
+    expect(
+      hasMultipleDatasetEmbeddingModels([{ datasetId: 'ext-1', type: 'externalDataset' }])
+    ).toBe(false);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { datasetId: 'ext-1', type: 'externalDataset' },
+        { datasetId: 'ext-2', type: 'externalDataset' }
+      ])
+    ).toBe(true);
+    expect(
+      hasMultipleDatasetEmbeddingModels([
+        { datasetId: 'native-1', type: 'dataset', vectorModel: { modelId: 'm1' } },
+        { datasetId: 'ext-1', type: 'externalDataset' }
+      ])
+    ).toBe(true);
+  });
 });
 
 describe('assertSearchEmbeddingModelLimit', () => {

@@ -196,5 +196,8 @@
   "toolkit_marketplace_submit_request": "요청 제출",
   "toolkit_marketplace_title": "더 많은 플러그인 탐색",
   "toolkit_uninstalled_only": "설치되지 않은 항목만 보기",
-  "toolkit_updatable": "업데이트 가능"
+  "toolkit_updatable": "업데이트 가능",
+  "admin_type_external_dataset_full": "외부 지식 베이스 (externalDataset)",
+  "confirm_disable_external_dataset_with_refs": "현재 {{count}}개의 지식 베이스가 이 플러그인을 사용하고 있습니다. 비활성화해도 지식 베이스는 삭제되지 않지만 검색이 일시적으로 중단됩니다. 계속하시겠습니까?",
+  "tab_external_dataset": "외부 지식 베이스"
 }

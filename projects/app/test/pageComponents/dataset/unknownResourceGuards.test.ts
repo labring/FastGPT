@@ -14,13 +14,14 @@ import { isDatasetDataEditableIndexType } from '@fastgpt/global/core/dataset/dat
 import { isKnownTrainingMode } from '@fastgpt/global/core/dataset/utils';
 import type {
   DatasetDataItemType,
+  DatasetItemType,
   DatasetListItemType,
   DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
 import type { APIFileItemReadType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import type { DatasetCollectionsListItemType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { Permission } from '@fastgpt/global/support/permission/controller';
-import { normalizeDatasetDataItem } from '@/web/core/dataset/readBoundary';
+import { normalizeDatasetDataItem, normalizeDatasetDetail } from '@/web/core/dataset/readBoundary';
 import { formatIndexesForRequest } from '@/pageComponents/dataset/detail/components/InputDataModal/useInputDataModal';
 import {
   canEditTrainingErrorItem,
@@ -372,5 +373,36 @@ describe('Must-Fix 5: API dataset root catalog selector unknown node guards', ()
     expect(canConfirmCatalogSelection(tree, 'd1')).toBe(true);
     expect(canConfirmCatalogSelection(tree, 'root')).toBe(true);
     expect(canConfirmCatalogSelection(tree, '')).toBe(false);
+  });
+});
+
+describe('normalizeDatasetDetail externalDatasetMeta.supportedEvents read boundary', () => {
+  it('preserves known external dataset events and maps unknown future events to UNKNOWN_ENUM_VALUE', () => {
+    const rawDetail: DatasetItemType = JSON.parse(
+      JSON.stringify({
+        _id: '68ad85a7463006c963799a05',
+        teamId: '68ad85a7463006c963799a01',
+        tmbId: '68ad85a7463006c963799a02',
+        parentId: null,
+        name: 'External KB',
+        avatar: 'core/dataset/commonDatasetColor',
+        intro: '',
+        type: DatasetTypeEnum.externalDataset,
+        status: 'active',
+        updateTime: '2026-01-01T00:00:00.000Z',
+        externalDatasetMeta: {
+          available: true,
+          supportedEvents: ['search', 'getDocument', 'futureCustomEvent']
+        }
+      })
+    );
+
+    const normalized = normalizeDatasetDetail(rawDetail);
+
+    expect(normalized.externalDatasetMeta?.supportedEvents).toEqual([
+      'search',
+      'getDocument',
+      UNKNOWN_ENUM_VALUE
+    ]);
   });
 });

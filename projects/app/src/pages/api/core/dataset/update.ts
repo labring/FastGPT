@@ -16,6 +16,9 @@ import {
   computeDatasetModelIssues,
   createReferenceModelLookup
 } from '@fastgpt/service/core/ai/model/issue';
+import { buildExternalDatasetConfigForSave } from '@fastgpt/service/core/dataset/externalDataset/plugins';
+import { resolveActiveExternalDatasetPluginDetail } from '@fastgpt/service/core/dataset/externalDataset/runtime';
+import { getExternalDatasetSecretKeys } from '@fastgpt/service/core/dataset/externalDataset/config';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -45,7 +48,7 @@ import {
 } from '@fastgpt/service/core/dataset/audit/config';
 import { ZodError } from 'zod';
 
-import { moveDataset } from '@/service/core/dataset/move';
+import { applyMoveDatasetInTx, moveDataset, prepareMoveDataset } from '@/service/core/dataset/move';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { computedCollectionChunkSettings } from '@fastgpt/global/core/dataset/training/utils';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
@@ -61,6 +64,13 @@ import {
  * 2. 若包含基础信息或模型配置，则校验管理员权限并更新。
  */
 async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
+  // UpdateDatasetBodySchema 不开放 vectorModel/vectorModelId（向量模型不可经 update 修改），
+  // 但 Zod 默认会静默剥离未知键；提前感知原始请求体中是否携带这两项，便于对外部知识库显式拒绝。
+  const rawBody =
+    req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : undefined;
+  const hasUnsupportedVectorModel =
+    rawBody?.vectorModel !== undefined || rawBody?.vectorModelId !== undefined;
+
   const {
     body: {
       id,
@@ -77,6 +87,7 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       websiteConfig,
       externalReadUrl,
       apiDatasetServer,
+      externalDatasetConfig: incomingExternalDatasetConfig,
       autoSync,
       syncAll,
       sangforFileParseConfig,
@@ -93,11 +104,6 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     }
   }
 
-  // 1. 移动分支：直接调用 moveDataset 统一服务
-  if (parentId !== undefined) {
-    await moveDataset({ req, id, parentId });
-  }
-
   const hasOtherFields =
     name !== undefined ||
     avatar !== undefined ||
@@ -111,17 +117,21 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     websiteConfig !== undefined ||
     externalReadUrl !== undefined ||
     apiDatasetServer !== undefined ||
+    incomingExternalDatasetConfig !== undefined ||
     autoSync !== undefined ||
     syncAll !== undefined ||
     sangforFileParseConfig !== undefined ||
     rawChunkSettings !== undefined;
 
-  // 纯移动操作，无需执行后续属性更新
-  if (!hasOtherFields) {
+  // 1. 纯移动分支：保留独立鉴权路径（不触发后续属性更新）
+  if (!hasOtherFields && !hasUnsupportedVectorModel) {
+    if (parentId !== undefined) {
+      await moveDataset({ req, id, parentId });
+    }
     return;
   }
 
-  // 2. 基础属性更新
+  // 2. 基础属性更新：先鉴权并完成外部库与组合字段校验，再按需执行目录移动，避免校验失败却已提交移动/继承授权副作用
   const { dataset, tmbId, isRoot } = await authDataset({
     req,
     authToken: true,
@@ -130,9 +140,51 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     per: ManagePermissionVal
   });
 
+  const isExternalDataset = dataset.type === DatasetTypeEnum.externalDataset;
+  if (
+    isExternalDataset &&
+    (hasUnsupportedVectorModel ||
+      agentModelId !== undefined ||
+      agentModel !== undefined ||
+      vlmModelId !== undefined ||
+      vlmModel !== undefined ||
+      audioModelId !== undefined ||
+      videoModelId !== undefined ||
+      websiteConfig !== undefined ||
+      externalReadUrl !== undefined ||
+      apiDatasetServer !== undefined ||
+      autoSync !== undefined ||
+      syncAll !== undefined ||
+      sangforFileParseConfig !== undefined ||
+      rawChunkSettings !== undefined)
+  ) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
   if (typeof syncAll === 'boolean' && !dataset.apiDatasetServer && !apiDatasetServer) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }
+  if (incomingExternalDatasetConfig !== undefined && !isExternalDataset) {
+    return Promise.reject(CommonErrEnum.invalidParams);
+  }
+
+  if (!hasOtherFields) {
+    if (parentId !== undefined) {
+      await moveDataset({ req, id, parentId });
+    }
+    return;
+  }
+  // 插件元数据查询属于外部网络 I/O，留在事务外执行；密钥合并与目标地址绑定校验推迟到事务锁住最新记录后执行，
+  // 防止并发密钥轮换期间被旧快照掩码覆盖回滚。
+  const externalPluginDetail =
+    incomingExternalDatasetConfig !== undefined
+      ? await resolveActiveExternalDatasetPluginDetail({
+          pluginId: incomingExternalDatasetConfig.pluginId,
+          source:
+            incomingExternalDatasetConfig.source?.trim() ||
+            dataset.externalDatasetConfig?.source ||
+            'system'
+        })
+      : undefined;
 
   // Root 可以跨团队管理，模型目录和写入范围都以知识库归属为准。
   const datasetTeamId = String(dataset.teamId);
@@ -242,6 +294,12 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       { inputSource: 'body' }
     );
   }
+
+  // 组合更新含 parentId 时，先在事务外完成移动鉴权与层级校验，真正写库放在下方同一事务内原子提交，
+  // 避免后续锁后配置校验（如改址重填密钥、apiDatasetServer 校验等）失败时遗留已移动目录和继承协作者副作用。
+  const preparedMove =
+    parentId !== undefined ? await prepareMoveDataset({ req, id, parentId }) : undefined;
+
   const datasetRepo = injectRepo(DatasetRepoToken);
   const onUpdate = async (tx: DbSession) => {
     // 资源范围以 dataset 归属为准：root 可以跨团队，用 header 的 teamId 锁不到目标库。
@@ -257,6 +315,16 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
     if (!lockedDataset) throw DatasetErrEnum.unExist;
     if (lockedDataset.collectionPermissionTask && hasApiDatasetServerUpdate)
       throw DatasetErrEnum.collectionPermissionBusy;
+
+    // 外部知识库配置在锁后最新记录上重新合并并做目标地址绑定校验，防止并发轮换密钥被锁前旧密文覆盖。
+    const nextExternalDatasetConfig =
+      incomingExternalDatasetConfig !== undefined && externalPluginDetail
+        ? buildExternalDatasetConfigForSave({
+            incoming: incomingExternalDatasetConfig,
+            existing: lockedDataset.externalDatasetConfig,
+            pluginDetail: externalPluginDetail
+          })
+        : undefined;
 
     // 局部 patch 必须在锁后配置上重新合并：事务外快照可能已被并发启停改写，
     // 用它算出的有效值会重新开启刚被关闭的文件权限。空 patch 不产生写入，沿用锁后配置。
@@ -277,6 +345,11 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         throw new ApiRequestInputParseError(parsed.error, { inputSource: 'body' });
       }
     }
+
+    if (preparedMove) {
+      await applyMoveDatasetInTx({ prepared: preparedMove, tx });
+    }
+
     const needsEnableCollectionPermission =
       lockedApiDatasetServer?.permissionSync === true &&
       // folder 类型 dataset 永远不开启 collection 权限（它只承载子知识库，没有自己的 collection）
@@ -379,6 +452,9 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         ...(hasApiDatasetServerUpdate && !pending?.task
           ? { apiDatasetServerPatch: apiDatasetServer }
           : {}),
+        ...(nextExternalDatasetConfig !== undefined
+          ? { externalDatasetConfig: nextExternalDatasetConfig }
+          : {}),
         updateTime: new Date()
       },
       tx
@@ -440,7 +516,15 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
         syncAll,
         chunkSettings,
         chunkSettingsEnabled: rawChunkSettings !== undefined,
-        fileParseConfig: sangforFileParseConfig
+        fileParseConfig: sangforFileParseConfig,
+        externalDatasetConfig: {
+          enabled: incomingExternalDatasetConfig !== undefined,
+          oldValue: lockedDataset.externalDatasetConfig,
+          newValue: nextExternalDatasetConfig,
+          secretKeys: externalPluginDetail
+            ? getExternalDatasetSecretKeys(externalPluginDetail.secretSchema)
+            : undefined
+        }
       }
     });
 

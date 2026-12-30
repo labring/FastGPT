@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import { type ChatControllerProps } from './ChatController';
 import styles from '../index.module.scss';
 import { ChatRoleEnum, ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import type { ExternalCiteQuoteData } from '@/components/Markdown/components/A';
 import { ChatBoxContext } from '../Provider';
 import { useContextSelector } from 'use-context-selector';
 import { WorkflowRuntimeContext } from '../../context/workflowRuntimeContext';
@@ -109,6 +110,13 @@ const ChatItem = (props: Props) => {
       sourceQuoteList.map((item) => (item.id ? normalizeEntityId(item.id) : '')).filter(Boolean)
     );
   }, [statisticalChatItem.totalQuoteList]);
+  const externalQuoteMap = useMemoEnhance(() => {
+    const map = new Map<string, ExternalCiteQuoteData>();
+    for (const item of statisticalChatItem.totalQuoteList ?? []) {
+      if (item.externalSource && item.id) map.set(normalizeEntityId(item.id), item);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [statisticalChatItem.totalQuoteList]);
   const mediaQuoteMap = useMemoEnhance(
     () => buildMediaQuoteMap(statisticalChatItem.totalQuoteList),
     [statisticalChatItem.totalQuoteList]
@@ -191,31 +199,52 @@ const ChatItem = (props: Props) => {
     const collectionIdList = collectionId
       ? [collectionId]
       : [...new Set(quoteList.map((quote) => quote.collectionId))];
+    const matchedQuote =
+      selectedQuote ??
+      (collectionId ? quoteList.find((quote) => quote.collectionId === collectionId) : undefined);
+    const externalSource = matchedQuote?.externalSource;
+    const resolvedDatasetId = item?.datasetId ?? matchedQuote?.datasetId ?? '';
 
     setCiteModalData({
       rawSearch,
       singleQuote: isSingleQuote,
       metadata:
-        collectionId && isShowFullText
+        externalSource?.capabilities?.getDocument &&
+        !isSingleQuote &&
+        isShowFullText &&
+        externalSource.documentId &&
+        collectionId &&
+        resolvedDatasetId
           ? {
               ...chatAuthTarget,
               chatId,
               chatItemDataId: chat.dataId,
               collectionId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
-              datasetId: item?.datasetId ?? selectedQuote?.datasetId ?? '',
-              quoteId: normalizedQuoteId
+              datasetId: resolvedDatasetId,
+              externalSource: { ...externalSource, documentId: externalSource.documentId },
+              sourceName: item?.sourceName ?? matchedQuote?.sourceName ?? '',
+              quoteId: normalizedQuoteId ?? matchedQuote?.id
             }
-          : {
-              ...chatAuthTarget,
-              chatId,
-              chatItemDataId: chat.dataId,
-              collectionIdList,
-              sourceId: item?.sourceId ?? selectedQuote?.sourceId,
-              sourceName: item?.sourceName ?? selectedQuote?.sourceName
-            }
+          : collectionId && isShowFullText && !externalSource
+            ? {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId ?? '',
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName ?? '',
+                datasetId: resolvedDatasetId,
+                quoteId: normalizedQuoteId
+              }
+            : {
+                ...chatAuthTarget,
+                chatId,
+                chatItemDataId: chat.dataId,
+                collectionIdList,
+                sourceId: item?.sourceId ?? selectedQuote?.sourceId,
+                sourceName: item?.sourceName ?? selectedQuote?.sourceName
+              }
     });
   });
 
@@ -334,6 +363,7 @@ const ChatItem = (props: Props) => {
               questionGuides={questionGuides}
               enableSandbox={enableSandbox}
               allowedCitationIds={allowedCitationIds}
+              externalQuoteMap={externalQuoteMap}
               mediaQuoteMap={mediaQuoteMap}
               onOpenCiteModal={onOpenCiteModal}
               chatControllerProps={{

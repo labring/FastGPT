@@ -25,6 +25,7 @@ import {
   DatasetStatusReadSchema,
   DatasetTagSchema,
   DatasetTypeReadSchema,
+  ExternalDatasetSupportedEventReadSchema,
   SearchScoreTypeReadSchema,
   TrainingModeReadSchema,
   type ChunkSettingsType,
@@ -36,6 +37,10 @@ import {
   type DatasetListItemType,
   type DatasetTagType
 } from '@fastgpt/global/core/dataset/type';
+import {
+  GetExternalDatasetPluginListResponseSchema,
+  type ExternalDatasetPluginReadType
+} from '@fastgpt/global/openapi/core/dataset/external/api';
 import type { GetApiDatasetSyncStateResponse } from '@fastgpt/global/openapi/core/dataset/apiDataset/api';
 import {
   TrainingCountsSchema,
@@ -122,6 +127,27 @@ export const normalizeDatasetListItem = (item: DatasetListItemType): DatasetList
   };
 };
 
+export const normalizeExternalDatasetPlugin = (
+  plugin: ExternalDatasetPluginReadType
+): ExternalDatasetPluginReadType =>
+  GetExternalDatasetPluginListResponseSchema.element.parse(
+    assertResponseObject(plugin, 'external dataset plugin')
+  );
+
+const normalizeExternalDatasetMeta = (
+  meta: NonNullable<DatasetItemType['externalDatasetMeta']>
+): NonNullable<DatasetItemType['externalDatasetMeta']> => {
+  if (!Array.isArray(meta.supportedEvents)) {
+    return meta;
+  }
+  return {
+    ...meta,
+    supportedEvents: meta.supportedEvents.map((event) =>
+      ExternalDatasetSupportedEventReadSchema.parse(event)
+    )
+  };
+};
+
 /** 归一化知识库详情响应。 */
 export const normalizeDatasetDetail = (item: DatasetItemType): DatasetItemType => {
   const valid = assertResponseObject(item, 'dataset detail');
@@ -135,6 +161,11 @@ export const normalizeDatasetDetail = (item: DatasetItemType): DatasetItemType =
     ...(isPlainRecord(valid.chunkSettings)
       ? {
           chunkSettings: normalizeChunkSettingsFields(valid.chunkSettings)
+        }
+      : {}),
+    ...(isPlainRecord(valid.externalDatasetMeta)
+      ? {
+          externalDatasetMeta: normalizeExternalDatasetMeta(valid.externalDatasetMeta)
         }
       : {})
   };

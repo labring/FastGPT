@@ -1,34 +1,17 @@
 import { getToolList } from '@/service/tool/data';
-import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
-import { type ToolListItemType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { getPkgdownloadURL } from '@/service/s3';
 import {
   GetMarketplaceToolsBodySchema,
+  getMarketplaceToolsResponseSchema,
   MarketplaceOfficialSource,
+  type GetMarketplaceToolsBodyType,
+  type MarketplaceToolsResponseType,
   type MarketplaceSourceFilterType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-
-export type ToolListQuery = Record<string, never>;
-export type ToolListBody = PaginationProps<{
-  searchKey?: string;
-  tags?: string[];
-  source?: MarketplaceSourceFilterType;
-  type?: 'tool' | 'moderation';
-}>;
-
-export type ToolListItem = Omit<ToolListItemType, 'type'> & {
-  type?: 'tool' | 'moderation';
-  downloadCount: number;
-  downloadUrl: string;
-  toolId: string;
-  source?: string;
-};
-
-export type ToolListResponse = PaginationResponse<ToolListItem>;
 
 const getToolTags = (item: { tags?: readonly string[] | null }): readonly string[] =>
   Array.isArray(item.tags) ? item.tags : [];
@@ -45,9 +28,8 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
 };
 
 async function handler(
-  req: ApiRequestProps<ToolListBody, ToolListQuery>,
-  res: ApiResponseType<any>
-): Promise<ToolListResponse> {
+  req: ApiRequestProps<GetMarketplaceToolsBodyType, Record<string, never>>
+): Promise<MarketplaceToolsResponseType> {
   const { body } = parseApiInput({
     req,
     bodySchema: GetMarketplaceToolsBodySchema
@@ -74,15 +56,14 @@ async function handler(
     return true;
   });
 
-  return {
+  return getMarketplaceToolsResponseSchema(type).parse({
     list: filteredData.slice(offset, offset + pageSize).map((item) => ({
       ...item,
       hasSecret: hasSecretSchemaProperties(item.secretSchema),
-      downloadCount: item.downloadCount,
       downloadUrl: item.downloadUrl || getPkgdownloadURL(item.toolId)
     })),
     total: filteredData.length
-  };
+  });
 }
 
 export default NextAPI(handler);

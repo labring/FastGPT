@@ -1519,4 +1519,316 @@ describe('realtimeWorker executeAppChatRealtimeRun', () => {
       hasJobSpy.mockRestore();
     }
   });
+
+  it('writes all restricted-share cited quote patch frames and answerStop synchronously before closing WorkflowStreamWriter (OD-2)', async () => {
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      flowUsages: [],
+      assistantResponses: [{ text: { content: 'Answer citing [ext-1](CITE) and [ext-2](CITE)' } }],
+      newVariables: {},
+      durationSeconds: 0.4,
+      flatNodeResponses: [
+        {
+          id: 'ds-node-1',
+          nodeId: 'n1',
+          moduleName: 'Search 1',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          runningTime: 0.2,
+          quoteList: [
+            {
+              id: 'ext-1',
+              datasetId: 'ds-1',
+              collectionId: 'external:ds-1:doc-1',
+              sourceName: 'Guide A.md',
+              q: 'Cited snippet 1',
+              a: '',
+              chunkIndex: 0,
+              score: [],
+              externalTargetFingerprint: 'v1:secret-fp-1',
+              metadata: { secretNote: 'hide-me' },
+              externalSource: {
+                sourceUrl: 'https://internal.example.com/a',
+                capabilities: { getChunks: true }
+              }
+            },
+            {
+              id: 'ext-uncited',
+              datasetId: 'ds-1',
+              collectionId: 'external:ds-1:doc-2',
+              sourceName: 'Uncited.md',
+              q: 'Uncited secret',
+              a: '',
+              chunkIndex: 1,
+              score: [],
+              externalSource: {}
+            }
+          ],
+          retrievalResults: [
+            {
+              id: 'cand-1',
+              datasetId: 'ds-1',
+              collectionId: 'external:ds-1:doc-3',
+              sourceName: 'Candidate.md',
+              q: 'Candidate body',
+              a: '',
+              chunkIndex: 0,
+              score: [],
+              externalSource: {}
+            }
+          ]
+        },
+        {
+          id: 'ds-node-2',
+          nodeId: 'n2',
+          moduleName: 'Search 2',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          runningTime: 0.2,
+          quoteList: [
+            {
+              id: 'ext-2',
+              datasetId: 'ds-2',
+              collectionId: 'external:ds-2:doc-9',
+              sourceName: 'Guide B.md',
+              q: 'Cited snippet 2',
+              a: '',
+              chunkIndex: 2,
+              score: [],
+              externalTargetFingerprint: 'v1:secret-fp-2',
+              metadata: { token: 'never-leak' },
+              externalSource: {
+                sourceUrl: 'https://internal.example.com/b',
+                capabilities: { getChunks: true }
+              }
+            }
+          ]
+        }
+      ],
+      workflowRuntimeSummary: {}
+    });
+
+    const { frames } = await runAppChat({
+      runId: 'run-restricted-share-patch',
+      apiVersion: 'v2',
+      stream: true,
+      detail: true,
+      shareId: 'share-1',
+      showCite: true,
+      showFullText: false,
+      shouldGenerateTitle: false
+    });
+
+    const terminalIndex = frames.findIndex((frame) => frame.kind === 'terminal');
+    expect(terminalIndex).toBeGreaterThan(0);
+
+    const sseItemsBeforeTerminal = frames
+      .slice(0, terminalIndex)
+      .filter((frame) => frame.kind === 'sse')
+      .flatMap(
+        (frame) => (frame.payload as { items: Array<{ event?: string; data: string }> }).items
+      );
+    const patchFrames = sseItemsBeforeTerminal
+      .filter((item) => item.event === SseResponseEventEnum.flowNodeResponse)
+      .map((item) => {
+        const parsed: unknown = JSON.parse(item.data);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Expected flowNodeResponse patch object');
+        }
+        return parsed as Record<string, unknown>;
+      });
+    const answerStopIndex = sseItemsBeforeTerminal.findIndex((item) =>
+      item.data.includes('"finish_reason":"stop"')
+    );
+
+    // 两条引用补丁帧与 answerStop 必须在 terminal 关闭 writer 前全部完整写入，绝不丢帧。
+    expect(patchFrames).toHaveLength(2);
+    expect(answerStopIndex).toBeGreaterThanOrEqual(2);
+    expect(patchFrames[0]?.id).toBe('ds-node-1');
+    expect(patchFrames[0]?.quoteList).toEqual([
+      expect.objectContaining({
+        id: 'ext-1',
+        sourceName: 'Guide A.md',
+        externalSource: { capabilities: { getChunks: true } }
+      })
+    ]);
+    expect(patchFrames[1]?.id).toBe('ds-node-2');
+    expect(patchFrames[1]?.quoteList).toEqual([
+      expect.objectContaining({
+        id: 'ext-2',
+        sourceName: 'Guide B.md',
+        externalSource: { capabilities: { getChunks: true } }
+      })
+    ]);
+    for (const patch of patchFrames) {
+      expect(patch).not.toHaveProperty('runningTime');
+      expect(patch).not.toHaveProperty('retrievalResults');
+      const quoteList = Array.isArray(patch.quoteList) ? patch.quoteList : [];
+      const quote = quoteList[0];
+      expect(quote).not.toHaveProperty('q');
+      expect(quote.externalSource).not.toHaveProperty('sourceUrl');
+      expect(quote).not.toHaveProperty('metadata');
+      expect(quote).not.toHaveProperty('externalTargetFingerprint');
+    }
+  });
+
+  it.each([
+    { label: 'ordinary restricted public share', responseAllData: false },
+    { label: 'workflowTool restricted public share', responseAllData: true }
+  ])(
+    'emits cited quote patch frames for backfilled Epoch 1 memoized datasetSearchNode during cross-epoch recovery ($label)',
+    async ({ responseAllData }) => {
+      const teamId = createEntityId();
+      const appId = createEntityId();
+      const chatId = `chat-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+      const responseChatItemId = `item-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+      const runId = `run-recovery-patch-${responseAllData ? 'tool' : 'share'}`;
+
+      mocks.findAppById.mockResolvedValueOnce({
+        _id: appId,
+        name: 'Test App',
+        type: responseAllData ? AppTypeEnum.workflowTool : AppTypeEnum.simple,
+        teamId,
+        tmbId: 'tmb-owner'
+      } as AppFindByIdResult);
+
+      // 预先落库 Epoch 1 的 datasetSearchNode（跨代恢复命中备忘时不会进入 Epoch 2 的 dispatchRes.flatNodeResponses）
+      await injectRepo(ChatItemResponseRepoToken).createMany({
+        items: [
+          {
+            teamId,
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: appId,
+            chatId,
+            chatItemDataId: responseChatItemId,
+            data: {
+              id: 'ds-epoch1-memo',
+              nodeId: 'n-search-1',
+              moduleName: 'Memoized External Search',
+              moduleType: FlowNodeTypeEnum.datasetSearchNode,
+              runningTime: 0.3,
+              runId,
+              runEpoch: 1,
+              quoteList: [
+                {
+                  id: 'ext-epoch1-cited',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-1',
+                  sourceName: 'Epoch1 Cited.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 0,
+                  score: [],
+                  externalTargetFingerprint: 'v1:epoch1-secret-fp',
+                  metadata: { internalOnly: 'hide-me' },
+                  externalSource: {
+                    documentId: 'doc-1',
+                    sourceUrl: 'https://internal.example.com/epoch1',
+                    chunkId: 'rc-1',
+                    capabilities: { getChunks: true, getDocument: true }
+                  }
+                },
+                {
+                  id: 'ext-epoch1-uncited',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-2',
+                  sourceName: 'Epoch1 Uncited.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 1,
+                  score: [],
+                  externalSource: {}
+                }
+              ],
+              retrievalResults: [
+                {
+                  id: 'cand-epoch1',
+                  datasetId: 'ds-1',
+                  collectionId: 'external:ds-1:doc-3',
+                  sourceName: 'Candidate.md',
+                  q: '',
+                  a: '',
+                  chunkIndex: 0,
+                  score: [],
+                  externalSource: {}
+                }
+              ]
+            }
+          }
+        ]
+      });
+
+      // Epoch 2 仅完成后续 AI 节点，flatNodeResponses 不再包含已备忘的 Epoch 1 检索节点
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [
+          { text: { content: 'Recovered answer citing [ext-epoch1-cited](CITE)' } }
+        ],
+        newVariables: {},
+        durationSeconds: 0.2,
+        flatNodeResponses: [],
+        workflowRuntimeSummary: {}
+      });
+
+      const { frames } = await runAppChat(
+        {
+          teamId,
+          appId,
+          runId,
+          epoch: 2,
+          chatId,
+          responseChatItemId,
+          apiVersion: 'v2',
+          stream: true,
+          detail: true,
+          shareId: 'share-recovery-1',
+          responseAllData,
+          showCite: true,
+          showFullText: false,
+          shouldPersistChatRound: true,
+          shouldGenerateTitle: false
+        },
+        {
+          isRecovery: true
+        }
+      );
+
+      const terminalIndex = frames.findIndex((frame) => frame.kind === 'terminal');
+      expect(terminalIndex).toBeGreaterThan(0);
+
+      const patchFrames = frames
+        .slice(0, terminalIndex)
+        .filter((frame) => frame.kind === 'sse')
+        .flatMap(
+          (frame) => (frame.payload as { items: Array<{ event?: string; data: string }> }).items
+        )
+        .filter((item) => item.event === SseResponseEventEnum.flowNodeResponse)
+        .map((item) => {
+          const parsed: unknown = JSON.parse(item.data);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Expected flowNodeResponse patch object');
+          }
+          return parsed as Record<string, unknown>;
+        });
+
+      expect(patchFrames).toHaveLength(1);
+      expect(patchFrames[0]).toMatchObject({
+        id: 'ds-epoch1-memo',
+        nodeId: 'n-search-1',
+        moduleName: 'Memoized External Search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode
+      });
+      expect(patchFrames[0]).not.toHaveProperty('runningTime');
+      expect(patchFrames[0]).not.toHaveProperty('retrievalResults');
+
+      const quoteList = Array.isArray(patchFrames[0]?.quoteList) ? patchFrames[0].quoteList : [];
+      expect(quoteList).toHaveLength(1);
+      expect(quoteList[0]).toMatchObject({
+        id: 'ext-epoch1-cited',
+        sourceName: 'Epoch1 Cited.md',
+        externalSource: { capabilities: { getChunks: true } }
+      });
+      expect(quoteList[0]).not.toHaveProperty('q');
+      expect(quoteList[0].externalSource).toEqual({ capabilities: { getChunks: true } });
+      expect(quoteList[0]).not.toHaveProperty('metadata');
+      expect(quoteList[0]).not.toHaveProperty('externalTargetFingerprint');
+    }
+  );
 });

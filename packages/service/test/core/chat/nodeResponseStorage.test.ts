@@ -13,7 +13,7 @@ import {
   SearchScoreTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { filterPublicNodeResponseData } from '@fastgpt/global/core/chat/utils';
+import { filterPublicNodeResponseData } from '@fastgpt/service/core/chat/responseProjection';
 import {
   ChatHistoryItemResSchema,
   type ChatHistoryItemResType
@@ -122,6 +122,64 @@ describe('createChatItemResponseRows', () => {
     expect(response.quoteList?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.retrievalResults?.[0]).not.toHaveProperty('synonymMappings');
     expect(response.quoteList?.[0]).not.toHaveProperty('q');
+  });
+
+  it('persists only external locator/capability metadata and fingerprint on quoteList without storing q or arbitrary metadata', async () => {
+    const externalQuote = {
+      id: 'ext-chunk-1',
+      datasetId: 'ext-dataset-id',
+      collectionId: 'external:ext-dataset-id:Handbook',
+      sourceName: 'Handbook',
+      chunkIndex: 0,
+      score: [],
+      q: 'External readonly quote content',
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
+      metadata: { author: 'ops' },
+      externalSource: {
+        sourceUrl: 'https://docs.example.com/handbook',
+        documentId: 'doc-ext-1',
+        chunkId: 'seg-1',
+        capabilities: { getDocument: true, getChunks: true }
+      }
+    };
+    const createMany = vi.fn().mockResolvedValue(1);
+    const writer = new WorkflowNodeResponseWriter({
+      ...base,
+      batchSize: 1,
+      repo: { createMany }
+    });
+    await writer.record([
+      makeResponse({
+        id: 'ext-search',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        quoteList: [externalQuote],
+        retrievalResults: [externalQuote]
+      })
+    ]);
+    const savedQuote = createMany.mock.calls[0][0].items[0].data.quoteList?.[0];
+    expect(savedQuote).toMatchObject({
+      id: 'ext-chunk-1',
+      externalTargetFingerprint: 'v1:0123456789abcdef0123456789abcdef',
+      externalSource: {
+        documentId: 'doc-ext-1',
+        sourceUrl: 'https://docs.example.com/handbook',
+        chunkId: 'seg-1',
+        capabilities: { getDocument: true, getChunks: true }
+      }
+    });
+    expect(savedQuote).not.toHaveProperty('q');
+    expect(savedQuote).not.toHaveProperty('metadata');
+
+    const savedCandidate = createMany.mock.calls[0][0].items[0].data.retrievalResults?.[0];
+    expect(savedCandidate).toMatchObject({
+      id: 'ext-chunk-1',
+      sourceName: 'Handbook',
+      externalSource: {}
+    });
+    expect(savedCandidate).not.toHaveProperty('q');
+    expect(savedCandidate).not.toHaveProperty('metadata');
+    expect(savedCandidate.externalSource).toEqual({});
+    expect(savedCandidate).not.toHaveProperty('externalTargetFingerprint');
   });
 
   it('preserves collectionType and valid media metadata in slim quotes while dropping q/a and redundant time strings', async () => {

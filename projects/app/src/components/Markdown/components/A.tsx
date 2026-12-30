@@ -1,3 +1,4 @@
+import type { SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
 import {
   Button,
   Link,
@@ -17,6 +18,8 @@ import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { useTranslation } from 'next-i18next';
 import React, { useMemo } from 'react';
 import { getQuoteData } from '@/web/core/dataset/api/data';
+import { getExternalQuoteChunks } from '@/web/core/chat/record/api';
+import { resolveExternalQuoteChunkDisplay } from '@/web/core/chat/record/externalQuote';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 import Markdown from '..';
@@ -31,11 +34,18 @@ type MarkdownChatAuthData = ResolvedChatAuthTargetInput & {
   chatItemDataId: string;
 };
 
+export type ExternalCiteQuoteData = Pick<
+  SearchDataResponseQuoteListItemType,
+  'id' | 'sourceName' | 'sourceId' | 'datasetId' | 'collectionId' | 'externalSource'
+>;
+
 export type AProps = {
   /** 快捷问题点击由渲染方处理；未提供时空链接只展示文本。 */
   onSendQuestion?: (text: string) => void;
   chatAuthData?: MarkdownChatAuthData;
   allowedCitationIds?: Set<string>;
+  /** 第三方只读知识库引用元信息（按 chunk id 索引），悬浮预览按能力声明走按需透传接口或提示不支持，绝不请求本地 getQuoteData。 */
+  externalQuoteMap?: Map<string, ExternalCiteQuoteData>;
   onOpenCiteModal?: (e?: {
     collectionId?: string;
     sourceId?: string;
@@ -82,11 +92,13 @@ const getLinkTextContent = (children: React.ReactNode): string => {
 const CiteLink = React.memo(function CiteLink({
   id,
   chatAuthData,
+  externalQuoteMap,
   onOpenCiteModal,
   showAnimation
 }: { id: string; showAnimation?: boolean } & AProps) {
   const { t } = useTranslation();
   const { isPc } = useSystem();
+  const externalQuote = externalQuoteMap?.get(id);
 
   const { isOpen, onOpen, onClose } = useDisclosure();
   const {
@@ -96,9 +108,56 @@ const CiteLink = React.memo(function CiteLink({
   } = useRequest((id: string) => getQuoteData({ id, ...chatAuthData }), {
     manual: true
   });
+  const {
+    data: externalChunkItem,
+    loading: externalLoading,
+    error: externalError,
+    runAsync: getExternalChunkById
+  } = useRequest(
+    async (quoteId: string) => {
+      if (!chatAuthData) return undefined;
+      const res = await getExternalQuoteChunks({
+        ...chatAuthData,
+        quoteIds: [quoteId]
+      });
+      return res.items[0];
+    },
+    {
+      manual: true
+    }
+  );
+  const isExternalQuote = Boolean(externalQuote);
+  const canReadExternalChunk = Boolean(externalQuote?.externalSource?.capabilities?.getChunks);
+  const isContentLoading = (isExternalQuote ? externalLoading : loading) || showAnimation;
+  const externalDisplay = useMemo(() => {
+    if (!isExternalQuote) return { content: '', statusTipKey: undefined };
+    return resolveExternalQuoteChunkDisplay({
+      canReadExternalChunk,
+      fetchedChunk: externalChunkItem,
+      hasError: Boolean(externalError),
+      hasAuth: Boolean(chatAuthData),
+      isLoading: externalLoading
+    });
+  }, [
+    canReadExternalChunk,
+    chatAuthData,
+    externalChunkItem,
+    externalError,
+    externalLoading,
+    isExternalQuote
+  ]);
+  const externalStatusMessage = externalDisplay.statusTipKey
+    ? t(externalDisplay.statusTipKey)
+    : undefined;
   const sourceData = useMemo(
-    () => getCollectionSourceData(datasetCiteData?.collection),
-    [datasetCiteData?.collection]
+    () =>
+      externalQuote
+        ? {
+            sourceId: externalQuote.sourceId ?? '',
+            sourceName: externalQuote.sourceName ?? ''
+          }
+        : getCollectionSourceData(datasetCiteData?.collection),
+    [datasetCiteData?.collection, externalQuote]
   );
   const icon = useMemo(
     () =>
@@ -117,7 +176,7 @@ const CiteLink = React.memo(function CiteLink({
     });
   };
 
-  if (!isObjectId(id)) {
+  if (!externalQuote && !isObjectId(id)) {
     return <></>;
   }
 
@@ -168,6 +227,17 @@ const CiteLink = React.memo(function CiteLink({
       onOpen={() => {
         onOpen();
         if (showAnimation) return;
+        if (externalQuote) {
+          if (
+            canReadExternalChunk &&
+            chatAuthData &&
+            externalChunkItem?.status !== 'ok' &&
+            !externalLoading
+          ) {
+            void getExternalChunkById(id);
+          }
+          return;
+        }
         getQuoteDataById(id);
       }}
       trigger={'hover'}
@@ -175,7 +245,7 @@ const CiteLink = React.memo(function CiteLink({
     >
       <PopoverTrigger>{citeButton}</PopoverTrigger>
       <PopoverContent boxShadow={'lg'} w={'368px'} maxW={'90vw'} py={4}>
-        <MyBox isLoading={loading || showAnimation}>
+        <MyBox isLoading={isContentLoading}>
           <PopoverArrow />
           <PopoverBody py={0} px={0} fontSize={'sm'}>
             <Flex px={4} pb={1} alignItems={'center'} justifyContent={'space-between'} gap={2}>
@@ -214,8 +284,8 @@ const CiteLink = React.memo(function CiteLink({
                     quoteId: id,
                     sourceId: sourceData.sourceId,
                     sourceName: sourceData.sourceName,
-                    datasetId: datasetCiteData?.collection.datasetId,
-                    collectionId: datasetCiteData?.collection._id
+                    datasetId: externalQuote?.datasetId ?? datasetCiteData?.collection.datasetId,
+                    collectionId: externalQuote?.collectionId ?? datasetCiteData?.collection._id
                   });
                 }}
               >
@@ -223,13 +293,25 @@ const CiteLink = React.memo(function CiteLink({
               </Button>
             </Flex>
             <Box
-              minH={loading || showAnimation ? '80px' : undefined}
+              minH={isContentLoading ? '80px' : undefined}
               maxH={'240px'}
               overflowY={'auto'}
               px={4}
             >
-              <Markdown source={datasetCiteData?.q} />
-              {datasetCiteData?.a && <Markdown source={datasetCiteData?.a} />}
+              {isExternalQuote ? (
+                externalStatusMessage ? (
+                  <Box py={2} fontSize={'xs'} color={'myGray.500'}>
+                    {externalStatusMessage}
+                  </Box>
+                ) : externalDisplay.content ? (
+                  <Markdown source={externalDisplay.content} />
+                ) : null
+              ) : (
+                <>
+                  <Markdown source={datasetCiteData?.q} />
+                  {datasetCiteData?.a && <Markdown source={datasetCiteData?.a} />}
+                </>
+              )}
             </Box>
           </PopoverBody>
         </MyBox>
@@ -242,6 +324,7 @@ const A = ({
   children,
   chatAuthData,
   allowedCitationIds,
+  externalQuoteMap,
   onOpenCiteModal,
   onSendQuestion,
   showAnimation,
@@ -276,6 +359,7 @@ const A = ({
       <CiteLink
         id={normalizedId}
         chatAuthData={chatAuthData}
+        externalQuoteMap={externalQuoteMap}
         onOpenCiteModal={onOpenCiteModal}
         showAnimation={showAnimation}
       />

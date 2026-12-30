@@ -1,6 +1,7 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -28,12 +29,13 @@ async function handler(
     bodySchema: EnableCollectionPermissionBodySchema
   }).body;
 
-  const { teamId, tmbId } = await authDataset({
+  const { teamId, tmbId, dataset } = await authDataset({
     req,
     authToken: true,
     datasetId,
     per: ManagePermissionVal
   });
+  assertWritableDataset(dataset);
 
   const { collectionCount } = await enableDatasetCollectionPermissions({
     teamId: String(teamId),

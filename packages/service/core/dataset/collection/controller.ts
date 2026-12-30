@@ -99,6 +99,7 @@ import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDeletableParseRawTextS3Key } from '../training/mongo/progress';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
+import { assertWritableDataset } from '../externalDataset/service';
 import {
   assertActiveMemberInTx,
   runMemberResourceWriteTransaction,
@@ -608,6 +609,8 @@ export const prepareCollectionInsertInput = async ({
   maxChunks?: number;
   estimatedChunkCount?: number;
 }) => {
+  assertWritableDataset(dataset);
+
   const {
     agentModelData,
     embeddingModelData,
@@ -745,6 +748,8 @@ export const createCollectionAndInsertData = async ({
   /** 成员写屏障状态校验口径；交互式路径默认 `active`，后台定时同步显式传 `notLeft`。 */
   memberWriteCheckMode?: MemberWriteBarrierCheckMode;
 }): Promise<CreateCollectionWithResultResponseType> => {
+  assertWritableDataset(dataset);
+
   const needsParse = !rawText && !importedTable && !imageIds;
   if (asyncStaging && !needsParse) {
     if (tx) {

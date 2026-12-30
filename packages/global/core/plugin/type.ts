@@ -1,5 +1,5 @@
 import z from 'zod';
-import { strictEnum } from '../../common/zod/enum';
+import { fallbackEnum, strictEnum } from '../../common/zod/enum';
 import { i18nT } from '../../common/i18n/utils';
 import {
   I18nStringSchema as CommonI18nStringSchema,
@@ -16,6 +16,15 @@ export const I18nUnioStringSchema = z.union([I18nStringSchema, z.string()]);
 
 export const PluginTextSchema = z.union([z.string(), CommonI18nStringSchema.partial()]);
 export type PluginTextType = z.infer<typeof PluginTextSchema>;
+
+// Web 与 Global 只读取权限名。运行时授权仍由服务端 SDK 处理。
+export const PluginPermissionReadSchema = fallbackEnum([
+  'userInfo:read',
+  'teamInfo:read',
+  'model:invoke',
+  'dataset:read',
+  'file-upload:allow'
+] as const);
 
 export const PluginToolTagSchema = z.object({
   tagId: z.string(),

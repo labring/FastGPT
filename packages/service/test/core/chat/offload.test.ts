@@ -346,4 +346,90 @@ describe('chat response & subagent per-row S3 offload', () => {
     expect([san[1], san[2]]).toEqual([errs[1], errs[2]]);
     expect(san[3]).toMatchObject({ message: 'hint' });
   });
+
+  it('preserves external dataset quote preview, quoteAuth fingerprint, and hydrated externalSource.chunkId across S3 offload', async () => {
+    const extSrc = makeMem();
+    const rowId = createEntityId();
+    const extQuote = {
+      id: 'ext-chunk-1',
+      datasetId: createEntityId(),
+      collectionId: 'external:ds-1:doc-1',
+      sourceName: 'Remote Guide.pdf',
+      chunkIndex: 3,
+      score: [],
+      externalTargetFingerprint: 'v1:fp-abc123',
+      externalSource: {
+        sourceUrl: 'https://kb.example.com/docs/1',
+        documentId: 'doc-1',
+        pluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
+        chunkId: 'rc-99',
+        capabilities: { getDocument: true, getChunks: true }
+      }
+    };
+    const bigNode = {
+      id: 'ds-ext-root',
+      nodeId: 'n-ds',
+      moduleName: 'External Search',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      textOutput: 'x'.repeat(2048),
+      quoteList: [extQuote],
+      childrenResponses: [
+        {
+          id: 'ds-ext-child',
+          parentId: 'ds-ext-root',
+          nodeId: 'n-ds-child',
+          moduleName: 'Nested External Search',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          quoteList: [{ ...extQuote, id: 'ext-chunk-2' }]
+        }
+      ]
+    };
+
+    const [offloaded] = await offloadNodeResponseItems({
+      ...scope,
+      items: [{ _id: rowId, data: bigNode }],
+      thresholdBytes: 256,
+      source: extSrc
+    });
+    expect(offloaded.offloadKey).toBe(keyOf(rowId));
+
+    // Root skeleton preserves both preview display fields AND quoteAuth fingerprint/locator fields
+    expect(offloaded.data?.quoteList).toEqual([
+      expect.objectContaining({
+        id: 'ext-chunk-1',
+        externalTargetFingerprint: 'v1:fp-abc123',
+        externalSource: {
+          documentId: 'doc-1',
+          sourceUrl: 'https://kb.example.com/docs/1',
+          pluginName: { en: 'Dify', 'zh-CN': 'Dify 知识库' },
+          chunkId: 'rc-99',
+          capabilities: { getDocument: true, getChunks: true }
+        }
+      })
+    ]);
+    // Nested child skeleton preserves quoteAuth fields required for external quote verification
+    const childSkeleton = (offloaded.data?.childrenResponses as Record<string, unknown>[])?.[0];
+    expect(childSkeleton?.quoteList).toEqual([
+      expect.objectContaining({
+        id: 'ext-chunk-2',
+        externalTargetFingerprint: 'v1:fp-abc123',
+        externalSource: {
+          documentId: 'doc-1',
+          chunkId: 'rc-99',
+          capabilities: { getDocument: true, getChunks: true }
+        }
+      })
+    ]);
+
+    // Hydrated full node keeps externalSource.chunkId on external quote without q
+    const [hydrated] = await hydrateNodeResponseRows({
+      ...scope,
+      rows: [offloaded],
+      source: extSrc
+    });
+    expect((hydrated.data?.quoteList as Record<string, unknown>[])?.[0]).toMatchObject({
+      id: 'ext-chunk-1',
+      externalSource: { chunkId: 'rc-99' }
+    });
+  });
 });

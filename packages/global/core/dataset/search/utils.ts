@@ -3,7 +3,7 @@ import { ModelErrEnum } from '../../../common/error/code/model';
 import { UserConfigError, UserError } from '../../../common/error/utils';
 import { i18nT } from '../../../common/i18n/utils';
 import { optionalFallbackEnum } from '../../../common/zod/enum';
-import { SearchScoreTypeEnum } from '../constants';
+import { DatasetTypeEnum, SearchScoreTypeEnum } from '../constants';
 import { type SearchDataResponseItemType } from '../type';
 
 /** 跨 Embedding 联合检索时系统默认重排模型的可用状态读契约（目录响应与业务状态单一来源，兼容旧目录缺字段与未知值）。 */
@@ -80,20 +80,34 @@ export const normalizeRerankCandidateNum = (value?: number | null) => {
 };
 
 /**
- * 判断已选有效知识库是否包含 2 个及以上不同的 Embedding 模型。
- * 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
+ * 判断已选有效知识库是否包含 2 个及以上不同的召回源：
+ * - 同种 Embedding 模型的原生知识库合并为 1 个召回源；
+ * - 每个外部知识库（`externalDataset`）独立作为 1 个召回源（跨外部库或原生 + 外部库均需重排统一打分）；
+ * - 忽略已失效/异常（error）条目；`modelId` 缺失时回退兼容历史 `vectorModel.model`；前后端共用同一口径。
  */
 export const hasMultipleDatasetEmbeddingModels = (
-  datasets?: ReadonlyArray<{ error?: unknown; vectorModel?: { modelId?: string; model?: string } }>
+  datasets?: ReadonlyArray<{
+    datasetId?: string;
+    _id?: string;
+    type?: string;
+    error?: unknown;
+    vectorModel?: { modelId?: string; model?: string };
+  }>
 ): boolean => {
   if (!datasets || datasets.length < 2) return false;
-  const modelKeys = new Set<string>();
+  const sourceKeys = new Set<string>();
+  let externalIndex = 0;
   for (const dataset of datasets) {
     if (dataset.error) continue;
-    const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
-    if (!modelKey) continue;
-    modelKeys.add(modelKey);
-    if (modelKeys.size >= 2) return true;
+    if (dataset.type === DatasetTypeEnum.externalDataset) {
+      const externalId = dataset.datasetId?.trim() || dataset._id?.trim() || `${externalIndex++}`;
+      sourceKeys.add(`external:${externalId}`);
+    } else {
+      const modelKey = dataset.vectorModel?.modelId?.trim() || dataset.vectorModel?.model?.trim();
+      if (!modelKey) continue;
+      sourceKeys.add(`embedding:${modelKey}`);
+    }
+    if (sourceKeys.size >= 2) return true;
   }
   return false;
 };

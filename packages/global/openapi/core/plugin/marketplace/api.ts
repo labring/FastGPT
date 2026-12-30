@@ -2,14 +2,17 @@ import z from 'zod';
 import { IntSchema } from '../../../../common/zod';
 import { optionalFallbackEnum } from '../../../../common/zod/enum';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
-import { PluginTextSchema, PluginToolTagSchema } from '../../../../core/plugin/type';
+import {
+  PluginPermissionReadSchema,
+  PluginTextSchema,
+  PluginToolTagSchema
+} from '../../../../core/plugin/type';
 import {
   MARKETPLACE_PLUGIN_TYPES,
   MarketplacePluginTypeReadSchema,
   MarketplacePluginTypeStrictSchema
 } from '../../../../core/plugin/marketplace/type';
 import { I18nStringSchema } from '../../../../common/i18n/type';
-import { PluginPermissionListSchema } from '../../../../sdk/fastgpt-plugin';
 
 export const MarketplaceOfficialSource = 'official';
 export const MarketplaceCommunitySource = 'community';
@@ -167,10 +170,13 @@ export const MarketplaceToolDetailItemSchema = MarketplaceToolBaseSchema.extend(
     example: { en: 'Initial release', 'zh-CN': '首次发布' },
     description: '版本更新说明'
   }),
-  permission: PluginPermissionListSchema.optional().meta({
-    example: ['userInfo:read'],
-    description: '工具运行所需的 FastGPT 权限'
-  }),
+  permission: z
+    .array(PluginPermissionReadSchema)
+    .optional()
+    .meta({
+      example: ['userInfo:read'],
+      description: '工具运行所需的 FastGPT 权限'
+    }),
   readme: z.string().meta({
     example: 'https://example.com/readme.md',
     description: 'README 内容或地址'
@@ -201,7 +207,8 @@ export const MarketplaceToolDetailSchema = z.object({
 export const GetMarketplaceToolsBodySchema = createPaginationSchema({
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
-    description: '插件类型：系统工具 (tool) 或内容审核 (moderation)'
+    description:
+      '插件类型，支持系统工具 (tool)、内容审核 (moderation) 和第三方知识库 (externalDataset)'
   }),
   searchKey: z.string().optional().meta({
     example: 'search',
@@ -223,6 +230,18 @@ export const MarketplaceToolsResponseSchema = PaginationResponseSchema(
 );
 export type MarketplaceToolsResponseType = z.infer<typeof MarketplaceToolsResponseSchema>;
 
+// 旧版列表省略 type 时沿用请求的页签。显式的 null 和未知值仍由读契约降级为 unknown。
+export const getMarketplaceToolsResponseSchema = (
+  type: GetMarketplaceToolsBodyType['type'] = 'tool'
+) =>
+  type === 'tool'
+    ? MarketplaceToolsResponseSchema
+    : PaginationResponseSchema(
+        MarketplaceToolListItemSchema.extend({
+          type: MarketplacePluginTypeReadSchema.default(type)
+        })
+      );
+
 /* ============================================================================
  * API: 获取 Marketplace 工具详情
  * Route: GET /marketplace/api/tool/detail
@@ -242,7 +261,7 @@ export const GetMarketplaceToolDetailQuerySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type GetMarketplaceToolDetailQueryType = z.infer<typeof GetMarketplaceToolDetailQuerySchema>;
@@ -289,7 +308,11 @@ export const GetMarketplaceDownloadUrlsBodySchema = z.object({
     .meta({
       example: ['fastgpt-web-search', 'fastgpt-image-tool'],
       description: '需要下载的工具 ID 列表'
-    })
+    }),
+  type: MarketplacePluginTypeStrictSchema.optional().meta({
+    example: 'tool',
+    description: '插件类型（tool / moderation / externalDataset）；省略时默认查询系统工具'
+  })
 });
 export type GetMarketplaceDownloadUrlsBodyType = z.infer<
   typeof GetMarketplaceDownloadUrlsBodySchema
@@ -348,7 +371,7 @@ export const DeleteMarketplacePkgBodySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   }),
   etag: z.string().trim().min(1).optional().meta({
     example: 'abcdef123456',
@@ -405,7 +428,7 @@ export const GetMarketplaceToolVersionsQuerySchema = z.object({
   }),
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
-    description: '插件类型 (tool 或 moderation)'
+    description: '插件类型 (tool、moderation 或 externalDataset)'
   })
 });
 export type GetMarketplaceToolVersionsQueryType = z.infer<

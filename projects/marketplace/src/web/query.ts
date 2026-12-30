@@ -1,9 +1,11 @@
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
+
 export type MarketplaceDetailQuery = {
   pluginId?: string;
   version?: string;
 };
 
-export type MarketplaceTab = 'tool' | 'moderation';
+export type MarketplaceTab = MarketplacePluginType;
 
 export type MarketplacePageQuery = MarketplaceDetailQuery & {
   search?: string;
@@ -31,13 +33,13 @@ export const buildMarketplaceQueryString = ({
 }: MarketplacePageQuery) => {
   const params: Array<[string, string]> = [];
 
-  if (type === 'moderation') {
-    params.push(['type', 'moderation']);
+  if (type && type !== 'tool') {
+    params.push(['type', type]);
   }
   if (search) {
     params.push(['search', search]);
   }
-  if (type !== 'moderation' && tags && tags.length > 0) {
+  if ((!type || type === 'tool') && tags && tags.length > 0) {
     params.push(['tags', tags.join(',')]);
   }
   if (source) {

@@ -11,7 +11,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppChatConfigType, AppTypeRead } from '@fastgpt/global/core/app/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import { type SearchDataResponseQuoteListItemType } from '@fastgpt/global/core/dataset/type';
+import type {
+  ExternalSourceType,
+  SearchDataResponseQuoteListItemType
+} from '@fastgpt/global/core/dataset/type';
 import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import type { WorkflowBuilderVersion } from '@fastgpt/global/core/workflow/builder/type';
@@ -82,12 +85,22 @@ export type GetCollectionQuoteDataProps = GetQuoteDataBasicProps & {
   sourceName: string;
   datasetId: string;
 };
+export type GetExternalQuoteSourceDataProps = GetQuoteDataBasicProps & {
+  quoteId?: string;
+  collectionId: string;
+  datasetId: string;
+  externalSource: ExternalSourceType & { documentId: string };
+  sourceName: string;
+};
 export type GetAllQuoteDataProps = GetQuoteDataBasicProps & {
   collectionIdList: string[];
   sourceId?: string;
   sourceName?: string;
 };
-export type GetQuoteProps = GetAllQuoteDataProps | GetCollectionQuoteDataProps;
+export type GetQuoteProps =
+  | GetAllQuoteDataProps
+  | GetCollectionQuoteDataProps
+  | GetExternalQuoteSourceDataProps;
 export type QuoteDataType = {
   rawSearch: SearchDataResponseQuoteListItemType[];
   metadata: GetQuoteProps;

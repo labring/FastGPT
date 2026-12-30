@@ -177,6 +177,7 @@
   "admin_toolset_badge": "工具集 · {{count}} 子工具",
   "admin_type_and_source": "类型 / 来源",
   "admin_type_col": "类型",
+  "admin_type_external_dataset_full": "外部知识库 (externalDataset)",
   "admin_type_moderation_full": "内容审核 (moderation)",
   "admin_type_tool_full": "系统工具 (tool)",
   "admin_updated_col": "最近更新",
@@ -190,11 +191,13 @@
   "plugin_development": "插件开发教程",
   "plugin_offline_tips": "您的系统无法直接访问插件市场数据，\n请手动复制网址并前往，以获得更多插件",
   "plugin_offline_url": "网址",
+  "tab_external_dataset": "外部知识库",
   "tab_moderation": "内容审核",
   "tab_system_tool": "系统工具",
   "toolkit_marketplace_search_placeholder": "搜索插件",
   "toolkit_marketplace_submit_request": "提交需求",
   "toolkit_marketplace_title": "探索更多插件",
   "toolkit_uninstalled_only": "仅看未安装",
-  "toolkit_updatable": "可更新"
+  "toolkit_updatable": "可更新",
+  "confirm_disable_external_dataset_with_refs": "当前有 {{count}} 个知识库正在使用该插件。停用后不会删除这些知识库，但它们的检索将暂时不可用，确认继续停用吗？"
 }

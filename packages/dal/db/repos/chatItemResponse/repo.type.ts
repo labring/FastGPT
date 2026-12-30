@@ -11,6 +11,7 @@ import type {
 } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
+  ExternalSourceSchema,
   DatasetSearchModeReadSchema,
   DatasetSearchModeWriteSchema,
   SearchDataResponseQuoteScoreSchema
@@ -66,6 +67,7 @@ const chatItemResponsePreviewQuoteShape = {
   datasetId: z.string().optional().catch(undefined),
   sourceId: z.string().optional().catch(undefined),
   sourceName: z.string().optional().catch(undefined),
+  externalSource: ExternalSourceSchema.optional().catch(undefined),
   chunkIndex: z.number().optional().catch(undefined),
   score: SearchDataResponseQuoteScoreSchema.optional().catch(undefined),
   metadata: z.record(z.string(), z.unknown()).optional().catch(undefined)
@@ -74,7 +76,11 @@ const chatItemResponsePreviewQuoteShape = {
 const ChatItemResponsePreviewQuoteItemSchema = z
   .custom<Record<string, unknown>>(isPlainObject)
   .pipe(z.object(chatItemResponsePreviewQuoteShape))
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    if (normalized.externalSource) delete normalized.metadata;
+    return normalized;
+  });
 export type ChatItemResponsePreviewQuoteItem = z.infer<
   typeof ChatItemResponsePreviewQuoteItemSchema
 >;
@@ -92,6 +98,9 @@ const ChatItemResponseReadQuoteItemSchema = z
   .pipe(
     z.looseObject({
       ...chatItemResponsePreviewQuoteShape,
+      q: z.string().optional().catch(undefined),
+      metadata: z.record(z.string(), z.unknown()).optional().catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
       retrievalRank: z.number().optional().catch(undefined)
     })
   )
@@ -330,10 +339,31 @@ const ChatItemResponseQuoteAuthQuoteItemSchema = z
   .pipe(
     z.object({
       id: ChatItemResponseQuoteEntityIdSchema,
-      collectionId: ChatItemResponseQuoteEntityIdSchema
+      collectionId: ChatItemResponseQuoteEntityIdSchema,
+      datasetId: z.string().optional().catch(undefined),
+      externalSource: ExternalSourceSchema.pick({
+        documentId: true,
+        chunkId: true,
+        capabilities: true
+      })
+        .optional()
+        .catch(undefined),
+      externalTargetFingerprint: z.string().optional().catch(undefined),
+      chunkIndex: z.number().optional().catch(undefined),
+      sourceName: z.string().optional().catch(undefined)
     })
   )
-  .transform(omitUndefinedEntries);
+  .transform((item) => {
+    const normalized = omitUndefinedEntries(item);
+    // 原生知识库引文鉴权仅需 id/collectionId；第三方外部知识库额外保留目标绑定校验与原文/分块定位最小字段。
+    if (!normalized.externalSource) {
+      delete normalized.datasetId;
+      delete normalized.externalTargetFingerprint;
+      delete normalized.chunkIndex;
+      delete normalized.sourceName;
+    }
+    return normalized;
+  });
 export type ChatItemResponseQuoteAuthQuoteItem = z.infer<
   typeof ChatItemResponseQuoteAuthQuoteItemSchema
 >;

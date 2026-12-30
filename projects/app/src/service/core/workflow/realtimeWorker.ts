@@ -40,7 +40,11 @@ import {
   removeEmptyUserInput,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
-import { selectEffectiveNodeResponseRows } from '@fastgpt/global/core/chat/utils/mergeNode';
+import { sanitizeNodeResponseQuotes } from '@fastgpt/service/core/chat/responseProjection';
+import {
+  getChildrenResponses,
+  selectEffectiveNodeResponseRows
+} from '@fastgpt/global/core/chat/utils/mergeNode';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
 import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -106,12 +110,42 @@ import { updateApiKeyUsageById } from '@fastgpt/service/support/openapi/tools';
 import { addOutLinkUsage, pushResult2Remote } from '@fastgpt/service/support/outLink/tools';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import {
+  filterWorkflowFinalResponseData,
   getWorkflowFinalResponseData,
   getWorkflowFinalResponseError,
   shouldRetainWorkflowNodeResponses
 } from './nodeResponse';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+
+/** 将已归并（含跨代恢复历史备忘节点）的节点详情树摊平为含 `parentId` 的扁平数组，供终态引用补丁帧统一裁剪。 */
+const flattenNodeResponsesForQuotePatch = (
+  nodes: readonly ChatHistoryItemResType[],
+  parentId?: string
+): ChatHistoryItemResType[] => {
+  const result: ChatHistoryItemResType[] = [];
+  for (const node of nodes) {
+    const resolvedParentId = node.parentId ?? parentId;
+    const {
+      childrenResponses: _childrenResponses,
+      pluginDetail: _pluginDetail,
+      toolDetail: _toolDetail,
+      loopDetail: _loopDetail,
+      parallelDetail: _parallelDetail,
+      loopRunDetail: _loopRunDetail,
+      ...flatNode
+    } = node;
+    result.push({
+      ...flatNode,
+      ...(resolvedParentId !== undefined ? { parentId: resolvedParentId } : {})
+    });
+    const children = getChildrenResponses(node);
+    if (children.length > 0) {
+      result.push(...flattenNodeResponsesForQuotePatch(children, node.id || resolvedParentId));
+    }
+  }
+  return result;
+};
 
 type RealtimeRunExecutionProps<T extends WorkflowAppChatRunInput | WorkflowAppTestRunInput> =
   RealtimeWorkerExecutionOptions & {
@@ -460,7 +494,10 @@ export const executeAppChatRealtimeRun = async ({
                 input.responseAllData &&
                 input.authType !== AuthUserTypeEnum.outLink &&
                 !input.shareId,
-              responseDetail: input.showCite
+              responseDetail: input.showCite,
+              ...(input.showFullText !== undefined ? { showFullText: input.showFullText } : {}),
+              canDownloadSource: input.canDownloadSource,
+              isPublicShare: Boolean(input.shareId)
             }
           : {}),
         nodeResponseWriteConfig: {
@@ -713,10 +750,48 @@ export const executeAppChatRealtimeRun = async ({
         await runtimeOptions.setResult(resultPayload);
       }
 
+      const isPublicShare = input.authType === AuthUserTypeEnum.outLink || Boolean(input.shareId);
+      // 仅受限 v2 分享流需按最终回答补发引用。跨代恢复使用已归并的节点树。
+      const citedQuotePatchFrames = (() => {
+        if (
+          !input.stream ||
+          input.apiVersion !== 'v2' ||
+          !isPublicShare ||
+          !input.showCite ||
+          input.showFullText === true ||
+          scheduleFailure
+        )
+          return [];
+        return filterWorkflowFinalResponseData({
+          responseData:
+            finalResponseData.length > 0
+              ? flattenNodeResponsesForQuotePatch(finalResponseData)
+              : (dispatchRes.flatNodeResponses ?? []),
+          responseDetail: true,
+          showFullText: false,
+          isPublicShare,
+          isPlugin: app.type === AppTypeEnum.workflowTool,
+          aiResponseValue: dispatchRes.assistantResponses
+        })
+          .filter((node) => Array.isArray(node.quoteList) && node.quoteList.length > 0)
+          .map((node) => ({
+            id: node.id,
+            ...(node.parentId !== undefined ? { parentId: node.parentId } : {}),
+            nodeId: node.nodeId,
+            moduleName: node.moduleName,
+            moduleType: node.moduleType,
+            quoteList: node.quoteList
+          }));
+      })();
       return {
         writeBeforeTerminal:
           input.stream && !scheduleFailure
-            ? () => prepared.controlResponseWrite(workflowSseEvent.answerStop())
+            ? () => {
+                for (const patchFrame of citedQuotePatchFrames) {
+                  prepared.controlResponseWrite(workflowSseEvent.flowNodeResponse(patchFrame));
+                }
+                prepared.controlResponseWrite(workflowSseEvent.answerStop());
+              }
             : undefined,
         terminalPayload: scheduleFailure ?? {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
@@ -732,7 +807,14 @@ export const executeAppChatRealtimeRun = async ({
               outLinkUid: input.outLinkUid,
               shareId: input.shareId,
               appName: app.name,
-              flowResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
+              flowResponses: sanitizeNodeResponseQuotes({
+                nodeResponses: stripModerationRecordsFromNodeResponses(finalResponseData),
+                isPublicShare: true,
+                showCite: input.showCite,
+                showFullText: input.showFullText,
+                canDownloadSource: input.canDownloadSource,
+                aiResponseValue: dispatchRes.assistantResponses
+              }),
               chatId: input.chatId
             });
           }
@@ -968,7 +1050,9 @@ export const executeAppTestRealtimeRun = async ({
       const scheduleFailure = getScheduleFailure(dispatchRes, input.responseChatItemId);
       if (scheduleFailure) return { terminalPayload: scheduleFailure };
       return {
-        writeBeforeTerminal: () => prepared.controlResponseWrite(workflowSseEvent.answerStop()),
+        writeBeforeTerminal: () => {
+          prepared.controlResponseWrite(workflowSseEvent.answerStop());
+        },
         terminalPayload: {
           status: dispatchRes.stopped ? 'stopped' : 'completed',
           doneEvent: SseResponseEventEnum.answer,

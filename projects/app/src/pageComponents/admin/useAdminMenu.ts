@@ -60,6 +60,7 @@ const createLabelGetter = (t?: MenuTranslateFn) => {
     menu_system_resources: t?.('admin:menu_system_resources'),
     menu_models: t?.('admin:menu_models'),
     menu_tools: t?.('admin:menu_tools'),
+    menu_external_datasets: t?.('admin:menu_external_datasets'),
     menu_migration: t?.('admin:menu_migration'),
     menu_dashboard: t?.('admin:menu_dashboard'),
     menu_ops_dashboard: t?.('admin:menu_ops_dashboard'),
@@ -173,6 +174,10 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
           {
             label: lbl('menu_tools', '系统工具'),
             value: '/admin/resources/tool'
+          },
+          {
+            label: lbl('menu_external_datasets', '外部知识库'),
+            value: '/admin/resources/external_dataset'
           },
           {
             label: lbl('menu_app_templates', '应用模板'),

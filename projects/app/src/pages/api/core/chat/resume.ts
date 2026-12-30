@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
@@ -54,15 +55,14 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
 import { reconcileTailPendingInterruptsWithCheckpoint } from '@fastgpt/service/core/chat/interrupt/service';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
-import {
-  sanitizeOutLinkChatHistoryItem,
-  transformPreviewHistories
-} from '@/global/core/chat/utils';
+import { transformPreviewHistories } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import {
   removeAIResponseCite,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import { stripInternalQuoteFieldsFromNodeResponses } from '@fastgpt/service/core/chat/responseProjection';
 import { getChatItemValueType } from '@/service/core/chat/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -163,7 +163,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     isProxy: authRes.isProxy,
     canWrite: authRes.canWrite
   });
-  const { teamId, showCite = true, canWrite = false } = authRes;
+  const { teamId, showCite = true, showFullText, canDownloadSource, canWrite = false } = authRes;
   const isOutLink = authRes.authType === AuthUserTypeEnum.outLink;
   const canReadModerationRecords = Boolean(canWrite);
   const resolvedSourceId = authRes.sourceId;
@@ -223,6 +223,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       ? previewHistories.map((item) =>
           sanitizeOutLinkChatHistoryItem(item, {
             showCite,
+            showFullText,
+            canDownloadSource,
             isPlugin,
             showRunningStatus: authRes.showRunningStatus,
             showSkillReferences: authRes.showSkillReferences
@@ -246,8 +248,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           type: getChatItemValueType(value)
         }));
       }
-      if (!canReadModerationRecords && chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
-        chatItem.responseData = stripModerationRecordsFromNodeResponses(chatItem.responseData);
+      if (!isOutLink && chatItem.obj === ChatRoleEnum.AI && chatItem.responseData) {
+        const stripped = stripInternalQuoteFieldsFromNodeResponses(chatItem.responseData);
+        chatItem.responseData = !canReadModerationRecords
+          ? stripModerationRecordsFromNodeResponses(stripped)
+          : stripped;
       }
       return chatItem;
     });
@@ -715,8 +720,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             if (terminalPayload.shouldBackfillFlowResponses && terminalPayload.responseChatItemId) {
               let rawFlowResponses: Awaited<ReturnType<typeof getChatItemResponseData>> = [];
               let appType: AppTypeEnum | null = null;
+              let aiValueItem: { value?: unknown[] } | null = null;
               try {
-                [rawFlowResponses, appType] = await Promise.all([
+                [rawFlowResponses, appType, aiValueItem] = await Promise.all([
                   getChatItemResponseData({
                     sourceType,
                     sourceId: resolvedSourceId,
@@ -729,6 +735,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
                       : injectRepo(AppRepoToken)
                           .findTypeById({ id: resolvedSourceId })
                           .catch(() => null)
+                    : Promise.resolve(null),
+                  isOutLink && showCite && showFullText === false
+                    ? injectRepo(ChatItemRepoToken)
+                        .findByDataId({
+                          sourceType,
+                          sourceId: resolvedSourceId,
+                          chatId,
+                          dataId: terminalPayload.responseChatItemId,
+                          obj: ChatRoleEnum.AI,
+                          includeDeleted: true,
+                          fields: ['obj', 'value']
+                        })
+                        .catch(() => null)
                     : Promise.resolve(null)
                 ]);
               } catch (error) {
@@ -748,7 +767,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
                   responseAllData: !isOutLink,
                   responseDetail: showCite,
                   isOutLink,
-                  isPlugin
+                  isPlugin,
+                  ...(isOutLink
+                    ? {
+                        showFullText,
+                        canDownloadSource,
+                        ...(showFullText === false
+                          ? { aiResponseValue: aiValueItem?.value ?? [] }
+                          : {})
+                      }
+                    : {})
                 });
                 writeSseEvent(
                   res,

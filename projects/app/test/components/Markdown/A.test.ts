@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isPc: true,
-  getQuoteData: vi.fn()
+  getQuoteData: vi.fn(),
+  getExternalQuoteChunks: vi.fn()
 }));
 
 import A from '@/components/Markdown/components/A';
@@ -37,6 +38,24 @@ vi.mock('@fastgpt/web/hooks/useSystem', () => ({
 vi.mock('@/web/core/dataset/api/data', () => ({
   getQuoteData: mocks.getQuoteData
 }));
+
+vi.mock('@/web/core/chat/record/api', () => ({
+  getExternalQuoteChunks: mocks.getExternalQuoteChunks
+}));
+
+// 在同一次 act 内触发 Popover 的悬停定时器并等待异步正文更新。
+const hoverCitation = async (button: HTMLButtonElement | null) => {
+  if (!button) throw new Error('Missing citation button');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => {
+      button.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+      await vi.runOnlyPendingTimersAsync();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+};
 
 describe('Markdown A component', () => {
   afterEach(() => {
@@ -297,15 +316,135 @@ describe('Markdown A component', () => {
       );
       expect(button).not.toBeNull();
 
-      await act(async () => {
-        button?.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true }));
-        button?.dispatchEvent(new dom.window.MouseEvent('mouseenter', { bubbles: false }));
-      });
+      await hoverCitation(button);
 
       await vi.waitFor(() => {
         expect(mocks.getQuoteData).toHaveBeenCalledWith({ id: quoteId });
         expect(container.querySelector('[data-icon-name="common/linkBlue"]')).not.toBeNull();
       });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.window.close();
+    }
+  });
+
+  it('loads external cite chunk on demand via getExternalQuoteChunks and shows unsupported tip with zero calls when unsupported', async () => {
+    const supportedId = 'ext-12345678-0000000000000001';
+    const unsupportedId = 'ext-12345678-0000000000000002';
+    mocks.isPc = true;
+    mocks.getExternalQuoteChunks.mockResolvedValueOnce({
+      items: [
+        {
+          quoteId: supportedId,
+          status: 'ok',
+          q: 'Live Dify chunk content'
+        }
+      ]
+    });
+
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://fastgpt.test/chat' });
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('navigator', dom.window.navigator);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const externalQuoteMap = new Map([
+      [
+        supportedId,
+        {
+          id: supportedId,
+          sourceName: 'Dify.pdf',
+          datasetId: 'ds-1',
+          collectionId: 'external:ds-1:doc-1',
+          externalSource: { capabilities: { getChunks: true } }
+        }
+      ],
+      [
+        unsupportedId,
+        {
+          id: unsupportedId,
+          sourceName: 'Custom.txt',
+          datasetId: 'ds-2',
+          collectionId: 'external:ds-2:doc-2',
+          externalSource: { capabilities: { getChunks: false } }
+        }
+      ]
+    ]);
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            Suspense,
+            { fallback: 'loading' },
+            React.createElement(Markdown, {
+              source: `A[${supportedId}](CITE) B[${unsupportedId}](CITE)`,
+              allowedCitationIds: new Set([supportedId, unsupportedId]),
+              externalQuoteMap,
+              chatAuthData: {
+                appId: '68ad85a7463006c963799a01',
+                chatId: 'chat-1',
+                chatItemDataId: 'item-1'
+              }
+            })
+          )
+        );
+      });
+      await act(async () => vi.dynamicImportSettled());
+
+      const buttons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[aria-label="common:chat.quote_detail_title"]'
+        )
+      );
+      expect(buttons).toHaveLength(2);
+
+      // Hover unsupported external cite -> 0 network calls, shows unsupported tip
+      await hoverCitation(buttons[1]);
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('chat:external_chunk_read_unsupported');
+      });
+      expect(mocks.getQuoteData).not.toHaveBeenCalled();
+      expect(mocks.getExternalQuoteChunks).not.toHaveBeenCalled();
+
+      // Hover supported external cite -> calls getExternalQuoteChunks once, renders live chunk
+      await hoverCitation(buttons[0]);
+      await vi.waitFor(() => {
+        expect(mocks.getExternalQuoteChunks).toHaveBeenCalledTimes(1);
+        expect(container.textContent).toContain('Live Dify chunk content');
+      });
+      expect(mocks.getQuoteData).not.toHaveBeenCalled();
+
+      // 缺少 chatAuthData 时不渲染空白面板，而是给出不可用提示且不发起网络请求
+      await act(async () => {
+        root.render(
+          React.createElement(
+            Suspense,
+            { fallback: 'loading' },
+            React.createElement(Markdown, {
+              source: `NoAuth[${supportedId}](CITE)`,
+              allowedCitationIds: new Set([supportedId]),
+              externalQuoteMap
+            })
+          )
+        );
+      });
+      await act(async () => vi.dynamicImportSettled());
+      const noAuthBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="common:chat.quote_detail_title"]'
+      );
+      await hoverCitation(noAuthBtn);
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('chat:external_chunk_unavailable');
+      });
+      expect(mocks.getExternalQuoteChunks).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => {
         root.unmount();

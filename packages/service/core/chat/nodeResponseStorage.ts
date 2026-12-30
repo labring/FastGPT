@@ -32,6 +32,10 @@ import {
   DatasetSearchModeReadSchema,
   type SearchDataResponseQuoteListItemType
 } from '@fastgpt/global/core/dataset/type';
+import {
+  type InternalSearchDataResponseItemType,
+  type InternalSearchDataResponseQuoteItemType
+} from '../../common/response/externalQuote';
 import { parseDatasetDataMediaMeta } from '@fastgpt/global/core/dataset/utils';
 import {
   AgentPlanNodeStatusReadSchema,
@@ -131,8 +135,18 @@ const getResponseId = (response: ChatHistoryItemResType) => response.id || getNa
 
 const getParentId = (response: ChatHistoryItemResType) => response.parentId;
 
-const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => {
-  const mediaMeta = parseDatasetDataMediaMeta(quote.metadata);
+const slimQuoteItem = (
+  quote:
+    | SearchDataResponseQuoteListItemType
+    | InternalSearchDataResponseItemType
+    | InternalSearchDataResponseQuoteItemType,
+  { preserveExternalLocator = true }: { preserveExternalLocator?: boolean } = {}
+): InternalSearchDataResponseQuoteItemType => {
+  const internalFingerprint =
+    'externalTargetFingerprint' in quote && typeof quote.externalTargetFingerprint === 'string'
+      ? quote.externalTargetFingerprint
+      : undefined;
+  const mediaMeta = quote.externalSource ? undefined : parseDatasetDataMediaMeta(quote.metadata);
   return {
     id: quote.id,
     chunkIndex: quote.chunkIndex,
@@ -144,7 +158,14 @@ const slimQuoteItem = (quote: SearchDataResponseQuoteListItemType) => {
     score: quote.score,
     ...(mediaMeta ? { metadata: mediaMeta } : {}),
     // 召回排名是调用方对比召回/重排的必备字段，必须随快照一起落库。
-    ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {})
+    ...(quote.retrievalRank !== undefined ? { retrievalRank: quote.retrievalRank } : {}),
+    // 仅引用快照保留回源定位和绑定指纹。候选集只标记来源，不保存外部正文。
+    ...(quote.externalSource
+      ? { externalSource: preserveExternalLocator ? quote.externalSource : {} }
+      : {}),
+    ...(quote.externalSource && preserveExternalLocator && internalFingerprint
+      ? { externalTargetFingerprint: internalFingerprint }
+      : {})
   };
 };
 
@@ -164,8 +185,18 @@ const slimQuoteListForStorage = (response: ChatHistoryItemResType): ChatHistoryI
 
   return {
     ...response,
-    ...(quoteList ? { quoteList: quoteList.map(slimQuoteItem) } : {}),
-    ...(retrievalResults ? { retrievalResults: retrievalResults.map(slimQuoteItem) } : {})
+    ...(quoteList
+      ? {
+          quoteList: quoteList.map((item) => slimQuoteItem(item, { preserveExternalLocator: true }))
+        }
+      : {}),
+    ...(retrievalResults
+      ? {
+          retrievalResults: retrievalResults.map((item) =>
+            slimQuoteItem(item, { preserveExternalLocator: false })
+          )
+        }
+      : {})
   };
 };
 
@@ -410,7 +441,10 @@ const normalizeReadQuoteItem = (
     | ChatItemResponseQuoteAuthQuoteItem
     | SearchDataResponseQuoteListItemType
 ): SearchDataResponseQuoteListItemType => {
-  const mediaMeta = 'metadata' in quote ? parseDatasetDataMediaMeta(quote.metadata) : undefined;
+  const normalizedMeta =
+    !quote.externalSource && 'metadata' in quote
+      ? parseDatasetDataMediaMeta(quote.metadata)
+      : undefined;
   return {
     ...quote,
     id: quote.id ?? '',
@@ -418,7 +452,7 @@ const normalizeReadQuoteItem = (
     collectionId: quote.collectionId ?? '',
     sourceName: 'sourceName' in quote ? (quote.sourceName ?? '') : '',
     chunkIndex: 'chunkIndex' in quote ? (quote.chunkIndex ?? 0) : 0,
-    ...(mediaMeta ? { metadata: mediaMeta } : { metadata: undefined }),
+    ...(normalizedMeta ? { metadata: normalizedMeta } : { metadata: undefined }),
     // 保留现行评分数组与历史数值评分（如 0.9），仅在缺失或已降级为 undefined 时兜底空数组。
     score: 'score' in quote ? (quote.score ?? []) : []
   };

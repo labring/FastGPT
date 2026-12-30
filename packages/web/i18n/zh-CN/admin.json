@@ -1637,5 +1637,15 @@
   "team_model_max_models_per_member": "单成员团队模型上限",
   "team_model_max_models_per_member_tooltip": "单个团队成员最多可安装的团队私有模型数量（默认 100，最大 1000）。修改后实时生效。",
   "team_model_max_channels_per_member": "单成员团队渠道上限",
-  "team_model_max_channels_per_member_tooltip": "单个团队成员最多可创建的团队模型渠道数量（默认 20，最大 200）。修改后实时生效。"
+  "team_model_max_channels_per_member_tooltip": "单个团队成员最多可创建的团队模型渠道数量（默认 20，最大 200）。修改后实时生效。",
+  "account_cancellation": "账号注销",
+  "menu_external_datasets": "外部知识库",
+  "external_dataset_search_placeholder": "搜索外部知识库插件名称或 ID",
+  "external_dataset_install": "安装插件",
+  "external_dataset_referenced_count": "关联知识库",
+  "external_dataset_status_disabled": "已停用",
+  "external_dataset_confirm_disable": "停用后将无法创建或检索基于该插件的外部知识库，确认停用吗？",
+  "external_dataset_disable_success": "已停用外部知识库插件",
+  "external_dataset_restore_success": "已恢复外部知识库插件",
+  "external_dataset_no_plugins": "暂无外部知识库插件"
 }

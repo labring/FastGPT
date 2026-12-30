@@ -86,6 +86,17 @@ describe('removeDatasetCiteText', () => {
       expect(removeDatasetCiteText(text, false)).toBe(' and ');
     });
 
+    it('removes normalized external IDs without deleting ordinary Markdown labels', () => {
+      const text = '[docs](CITE)【说明】(QUOTE)[ext-12345678-1234567890abcdef](quote)';
+      expect(removeDatasetCiteText(text, false)).toBe('[docs](CITE)【说明】(QUOTE)');
+      expect(removeDatasetCiteText(text, true)).toBe(text);
+    });
+
+    it('should remove non-ObjectId external dataset [uuid](CITE) markers', () => {
+      const text = '阀门腐蚀图号 EF-05[01a27cd5-c157-751c-b919-3023ce6c2825](CITE)。';
+      expect(removeDatasetCiteText(text, false)).toBe('阀门腐蚀图号 EF-05。');
+    });
+
     it('should remove <video>/<audio> data-cite-ids tags when retainDatasetCite is false while preserving normal <video src>', () => {
       const text =
         '第一段[507f1f77bcf86cd799439011](CITE)。\n<video data-cite-ids="507f1f77bcf86cd799439011,607f1f77bcf86cd799439012"></video>\n<video src="https://example.com/a.mp4"></video>\n第二段';

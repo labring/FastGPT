@@ -4,6 +4,7 @@ import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
   DatasetTypeEnum,
+  DatasetTypeMap,
   DatasetStatusEnum
 } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetCollectionItemType, DatasetItemType } from '@fastgpt/global/core/dataset/type';
@@ -103,4 +104,19 @@ export const TrainingProcess = {
     label: i18nT('dataset:process.Is_Ready'),
     value: 'isReady'
   }
+};
+
+const ExternalDatasetDocPathMap: Record<string, string> = {
+  'dify-dataset': '/guide/dataset/external-dataset/dify',
+  'ragflow-dataset': '/guide/dataset/external-dataset/ragflow',
+  'maxkb-dataset': '/guide/dataset/external-dataset/maxkb',
+  'custom-http-dataset': '/guide/dataset/external-dataset/custom-http'
+};
+
+export const getExternalDatasetCourseUrl = (pluginId?: string) => {
+  const normalized = pluginId?.trim();
+  return (
+    (normalized ? ExternalDatasetDocPathMap[normalized] : undefined) ??
+    DatasetTypeMap[DatasetTypeEnum.externalDataset].courseUrl
+  );
 };

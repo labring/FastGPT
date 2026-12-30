@@ -67,7 +67,11 @@ const getTabFilterValue = (
 ): MarketplaceTab => {
   const type = getSingleQueryValue(typeValue);
   const tab = getSingleQueryValue(tabValue);
-  return type === 'moderation' || tab === 'moderation' ? 'moderation' : 'tool';
+  const candidate = type ?? tab;
+  if (candidate === 'moderation' || candidate === 'externalDataset') {
+    return candidate;
+  }
+  return 'tool';
 };
 
 const getSourceFilterValue = (value: string | string[] | undefined) => {
@@ -226,7 +230,7 @@ const ToolkitMarketplaceContent = ({
       detailQueryRef.current = null;
       setRawSelectedTool(null);
       setActiveTab(nextTab);
-      if (nextTab === 'moderation') {
+      if (nextTab !== 'tool') {
         setSelectedTagIds([]);
       }
       updateUrlParams({
@@ -257,7 +261,9 @@ const ToolkitMarketplaceContent = ({
   const displayTools: ToolCardItemType[] = useMemo(() => {
     if (!tools || !Array.isArray(tools) || !toolTags) return [];
 
-    return tools.map((tool) => {
+    return tools.flatMap((tool) => {
+      const { type } = tool;
+      if (type === 'unknown') return [];
       return {
         id: tool.toolId || tool.pluginId,
         name: parseI18nString(tool.name || '', i18n.language) || '',
@@ -271,10 +277,10 @@ const ToolkitMarketplaceContent = ({
         version: tool.version,
         source: tool.source,
         downloadCount: tool.downloadCount,
-        type: tool.type ?? activeTab
+        type
       };
     });
-  }, [activeTab, tools, i18n.language, toolTags]);
+  }, [tools, i18n.language, toolTags]);
 
   const selectedTagKey = selectedTagIds.join(',');
   const selectedSourceKey = selectedSource ?? 'all';
@@ -503,6 +509,21 @@ const ToolkitMarketplaceContent = ({
                   >
                     {t('marketplace:tab_moderation')}
                   </Button>
+                  <Button
+                    size={'xs'}
+                    h={'26px'}
+                    px={3}
+                    borderRadius={'4px'}
+                    fontSize={'12px'}
+                    fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
+                    bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
+                    color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
+                    boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
+                    _hover={{ color: 'myGray.900' }}
+                    onClick={() => handleTabChange('externalDataset')}
+                  >
+                    {t('marketplace:tab_external_dataset')}
+                  </Button>
                 </Flex>
                 <Flex
                   alignItems={'center'}
@@ -709,6 +730,21 @@ const ToolkitMarketplaceContent = ({
                 onClick={() => handleTabChange('moderation')}
               >
                 {t('marketplace:tab_moderation')}
+              </Button>
+              <Button
+                size={'sm'}
+                h={'28px'}
+                px={4}
+                borderRadius={'6px'}
+                fontSize={'13px'}
+                fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
+                bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
+                color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
+                boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
+                _hover={{ color: 'myGray.900' }}
+                onClick={() => handleTabChange('externalDataset')}
+              >
+                {t('marketplace:tab_external_dataset')}
               </Button>
             </Flex>
             <Box>

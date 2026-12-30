@@ -26,6 +26,7 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
+import { DatasetItemSchema } from '@fastgpt/global/core/dataset/type';
 
 describe('getCollectionIcon', () => {
   it('should return folder icon when type is folder', () => {
@@ -537,5 +538,21 @@ describe('media chunk context & time helpers', () => {
       '00:40 - 01:00'
     );
     expect(formatMediaTimeRange({ startSeconds: 40, endSeconds: 40 })).toBe('00:40');
+  });
+});
+
+describe('dataset external plugin metadata', () => {
+  it('degrades unknown future plugin events to unknown instead of failing read parsing', () => {
+    const parsed = DatasetItemSchema.shape.externalDatasetMeta.unwrap().parse({
+      available: true,
+      supportedEvents: ['search', 'getChunks', 'getDocument', 'listDocuments']
+    });
+
+    expect(parsed.supportedEvents).toEqual([
+      'search',
+      'getChunks',
+      'getDocument',
+      UNKNOWN_ENUM_VALUE
+    ]);
   });
 });

@@ -8,7 +8,7 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMDefaultUsage, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { createMediaCiteTagStreamFilter } from '@fastgpt/global/core/dataset/mediaCitation';
-import { removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
+import { isDatasetCiteId, removeDatasetCiteText } from '@fastgpt/global/core/ai/llm/utils';
 import json5 from 'json5';
 import { sliceJsonStr } from '@fastgpt/global/common/string/tools';
 import { jsonrepair } from 'jsonrepair';
@@ -179,41 +179,43 @@ const createThinkTagStreamParser = ({
   return { feed };
 };
 
-const INCOMPLETE_OBJECT_ID_CITE_REG = /^[\[【][a-f0-9]{0,24}$/;
-const INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG = /^[\[【][a-f0-9]{24}[\]】](?:\([^\)]*)?$/;
-const INCOMPLETE_LITERAL_ID_CITE_REG = /^[\[【](?:i|id|id[\]】](?:\((?:C|CI|CIT|CITE)?)?)?$/;
+// 只缓冲可能补全的引用，普通括号文本立即输出。
+const findIncompleteDatasetCiteStart = (text: string): number => {
+  // 原生引用允许任意链接后缀（包括方括号），保留原先小于 80 字符的缓冲范围。
+  const window = text.slice(-79);
+  const offset = text.length - window.length;
+  const nativeLink = window.search(/[\[【][a-f0-9]{24}[\]】]\([^)]*$/);
+  if (nativeLink !== -1) return offset + nativeLink;
 
-/**
- * 返回文本末尾仍可能补全为知识库引用（`[24位hex](CITE)` 或 `[id](CITE)`）的最早候选起点；
- * 无候选时返回 -1。长度上限从该候选起点计算，避免前面已闭合的普通括号（如 `【资料】`）挤占缓冲空间。
- */
-const findIncompleteDatasetCiteStart = (text: string, maxCiteBufferLength: number): number => {
-  const searchFrom = Math.max(0, text.length - maxCiteBufferLength + 1);
-  for (let i = searchFrom; i < text.length; i++) {
-    const ch = text[i];
-    if (ch !== '[' && ch !== '【') continue;
-    const tail = text.slice(i);
-    if (
-      tail.length < maxCiteBufferLength &&
-      (INCOMPLETE_OBJECT_ID_CITE_REG.test(tail) ||
-        INCOMPLETE_OBJECT_ID_CITE_SUFFIX_REG.test(tail) ||
-        INCOMPLETE_LITERAL_ID_CITE_REG.test(tail))
-    ) {
-      return i;
-    }
+  const open = Math.max(window.lastIndexOf('['), window.lastIndexOf('【'));
+  if (open === -1) return -1;
+  const start = offset + open;
+  const tail = window.slice(open + 1);
+  const close = tail.search(/[\]】]/);
+  if (close < 0) {
+    return /^(?:i|id|ex|ext|ext-[0-9a-f]{0,8}(?:-[0-9a-f]{0,16})?|[0-9a-f]{0,24}|[0-9a-f]{8}-[0-9a-f-]{0,27})$/i.test(
+      tail
+    )
+      ? start
+      : -1;
   }
-  return -1;
+
+  const id = tail.slice(0, close);
+  if (!isDatasetCiteId(id)) return -1;
+  const suffix = tail.slice(close + 1);
+  if (suffix.endsWith(')')) return -1;
+  const upper = suffix.toUpperCase();
+  return '(CITE)'.startsWith(upper) || '(QUOTE)'.startsWith(upper) ? start : -1;
 };
 
 /**
- * 流式知识库引用（`<video data-cite-ids="...">` / `<audio data-cite-ids="...">` 与 `[objectId](CITE)`）统一过滤器，
+ * 流式知识库引用（`<video data-cite-ids="...">` / `<audio data-cite-ids="...">` 与 `[objectId](CITE)` / 外部知识库 `[chunkId](CITE|QUOTE)`）统一过滤器，
  * 供普通流（`parseLLMStreamResponse`）与 prompt 工具流（`stream.ts`）在可见正文阶段共用。
  * 按调用方权限处理媒体引用，再过滤行内角标，仅暂存末尾仍可能构成引用的候选片段直至确认或流结束。
  */
 export const createDatasetCiteStreamFilter = () => {
   const mediaCiteFilter = createMediaCiteTagStreamFilter();
   let citeBuffer = '';
-  const maxCiteBufferLength = 32; // [Object](CITE)总长度为32
 
   const feed = ({
     text,
@@ -240,7 +242,7 @@ export const createDatasetCiteStreamFilter = () => {
       return removeDatasetCiteText(combined, retainDatasetCite);
     }
 
-    const candidateStart = findIncompleteDatasetCiteStart(combined, maxCiteBufferLength);
+    const candidateStart = findIncompleteDatasetCiteStart(combined);
     if (candidateStart === -1) {
       citeBuffer = '';
       return removeDatasetCiteText(combined, retainDatasetCite);

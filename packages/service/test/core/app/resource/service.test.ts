@@ -1,5 +1,6 @@
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   createSystemToolResourceKeyCache,
   extractAppResourcesWithToolModels,
@@ -2054,7 +2055,7 @@ describe('prepareAppWorkflowResources', () => {
     };
 
     it('extracts global default rerank across static multi-embedding nodes/tools and enforces strict unconfigured check', async () => {
-      const { teamId, tmbId, dsA, dsB, dsSameA } = await createFixtures();
+      const { teamId, tmbId, datasetRepo, dsA, dsB, dsSameA } = await createFixtures();
       const handle = createHandle(true);
       const idA = String(dsA._id);
       const idB = String(dsB._id);
@@ -2196,6 +2197,88 @@ describe('prepareAppWorkflowResources', () => {
         name: 'UserConfigError',
         displayMessage: 'dataset:search_default_rerank_not_configured'
       });
+
+      // 4. BUG-04: fullTextRecall + usingReRank=false 且静态节点省略可选 type 字段时，
+      // 须查库按真实 dataset.type 判定：原生+外部混选必须记录默认重排快照，纯原生多库全文仍不要求重排。
+      const dsExt = await datasetRepo.create({
+        data: {
+          teamId,
+          tmbId,
+          name: 'External KB',
+          type: DatasetTypeEnum.externalDataset,
+          externalDatasetConfig: {
+            pluginId: 'dify-dataset',
+            source: 'system',
+            remoteDatasetId: 'remote-1'
+          }
+        }
+      });
+      const idExt = String(dsExt._id);
+
+      const fullTextHybridRes = await inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({
+          datasets: [idA, idExt],
+          searchMode: 'fullTextRecall',
+          usingReRank: false
+        }),
+        teamId,
+        tmbId,
+        modelHandle: handle,
+        requireAutoRerank: true
+      });
+      expect(fullTextHybridRes.autoRerankModelId).toBe(defaultRerankId);
+      expect(fullTextHybridRes.resources).toEqual(
+        expect.arrayContaining([
+          { type: 'dataset', id: idA },
+          { type: 'dataset', id: idExt },
+          { type: 'model', id: defaultRerankId }
+        ])
+      );
+
+      const agentFullTextHybridRes = await inspectAppResourcesWithToolModels({
+        nodes: [
+          {
+            nodeId: 'agent-fulltext-hybrid',
+            name: 'Agent',
+            flowNodeType: FlowNodeTypeEnum.agent,
+            inputs: [
+              {
+                key: NodeInputKeyEnum.datasetParams,
+                label: 'Dataset Params',
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                value: {
+                  datasets: [{ datasetId: idA }, { datasetId: idExt }],
+                  searchMode: 'fullTextRecall',
+                  usingReRank: false
+                }
+              }
+            ],
+            outputs: []
+          }
+        ],
+        teamId,
+        tmbId,
+        modelHandle: handle,
+        requireAutoRerank: true
+      });
+      expect(agentFullTextHybridRes.autoRerankModelId).toBe(defaultRerankId);
+      expect(agentFullTextHybridRes.resources).toEqual(
+        expect.arrayContaining([{ type: 'model', id: defaultRerankId }])
+      );
+
+      const fullTextNativeOnlyRes = await inspectAppResourcesWithToolModels({
+        nodes: buildDatasetSearchNode({
+          datasets: [idA, idB],
+          searchMode: 'fullTextRecall',
+          usingReRank: false
+        }),
+        teamId,
+        tmbId,
+        modelHandle: handle,
+        requireAutoRerank: true
+      });
+      expect(fullTextNativeOnlyRes.autoRerankModelId).toBeUndefined();
+      expect(fullTextNativeOnlyRes.resources.some((r) => r.type === 'model')).toBe(false);
     });
 
     it('rejects first unauthorized publish while preserving inherited R1 across collaborator draft save and publish', async () => {

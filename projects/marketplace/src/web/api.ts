@@ -1,29 +1,50 @@
-import type { ToolListBody, ToolListResponse } from '@/pages/api/tool/list';
-import type { ToolDetailResponse } from '@/pages/api/tool/detail';
-import type { ToolListResponse as ToolVersionListResponse } from '@/pages/api/tool/versions';
-import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
+import { i18n } from 'next-i18next';
+import { z } from 'zod';
+import {
+  getMarketplaceToolsResponseSchema,
+  MarketplaceToolDetailSchema,
+  GetMarketplaceToolVersionsResponseSchema,
+  GetMarketplaceToolTagsResponseSchema,
+  GetMarketplaceDownloadUrlResponseSchema,
+  type GetMarketplaceToolsBodyType,
+  type GetMarketplaceToolDetailQueryType,
+  type GetMarketplaceDownloadUrlQueryType
+} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
-export const getMarketplaceTools = async (body: ToolListBody, cancelToken?: AbortController) => {
+const requestMarketplace = async <T>(
+  url: string,
+  schema: z.ZodType<T>,
+  options: RequestInit = { method: 'GET' }
+): Promise<T> => {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`Marketplace request failed (${response.status})`);
+  const result = z.object({ code: z.literal(200), data: schema }).safeParse(await response.json());
+  if (!result.success) {
+    throw new Error(i18n?.t('common:core.chat.error.data_error'), { cause: result.error });
+  }
+  return result.data.data;
+};
+
+export const getMarketplaceTools = (
+  body: GetMarketplaceToolsBodyType,
+  cancelToken?: AbortController
+) => {
   const signal = (cancelToken ?? getCurrentRequestAbortController())?.signal;
-  const res = await fetch('api/tool/list', {
+  return requestMarketplace('api/tool/list', getMarketplaceToolsResponseSchema(body.type), {
     signal,
     method: 'POST',
     body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' }
-  }).then((res) => res.json());
-  return res.data as ToolListResponse;
+  });
 };
 
-export const getMarketplaceToolDetail = async ({
+export const getMarketplaceToolDetail = ({
   toolId,
   version,
   type
-}: {
-  toolId: string;
-  version?: string;
-  type?: 'tool' | 'moderation';
-}) => {
+}: GetMarketplaceToolDetailQueryType) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
     params.set('version', version);
@@ -32,13 +53,10 @@ export const getMarketplaceToolDetail = async ({
     params.set('type', type);
   }
 
-  const res = await fetch(`api/tool/detail?${params.toString()}`, { method: 'GET' }).then((res) =>
-    res.json()
-  );
-  return res.data as ToolDetailResponse;
+  return requestMarketplace(`api/tool/detail?${params.toString()}`, MarketplaceToolDetailSchema);
 };
 
-export const getMarketplaceToolVersions = async (toolId?: string, type?: 'tool' | 'moderation') => {
+export const getMarketplaceToolVersions = (toolId?: string, type?: MarketplacePluginType) => {
   const params = new URLSearchParams();
   if (toolId) {
     params.set('toolId', toolId);
@@ -47,26 +65,16 @@ export const getMarketplaceToolVersions = async (toolId?: string, type?: 'tool' 
     params.set('type', type);
   }
   const queryString = params.toString();
-  const res = await fetch(`api/tool/versions${queryString ? `?${queryString}` : ''}`, {
-    method: 'GET'
-  }).then((res) => res.json());
-  return res.data as ToolVersionListResponse;
+  return requestMarketplace(
+    `api/tool/versions${queryString ? `?${queryString}` : ''}`,
+    GetMarketplaceToolVersionsResponseSchema
+  );
 };
 
-export const getToolTags = async () => {
-  const res = await fetch('api/tool/tags', { method: 'GET' }).then((res) => res.json());
-  return res.data as Array<SystemPluginToolTagType>;
-};
+export const getToolTags = () =>
+  requestMarketplace('api/tool/tags', GetMarketplaceToolTagsResponseSchema);
 
-export const getDownloadURL = async ({
-  toolId,
-  version,
-  type
-}: {
-  toolId: string;
-  version?: string;
-  type?: 'tool' | 'moderation';
-}) => {
+export const getDownloadURL = ({ toolId, version, type }: GetMarketplaceDownloadUrlQueryType) => {
   const params = new URLSearchParams({ toolId });
   if (version) {
     params.set('version', version);
@@ -75,8 +83,8 @@ export const getDownloadURL = async ({
     params.set('type', type);
   }
 
-  const res = await fetch(`api/tool/getDownloadUrl?${params.toString()}`, { method: 'GET' }).then(
-    (res) => res.json()
+  return requestMarketplace(
+    `api/tool/getDownloadUrl?${params.toString()}`,
+    GetMarketplaceDownloadUrlResponseSchema
   );
-  return res.data as string;
 };

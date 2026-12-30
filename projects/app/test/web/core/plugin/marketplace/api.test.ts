@@ -3,11 +3,13 @@ import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { browserSession } from '@fastgpt/web/common/auth/session';
 import { instance } from '@/web/common/api/request';
 import {
+  getMarketplaceDownloadURLs,
   getMarketplaceToolDetail,
   getMarketplaceTools,
   getMarketplaceToolVersions
 } from '@/web/core/plugin/marketplace/api';
 import { buildMarketplaceDisplayTools } from '@/web/core/plugin/marketplace/utils';
+import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 
 vi.mock('@fastgpt/web/common/system/utils', () => ({
   getWebReqUrl: vi.fn((path: string) => `http://fastgpt.test${path}`),
@@ -155,6 +157,22 @@ describe('app marketplace api client read boundary', () => {
       { id: 'mod-a', type: 'moderation' }
     ]);
     expect(cards.find((card) => card.id === 'tool-a')?.tags).toEqual(['Search']);
+
+    // 指定 activeTab 时过滤掉不匹配的类型（兼容旧版未实现 type 筛选的远端市场）
+    const externalCards = buildMarketplaceDisplayTools({
+      tools: response.list,
+      allTags: [],
+      language: 'en',
+      activeTab: 'externalDataset'
+    });
+    expect(externalCards).toEqual([]);
+    const moderationCards = buildMarketplaceDisplayTools({
+      tools: response.list,
+      allTags: [],
+      language: 'en',
+      activeTab: 'moderation'
+    });
+    expect(moderationCards.map((card) => card.id)).toEqual(['mod-a']);
   });
 
   it('normalizes tool types in getMarketplaceToolDetail and getMarketplaceToolVersions responses', async () => {
@@ -232,5 +250,128 @@ describe('app marketplace api client read boundary', () => {
       { toolId: 'tool-a', version: '1.2.0', type: 'tool' },
       { toolId: 'legacy-tool', version: '0.9.0', type: undefined }
     ]);
+  });
+
+  it('passes plugin type in getMarketplaceDownloadURLs and detects same-version externalDataset etag updates', async () => {
+    requestSpy
+      .mockResolvedValueOnce({
+        data: {
+          code: 200,
+          message: '',
+          data: ['https://cdn.example.com/dify-dataset.pkg']
+        },
+        headers: {},
+        config: {}
+      })
+      .mockResolvedValueOnce({
+        data: {
+          code: 200,
+          message: '',
+          data: ['https://cdn.example.com/tool-a.pkg']
+        },
+        headers: {},
+        config: {}
+      });
+
+    await expect(getMarketplaceDownloadURLs(['dify-dataset'], 'externalDataset')).resolves.toEqual([
+      'https://cdn.example.com/dify-dataset.pkg'
+    ]);
+    expect(requestSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        url: '/marketplace/api/tool/getDownloadUrl',
+        method: 'POST',
+        data: {
+          toolIds: ['dify-dataset'],
+          type: 'externalDataset'
+        }
+      })
+    );
+
+    await expect(getMarketplaceDownloadURLs(['tool-a'])).resolves.toEqual([
+      'https://cdn.example.com/tool-a.pkg'
+    ]);
+    expect(requestSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        url: '/marketplace/api/tool/getDownloadUrl',
+        method: 'POST',
+        data: {
+          toolIds: ['tool-a']
+        }
+      })
+    );
+
+    const installedDify = {
+      id: 'dify-dataset',
+      type: 'externalDataset' as const,
+      systemToolId: 'dify-dataset',
+      status: PluginStatusEnum.Normal,
+      version: '1.0.0',
+      etag: 'etag-old'
+    };
+    const installedRagflow = {
+      id: 'ragflow-dataset',
+      type: 'externalDataset' as const,
+      systemToolId: 'ragflow-dataset',
+      status: PluginStatusEnum.Normal,
+      version: '1.0.0',
+      etag: 'etag-same'
+    };
+
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          id: 'dify-dataset',
+          toolId: 'dify-dataset',
+          pluginId: 'dify-dataset',
+          type: 'externalDataset',
+          version: '1.0.0',
+          etag: 'etag-new',
+          source: 'official',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'Dify KB', 'zh-CN': 'Dify 知识库' },
+          description: { en: 'Dify' },
+          icon: 'dify.svg',
+          downloadCount: 1,
+          downloadUrl: 'https://cdn.example.com/dify-dataset.pkg'
+        },
+        {
+          id: 'ragflow-dataset',
+          toolId: 'ragflow-dataset',
+          pluginId: 'ragflow-dataset',
+          type: 'externalDataset',
+          version: '1.0.0',
+          etag: 'etag-same',
+          source: 'official',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'RAGFlow KB', 'zh-CN': 'RAGFlow 知识库' },
+          description: { en: 'RAGFlow' },
+          icon: 'ragflow.svg',
+          downloadCount: 1,
+          downloadUrl: 'https://cdn.example.com/ragflow-dataset.pkg'
+        }
+      ],
+      allTags: [],
+      language: 'zh-CN',
+      activeTab: 'externalDataset',
+      systemInstalledPlugins: {
+        ids: new Set(['dify-dataset', 'ragflow-dataset']),
+        map: new Map([
+          ['dify-dataset', installedDify],
+          ['ragflow-dataset', installedRagflow]
+        ]),
+        allMap: new Map([
+          ['dify-dataset', installedDify],
+          ['ragflow-dataset', installedRagflow]
+        ]),
+        list: [installedDify, installedRagflow]
+      }
+    });
+
+    expect(cards.find((card) => card.id === 'dify-dataset')?.update).toBe(true);
+    expect(cards.find((card) => card.id === 'ragflow-dataset')?.update).toBe(false);
   });
 });

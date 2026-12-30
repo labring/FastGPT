@@ -1,4 +1,5 @@
 import Markdown from '@/components/Markdown';
+import type { ExternalCiteQuoteData } from '@/components/Markdown/components/A';
 import type { MarkdownActionProps } from '@/components/Markdown/type';
 import type { MediaCitationQuoteItem } from '@fastgpt/global/core/dataset/mediaCitation';
 import {
@@ -19,6 +20,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId,
   onOpenCiteModal,
   allowedCitationIds,
+  externalQuoteMap,
   mediaQuoteMap,
   isDisabled,
   autoPreviewHtmlCodeBlock = true,
@@ -31,6 +33,7 @@ const RenderText = React.memo(function RenderText({
   chatItemDataId: string;
   onOpenCiteModal?: (e?: OnOpenCiteModalProps) => void;
   allowedCitationIds?: Set<string>;
+  externalQuoteMap?: Map<string, ExternalCiteQuoteData>;
   mediaQuoteMap?: ReadonlyMap<string, MediaCitationQuoteItem>;
   isDisabled?: boolean;
   autoPreviewHtmlCodeBlock?: boolean;
@@ -80,6 +83,7 @@ const RenderText = React.memo(function RenderText({
       showAnimation={showAnimation}
       chatAuthData={chatAuthData}
       allowedCitationIds={allowedCitationIds}
+      externalQuoteMap={externalQuoteMap}
       mediaQuoteMap={mediaQuoteMap}
       canDownloadMediaSource={canDownloadMediaSource}
       onOpenCiteModal={onOpenCiteModal}

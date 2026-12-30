@@ -10,6 +10,7 @@ const routerState = vi.hoisted(() => ({
 
 const mockedTools = vi.hoisted(() => [
   {
+    type: 'tool',
     toolId: 'A',
     pluginId: 'A',
     name: { 'zh-CN': 'Tool A', en: 'Tool A' },
@@ -20,6 +21,7 @@ const mockedTools = vi.hoisted(() => [
     downloadUrl: 'https://example.com/a.pkg'
   },
   {
+    type: 'tool',
     toolId: 'B',
     pluginId: 'B',
     name: { 'zh-CN': 'Tool B', en: 'Tool B' },
@@ -28,7 +30,8 @@ const mockedTools = vi.hoisted(() => [
     tags: ['B'],
     downloadCount: 2,
     downloadUrl: 'https://example.com/b.pkg'
-  }
+  },
+  { pluginId: 'future', type: 'unknown' }
 ]);
 
 vi.mock('next/router', () => ({
@@ -201,6 +204,22 @@ describe('ToolkitMarketplace same-page URL query navigation', () => {
     vi.useRealTimers();
     document.body.replaceChildren();
     window.history.replaceState({}, '', '/');
+  });
+
+  it('displays supported cards and hides unsupported plugin types after response parsing', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    routerState.query = {};
+    await act(async () => {
+      root.render(React.createElement(ToolkitMarketplace));
+    });
+    expect(
+      Array.from(host.querySelectorAll('[data-testid^="card-"]'), (card) =>
+        card.getAttribute('data-testid')
+      )
+    ).toEqual(['card-A', 'card-B']);
+    await act(async () => root.unmount());
   });
 
   it('resets local filter/drawer edits on A -> B -> A navigation while keeping in-visit edits and search debounce', async () => {

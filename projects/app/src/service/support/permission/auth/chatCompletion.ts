@@ -207,6 +207,8 @@ export const authShareChatRequest = async ({
     appId,
     authType,
     showCite,
+    showFullText,
+    canDownloadSource,
     showRunningStatus,
     showSkillReferences,
     uid,
@@ -249,6 +251,8 @@ export const authShareChatRequest = async ({
     // 外链请求绝不放行 responseAllData；工作流工具经 filterOutLinkPluginNodeResponseData 裁剪。
     responseAllData: false,
     showCite,
+    showFullText: Boolean(showFullText),
+    canDownloadSource: Boolean(canDownloadSource),
     outLinkUserId: uid,
     hasVerifiedMember,
     isRoot,

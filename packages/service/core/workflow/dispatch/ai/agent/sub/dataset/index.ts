@@ -22,6 +22,11 @@ import { createLLMResponse } from '../../../../../../ai/llm/request';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
+import {
+  filterExternalSearchDatasets,
+  filterNativeSearchDatasets
+} from '../../../../../../dataset/search/externalDataset';
+import { createDatasetSearchUsageCollector } from '../../../../../../dataset/search/usage';
 import { filterDatasetsByTmbId } from '../../../../../../dataset/utils';
 import { loadWorkflowDatasetResources } from '../../../../../resource/service';
 import { resolveWorkflowDatasetSearchModels } from '../../../../dataset/models';
@@ -230,6 +235,7 @@ export const dispatchAgentDatasetSearch = async ({
   });
 
   const nodeSummary = createNodeSummary();
+  let searchUsageCollector: ReturnType<typeof createDatasetSearchUsageCollector> | undefined;
   try {
     const requestedDatasetIds = toUniqueNormalizedIds(
       datasetParams.datasets.map((item) => item.datasetId)
@@ -275,18 +281,11 @@ export const dispatchAgentDatasetSearch = async ({
       };
     }
     const resolvedDatasetIds = resolvedDatasets.map((dataset) => String(dataset._id));
-    const {
-      vectorModel,
-      datasetModels,
-      uniqueVectorModels,
-      vlmModel: vlmModelData,
-      rerankModel: rerankModelData,
-      isAutoReRank,
-      effectiveUsingReRank,
-      effectiveRerankWeight,
-      effectiveRerankCandidateNum,
-      extensionModel: extensionModelData
-    } = await resolveWorkflowDatasetSearchModels({
+    const nativeDatasets = filterNativeSearchDatasets(resolvedDatasets);
+    const externalDatasets = filterExternalSearchDatasets(resolvedDatasets);
+    const nativeDatasetIds = nativeDatasets.map((dataset) => String(dataset._id));
+
+    const resolvedModels = await resolveWorkflowDatasetSearchModels({
       appTeamId: effectiveAppTeamId,
       userInfo,
       datasets: resolvedDatasets,
@@ -299,10 +298,28 @@ export const dispatchAgentDatasetSearch = async ({
       usingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery,
       extensionModelId: datasetParams.datasetSearchExtensionModelId
     });
+    const vectorModel = resolvedModels.vectorModel;
+    const datasetModels = resolvedModels.datasetModels;
+    const uniqueVectorModels = resolvedModels.uniqueVectorModels;
+    const vlmModelData = resolvedModels.vlmModel;
+    const rerankModelData = resolvedModels.rerankModel;
+    const isAutoReRank = resolvedModels.isAutoReRank;
+    const effectiveUsingReRank = resolvedModels.effectiveUsingReRank;
+    const effectiveRerankWeight =
+      resolvedModels.effectiveRerankWeight ?? datasetParams.rerankWeight ?? 0.5;
+    const effectiveRerankCandidateNum = resolvedModels.effectiveRerankCandidateNum;
+    const extensionModelData = resolvedModels.extensionModel;
+    searchUsageCollector = createDatasetSearchUsageCollector({
+      embeddingModel: vectorModel,
+      rerankModel: rerankModelData,
+      extensionModel: extensionModelData,
+      vlmModel: vlmModelData
+    });
 
     const searchData: DefaultSearchDatasetDataProps = {
       histories: [],
       teamId,
+      tmbId,
       textQueries,
       imageQueries,
       // 原始问题只参与同义词映射装饰（不参与召回/重排），理由见 userQuery 注释。
@@ -312,7 +329,11 @@ export const dispatchAgentDatasetSearch = async ({
       vlmModel: vlmModelData,
       similarity: datasetParams.similarity ?? 0.4,
       limit: datasetParams.limit || 5000,
-      datasetIds: resolvedDatasetIds,
+      datasetIds: nativeDatasetIds,
+      externalDatasets,
+      // 第三方知识库由上游平台自身管理检索阈值；本地 collectionFilterMatch 仅作用于本地原生库，外部库直接忽略
+      externalSimilarity: undefined,
+      strictExternalImageGate: false,
       searchMode: datasetParams.searchMode,
       embeddingWeight: datasetParams.embeddingWeight,
       usingReRank: effectiveUsingReRank,
@@ -323,6 +344,7 @@ export const dispatchAgentDatasetSearch = async ({
       datasetSearchUsingExtensionQuery: datasetParams.datasetSearchUsingExtensionQuery ?? false,
       datasetSearchExtensionModel: extensionModelData,
       datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
+      onStageUsage: searchUsageCollector.recordStageUsage,
       collectionFilterMatch: formatCollectionFilterMatchParam({
         value: datasetParams.collectionFilterMatch
       }),
@@ -336,7 +358,6 @@ export const dispatchAgentDatasetSearch = async ({
     const {
       searchRes,
       embeddingTokens,
-      embeddingUsages,
       reRankInputTokens,
       usingSimilarityFilter,
       usingReRank: searchUsingReRank,
@@ -348,132 +369,64 @@ export const dispatchAgentDatasetSearch = async ({
       pushTrack.datasetSearch({ datasetIds: resolvedDatasetIds, teamId });
     }
 
-    // count bill results
-    const usages: ChatNodeUsageType[] = [];
+    // 统一从唯一阶段账源导出节点账单与子调用明细；正常/停止/异常三条出口严格共享同一份记录。
+    const { usages, queryExtensionUsage, imageCaptionUsage } =
+      searchUsageCollector.toChatNodeBilling({
+        embeddingModuleName: i18nT('account_usage:dataset_search')
+      });
     const childrenResponses: ChatHistoryItemResType[] = [];
     let childrenResponsePoints = 0;
     let searchResults = searchRes;
 
-    // 合并其他的 usages
-    {
-      // 1. Query extension
-      if (queryExtensionResult) {
-        const { totalPoints } = formatModelChars2Points({
-          model: extensionModelData!,
-          inputTokens: queryExtensionResult.inputTokens,
-          outputTokens: queryExtensionResult.outputTokens,
-          cacheReadTokens: queryExtensionResult.cacheReadTokens,
-          cacheCreationTokens: queryExtensionResult.cacheCreationTokens
-        });
-        const queryExtensionUsage: ChatNodeUsageType = {
-          totalPoints: queryExtensionResult.usedUserOpenAIKey ? 0 : totalPoints,
-          moduleName: i18nT('common:core.module.template.Query extension'),
-          modelId: extensionModelData!.modelId,
-          inputTokens: queryExtensionResult.inputTokens,
-          outputTokens: queryExtensionResult.outputTokens,
-          cacheReadTokens: queryExtensionResult.cacheReadTokens,
-          cacheCreationTokens: queryExtensionResult.cacheCreationTokens
-        };
-        usages.push(queryExtensionUsage);
-        childrenResponsePoints += queryExtensionUsage.totalPoints;
-        childrenResponses.push(
-          createQueryExtensionChildNodeResponse({
-            requestIds: [queryExtensionResult.requestId],
-            usage: queryExtensionUsage,
-            modelName: extensionModelData!.name,
-            seconds: queryExtensionResult.seconds,
-            query: queryExtensionResult.query,
-            embeddingTokens: queryExtensionResult.embeddingTokens
-          })
-        );
-
-        const { totalPoints: embeddingPoints } = formatModelChars2Points({
-          model: vectorModel,
-          inputTokens: queryExtensionResult.embeddingTokens
-        });
-        usages.push({
-          totalPoints: embeddingPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: vectorModel.modelId,
-          inputTokens: queryExtensionResult.embeddingTokens,
-          outputTokens: 0
-        });
-      }
-
-      if (imageCaptionResult) {
-        const { totalPoints } = formatModelChars2Points({
-          model: vlmModelData!,
-          inputTokens: imageCaptionResult.inputTokens,
-          outputTokens: imageCaptionResult.outputTokens,
-          cacheReadTokens: imageCaptionResult.cacheReadTokens,
-          cacheCreationTokens: imageCaptionResult.cacheCreationTokens
-        });
-        const imageCaptionUsage: ChatNodeUsageType = {
-          totalPoints: imageCaptionResult.usedUserOpenAIKey ? 0 : totalPoints,
-          moduleName: i18nT('account_usage:image_parse'),
-          modelId: vlmModelData!.modelId,
-          inputTokens: imageCaptionResult.inputTokens,
-          outputTokens: imageCaptionResult.outputTokens,
-          cacheReadTokens: imageCaptionResult.cacheReadTokens,
-          cacheCreationTokens: imageCaptionResult.cacheCreationTokens
-        };
-        usages.push(imageCaptionUsage);
-        childrenResponsePoints += imageCaptionUsage.totalPoints;
-        childrenResponses.push(
-          createImageCaptionChildNodeResponse({
-            requestIds: imageCaptionResult.requestIds,
-            usage: imageCaptionUsage,
-            modelName: vlmModelData!.name,
-            seconds: imageCaptionResult.seconds,
-            queries: imageCaptionResult.queries
-          })
-        );
-      }
-    }
-
-    {
-      // 2. Search vector（多 Embedding 模型按模型精确分账）
-      const resolvedEmbeddingUsages =
-        embeddingUsages && embeddingUsages.length > 0
-          ? embeddingUsages
-          : [{ model: vectorModel, inputTokens: embeddingTokens }];
-      for (const usage of resolvedEmbeddingUsages) {
-        const { totalPoints: embeddingTotalPoints } = formatModelChars2Points({
-          model: usage.model,
-          inputTokens: usage.inputTokens
-        });
-        usages.push({
-          totalPoints: embeddingTotalPoints,
-          moduleName: i18nT('account_usage:dataset_search'),
-          modelId: usage.model.modelId,
-          inputTokens: usage.inputTokens
-        });
-      }
-      // 3. Rerank
-      if (searchUsingReRank && rerankModelData) {
-        const { totalPoints: reRankTotalPoints } = formatModelChars2Points({
-          model: rerankModelData,
-          inputTokens: reRankInputTokens
-        });
-        usages.push({
-          totalPoints: reRankTotalPoints,
-          moduleName: i18nT('account_usage:rerank'),
-          modelId: rerankModelData.modelId,
-          inputTokens: reRankInputTokens
-        });
-      }
-    }
-
-    const buildStoppedDatasetResult = () => {
-      const billableUsages = usages.filter(
-        (item) =>
-          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
-      );
-      return {
-        response: STOPPED_TOOL_RESPONSE_TEXT,
-        ...(billableUsages.length > 0 ? { usages: billableUsages } : {})
+    if (queryExtensionResult && extensionModelData) {
+      const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
+        totalPoints: 0,
+        moduleName: i18nT('common:core.module.template.Query extension'),
+        modelId: extensionModelData.modelId,
+        inputTokens: queryExtensionResult.inputTokens,
+        outputTokens: queryExtensionResult.outputTokens,
+        cacheReadTokens: queryExtensionResult.cacheReadTokens,
+        cacheCreationTokens: queryExtensionResult.cacheCreationTokens
       };
-    };
+      childrenResponsePoints += childUsage.totalPoints;
+      childrenResponses.push(
+        createQueryExtensionChildNodeResponse({
+          requestIds: [queryExtensionResult.requestId],
+          usage: childUsage,
+          modelName: extensionModelData.name,
+          seconds: queryExtensionResult.seconds,
+          query: queryExtensionResult.query,
+          embeddingTokens: queryExtensionResult.embeddingTokens
+        })
+      );
+    }
+
+    if (imageCaptionResult && vlmModelData) {
+      const childUsage: ChatNodeUsageType = imageCaptionUsage ?? {
+        totalPoints: 0,
+        moduleName: i18nT('account_usage:image_parse'),
+        modelId: vlmModelData.modelId,
+        inputTokens: imageCaptionResult.inputTokens,
+        outputTokens: imageCaptionResult.outputTokens,
+        cacheReadTokens: imageCaptionResult.cacheReadTokens,
+        cacheCreationTokens: imageCaptionResult.cacheCreationTokens
+      };
+      childrenResponsePoints += childUsage.totalPoints;
+      childrenResponses.push(
+        createImageCaptionChildNodeResponse({
+          requestIds: imageCaptionResult.requestIds,
+          usage: childUsage,
+          modelName: vlmModelData.name,
+          seconds: imageCaptionResult.seconds,
+          queries: imageCaptionResult.queries
+        })
+      );
+    }
+
+    const buildStoppedDatasetResult = () => ({
+      response: STOPPED_TOOL_RESPONSE_TEXT,
+      ...(usages.length > 0 ? { usages } : {})
+    });
 
     if (stopSignal?.aborted) {
       return buildStoppedDatasetResult();
@@ -521,14 +474,17 @@ export const dispatchAgentDatasetSearch = async ({
       totalPoints:
         usages.reduce((sum, usage) => sum + usage.totalPoints, 0) - childrenResponsePoints,
       datasetQueries: [...textQueries, ...imageQueries],
-      embeddingModel: uniqueVectorModels.map((item) => item.name).join(', '),
+      embeddingModel:
+        uniqueVectorModels.length > 0
+          ? uniqueVectorModels.map((item) => item.name).join(', ')
+          : undefined,
       embeddingTokens,
-      similarity: usingSimilarityFilter ? searchData.similarity : undefined,
-      limit: searchData.limit,
-      searchMode: searchData.searchMode,
+      similarity: usingSimilarityFilter ? (datasetParams.similarity ?? 0.4) : undefined,
+      limit: datasetParams.limit || 5000,
+      searchMode: datasetParams.searchMode,
       embeddingWeight:
-        searchData.searchMode === DatasetSearchModeEnum.mixedRecall
-          ? searchData.embeddingWeight
+        datasetParams.searchMode === DatasetSearchModeEnum.mixedRecall
+          ? datasetParams.embeddingWeight
           : undefined,
       // Rerank
       ...(searchUsingReRank && {
@@ -552,15 +508,22 @@ export const dispatchAgentDatasetSearch = async ({
       nodeResponse
     };
   } catch (error) {
+    // 混合召回、图片描述、查询扩展或重排任一前置阶段已产生模型消耗时，即使后续异常或取消也要把用量交回 Agent 恰好结算一次。
+    const settledUsages =
+      searchUsageCollector?.toChatNodeUsages({
+        embeddingModuleName: i18nT('account_usage:dataset_search')
+      }) ?? [];
     if (stopSignal?.aborted) {
       return {
-        response: STOPPED_TOOL_RESPONSE_TEXT
+        response: STOPPED_TOOL_RESPONSE_TEXT,
+        ...(settledUsages.length > 0 ? { usages: settledUsages } : {})
       };
     }
     logger.error('[Agent Dataset Search] Failed', { error });
     const response = `Failed to search dataset: ${getErrText(error)}`;
     return {
       response,
+      ...(settledUsages.length > 0 ? { usages: settledUsages } : {}),
       nodeSummary: getNodeSummaryData(nodeSummary),
       errorMessage: response
     };

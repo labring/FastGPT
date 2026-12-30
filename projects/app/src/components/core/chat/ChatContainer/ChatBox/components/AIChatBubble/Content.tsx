@@ -23,6 +23,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
     isLastChild,
     isChatting,
     allowedCitationIds,
+    externalQuoteMap,
     mediaQuoteMap,
     onOpenCiteModal
   } = props;
@@ -93,6 +94,7 @@ const AIChatBubbleContent = (props: AIChatBubbleContentProps) => {
           isChatting={isChatting}
           onOpenCiteModal={onOpenCiteModal}
           allowedCitationIds={allowedCitationIds}
+          externalQuoteMap={externalQuoteMap}
           mediaQuoteMap={mediaQuoteMap}
           wrapProcessing={true}
           showFoldableProcessing={false}

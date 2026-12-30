@@ -11,6 +11,7 @@ import { DevApiTagsMap } from '../../../../openapi/tag';
 import {
   DeleteMarketplacePkgBodySchema,
   GetMarketplaceDownloadUrlQuerySchema,
+  GetMarketplaceDownloadUrlsBodySchema,
   GetMarketplaceToolDetailQuerySchema,
   GetMarketplaceToolsBodySchema,
   MarketplaceToolBaseSchema
@@ -91,7 +92,7 @@ describe('marketplace OpenAPI contracts', () => {
       downloadCount: 0
     };
 
-    expect(MARKETPLACE_PLUGIN_TYPES).toEqual(['tool', 'moderation']);
+    expect(MARKETPLACE_PLUGIN_TYPES).toEqual(['tool', 'moderation', 'externalDataset']);
     expect(MarketplacePluginTypeReadSchema.parse('future')).toBe(UNKNOWN_ENUM_VALUE);
     expect(MarketplacePluginTypeStrictSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
 
@@ -99,6 +100,9 @@ describe('marketplace OpenAPI contracts', () => {
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'tool' }).type).toBe('tool');
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'moderation' }).type).toBe(
       'moderation'
+    );
+    expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'externalDataset' }).type).toBe(
+      'externalDataset'
     );
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'future' }).type).toBe(
       UNKNOWN_ENUM_VALUE
@@ -128,6 +132,27 @@ describe('marketplace OpenAPI contracts', () => {
     expect(
       GetMarketplaceDownloadUrlQuerySchema.safeParse({
         toolId: 'tool-a',
+        type: UNKNOWN_ENUM_VALUE
+      }).success
+    ).toBe(false);
+    expect(
+      GetMarketplaceDownloadUrlsBodySchema.parse({ toolIds: ['tool-a'] }).type
+    ).toBeUndefined();
+    expect(
+      GetMarketplaceDownloadUrlsBodySchema.parse({
+        toolIds: ['dify-dataset'],
+        type: 'externalDataset'
+      }).type
+    ).toBe('externalDataset');
+    expect(
+      GetMarketplaceDownloadUrlsBodySchema.safeParse({
+        toolIds: ['tool-a'],
+        type: 'future'
+      }).success
+    ).toBe(false);
+    expect(
+      GetMarketplaceDownloadUrlsBodySchema.safeParse({
+        toolIds: ['tool-a'],
         type: UNKNOWN_ENUM_VALUE
       }).success
     ).toBe(false);

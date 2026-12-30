@@ -1,8 +1,12 @@
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { Box, useDisclosure } from '@chakra-ui/react';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { useToast } from '@fastgpt/web/hooks/useToast';
+import { useTranslation } from 'next-i18next';
 import dynamic from 'next/dynamic';
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import TestHistories from './components/TestHistories';
 import TestInputPanel from './components/TestInputPanel';
@@ -14,10 +18,40 @@ import { useSearchTestImages } from './hooks/useSearchTestImages';
 const DatasetParamsModal = dynamic(() => import('@/components/core/app/DatasetParamsModal'));
 
 const Test = ({ datasetId }: { datasetId: string }) => {
+  const { t, i18n } = useTranslation();
+  const { toast } = useToast();
   const { feConfigs } = useSystemStore();
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
-  // Image search is only meaningful when the dataset has a vision vector model or VLM configured.
-  const canUseImageSearch = !!datasetDetail.vectorModel?.config.vision || !!datasetDetail.vlmModel;
+  const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
+  const externalPluginUnavailable =
+    isExternalDataset && datasetDetail.externalDatasetMeta?.available === false;
+  const externalPluginDisplayName = isExternalDataset
+    ? (datasetDetail.externalDatasetMeta?.pluginName
+        ? parseI18nString(datasetDetail.externalDatasetMeta.pluginName, i18n.language || 'zh-CN')
+        : undefined) || datasetDetail.externalDatasetConfig?.pluginId
+    : undefined;
+
+  const toastedUnavailableIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      datasetDetail._id === datasetId &&
+      externalPluginUnavailable &&
+      toastedUnavailableIdRef.current !== datasetId
+    ) {
+      toastedUnavailableIdRef.current = datasetId;
+      toast({
+        status: 'error',
+        title: t('dataset:external_dataset_plugin_unavailable')
+      });
+    }
+  }, [datasetDetail._id, datasetId, externalPluginUnavailable, t, toast]);
+  const externalInputProps =
+    (datasetDetail.externalDatasetMeta?.inputSchema as { properties?: Record<string, unknown> })
+      ?.properties ?? {};
+  // Image search is only meaningful when the dataset has a vision vector model or VLM configured (or external plugin declares imageUrls).
+  const canUseImageSearch = isExternalDataset
+    ? Boolean(externalInputProps.imageUrls)
+    : !!datasetDetail.vectorModel?.config.vision || !!datasetDetail.vlmModel;
 
   const {
     ImageFileSelector,
@@ -53,8 +87,21 @@ const Test = ({ datasetId }: { datasetId: string }) => {
     onClose: onCloseSelectMode
   } = useDisclosure();
 
-  // Text and image can both be search inputs; keep image-only test available for multimodal datasets.
-  const canSubmit = !!inputText?.trim() || (showSearchTestImageEntry && queryImageRefs.length > 0);
+  // Text and image can both be search inputs for native multimodal datasets; external dataset plugins require non-empty text query.
+  const canSubmit = isExternalDataset
+    ? !!inputText?.trim()
+    : !!inputText?.trim() || (showSearchTestImageEntry && queryImageRefs.length > 0);
+
+  const handleSubmitTest = useCallback(() => {
+    if (externalPluginUnavailable) {
+      toast({
+        status: 'error',
+        title: t('dataset:external_dataset_plugin_unavailable')
+      });
+      return;
+    }
+    onSubmit();
+  }, [externalPluginUnavailable, onSubmit, t, toast]);
 
   return (
     <Box h={'100%'} display={['block', 'flex']}>
@@ -78,9 +125,10 @@ const Test = ({ datasetId }: { datasetId: string }) => {
           onOpenImageSelector={onOpenImageSelector}
           onOpenSelectMode={onOpenSelectMode}
           onRemoveImage={removeImage}
-          onSubmit={onSubmit}
+          onSubmit={handleSubmitTest}
           queryImageRefs={queryImageRefs}
           register={register}
+          showSearchConfig={!isExternalDataset}
           showSearchTestImageEntry={showSearchTestImageEntry}
           uploadingImageCount={uploadingImageCount}
         />
@@ -96,10 +144,14 @@ const Test = ({ datasetId }: { datasetId: string }) => {
       </Box>
 
       <Box p={4} h={['auto', '100%']} overflow={'overlay'} flex={'1 0 0'} bg={'white'}>
-        <TestResults datasetTestItem={currentDatasetTestItem} />
+        <TestResults
+          datasetTestItem={currentDatasetTestItem}
+          isExternalDataset={isExternalDataset}
+          externalDatasetLabel={externalPluginDisplayName}
+        />
       </Box>
 
-      {isOpenSelectMode && (
+      {isOpenSelectMode && !isExternalDataset && (
         <DatasetParamsModal
           {...searchParams}
           maxTokens={20000}

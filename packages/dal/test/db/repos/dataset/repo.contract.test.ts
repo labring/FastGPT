@@ -24,6 +24,7 @@ import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertOceanBaseExplainEntries,
   captureAndExplainMongoQuery,
+  inspectMongoExplainResult,
   createContractBackends,
   createMockOceanBaseKysely,
   createMongoTestHarness,
@@ -462,6 +463,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       _id: presetId,
       avatar: undefined,
       name: 'API Docs Updated',
+      ...(backend.dialect === 'mongo' ? { type: DatasetTypeEnum.apiDataset } : {}),
       vectorModelId: 'vec-1',
       vectorModel: undefined
     });
@@ -1148,6 +1150,7 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     });
     expect(chunkedIndexRefs.find((row) => row._id === chunkDocId)).toEqual({
       _id: chunkDocId,
+      ...(backend.dialect === 'mongo' ? { type: DatasetTypeEnum.dataset } : {}),
       vectorModelId: chunkModelId
     });
   });
@@ -2031,6 +2034,7 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
     });
     expect(chunkedIndexRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
       _id: legacyChunkDocId,
+      type: DatasetTypeEnum.dataset,
       vectorModelId: legacyChunkModelOid.toHexString()
     });
   });
@@ -2146,6 +2150,241 @@ describe('DatasetRepository Mongo-only legacy BSON, dirty records & index upgrad
       });
       expect(explainParent.explain.hasCollscan).toBe(false);
       expect(explainParent.explain.usesIndex('teamId_1_parentId_1')).toBe(true);
+
+      // 第三方只读知识库：验证 countActiveByExternalPluginIds 语义与 fg_datasets_external_plugin_id 部分索引命中
+      const extActive = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.externalDataset,
+          name: 'External Dify Active',
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'remote-1',
+            remoteDatasetName: 'Dify Docs',
+            secrets: { baseUrl: 'https://api.dify.ai/v1', apiKey: { secret: 'enc-1' } }
+          }
+        }
+      });
+      const extDeleted = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.externalDataset,
+          name: 'External Dify Deleted',
+          externalDatasetConfig: {
+            pluginId: 'dify',
+            source: 'system',
+            remoteDatasetId: 'remote-2'
+          }
+        }
+      });
+      await repo.markDeleted({ teamId, datasetIds: [extDeleted._id] });
+
+      const countActiveByExternalPluginIds = repo.countActiveByExternalPluginIds!;
+      expect(await countActiveByExternalPluginIds({ pluginIds: [] })).toEqual(new Map());
+      // 另一个团队含多个引用，确保聚合跨团队计数，且插件索引比只按 type 筛选更有选择性。
+      const otherTeam = new Types.ObjectId();
+      await model.collection.insertMany(
+        Array.from({ length: 40 }, (_, index) => ({
+          teamId: otherTeam,
+          type: DatasetTypeEnum.externalDataset,
+          externalDatasetConfig: { pluginId: index < 2 ? 'maxkb' : 'another' }
+        }))
+      );
+      const aggSpy = vi.spyOn(model, 'aggregate');
+      try {
+        const counts = await countActiveByExternalPluginIds({
+          pluginIds: ['dify', 'maxkb', 'ragflow', 'dify', '']
+        });
+        expect(counts).toEqual(
+          new Map([
+            ['dify', 1],
+            ['maxkb', 2]
+          ])
+        );
+        expect(aggSpy).toHaveBeenCalledOnce();
+        expect(await countActiveByExternalPluginIds({ pluginIds: ['dify'] })).toEqual(
+          new Map([['dify', 1]])
+        );
+        expect(aggSpy).toHaveBeenCalledTimes(2);
+        for (const [pipeline] of aggSpy.mock.calls.slice()) {
+          const plan = inspectMongoExplainResult(
+            await model.aggregate(pipeline).explain('executionStats')
+          );
+          expect(plan.hasCollscan).toBe(false);
+          expect(plan.usesIndex('fg_datasets_external_plugin_id')).toBe(true);
+        }
+
+        aggSpy.mockClear();
+        const acrossBatches = await countActiveByExternalPluginIds({
+          pluginIds: [
+            'dify',
+            ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE - 1 }, (_, i) => `missing-${i}`),
+            'maxkb'
+          ]
+        });
+        expect(acrossBatches).toEqual(counts);
+        expect(aggSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        aggSpy.mockRestore();
+        await model.collection.deleteMany({ teamId: otherTeam });
+      }
+      const foundExt = await repo.findById({ id: extActive._id, teamId });
+      expect(foundExt?.externalDatasetConfig?.pluginId).toBe('dify');
+      expect(foundExt?.externalDatasetConfig?.remoteDatasetId).toBe('remote-1');
+      expect((await repo.findActiveDetailRefById({ id: extActive._id, teamId }))?.type).toBe(
+        DatasetTypeEnum.externalDataset
+      );
+      expect(
+        (await repo.findActiveSearchTargetById({ datasetId: extActive._id, teamId }))
+          ?.externalDatasetConfig?.remoteDatasetId
+      ).toBe('remote-1');
+      expect(
+        await repo.listActiveIndexModelRefsByIds({ teamId, datasetIds: [extActive._id] })
+      ).toEqual([{ _id: extActive._id, type: DatasetTypeEnum.externalDataset }]);
+      const listPage = await repo.findActivePageForList({
+        teamId,
+        access: { kind: 'all' },
+        parentScope: { kind: 'any' },
+        offset: 0,
+        limit: 10
+      });
+      expect(
+        listPage.list.find((item) => item._id === extActive._id)?.externalDatasetConfig
+      ).toEqual({ pluginId: 'dify' });
+      expect(
+        (await repo.lockPermissionUpdateState({ teamId, datasetId: extActive._id }))
+          ?.externalDatasetConfig?.remoteDatasetId
+      ).toBe('remote-1');
+
+      const foreignTx = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      await expect(
+        countActiveByExternalPluginIds({ pluginIds: [], tx: foreignTx })
+      ).rejects.toThrow(DbConfigurationError);
+
+      expect(
+        await repo.updateConfigById({
+          id: extActive._id,
+          data: {
+            externalDatasetConfig: {
+              pluginId: 'ragflow',
+              source: 'system',
+              remoteDatasetId: 'remote-rf-1',
+              remoteDatasetName: 'RAGFlow Docs',
+              secrets: { baseUrl: 'https://ragflow.example.com', apiKey: { secret: 'enc-2' } }
+            }
+          }
+        })
+      ).toBe(true);
+      expect(await countActiveByExternalPluginIds({ pluginIds: ['dify', 'ragflow'] })).toEqual(
+        new Map([['ragflow', 1]])
+      );
+
+      // DAL I1 读兼容回归：窄引用视图对未知/缺省/null type 降级为 undefined，不阻断已有知识库读取
+      const nativeRefTarget = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'Native Ref Live',
+          vectorModel: 'text-embedding-v1'
+        }
+      });
+      const legacyUnknownId = createEntityId();
+      const missingTypeId = createEntityId();
+      const nullTypeId = createEntityId();
+      await model.collection.insertMany([
+        {
+          _id: new Types.ObjectId(legacyUnknownId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: 'legacy-unknown',
+          name: 'Legacy Unknown Live',
+          vectorModel: 'text-embedding-legacy',
+          deleteTime: null
+        },
+        {
+          _id: new Types.ObjectId(missingTypeId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          name: 'Missing Type Live',
+          vectorModel: 'text-embedding-missing',
+          deleteTime: null
+        },
+        {
+          _id: new Types.ObjectId(nullTypeId),
+          teamId: new Types.ObjectId(teamId),
+          tmbId: new Types.ObjectId(tmbId),
+          type: null,
+          name: 'Null Type Live',
+          vectorModel: 'text-embedding-null',
+          deleteTime: null
+        }
+      ]);
+
+      expect(await repo.findActiveDetailRefById({ id: nativeRefTarget._id, teamId })).toEqual({
+        _id: nativeRefTarget._id,
+        name: 'Native Ref Live',
+        vectorModel: 'text-embedding-v1',
+        type: DatasetTypeEnum.dataset
+      });
+      expect(await repo.findActiveDetailRefById({ id: extActive._id, teamId })).toMatchObject({
+        _id: extActive._id,
+        name: 'External Dify Active',
+        type: DatasetTypeEnum.externalDataset
+      });
+      expect(await repo.findActiveDetailRefById({ id: legacyUnknownId, teamId })).toEqual({
+        _id: legacyUnknownId,
+        name: 'Legacy Unknown Live',
+        vectorModel: 'text-embedding-legacy'
+      });
+      expect(await repo.findActiveDetailRefById({ id: missingTypeId, teamId })).toEqual({
+        _id: missingTypeId,
+        name: 'Missing Type Live',
+        vectorModel: 'text-embedding-missing'
+      });
+      expect(await repo.findActiveDetailRefById({ id: nullTypeId, teamId })).toEqual({
+        _id: nullTypeId,
+        name: 'Null Type Live',
+        vectorModel: 'text-embedding-null'
+      });
+
+      const narrowModelRefs = await repo.listActiveIndexModelRefsByIds({
+        teamId,
+        datasetIds: [nativeRefTarget._id, extActive._id, legacyUnknownId, missingTypeId, nullTypeId]
+      });
+      expect(narrowModelRefs).toHaveLength(5);
+      expect(narrowModelRefs).toEqual(
+        expect.arrayContaining([
+          {
+            _id: nativeRefTarget._id,
+            vectorModel: 'text-embedding-v1',
+            type: DatasetTypeEnum.dataset
+          },
+          {
+            _id: extActive._id,
+            type: DatasetTypeEnum.externalDataset
+          },
+          {
+            _id: legacyUnknownId,
+            vectorModel: 'text-embedding-legacy'
+          },
+          {
+            _id: missingTypeId,
+            vectorModel: 'text-embedding-missing'
+          },
+          {
+            _id: nullTypeId,
+            vectorModel: 'text-embedding-null'
+          }
+        ])
+      );
     } finally {
       await harness.close();
     }

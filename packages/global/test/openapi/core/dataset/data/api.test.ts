@@ -104,6 +104,24 @@ describe('dataset data metadata API schemas', () => {
     }
   });
 
+  it('accepts external dataset chunk UUID id and virtual collectionId', () => {
+    const result = SearchDataResponseItemSchema.parse({
+      id: 'bd8fd948-a807-4e1c-9123-44c8abe79909',
+      datasetId: objectId,
+      collectionId: `external:${objectId}:DifyDoc.md`,
+      q: 'external chunk content',
+      a: '',
+      updateTime: new Date(),
+      sourceName: 'DifyDoc.md',
+      chunkIndex: 0,
+      score: [],
+      externalSource: { sourceUrl: 'https://docs.example.com/dify' }
+    });
+
+    expect(result.id).toBe('bd8fd948-a807-4e1c-9123-44c8abe79909');
+    expect(result.externalSource).toEqual({ sourceUrl: 'https://docs.example.com/dify' });
+  });
+
   it('preserves known collectionType values and degrades unknown or null collectionType to undefined', () => {
     const baseItem = {
       id: objectId,

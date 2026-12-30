@@ -10,11 +10,17 @@ import {
 import { postRebuildEmbedding } from '@/web/core/dataset/api/training';
 import { postDisableCollectionPermission, putDatasetById } from '@/web/core/dataset/api';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
-import { Box, Flex, Input, Switch, Skeleton, SkeletonText } from '@chakra-ui/react';
+import { Box, Button, Flex, Input, Switch, Skeleton, SkeletonText, Text } from '@chakra-ui/react';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
+import ExternalDatasetForm, {
+  buildDefaultExternalSecrets,
+  getExternalDatasetIncompleteReason
+} from '../../ExternalDatasetForm';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { isApiDatasetType } from '@fastgpt/global/core/dataset/utils';
-import type { DatasetItemType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetItemType, ExternalDatasetConfigType } from '@fastgpt/global/core/dataset/type';
 import type {
   MyEmbeddingModelItemType,
   MyLLMModelItemType
@@ -54,7 +60,7 @@ type DatasetInfoFormType = Omit<
 };
 
 const Info = ({ datasetId }: { datasetId: string }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { toast } = useToast();
   const {
     datasetDetail,
@@ -68,9 +74,33 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   } = useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
   const isApiDataset = isApiDatasetType(datasetDetail.type);
+  const isExternalDataset = datasetDetail.type === DatasetTypeEnum.externalDataset;
+  const externalPluginDisplayName = isExternalDataset
+    ? (datasetDetail.externalDatasetMeta?.pluginName
+        ? parseI18nString(datasetDetail.externalDatasetMeta.pluginName, i18n.language || 'zh-CN')
+        : undefined) || datasetDetail.externalDatasetConfig?.pluginId
+    : undefined;
+  const externalPluginAvatar = isExternalDataset
+    ? datasetDetail.externalDatasetMeta?.pluginAvatar
+    : undefined;
 
   const [editedDataset, setEditedDataset] = useState<EditResourceInfoFormType>();
   const [editedAPIDataset, setEditedAPIDataset] = useState<EditAPIDatasetInfoFormType>();
+  const [editingExternalConfig, setEditingExternalConfig] = useState<ExternalDatasetConfigType>();
+  const { runAsync: onSaveExternalConfig, loading: savingExternalConfig } = useRequest(
+    async () => {
+      if (!editingExternalConfig) return;
+      await updateDataset({
+        id: datasetId,
+        externalDatasetConfig: editingExternalConfig
+      });
+      await loadDatasetDetail(datasetId);
+      setEditingExternalConfig(undefined);
+    },
+    {
+      successToast: t('common:update_success')
+    }
+  );
   const refetchDatasetTraining = useContextSelector(
     DatasetPageContext,
     (v) => v.refetchDatasetTraining
@@ -260,16 +290,25 @@ const Info = ({ datasetId }: { datasetId: string }) => {
   return (
     <Box w={'100%'} h={'100%'} p={6}>
       <Box>
-        <Flex mb={2} alignItems={'center'}>
-          <Avatar src={datasetDetail.avatar} w={'20px'} h={'20px'} borderRadius={'xs'} />
-          <Box ml={1.5}>
-            <Box fontWeight={'bold'} color={'myGray.900'}>
-              {datasetDetail.name}
-            </Box>
+        <Flex mb={2} alignItems={'center'} minW={0}>
+          <Avatar
+            src={datasetDetail.avatar}
+            w={'20px'}
+            h={'20px'}
+            borderRadius={'xs'}
+            flexShrink={0}
+          />
+          <Box ml={1.5} minW={0} flex={'0 1 auto'}>
+            <MyTooltip label={datasetDetail.name} showOnlyWhenOverflow>
+              <Box fontWeight={'bold'} color={'myGray.900'} className={'textEllipsis'}>
+                {datasetDetail.name}
+              </Box>
+            </MyTooltip>
           </Box>
           <MyIcon
-            pl={1.5}
+            ml={1.5}
             name={'edit'}
+            flexShrink={0}
             _hover={{ color: 'primary.600' }}
             w={'0.875rem'}
             cursor={'pointer'}
@@ -285,7 +324,11 @@ const Info = ({ datasetId }: { datasetId: string }) => {
         </Flex>
         {datasetDetail.type && (
           <Flex alignItems={'center'} justifyContent={'space-between'}>
-            <DatasetTypeTag type={datasetDetail.type} />
+            <DatasetTypeTag
+              type={datasetDetail.type}
+              label={externalPluginDisplayName}
+              iconSrc={externalPluginAvatar}
+            />
           </Flex>
         )}
         <MyTooltip
@@ -315,168 +358,220 @@ const Info = ({ datasetId }: { datasetId: string }) => {
           <Box fontSize={'mini'}>{datasetDetail._id}</Box>
         </Flex>
 
-        <Box mt={5} w={'100%'}>
-          <Flex alignItems={'center'}>
-            <FormLabel fontWeight={'500'} flex={'1 0 0'} fontSize={'mini'}>
-              {t('common:core.ai.model.Vector Model')}
-            </FormLabel>
-          </Flex>
-          {rebuild && (
-            <Box role="status" fontSize="xs" color="myGray.600" mt={1}>
-              {Date.now() - new Date(rebuild.updatedAt).getTime() >= 600000
-                ? t('dataset:rebuild_waiting')
-                : t('dataset:rebuild_preparing', { amount: rebuild.affectedDataCount })}
-            </Box>
-          )}
-          <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
-            <AIModelSelector
-              modelType={ModelTypeEnum.embedding}
-              w={'100%'}
-              value={vectorModel?.modelId ?? datasetDetail.vectorModelId}
-              fontSize={'mini'}
-              disableTip={
-                isTraining
-                  ? t(
-                      'dataset:the_knowledge_base_has_indexes_that_are_being_trained_or_being_rebuilt'
-                    )
-                  : undefined
-              }
-              onChange={async (e) => {
-                const vectorModel = await getModelDetail({
-                  modelId: e,
-                  modelType: ModelTypeEnum.embedding
-                });
-                if (!vectorModel) return;
-                return onOpenConfirmRebuild({
-                  onConfirm: async () => {
-                    await onRebuilding(vectorModel);
-                    setValue('vectorModel', vectorModel);
-                  }
-                })();
-              }}
-            />
-          </Box>
-        </Box>
-
-        <Box pt={5}>
-          <FormLabel fontSize={'mini'} fontWeight={'500'}>
-            {t('common:core.ai.model.Dataset Agent Model')}
-          </FormLabel>
-          <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
-            <AIModelSelector
-              modelType={ModelTypeEnum.llm}
-              w={'100%'}
-              value={agentModel?.modelId ?? datasetDetail.agentModelId}
-              fontSize={'mini'}
-              onChange={async (e) => {
-                const agentModel = await getModelDetail({
-                  modelId: e,
-                  modelType: ModelTypeEnum.llm
-                });
-                if (!agentModel) return;
-                setValue('agentModel', agentModel);
-                return handleSubmit((data) => onSave({ ...data, agentModel: agentModel }))();
-              }}
-            />
-          </Box>
-        </Box>
-
-        <Box pt={5}>
-          <FormLabel fontSize={'mini'} fontWeight={'500'}>
-            {t('dataset:vllm_model')}
-          </FormLabel>
-          <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
-            <AIModelSelector
-              modelType={ModelTypeEnum.llm}
-              w={'100%'}
-              value={vlmModel?.modelId ?? datasetDetail.vlmModelId}
-              canBeUnset
-              unsetLabel={t('common:not_set')}
-              vision
-              fontSize={'mini'}
-              onChange={async (e) => {
-                if (e === '') {
-                  return handleSubmit(async (data) => {
-                    await onSave(data, true);
-                    setValue('vlmModel', undefined);
-                    setValue('vlmModelId', undefined);
-                  })();
-                }
-                const vlmModel = await getModelDetail({ modelId: e, modelType: ModelTypeEnum.llm });
-                if (!vlmModel) return;
-                setValue('vlmModel', vlmModel);
-                return handleSubmit((data) => onSave({ ...data, vlmModel }))();
-              }}
-            />
-          </Box>
-        </Box>
-
-        {feConfigs?.isPlus && datasetDetail.type === DatasetTypeEnum.dataset && (
-          <>
-            <Box pt={5}>
-              <FormLabel fontSize={'mini'} fontWeight={'500'}>
-                {t('dataset:audio_model')}
-              </FormLabel>
-              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
-                <AIModelSelector
-                  modelType={ModelTypeEnum.llm}
-                  w={'100%'}
-                  value={audioModel?.modelId ?? datasetDetail.audioModelId ?? ''}
-                  canBeUnset
-                  unsetLabel={t('common:not_set')}
-                  audio
-                  fontSize={'mini'}
-                  onChange={(e) => handleChangeMediaModel('audio', e)}
-                />
-              </Box>
-            </Box>
-
-            <Box pt={5}>
-              <FormLabel fontSize={'mini'} fontWeight={'500'}>
-                {t('dataset:video_model')}
-              </FormLabel>
-              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
-                <AIModelSelector
-                  modelType={ModelTypeEnum.llm}
-                  w={'100%'}
-                  value={videoModel?.modelId ?? datasetDetail.videoModelId ?? ''}
-                  canBeUnset
-                  unsetLabel={t('common:not_set')}
-                  video
-                  fontSize={'mini'}
-                  onChange={(e) => handleChangeMediaModel('video', e)}
-                />
-              </Box>
-            </Box>
-          </>
-        )}
-
-        {feConfigs?.isPlus && (
-          <Flex alignItems={'center'} pt={5}>
-            <FormLabel fontSize={'mini'} fontWeight={'500'}>
-              {t('dataset:sync_schedule')}
-            </FormLabel>
-            <QuestionTip ml={1} label={t('dataset:sync_schedule_tip')} />
-            <Box flex={1} />
-            <Switch
-              isChecked={!!datasetDetail.autoSync}
-              onChange={async (e) => {
-                e.preventDefault();
-                const autoSync = e.target.checked;
-                const text = autoSync ? t('dataset:open_auto_sync') : t('dataset:close_auto_sync');
-
-                onOpenConfirmSyncSchedule({
-                  onConfirm: async () => {
-                    return updateDataset({
-                      id: datasetId,
-                      autoSync
+        {isExternalDataset ? (
+          <Box mt={5} w={'100%'}>
+            <Flex flexDir={'column'} gap={2}>
+              {datasetDetail.externalDatasetConfig?.remoteDatasetId && (
+                <Box>
+                  <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                    {t('dataset:external_dataset_remote_target')}
+                  </FormLabel>
+                  <Text fontSize={'mini'} color={'myGray.700'} mt={1} wordBreak={'break-all'}>
+                    {datasetDetail.externalDatasetConfig.remoteDatasetName ||
+                      datasetDetail.externalDatasetConfig.remoteDatasetId}
+                  </Text>
+                </Box>
+              )}
+              {datasetDetail.permission.hasManagePer && datasetDetail.externalDatasetConfig && (
+                <Button
+                  mt={2}
+                  size={'xs'}
+                  variant={'whitePrimary'}
+                  onClick={() => {
+                    if (datasetDetail.externalDatasetMeta?.available === false) {
+                      toast({
+                        status: 'error',
+                        title: t('dataset:external_dataset_plugin_unavailable')
+                      });
+                      return;
+                    }
+                    setEditingExternalConfig({
+                      ...datasetDetail.externalDatasetConfig!,
+                      secrets: {
+                        ...buildDefaultExternalSecrets(
+                          datasetDetail.externalDatasetMeta?.secretSchema
+                        ),
+                        ...(datasetDetail.externalDatasetConfig!.secrets ?? {})
+                      }
                     });
-                  },
-                  customContent: text
-                })();
-              }}
-            />
-          </Flex>
+                  }}
+                >
+                  {t('dataset:edit_config')}
+                </Button>
+              )}
+            </Flex>
+          </Box>
+        ) : (
+          <>
+            <Box mt={5} w={'100%'}>
+              <Flex alignItems={'center'}>
+                <FormLabel fontWeight={'500'} flex={'1 0 0'} fontSize={'mini'}>
+                  {t('common:core.ai.model.Vector Model')}
+                </FormLabel>
+              </Flex>
+              {rebuild && (
+                <Box role="status" fontSize="xs" color="myGray.600" mt={1}>
+                  {Date.now() - new Date(rebuild.updatedAt).getTime() >= 600000
+                    ? t('dataset:rebuild_waiting')
+                    : t('dataset:rebuild_preparing', { amount: rebuild.affectedDataCount })}
+                </Box>
+              )}
+              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                <AIModelSelector
+                  modelType={ModelTypeEnum.embedding}
+                  w={'100%'}
+                  value={vectorModel?.modelId ?? datasetDetail.vectorModelId}
+                  fontSize={'mini'}
+                  disableTip={
+                    isTraining
+                      ? t(
+                          'dataset:the_knowledge_base_has_indexes_that_are_being_trained_or_being_rebuilt'
+                        )
+                      : undefined
+                  }
+                  onChange={async (e) => {
+                    const vectorModel = await getModelDetail({
+                      modelId: e,
+                      modelType: ModelTypeEnum.embedding
+                    });
+                    if (!vectorModel) return;
+                    return onOpenConfirmRebuild({
+                      onConfirm: async () => {
+                        await onRebuilding(vectorModel);
+                        setValue('vectorModel', vectorModel);
+                      }
+                    })();
+                  }}
+                />
+              </Box>
+            </Box>
+
+            <Box pt={5}>
+              <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                {t('common:core.ai.model.Dataset Agent Model')}
+              </FormLabel>
+              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                <AIModelSelector
+                  modelType={ModelTypeEnum.llm}
+                  w={'100%'}
+                  value={agentModel?.modelId ?? datasetDetail.agentModelId}
+                  fontSize={'mini'}
+                  onChange={async (e) => {
+                    const agentModel = await getModelDetail({
+                      modelId: e,
+                      modelType: ModelTypeEnum.llm
+                    });
+                    if (!agentModel) return;
+                    setValue('agentModel', agentModel);
+                    return handleSubmit((data) => onSave({ ...data, agentModel: agentModel }))();
+                  }}
+                />
+              </Box>
+            </Box>
+
+            <Box pt={5}>
+              <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                {t('dataset:vllm_model')}
+              </FormLabel>
+              <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                <AIModelSelector
+                  modelType={ModelTypeEnum.llm}
+                  w={'100%'}
+                  value={vlmModel?.modelId ?? datasetDetail.vlmModelId}
+                  canBeUnset
+                  unsetLabel={t('common:not_set')}
+                  vision
+                  fontSize={'mini'}
+                  onChange={async (e) => {
+                    if (e === '') {
+                      return handleSubmit(async (data) => {
+                        await onSave(data, true);
+                        setValue('vlmModel', undefined);
+                        setValue('vlmModelId', undefined);
+                      })();
+                    }
+                    const vlmModel = await getModelDetail({
+                      modelId: e,
+                      modelType: ModelTypeEnum.llm
+                    });
+                    if (!vlmModel) return;
+                    setValue('vlmModel', vlmModel);
+                    return handleSubmit((data) => onSave({ ...data, vlmModel }))();
+                  }}
+                />
+              </Box>
+            </Box>
+
+            {feConfigs?.isPlus && datasetDetail.type === DatasetTypeEnum.dataset && (
+              <>
+                <Box pt={5}>
+                  <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                    {t('dataset:audio_model')}
+                  </FormLabel>
+                  <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                    <AIModelSelector
+                      modelType={ModelTypeEnum.llm}
+                      w={'100%'}
+                      value={audioModel?.modelId ?? datasetDetail.audioModelId ?? ''}
+                      canBeUnset
+                      unsetLabel={t('common:not_set')}
+                      audio
+                      fontSize={'mini'}
+                      onChange={(e) => handleChangeMediaModel('audio', e)}
+                    />
+                  </Box>
+                </Box>
+
+                <Box pt={5}>
+                  <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                    {t('dataset:video_model')}
+                  </FormLabel>
+                  <Box pt={2} minW={0} maxW={'100%'} overflow={'hidden'}>
+                    <AIModelSelector
+                      modelType={ModelTypeEnum.llm}
+                      w={'100%'}
+                      value={videoModel?.modelId ?? datasetDetail.videoModelId ?? ''}
+                      canBeUnset
+                      unsetLabel={t('common:not_set')}
+                      video
+                      fontSize={'mini'}
+                      onChange={(e) => handleChangeMediaModel('video', e)}
+                    />
+                  </Box>
+                </Box>
+              </>
+            )}
+
+            {feConfigs?.isPlus && (
+              <Flex alignItems={'center'} pt={5}>
+                <FormLabel fontSize={'mini'} fontWeight={'500'}>
+                  {t('dataset:sync_schedule')}
+                </FormLabel>
+                <QuestionTip ml={1} label={t('dataset:sync_schedule_tip')} />
+                <Box flex={1} />
+                <Switch
+                  isChecked={!!datasetDetail.autoSync}
+                  onChange={async (e) => {
+                    e.preventDefault();
+                    const autoSync = e.target.checked;
+                    const text = autoSync
+                      ? t('dataset:open_auto_sync')
+                      : t('dataset:close_auto_sync');
+
+                    onOpenConfirmSyncSchedule({
+                      onConfirm: async () => {
+                        return updateDataset({
+                          id: datasetId,
+                          autoSync
+                        });
+                      },
+                      customContent: text
+                    })();
+                  }}
+                />
+              </Flex>
+            )}
+          </>
         )}
 
         {isApiDataset && (
@@ -738,6 +833,73 @@ const Info = ({ datasetId }: { datasetId: string }) => {
           }
         />
       )}
+      {editingExternalConfig &&
+        (() => {
+          const incompleteReason = getExternalDatasetIncompleteReason({
+            config: editingExternalConfig,
+            secretSchema: datasetDetail.externalDatasetMeta?.secretSchema,
+            supportedEvents: datasetDetail.externalDatasetMeta?.supportedEvents
+          });
+          const saveDisabledTip =
+            incompleteReason === 'required_fields'
+              ? t('dataset:external_dataset_required_incomplete_tip')
+              : incompleteReason === 'remote_dataset'
+                ? t('dataset:external_dataset_remote_select_required_tip')
+                : undefined;
+
+          return (
+            <MyModal
+              isOpen
+              isCentered
+              size={'md'}
+              title={t('dataset:edit_dataset_config')}
+              onClose={() => setEditingExternalConfig(undefined)}
+              footer={
+                <>
+                  <Button
+                    variant={'whiteBase'}
+                    fontSize={'12px'}
+                    onClick={() => setEditingExternalConfig(undefined)}
+                  >
+                    {t('common:Close')}
+                  </Button>
+                  <MyTooltip label={saveDisabledTip} isDisabled={!saveDisabledTip}>
+                    <Button
+                      fontSize={'12px'}
+                      isLoading={savingExternalConfig}
+                      isDisabled={Boolean(saveDisabledTip)}
+                      _disabled={{
+                        bg: 'myGray.200 !important',
+                        color: 'myGray.500',
+                        opacity: 1,
+                        cursor: 'not-allowed',
+                        _hover: {
+                          bg: 'myGray.200 !important',
+                          filter: 'none'
+                        }
+                      }}
+                      onClick={() => onSaveExternalConfig()}
+                    >
+                      {t('common:Save')}
+                    </Button>
+                  </MyTooltip>
+                </>
+              }
+            >
+              <ExternalDatasetForm
+                datasetId={datasetId}
+                lockedPluginId={editingExternalConfig.pluginId}
+                pluginDetailOverride={{
+                  secretSchema: datasetDetail.externalDatasetMeta?.secretSchema,
+                  inputSchema: datasetDetail.externalDatasetMeta?.inputSchema,
+                  supportedEvents: datasetDetail.externalDatasetMeta?.supportedEvents
+                }}
+                value={editingExternalConfig}
+                onChange={setEditingExternalConfig}
+              />
+            </MyModal>
+          );
+        })()}
     </Box>
   );
 };

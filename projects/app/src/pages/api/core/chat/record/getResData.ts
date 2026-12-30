@@ -10,11 +10,12 @@ import {
   OutLinkPluginResDataReadResponseSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
+import { stripModerationRecordsFromNodeResponses } from '@fastgpt/global/core/chat/utils';
 import {
   filterOutLinkPluginNodeResponseData,
   filterPublicNodeResponseData,
-  stripModerationRecordsFromNodeResponses
-} from '@fastgpt/global/core/chat/utils';
+  stripInternalQuoteFieldsFromNodeResponses
+} from '@fastgpt/service/core/chat/responseProjection';
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -67,16 +68,29 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
 
   // 新数据优先从独立表拼详情；旧数据如果只有 chat_items.responseData，则作为 fallback 返回。
   const hasInlineResponseData = Object.prototype.hasOwnProperty.call(chatData, 'responseData');
-  const flowResponses = await guardOutLink(
-    getChatItemResponseData({
-      sourceType,
-      sourceId: resolvedSourceId,
-      chatId,
-      chatItemDataId: dataId,
-      fallbackResponseData: hasInlineResponseData
-        ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
-        : undefined
-    })
+  const [flowResponses, aiValueItem] = await guardOutLink(
+    Promise.all([
+      getChatItemResponseData({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId,
+        chatItemDataId: dataId,
+        fallbackResponseData: hasInlineResponseData
+          ? (chatData.responseData as ChatHistoryItemResType[] | null | undefined) || []
+          : undefined
+      }),
+      isOutLink && authRes.showCite && authRes.showFullText === false
+        ? injectRepo(ChatItemRepoToken).findByDataId({
+            sourceType,
+            sourceId: resolvedSourceId,
+            chatId,
+            dataId,
+            obj: ChatRoleEnum.AI,
+            includeDeleted: true,
+            fields: ['obj', 'value']
+          })
+        : Promise.resolve(null)
+    ])
   );
   if (isOutLink) {
     try {
@@ -88,12 +102,19 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
       if (appType === AppTypeEnum.workflowTool) {
         const filtered = filterOutLinkPluginNodeResponseData({
           nodeResponses: flowResponses,
-          responseDetail: authRes.showCite
+          responseDetail: authRes.showCite,
+          showFullText: authRes.showFullText,
+          canDownloadSource: authRes.canDownloadSource,
+          ...(authRes.showFullText === false ? { aiResponseValue: aiValueItem?.value ?? [] } : {})
         });
         return OutLinkPluginResDataReadResponseSchema.parse(filtered);
       }
       return filterPublicNodeResponseData({
         responseDetail: authRes.showCite,
+        showFullText: authRes.showFullText,
+        canDownloadSource: authRes.canDownloadSource,
+        ...(authRes.showFullText === false ? { aiResponseValue: aiValueItem?.value ?? [] } : {}),
+        isOutLink: true,
         nodeRespones: flowResponses
       });
     } catch (error) {
@@ -101,9 +122,10 @@ export async function handler(req: ApiRequestProps): Promise<ChatHistoryItemResT
     }
   }
 
+  const safeFlowResponses = stripInternalQuoteFieldsFromNodeResponses(flowResponses);
   return authRes.canWrite === false
-    ? stripModerationRecordsFromNodeResponses(flowResponses)
-    : flowResponses;
+    ? stripModerationRecordsFromNodeResponses(safeFlowResponses)
+    : safeFlowResponses;
 }
 
 export default NextAPI(handler);

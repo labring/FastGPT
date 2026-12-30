@@ -1,10 +1,11 @@
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { isToolExecutionResponse } from '@fastgpt/global/core/chat/utils';
 import {
   filterNodeResponseTreeData,
   filterOutLinkPluginNodeResponseData,
-  isToolExecutionResponse
-} from '@fastgpt/global/core/chat/utils';
+  stripInternalQuoteFieldsFromNodeResponses
+} from '../../../chat/responseProjection';
 import {
   childrenResponseFields,
   getNodeResponseIdentityKey,
@@ -76,6 +77,11 @@ const removePublishedChildren = (
   }, response);
 
 /** 请求级输出 Adapter；只在入口构建时注入，不直接放进节点的运行 Context。 */
+type WorkflowNodeResponseWriterLike = Pick<
+  WorkflowNodeResponseWriter,
+  'record' | 'close' | 'getFlatNodeResponses' | 'flush' | 'getFailedFlushCount'
+>;
+
 export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
   /** 仅向 V2 SSE 流重放已落盘节点详情卡片（不写库、不重复累加 `workflowRuntimeSummary`）。 */
@@ -113,10 +119,13 @@ export const createWorkflowEntryNodeResponseSink = (
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    showFullText?: boolean;
+    canDownloadSource?: boolean;
+    isPublicShare?: boolean;
     isOutLink?: boolean;
     isPlugin?: boolean;
   } & (
-      | { writer: WorkflowNodeResponseWriter }
+      | { writer: WorkflowNodeResponseWriterLike }
       | { output: WorkflowNodeResponseOutputLike }
       | {
           teamId: string;
@@ -335,10 +344,12 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
 class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   readonly hasOutput = true;
   private readonly publishedResponseKeys = new Set<string>();
-  private readonly writer: WorkflowNodeResponseWriter;
+  private readonly writer: WorkflowNodeResponseWriterLike;
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private readonly showFullText?: boolean;
+  private readonly canDownloadSource?: boolean;
   private readonly isOutLink: boolean;
   private readonly isPlugin: boolean;
   private closed = false;
@@ -348,13 +359,19 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     apiVersion,
     responseAllData = true,
     responseDetail = true,
+    showFullText,
+    canDownloadSource,
+    isPublicShare = false,
     isOutLink = false,
     isPlugin = false
   }: {
-    writer: WorkflowNodeResponseWriter;
+    writer: WorkflowNodeResponseWriterLike;
     apiVersion?: 'v1' | 'v2';
     responseAllData?: boolean;
     responseDetail?: boolean;
+    showFullText?: boolean;
+    canDownloadSource?: boolean;
+    isPublicShare?: boolean;
     isOutLink?: boolean;
     isPlugin?: boolean;
   }) {
@@ -362,7 +379,9 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     this.apiVersion = apiVersion;
     this.responseAllData = responseAllData;
     this.responseDetail = responseDetail;
-    this.isOutLink = isOutLink;
+    this.showFullText = showFullText;
+    this.canDownloadSource = canDownloadSource;
+    this.isOutLink = Boolean(isOutLink || isPublicShare);
     this.isPlugin = isPlugin;
   }
 
@@ -428,19 +447,30 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return this.closed;
   }
 
+  /**
+   * V2 SSE 实时发布与跨代恢复备忘回放的统一出站投影：
+   * - 外链工具（`isOutLink && isPlugin`）经 `filterOutLinkPluginNodeResponseData` 剥离排障字段、审核记录并脱敏错误；
+   * - 外链/公开分享仅在显式 `showFullText === true` 时随实时帧带出白名单引用，否则 fail-closed 留待终态补丁帧按实际引用 ID 裁剪；
+   * - 已鉴权内部完整响应仅剥离内部目标指纹 `externalTargetFingerprint`。
+   */
   private filterVisibleResponses(responses: ChatHistoryItemResType[]): ChatHistoryItemResType[] {
+    const allowLiveQuotes = this.responseDetail && this.showFullText === true;
     if (this.isOutLink && this.isPlugin) {
       return filterOutLinkPluginNodeResponseData({
         nodeResponses: responses,
-        responseDetail: this.responseDetail
+        responseDetail: allowLiveQuotes,
+        showFullText: allowLiveQuotes,
+        canDownloadSource: this.canDownloadSource
       });
     }
     if (this.responseAllData && !this.isOutLink) {
-      return responses;
+      return stripInternalQuoteFieldsFromNodeResponses(responses);
     }
     return filterNodeResponseTreeData({
       nodeResponses: responses,
-      responseDetail: this.responseDetail,
+      responseDetail: this.isOutLink ? allowLiveQuotes : this.responseDetail,
+      showFullText: this.isOutLink ? allowLiveQuotes : (this.showFullText ?? true),
+      canDownloadSource: this.canDownloadSource ?? !this.isOutLink,
       isOutLink: this.isOutLink
     });
   }

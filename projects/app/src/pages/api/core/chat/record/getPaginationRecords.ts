@@ -2,10 +2,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import {
-  sanitizeOutLinkChatHistoryItem,
-  transformPreviewHistories
-} from '@/global/core/chat/utils';
+import { transformPreviewHistories } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
@@ -21,6 +19,7 @@ import {
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
+import { stripInternalQuoteFieldsFromNodeResponses } from '@fastgpt/service/core/chat/responseProjection';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -128,12 +127,16 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
       if (isOutLink) {
         item = sanitizeOutLinkChatHistoryItem(item, {
           showCite: authRes.showCite,
+          showFullText: authRes.showFullText,
+          canDownloadSource: authRes.canDownloadSource,
           isPlugin,
           showRunningStatus: authRes.showRunningStatus,
           showSkillReferences: authRes.showSkillReferences
         });
-      } else if (authRes.canWrite === false && item.obj === ChatRoleEnum.AI && item.responseData) {
-        item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
+      } else if (item.obj === ChatRoleEnum.AI && item.responseData) {
+        const stripped = stripInternalQuoteFieldsFromNodeResponses(item.responseData);
+        item.responseData =
+          authRes.canWrite === false ? stripModerationRecordsFromNodeResponses(stripped) : stripped;
       }
 
       if (!authRes.showCite && item.obj === ChatRoleEnum.AI) {

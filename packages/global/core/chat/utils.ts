@@ -1,4 +1,3 @@
-import { type DispatchNodeResponseType } from '../workflow/runtime/type';
 import { FlowNodeTypeEnum } from '../workflow/node/constant';
 import { ChatRoleEnum, ChatSourceEnum } from './constants';
 import {
@@ -9,6 +8,9 @@ import {
   type ToolCiteLinksType,
   type UserChatItemValueItemType
 } from './type';
+import { normalizeEntityId } from '../../common/string/entityId';
+import { isPlainRecord } from '../../common/system/utils';
+import { extractMediaCiteIdsFromText } from '../dataset/mediaCitation';
 import { i18nT } from '../../common/i18n/utils';
 import { PublishChannelEnum } from '../../support/outLink/constant';
 import { removeDatasetCiteText } from '../ai/llm/utils';
@@ -91,147 +93,41 @@ export const findFailedResponseNode = (
   );
 };
 
-const publicNodeMap: Record<string, boolean> = {
-  [FlowNodeTypeEnum.appModule]: true,
-  [FlowNodeTypeEnum.pluginModule]: true,
-  [FlowNodeTypeEnum.datasetSearchNode]: true,
-  [FlowNodeTypeEnum.agent]: true,
-  [FlowNodeTypeEnum.pluginOutput]: true,
-  [FlowNodeTypeEnum.runApp]: true,
-  [FlowNodeTypeEnum.toolCall]: true,
-  [FlowNodeTypeEnum.tool]: true
-};
+/** 从 AI 回复 `value` 数组中拼接所有文本片段，供引用 ID 提取与公开响应裁剪复用。 */
+export const extractAiResponseTextFromValue = (value?: readonly unknown[]): string => {
+  if (!Array.isArray(value)) return '';
 
-const publicNodeResponseFields: Record<string, boolean> = {
-  pluginOutput: true,
-  runningTime: true,
-  toolId: true
-};
-
-const treeNodeResponseFields: Record<string, boolean> = {
-  ...publicNodeResponseFields,
-  parentId: true,
-  moduleNameArgs: true,
-  totalPoints: true,
-  childResponseCount: true,
-  isToolCall: true,
-  errorCaptured: true,
-  errorText: true
-};
-
-const getNodeResponseFieldMap = ({
-  responseDetail,
-  keepTreeFields
-}: {
-  responseDetail: boolean;
-  keepTreeFields: boolean;
-}) => {
-  const fields = keepTreeFields ? treeNodeResponseFields : publicNodeResponseFields;
-
-  return responseDetail
-    ? {
-        quoteList: true,
-        retrievalResults: true,
-        ...fields
-      }
-    : fields;
-};
-
-const filterNodeResponseData = ({
-  nodeResponses = [],
-  responseDetail = false,
-  keepTreeFields = false,
-  isOutLink = false
-}: {
-  nodeResponses?: ChatHistoryItemResType[];
-  responseDetail?: boolean;
-  keepTreeFields?: boolean;
-  isOutLink?: boolean;
-}) => {
-  const fieldMap = getNodeResponseFieldMap({ responseDetail, keepTreeFields });
-
-  return nodeResponses
-    .filter((item) => publicNodeMap[item.moduleType])
+  return value
     .map((item) => {
-      const obj: DispatchNodeResponseType = {};
-      for (const key in item) {
-        const childField = key as (typeof childrenResponseFields)[number];
-        if (childrenResponseFields.includes(childField)) {
-          const childResponses = item[childField] as ChatHistoryItemResType[] | undefined;
-          obj[childField] = filterNodeResponseData({
-            nodeResponses: childResponses,
-            responseDetail,
-            keepTreeFields,
-            isOutLink
-          });
-        } else if (fieldMap[key]) {
-          (obj as Record<string, unknown>)[key] = item[key as keyof ChatHistoryItemResType];
-        }
-      }
+      if (!isPlainRecord(item)) return '';
+      const text = item.text;
+      if (!isPlainRecord(text)) return '';
+      return typeof text.content === 'string' ? text.content : '';
+    })
+    .join('');
+};
 
-      if (isOutLink && (item.errorText || item.error)) {
-        obj.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
-      }
+/** 从 AI 回复正文中提取规范化后的 `[id](CITE|QUOTE)` 引文 ID 列表（兼容 Mongo ObjectId 与外部知识库分块 ID）。 */
+export const extractCitationIdsFromText = (text: string): string[] => {
+  if (!text) return [];
 
-      if (keepTreeFields) {
-        return {
-          id: item.id,
-          nodeId: item.nodeId,
-          moduleName: item.moduleName,
-          moduleType: item.moduleType,
-          ...obj
-        } as ChatHistoryItemResType;
-      }
+  const citeRegex = /\[([^\[\]()\s]+)\]\((?:CITE|QUOTE)\)/gi;
+  const ids = new Set<string>();
+  for (const match of text.matchAll(citeRegex)) {
+    const id = match[1];
+    if (id) {
+      ids.add(normalizeEntityId(id));
+    }
+  }
 
-      return {
-        moduleType: item.moduleType,
-        ...obj
-      } as ChatHistoryItemResType;
-    });
+  for (const id of extractMediaCiteIdsFromText(text)) {
+    ids.add(id);
+  }
+
+  return Array.from(ids);
 };
 
 export const PUBLIC_OUTLINK_ERROR_TEXT = i18nT('common:core.chat.error.Chat error');
-
-const outLinkPluginSafeKeys: ReadonlyArray<keyof ChatHistoryItemResType> = [
-  'pluginOutput',
-  'runningTime',
-  'toolId',
-  'parentId',
-  'moduleLogo',
-  'moduleNameArgs',
-  'totalPoints',
-  'childResponseCount',
-  'isToolCall',
-  'errorCaptured',
-  'textOutput',
-  'reasoningText',
-  'model',
-  'tokens',
-  'inputTokens',
-  'outputTokens',
-  'cqResult',
-  'ifElseResult',
-  'extractResult',
-  'userSelectResult',
-  'formInputResult',
-  'agentPlanStatus',
-  'agentPlanResult',
-  'loopResult',
-  'parallelResult',
-  'mergeSignId'
-];
-
-const copyResponseField = <K extends keyof ChatHistoryItemResType>({
-  target,
-  source,
-  key
-}: {
-  target: ChatHistoryItemResType;
-  source: ChatHistoryItemResType;
-  key: K;
-}) => {
-  if (source[key] !== undefined) target[key] = source[key];
-};
 
 /** 复用 `ToolCiteLinksSchema` 逐项校验并提取合法 `{ name, url }` 引用链接列表。 */
 export const extractValidToolCiteLinks = (value: unknown): ToolCiteLinksType[] | undefined => {
@@ -244,103 +140,6 @@ export const extractValidToolCiteLinks = (value: unknown): ToolCiteLinksType[] |
   });
   return citeLinks.length > 0 ? citeLinks : undefined;
 };
-
-const extractSafeToolCiteRes = (value: unknown): { citeLinks: ToolCiteLinksType[] } | undefined => {
-  const citeLinks = extractValidToolCiteLinks(value);
-  return citeLinks ? { citeLinks } : undefined;
-};
-
-/**
- * 过滤外链插件（workflowTool）的节点响应详情：保留节点身份、树结构与 `pluginOutput`，
- * 按 `responseDetail` 门控引用与安全 `citeLinks`，剔除 `httpResult`/`codeLog`/`headers`/`params`/`body`/`systemPrompt`/原始 `toolRes` 等排障字段。
- */
-export const filterOutLinkPluginNodeResponseData = ({
-  nodeResponses = [],
-  responseDetail = false
-}: {
-  nodeResponses?: ChatHistoryItemResType[];
-  responseDetail?: boolean;
-}): ChatHistoryItemResType[] => {
-  const allowedKeys: ReadonlyArray<keyof ChatHistoryItemResType> = responseDetail
-    ? [...outLinkPluginSafeKeys, 'quoteList', 'retrievalResults']
-    : outLinkPluginSafeKeys;
-
-  return nodeResponses.map((item) => {
-    const filtered: ChatHistoryItemResType = {
-      id: item.id,
-      nodeId: item.nodeId,
-      moduleName: item.moduleName,
-      moduleType: item.moduleType
-    };
-    for (const key of allowedKeys) copyResponseField({ target: filtered, source: item, key });
-    for (const childField of childrenResponseFields) {
-      const children = item[childField];
-      if (Array.isArray(children)) {
-        filtered[childField] = filterOutLinkPluginNodeResponseData({
-          nodeResponses: children,
-          responseDetail
-        });
-      }
-    }
-    if (!responseDetail) {
-      if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode) {
-        delete filtered.textOutput;
-      }
-      if (typeof filtered.textOutput === 'string') {
-        filtered.textOutput = removeAIResponseCite(filtered.textOutput, false);
-      }
-      if (typeof filtered.reasoningText === 'string') {
-        filtered.reasoningText = removeAIResponseCite(filtered.reasoningText, false);
-      }
-    }
-    if (item.errorText || item.error) filtered.errorText = PUBLIC_OUTLINK_ERROR_TEXT;
-    if (responseDetail) {
-      const safeToolRes = extractSafeToolCiteRes(item.toolRes);
-      if (safeToolRes) filtered.toolRes = safeToolRes;
-    }
-    return filtered;
-  });
-};
-
-/**
- * 过滤工作流节点对外可见的响应字段。
- *
- * 公共 API 和分享场景不应直接暴露完整 nodeResponse，只保留旧契约中的展示字段。
- * childrenResponses 与历史 detail 字段会递归过滤，保证新旧数据结构返回口径一致。
- */
-export const filterPublicNodeResponseData = ({
-  nodeRespones = [],
-  responseDetail = false
-}: {
-  nodeRespones?: ChatHistoryItemResType[];
-  responseDetail?: boolean;
-}) =>
-  filterNodeResponseData({
-    nodeResponses: nodeRespones,
-    responseDetail
-  });
-
-/**
- * 过滤前端树形详情需要的 nodeResponse 字段。
- *
- * 与 public/share 过滤不同，SSE 和 completion response 需要保留 `id/parentId` 等树形归属
- * 字段，否则乱序 child 无法在前端挂回 parent；但仍过滤 toolInput/toolRes 等大字段或敏感字段。
- */
-export const filterNodeResponseTreeData = ({
-  nodeResponses = [],
-  responseDetail = false,
-  isOutLink = false
-}: {
-  nodeResponses?: ChatHistoryItemResType[];
-  responseDetail?: boolean;
-  isOutLink?: boolean;
-}) =>
-  filterNodeResponseData({
-    nodeResponses,
-    responseDetail,
-    keepTreeFields: true,
-    isOutLink
-  });
 
 /**
  * 递归剔除节点响应中的内容审核详情记录（moderationRecords）。

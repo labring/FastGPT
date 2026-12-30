@@ -2,10 +2,8 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { NextAPI } from '@/service/middleware/entry';
-import {
-  sanitizeOutLinkChatHistoryItem,
-  transformPreviewHistories
-} from '@/global/core/chat/utils';
+import { transformPreviewHistories } from '@/global/core/chat/utils';
+import { sanitizeOutLinkChatHistoryItem } from '@/service/core/chat/publicHistory';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { stripInternalInteractiveFields } from '@fastgpt/service/core/chat/interactiveCard';
@@ -21,6 +19,7 @@ import {
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
+import { stripInternalQuoteFieldsFromNodeResponses } from '@fastgpt/service/core/chat/responseProjection';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { sanitizeOutLinkError } from '@fastgpt/service/core/workflow/transport/errors';
@@ -133,15 +132,21 @@ export async function handler(req: ApiRequestProps): Promise<GetRecordsV2Respons
       result.histories = result.histories.map((rawItem) =>
         sanitizeOutLinkChatHistoryItem(rawItem, {
           showCite: authRes.showCite,
+          showFullText: authRes.showFullText,
+          canDownloadSource: authRes.canDownloadSource,
           isPlugin,
           showRunningStatus: authRes.showRunningStatus,
           showSkillReferences: authRes.showSkillReferences
         })
       );
-    } else if (authRes.canWrite === false) {
+    } else {
       result.histories.forEach((item) => {
         if (item.obj === ChatRoleEnum.AI && item.responseData) {
-          item.responseData = stripModerationRecordsFromNodeResponses(item.responseData);
+          const stripped = stripInternalQuoteFieldsFromNodeResponses(item.responseData);
+          item.responseData =
+            authRes.canWrite === false
+              ? stripModerationRecordsFromNodeResponses(stripped)
+              : stripped;
         }
       });
     }

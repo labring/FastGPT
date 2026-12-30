@@ -98,6 +98,9 @@ type Props = Pick<
   apiVersion?: RunWorkflowProps['apiVersion'];
   responseAllData?: boolean;
   responseDetail?: boolean;
+  showFullText?: boolean;
+  canDownloadSource?: boolean;
+  isPublicShare?: boolean;
   isOutLink?: boolean;
   isPlugin?: boolean;
   variables: Record<string, any>;
@@ -173,6 +176,9 @@ export async function dispatchWorkFlow({
   apiVersion,
   responseAllData,
   responseDetail,
+  showFullText,
+  canDownloadSource,
+  isPublicShare,
   isOutLink,
   isPlugin,
   workflowStreamResponse,
@@ -418,6 +424,9 @@ export async function dispatchWorkFlow({
         apiVersion: apiVersion,
         responseAllData: responseAllData,
         responseDetail: responseDetail,
+        showFullText,
+        canDownloadSource,
+        isPublicShare,
         isOutLink,
         isPlugin
       })

@@ -19,6 +19,7 @@ import {
   DatasetSearchModeReadSchema,
   DatasetSearchModeWriteSchema,
   DatasetTypeWriteSchema,
+  ExternalDatasetConfigSchema,
   sangforFileParseConfigSchema,
   SearchDataResponseItemSchema
 } from '../../../core/dataset/type';
@@ -113,6 +114,9 @@ const CreateDatasetBodyObjectSchema = z.object({
       apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer token' },
       permissionSync: true
     }
+  }),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+    description: '基于 fastgpt-plugin 的第三方只读知识库配置（仅 type=externalDataset 时必填）'
   }),
   sangforFileParseConfig: sangforFileParseConfigSchema.optional().meta({
     description: '外部文档解析开关(页眉页脚/附录/图片识别/图转表),仅对 customPdfParse 解析路径生效'
@@ -561,6 +565,9 @@ export const UpdateDatasetBodySchema = z.object({
   // 局部 patch：组合不变量（permissionSync 依赖 apiServer）由更新接口在合并后校验
   apiDatasetServer: ApiDatasetServerPatchSchema.optional().meta({
     description: '第三方知识库服务器配置(API/飞书/语雀/钉钉)'
+  }),
+  externalDatasetConfig: ExternalDatasetConfigSchema.optional().meta({
+    description: '基于 fastgpt-plugin 的第三方只读知识库配置（脱敏占位符自动保留既有密文）'
   }),
   autoSync: z.boolean().optional().meta({
     description: '是否自动同步'

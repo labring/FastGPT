@@ -35,8 +35,16 @@ const ROOT_F = [...CHILD_F, ...'toolId isToolCall errorText errorCaptured totalP
 const SHRINK_ROOT_F = [...AUTH_CHILD_F, 'totalPoints'];
 const ROW_MATCH_F = 'id nodeId moduleType'.split(' ');
 const AUTH_QF = ['id', 'collectionId'];
+const EXTERNAL_AUTH_QF = [
+  ...AUTH_QF,
+  'datasetId',
+  'externalTargetFingerprint',
+  'chunkIndex',
+  'sourceName'
+];
 const Q_EXTRA = 'collectionType datasetId sourceId sourceName chunkIndex score metadata'.split(' ');
 const PREVIEW_QF = [...AUTH_QF, ...Q_EXTRA];
+const EXTERNAL_PREVIEW_QF = [...PREVIEW_QF, 'externalSource', 'externalTargetFingerprint'];
 const SubagentSchema = z.object({
   input: z.array(UserChatItemValueItemSchema),
   steps: z.array(AIChatItemValueSchema)
@@ -69,9 +77,15 @@ const pickSkeleton = (
   );
   if (shrink) out.moduleName = '';
   const qs = Array.isArray(node.quoteList)
-    ? node.quoteList
-        .filter(isPlainRecord)
-        .map((q) => pick(q, mode === 'root' ? PREVIEW_QF : AUTH_QF))
+    ? node.quoteList.filter(isPlainRecord).map((q) => {
+        const source = q.externalSource;
+        if (!isPlainRecord(source)) return pick(q, mode === 'root' ? PREVIEW_QF : AUTH_QF);
+        if (mode === 'root') return pick(q, EXTERNAL_PREVIEW_QF);
+        return {
+          ...pick(q, EXTERNAL_AUTH_QF),
+          externalSource: pick(source, ['documentId', 'chunkId', 'capabilities'])
+        };
+      })
     : [];
   if (qs.length) out.quoteList = qs;
   const citeLinks = mode === 'root' ? extractValidToolCiteLinks(node.toolRes) : undefined;

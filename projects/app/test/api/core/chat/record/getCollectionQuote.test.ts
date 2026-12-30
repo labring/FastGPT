@@ -63,7 +63,7 @@ const datasetId = '68ad85a7463006c963799a08';
 const initialId = '68ad85a7463006c963799a09';
 const chatTime = new Date('2026-06-06T10:14:40.000Z');
 
-const callHandler = () => {
+const callHandler = (pageSize = 5) => {
   const { req, res } = createNextHttpContext({
     method: 'POST',
     url: '/api/core/chat/record/getCollectionQuote',
@@ -74,7 +74,7 @@ const callHandler = () => {
       collectionId,
       initialId,
       anchor: 0,
-      pageSize: 5
+      pageSize
     }
   });
   return handler(req, res);
@@ -135,6 +135,14 @@ describe('getCollectionQuote handler', () => {
   afterEach(() => {
     resetDalRepoOverrides(chatItemRepoOverrides);
     resetDalRepoOverrides(datasetDataRepoOverrides);
+  });
+
+  it('keeps native collection pages capped at 30 independently of external chunk batches', async () => {
+    await expect(callHandler(31)).rejects.toBeDefined();
+    expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
+
+    await callHandler(30);
+    expect(mocks.listInitialQuotes).toHaveBeenCalledWith(expect.objectContaining({ limit: 30 }));
   });
 
   it('binds initialId center-node lookup to the authorized team, dataset and collection', async () => {

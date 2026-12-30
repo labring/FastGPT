@@ -40,7 +40,7 @@ export const SystemInstanceConfigDomainKeySchema = strictEnum(SYSTEM_INSTANCE_CO
   reason: '实例配置业务域标识，供管理端读写 API 参数与配置域白名单强校验'
 });
 
-/** 持久化 scope 包含 11 个业务域及 6 个辅助系统配置；辅助 scope 不参与表单和业务域初始化。 */
+/** 持久化 scope 包含 11 个业务域及 7 个辅助系统配置；辅助 scope 不参与表单和业务域初始化。 */
 export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
   ...SYSTEM_INSTANCE_CONFIG_DOMAINS,
   'proEnv',
@@ -48,7 +48,8 @@ export const SYSTEM_INSTANCE_CONFIG_SCOPES = [
   'instanceId',
   'modelStatusProbe',
   'moderationPolicy',
-  'operations'
+  'operations',
+  'externalDatasetPlugins'
 ] as const;
 export const SystemInstanceConfigScopeKeySchema = strictEnum(SYSTEM_INSTANCE_CONFIG_SCOPES, {
   reason: '实例配置持久化 scope 主键枚举，供 DAL 读写契约与域寻址白名单强校验'
@@ -420,7 +421,7 @@ export const resolveDomainEffectiveConfig = <T extends SystemInstanceConfigDomai
 };
 
 /**
- * 完整运行时快照：11 个业务域及 6 个辅助 scope，读取默认值不会创建部署身份或授权。
+ * 完整运行时快照：11 个业务域及 7 个辅助 scope，读取默认值不会创建部署身份或授权。
  */
 export const SystemInstanceConfigSchema = z.strictObject({
   site: SiteConfigSchema.prefault({}),
@@ -444,7 +445,8 @@ export const SystemInstanceConfigSchema = z.strictObject({
   instanceId: z.object({ instanceId: z.string().min(1).optional() }).prefault({}),
   modelStatusProbe: systemInstanceConfigScopeSchemaMap.modelStatusProbe.prefault({}),
   moderationPolicy: systemInstanceConfigScopeSchemaMap.moderationPolicy.prefault({}),
-  operations: systemInstanceConfigScopeSchemaMap.operations.prefault({})
+  operations: systemInstanceConfigScopeSchemaMap.operations.prefault({}),
+  externalDatasetPlugins: systemInstanceConfigScopeSchemaMap.externalDatasetPlugins.prefault({})
 });
 
 export type SystemInstanceConfig = z.infer<typeof SystemInstanceConfigSchema>;
@@ -544,7 +546,8 @@ export const resolveSystemInstanceConfig = (
     instanceId: readScope('instanceId'),
     modelStatusProbe: readScope('modelStatusProbe'),
     moderationPolicy: readScope('moderationPolicy'),
-    operations: readScope('operations')
+    operations: readScope('operations'),
+    externalDatasetPlugins: readScope('externalDatasetPlugins')
   };
 };
 

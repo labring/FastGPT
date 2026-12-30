@@ -286,9 +286,9 @@ export const datasetSearchQueryExtension = async ({
   let queries = [query];
   let reRankQuery = query;
 
-  // Use LLM to generate extension queries
+  // Use LLM to generate extension queries（纯外部知识库检索无本地 embeddingModel，仍允许仅执行 LLM 查询改写）
   const aiExtensionResult =
-    llmModel && embeddingModel && !stopSignal?.aborted
+    llmModel && !stopSignal?.aborted
       ? await trackDatasetQueryExtensionStage(
           () =>
             queryExtension({

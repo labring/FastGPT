@@ -2000,6 +2000,106 @@ describe('ChatItemResponseRepository contract suite', () => {
           chatItemDataIds: ['ai-1']
         });
         expect(builderRows).toEqual([]);
+
+        // 外部知识库引用在 full / preview / quoteAuth 三种投影下保持字段隔离（Mongo 验证；OceanBase 独立 PR 适配）：
+        // - full 保留完整字段（含 externalTargetFingerprint）
+        // - preview 剥离 externalTargetFingerprint 及任意 metadata
+        // - quoteAuth 仅返回外部引用鉴权所需最小字段（含 externalTargetFingerprint 与 externalSource.chunkId）
+        if (backend.dialect === 'mongo') {
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                sourceType: ChatSourceTypeEnum.app,
+                sourceId: sharedSourceId,
+                chatId: 'chat-1',
+                chatItemDataId: 'ai-external',
+                data: makeNodeResponse({
+                  id: 'ext-search',
+                  moduleType: FlowNodeTypeEnum.datasetSearchNode,
+                  quoteList: [
+                    {
+                      id: 'ext-q1',
+                      datasetId: 'ds-ext-1',
+                      collectionId: 'external:ds-ext-1:doc-1',
+                      sourceName: 'Remote Doc.md',
+                      q: 'External snippet body',
+                      a: '',
+                      chunkIndex: 2,
+                      score: [],
+                      externalTargetFingerprint: 'v1:0123456789abcdef',
+                      metadata: { internalTenantSecret: 'must-not-appear-in-preview-or-quoteAuth' },
+                      externalSource: {
+                        pluginName: 'Dify',
+                        documentId: 'doc-1',
+                        sourceUrl: 'https://kb.example.com/doc-1',
+                        chunkId: 'rc-1',
+                        capabilities: { getDocument: true, getChunks: true }
+                      }
+                    }
+                  ]
+                })
+              }
+            ]
+          });
+
+          const [extFull, extPreview, extQuoteAuth] = await Promise.all([
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'full'
+            }),
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'preview'
+            }),
+            repo.listByChatItemDataIds({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: sharedSourceId,
+              chatId: 'chat-1',
+              chatItemDataIds: ['ai-external'],
+              mode: 'quoteAuth'
+            })
+          ]);
+
+          expect(extFull[0]?.data?.quoteList?.[0]).toMatchObject({
+            id: 'ext-q1',
+            externalTargetFingerprint: 'v1:0123456789abcdef',
+            externalSource: { documentId: 'doc-1' }
+          });
+
+          expect(extPreview[0]?.data?.quoteList?.[0]).toMatchObject({
+            id: 'ext-q1',
+            externalSource: {
+              chunkId: 'rc-1',
+              capabilities: { getDocument: true, getChunks: true }
+            }
+          });
+          expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty('q');
+          expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty(
+            'externalTargetFingerprint'
+          );
+          expect(extPreview[0]?.data?.quoteList?.[0]).not.toHaveProperty('metadata');
+
+          expect(extQuoteAuth[0]?.data?.quoteList?.[0]).toEqual({
+            id: 'ext-q1',
+            datasetId: 'ds-ext-1',
+            collectionId: 'external:ds-ext-1:doc-1',
+            sourceName: 'Remote Doc.md',
+            chunkIndex: 2,
+            externalTargetFingerprint: 'v1:0123456789abcdef',
+            externalSource: {
+              documentId: 'doc-1',
+              chunkId: 'rc-1',
+              capabilities: { getDocument: true, getChunks: true }
+            }
+          });
+        }
       });
 
       it('aggregates Signal 4 points across valid, legacy, BSON numeric, missing, null, string, NaN, and Infinity rows', async () => {

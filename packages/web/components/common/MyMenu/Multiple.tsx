@@ -25,6 +25,7 @@ export type MenuItemData = {
     isActive?: boolean;
     type?: MenuItemType;
     icon?: IconNameType | string;
+    iconStyle?: AvatarProps;
     label: string | React.ReactNode;
     description?: string;
     onClick?: () => any;
@@ -234,6 +235,7 @@ const MenuItem = ({
             src={item.icon as any}
             mr={2}
             {...sizeMapStyle[size].iconStyle}
+            {...item.iconStyle}
             color={item.isActive ? 'inherit' : typeMapStyle[item.type || 'primary'].iconColor}
           />
         )}

@@ -1,10 +1,13 @@
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
-  filterNodeResponseTreeData,
-  filterOutLinkPluginNodeResponseData,
   findFailedResponseNode,
   stripModerationRecordsFromNodeResponses
 } from '@fastgpt/global/core/chat/utils';
+import {
+  filterNodeResponseTreeData,
+  filterOutLinkPluginNodeResponseData,
+  stripInternalQuoteFieldsFromNodeResponses
+} from '@fastgpt/service/core/chat/responseProjection';
 import { getChildrenResponses } from '@fastgpt/global/core/chat/utils/mergeNode';
 import { composeNodeResponseDetail } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import type {
@@ -88,6 +91,10 @@ export const filterWorkflowFinalResponseData = ({
   responseAllData,
   responseDetail,
   canReadModerationRecords = false,
+  isPublicShare = false,
+  showFullText,
+  canDownloadSource,
+  aiResponseValue,
   isOutLink = false,
   isPlugin = false
 }: {
@@ -95,24 +102,36 @@ export const filterWorkflowFinalResponseData = ({
   responseAllData?: boolean;
   responseDetail?: boolean;
   canReadModerationRecords?: boolean;
+  isPublicShare?: boolean;
+  showFullText?: boolean;
+  canDownloadSource?: boolean;
+  aiResponseValue?: readonly unknown[];
   isOutLink?: boolean;
   isPlugin?: boolean;
 }) => {
-  if (isOutLink && isPlugin) {
+  const effectiveIsOutLink = Boolean(isOutLink || isPublicShare);
+  if (effectiveIsOutLink && isPlugin) {
     return filterOutLinkPluginNodeResponseData({
       nodeResponses: responseData,
-      responseDetail
+      responseDetail,
+      showFullText,
+      canDownloadSource,
+      aiResponseValue
     });
   }
-  if (responseAllData && !isOutLink) {
-    return canReadModerationRecords
+  if (responseAllData && !effectiveIsOutLink) {
+    const moderationSanitized = canReadModerationRecords
       ? responseData
       : stripModerationRecordsFromNodeResponses(responseData);
+    return stripInternalQuoteFieldsFromNodeResponses(moderationSanitized);
   }
   return filterNodeResponseTreeData({
     nodeResponses: responseData,
     responseDetail,
-    isOutLink
+    showFullText: effectiveIsOutLink ? showFullText : (showFullText ?? true),
+    canDownloadSource: canDownloadSource ?? !effectiveIsOutLink,
+    aiResponseValue,
+    isOutLink: effectiveIsOutLink
   });
 };
 
