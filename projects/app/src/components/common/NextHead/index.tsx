@@ -6,7 +6,10 @@ import Head from 'next/head';
 import React, { useEffect, useMemo } from 'react';
 
 type NextHeadProps = {
+  /** 分享页、文档等已有完整标题的页面直接使用该值。 */
   title?: string;
+  /** 站内资源页传入当前资源名，加载期间只显示系统名。 */
+  resourceName?: string;
   /** 仅用于独立外链分享等需要覆盖站点 Favicon 的页面；未传或非有效图片地址时统一回退站点默认 Favicon。 */
   icon?: string;
   desc?: string;
@@ -75,7 +78,12 @@ const syncDocumentFavicon = (href: string) => {
 };
 
 /** 渲染页面文档头部元信息；统一按「显式有效 icon → 站点 Favicon → /favicon.ico」收敛标签页图标。 */
-const NextHead = ({ title, icon, desc, robots }: NextHeadProps) => {
+const NextHead = ({ title, resourceName, icon, desc, robots }: NextHeadProps) => {
+  const systemTitle =
+    useSystemStore((state) => state.feConfigs?.systemTitle)?.trim() ||
+    getDomainDefaultConfig('site').name;
+  const name = resourceName?.trim();
+  const pageTitle = title || (name ? `${systemTitle} | ${name}` : systemTitle);
   const siteFavicon = useSystemStore((state) => state.feConfigs?.favicon);
 
   const formatIcon = useMemo(() => resolveFaviconHref({ icon, siteFavicon }), [icon, siteFavicon]);
@@ -88,7 +96,7 @@ const NextHead = ({ title, icon, desc, robots }: NextHeadProps) => {
 
   return (
     <Head>
-      <title>{title}</title>
+      <title>{pageTitle}</title>
       <meta
         name="viewport"
         content="width=device-width,initial-scale=1.0,maximum-scale=1.0,minimum-scale=1.0,user-scalable=no, viewport-fit=cover"

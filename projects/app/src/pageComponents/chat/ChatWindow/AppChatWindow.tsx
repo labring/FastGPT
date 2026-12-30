@@ -174,8 +174,7 @@ const AppChatWindow = () => {
 
   return (
     <Flex h={'100%'} minH={0} minW={0} flexDirection={['column', 'row']}>
-      {/* set window title */}
-      <NextHead title={isCurrentChatReady ? chatBoxData.app.name : undefined} />
+      <NextHead resourceName={isCurrentChatReady ? chatBoxData.app.name : undefined} />
 
       {/* show history slider */}
       {isPc ? (

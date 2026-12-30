@@ -4,18 +4,22 @@ import { createRoot } from 'react-dom/client';
 import ReactDOMServer from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  siteFavicon: undefined as string | undefined
-}));
+const mocks = vi.hoisted(() => {
+  vi.stubEnv('NEXT_PUBLIC_BASE_URL', '');
+  return { siteFavicon: undefined as string | undefined };
+});
 
 vi.mock('next/head', () => ({
   default: ({ children }: { children: ReactNode }) => children
 }));
 
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: (selector?: (state: { feConfigs: { favicon?: string } }) => unknown) => {
+  useSystemStore: (
+    selector?: (state: { feConfigs: { favicon?: string; systemTitle: string } }) => unknown
+  ) => {
     const state = {
       feConfigs: {
+        systemTitle: 'Acme',
         ...(mocks.siteFavicon !== undefined ? { favicon: mocks.siteFavicon } : {})
       }
     };
@@ -25,7 +29,7 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
 
 import NextHead from '@/components/common/NextHead';
 
-type NextHeadProps = { title?: string; icon?: string; desc?: string; robots?: string };
+type NextHeadProps = React.ComponentProps<typeof NextHead>;
 
 const renderHead = (props: NextHeadProps, Component: ComponentType<NextHeadProps> = NextHead) =>
   ReactDOMServer.renderToStaticMarkup(React.createElement(Component, props));
@@ -43,6 +47,19 @@ describe('NextHead', () => {
     vi.unstubAllEnvs();
     document.head.innerHTML = '';
     document.body.innerHTML = '';
+  });
+
+  it('prefixes only internal resources and shows the system name while loading', () => {
+    expect(renderHead({ resourceName: 'Support' })).toContain('<title>Acme | Support</title>');
+    expect(renderHead({ resourceName: '  ' })).toContain('<title>Acme</title>');
+    expect(renderHead({})).toContain('<title>Acme</title>');
+  });
+
+  it('keeps the shared app name even when its icon falls back to the site', () => {
+    mocks.siteFavicon = '/brand.png';
+    const head = renderHead({ title: 'Support', icon: 'core/app/type/simpleFill' });
+    expect(head).toContain('<title>Support</title>');
+    expect(head).toContain('href="/brand.png"');
   });
 
   it('restores default /favicon.ico when icon is omitted or bare root', () => {

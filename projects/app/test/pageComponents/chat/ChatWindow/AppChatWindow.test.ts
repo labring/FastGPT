@@ -231,10 +231,8 @@ describe('AppChatWindow recently used refresh timing', () => {
     expect(mocks.stream).not.toHaveBeenCalled();
   });
 
-  it('keeps site default favicon by not passing app avatar to NextHead', async () => {
+  it('uses the current app as a resource name without overriding the site icon', async () => {
     await render();
-    const headProps = mocks.nextHead.mock.lastCall![0] as { title?: string; icon?: string };
-    expect(headProps.title).toBe('A');
-    expect(headProps.icon).toBeUndefined();
+    expect(mocks.nextHead.mock.lastCall?.[0]).toEqual({ resourceName: 'A' });
   });
 });
