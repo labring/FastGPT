@@ -2211,6 +2211,43 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
               tx: foreignTx
             })
           ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          // 回归：传入多余 domain 字段的变量不得覆盖 findQueueEventsPage 的固定 queue 域（混域场景核对 total/list/summary）。
+          const sneakyQueueQuery = {
+            since,
+            offset: 0,
+            pageSize: 20,
+            domain: 'sandbox'
+          };
+          const guardedQueuePage = await repo.findQueueEventsPage!(sneakyQueueQuery);
+          expect(guardedQueuePage.total).toBe(4);
+          expect(guardedQueuePage.list).toHaveLength(4);
+          expect(guardedQueuePage.list.every((item) => item.domain === 'queue')).toBe(true);
+          expect(guardedQueuePage.summaryByCategory).toEqual([
+            { category: 'job_final_failed', count: 1 },
+            { category: 'job_transient_failed', count: 1 },
+            { category: 'unknown', count: 1 },
+            { category: 'worker_disconnected', count: 1 }
+          ]);
+
+          // 回归：DAL §3.1 首行解析会话优先级 — 非法域 + 外方言会话同时传入时，countRecent 与 findPage 均须先抛 DbConfigurationError 而非 ZodError。
+          const invalidDomain: 'sandbox' = JSON.parse('"queue"');
+          await expect(
+            repo.countRecent({
+              domain: invalidDomain,
+              since,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.findPage({
+              domain: invalidDomain,
+              since,
+              offset: 0,
+              pageSize: 10,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
         }
       );
     });

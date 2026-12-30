@@ -31,6 +31,7 @@ import {
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
+import type { MongoReadOpts } from '../../../mongo/session';
 import {
   clampQueryLimit,
   dedupeNonEmptyStrings,
@@ -258,10 +259,12 @@ export class MongoOpsEventRepository
   private async countRecentByDomain({
     domain,
     since,
-    tx,
-    useReadReplica
-  }: { domain: OpsEventDomain | 'queue'; since: Date } & DbReadOptions): Promise<number> {
-    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
+    readOpts
+  }: {
+    domain: OpsEventDomain | 'queue';
+    since: Date;
+    readOpts: MongoReadOpts;
+  }): Promise<number> {
     const validSince = PersistedDateSchema.parse(since);
     return this.model.countDocuments(
       {
@@ -280,6 +283,7 @@ export class MongoOpsEventRepository
     domain,
     codec,
     readSchema,
+    readOpts,
     since,
     level,
     operation,
@@ -289,13 +293,12 @@ export class MongoOpsEventRepository
     keyword,
     matchedUserIds,
     offset,
-    pageSize,
-    tx,
-    useReadReplica
+    pageSize
   }: {
     domain: OpsEventDomain | 'queue';
     codec: OpsEventQueryCodec<TOp, TCat>;
     readSchema: TSchema;
+    readOpts: MongoReadOpts;
     since: Date;
     level?: OpsEventLevel;
     operation?: TOp;
@@ -306,12 +309,11 @@ export class MongoOpsEventRepository
     matchedUserIds?: readonly string[];
     offset: number;
     pageSize: number;
-  } & DbReadOptions): Promise<{
+  }): Promise<{
     total: number;
     list: z.output<TSchema>[];
     summaryByCategory: Array<{ category: TCat; count: number }>;
   }> {
-    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
     const validSince = PersistedDateSchema.parse(since);
 
     // 除 category 外的其余筛选条件同时作用于分页与分类汇总条，确保选中单个分类后其余分类计数不归零。
@@ -413,24 +415,47 @@ export class MongoOpsEventRepository
     tx,
     useReadReplica
   }: { domain: OpsEventDomain; since: Date } & DbReadOptions): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
     const validDomain = OpsEventDomainSchema.parse(domain);
-    return this.countRecentByDomain({ domain: validDomain, since, tx, useReadReplica });
+    return this.countRecentByDomain({ domain: validDomain, since, readOpts });
   }
 
   async findPage<D extends OpsEventDomain = OpsEventDomain>({
     domain,
-    ...rest
+    since,
+    level,
+    operation,
+    category,
+    teamId,
+    resourceId,
+    keyword,
+    matchedUserIds,
+    offset,
+    pageSize,
+    tx,
+    useReadReplica
   }: FindOpsEventsPageInput<D> & DbReadOptions): Promise<{
     total: number;
     list: OpsEventByDomainDTO<D>[];
     summaryByCategory: Array<{ category: OpsEventDomainCategoryMap[D]; count: number }>;
   }> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
     const validDomain = OpsEventDomainSchema.parse(domain);
     const result = await this.findPageByDomain({
+      since,
+      level,
+      operation,
+      category,
+      teamId,
+      resourceId,
+      keyword,
+      matchedUserIds,
+      offset,
+      pageSize,
       domain: validDomain,
       codec: OPS_EVENT_DOMAIN_QUERY_CODECS[domain],
       readSchema: OpsEventReadSchema,
-      ...rest
+      readOpts
     });
 
     return {
@@ -496,19 +521,40 @@ export class MongoOpsEventRepository
     tx,
     useReadReplica
   }: { since: Date } & DbReadOptions): Promise<number> {
-    return this.countRecentByDomain({ domain: 'queue', since, tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
+    return this.countRecentByDomain({ domain: 'queue', since, readOpts });
   }
 
-  async findQueueEventsPage(params: FindQueueOpsEventsPageInput & DbReadOptions): Promise<{
+  async findQueueEventsPage({
+    since,
+    level,
+    operation,
+    category,
+    resourceId,
+    keyword,
+    offset,
+    pageSize,
+    tx,
+    useReadReplica
+  }: FindQueueOpsEventsPageInput & DbReadOptions): Promise<{
     total: number;
     list: QueueOpsEventDTO[];
     summaryByCategory: QueueOpsEventCategoryCountDTO[];
   }> {
+    const readOpts = this.readOpts({ tx, useReadReplica: useReadReplica ?? true });
     return this.findPageByDomain({
+      since,
+      level,
+      operation,
+      category,
+      resourceId,
+      keyword,
+      offset,
+      pageSize,
       domain: 'queue',
       codec: QUEUE_EVENT_QUERY_CODEC,
       readSchema: QueueOpsEventReadSchema,
-      ...params
+      readOpts
     });
   }
 }
