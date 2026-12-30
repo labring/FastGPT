@@ -175,12 +175,12 @@ export const resolveVersionScheduledTasks = async ({
     }
   }
 
-  const versionIdsWithData = new Set(await taskRepo.listVersionIdsWithData({ appId, tx }));
-  if (versionIdsWithData.size === 0) return [];
-
+  // 直接查候选版本（最新版本优先，其次最新发布版本）的任务行：
+  // 候选版本只有两个，逐个直查即可判定「该版本有行」，
+  // 不再先捞取应用全部有行的版本 ID 再回查，避免随版本数增长的全表扫描。
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const latestVersion = await appVersionRepo.findLatestByAppId({ appId, tx });
-  if (latestVersion && versionIdsWithData.has(String(latestVersion._id))) {
+  if (latestVersion) {
     const rows = await taskRepo.listByAppId({
       appId,
       versionId: String(latestVersion._id),
@@ -189,7 +189,7 @@ export const resolveVersionScheduledTasks = async ({
     if (rows.length > 0) return rows.map(scheduledTaskRecordToClientItem);
   }
   const latestPublishedVersion = await appVersionRepo.findLatestPublishedByAppId({ appId, tx });
-  if (latestPublishedVersion && versionIdsWithData.has(String(latestPublishedVersion._id))) {
+  if (latestPublishedVersion) {
     const rows = await taskRepo.listByAppId({
       appId,
       versionId: String(latestPublishedVersion._id),

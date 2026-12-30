@@ -4,8 +4,10 @@ import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  ScheduledTaskDueReadSchema,
   ScheduledTaskRecordReadSchema,
   ScheduledTaskVersionWriteSchema,
+  type ScheduledTaskDueDTO,
   type ScheduledTaskRecordDTO,
   type ScheduledTaskRepository,
   type ScheduledTaskVersionWriteInput
@@ -184,9 +186,14 @@ export class MongoScheduledTaskRepository
     const appOid = this.tryOid(appId);
     if (appOid === null) return;
 
-    // 该应用所有非目标版本的行一律退回未发布并清空调度时间。
+    // 只回退「曾经发布过」的行（已发布或仍带调度时间）：从未发布的草稿版本行本就无需回退，
+    // 逐版本全量改写会把历史版本的无谓写入放大成发布路径上的写风暴。
     await this.model.updateMany(
-      { appId: appOid, versionId: { $ne: versionId } },
+      {
+        appId: appOid,
+        versionId: { $ne: versionId },
+        $or: [{ isPublished: true }, { nextRunAt: { $ne: null } }]
+      },
       { $set: { isPublished: false, nextRunAt: null, updatedAt: now } },
       this.txOpts(tx)
     );
@@ -215,24 +222,7 @@ export class MongoScheduledTaskRepository
     }
   }
 
-  async listVersionIdsWithData({
-    appId,
-    tx
-  }: {
-    appId: string;
-    tx?: DbSession;
-  }): Promise<string[]> {
-    const appOid = this.tryOid(appId);
-    if (appOid === null) return [];
-    const rawIds: unknown[] = await this.model.distinct(
-      'versionId',
-      { appId: appOid },
-      this.readOpts({ tx })
-    );
-    return rawIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
-  }
-
-  async listDue({
+  async listDueForDispatch({
     now,
     limit = DEFAULT_DUE_LIMIT,
     tx
@@ -240,17 +230,18 @@ export class MongoScheduledTaskRepository
     now: Date;
     limit?: number;
     tx?: DbSession;
-  }): Promise<ScheduledTaskRecordDTO[]> {
+  }): Promise<ScheduledTaskDueDTO[]> {
     const docs = await this.model
       .find(
         { isPublished: true, enabled: true, nextRunAt: { $lte: now } },
-        SCHEDULED_TASK_PROJECTION,
+        // 扫描侧只推进调度，不需要预设输入、附件与展示字段。
+        { _id: 1, appId: 1, rule: 1, nextRunAt: 1 },
         this.readOpts({ tx })
       )
       .sort({ nextRunAt: 1, _id: 1 })
       .limit(limit)
       .lean();
-    return this.parseList(docs);
+    return this.parseList(docs, ScheduledTaskDueReadSchema);
   }
 
   async claimDue({

@@ -37,6 +37,18 @@ export const ScheduledTaskRecordReadSchema = z
   .transform((row) => ({ ...row, clientId: row.clientId ?? row._id }));
 export type ScheduledTaskRecordDTO = z.infer<typeof ScheduledTaskRecordReadSchema>;
 
+/**
+ * 到期扫描最小投影：只保留推进调度所需的字段（行主键、应用 ID、规则与下次执行时间），
+ * 避免每分钟扫描把整行内容（含预设输入与附件）搬出数据库。
+ */
+export const ScheduledTaskDueReadSchema = z.object({
+  _id: EntityIdSchema,
+  appId: EntityIdSchema,
+  rule: ScheduledRuleDraftSchema,
+  nextRunAt: PersistedDateSchema.nullish().transform((value) => value ?? null)
+});
+export type ScheduledTaskDueDTO = z.infer<typeof ScheduledTaskDueReadSchema>;
+
 /** 版本写入契约：任务内容 + 客户端稳定 ID（不含归属与调度时间，调度字段由仓储统一置空）。 */
 export const ScheduledTaskVersionWriteSchema = ScheduledTaskClientItemSchema;
 export type ScheduledTaskVersionWriteInput = z.input<typeof ScheduledTaskVersionWriteSchema>;
@@ -83,14 +95,15 @@ export type ScheduledTaskRepository = {
     now: Date;
     tx?: DbSession;
   }) => Promise<void>;
-  /** 该应用下有任务行数据的版本 ID 列表（供保存路径按版本记录顺序做继承决策）。 */
-  listVersionIdsWithData: (params: { appId: string; tx?: DbSession }) => Promise<string[]>;
-  /** 捞取到期任务：仅 `isPublished=true && enabled=true`。 */
-  listDue: (params: {
+  /**
+   * 捞取到期任务（最小投影）：仅 `isPublished=true && enabled=true`，
+   * 只返回推进调度所需字段，避免扫描侧搬运整行内容。
+   */
+  listDueForDispatch: (params: {
     now: Date;
     limit?: number;
     tx?: DbSession;
-  }) => Promise<ScheduledTaskRecordDTO[]>;
+  }) => Promise<ScheduledTaskDueDTO[]>;
   /**
    * 原子推进到期槽位：仅当 `isPublished=true && enabled=true && nextRunAt == expectedNextTime` 时更新，
    * `nextRunAt` 为 null 且 `disable=true` 时同时将 `enabled` 置为 false（该任务不再有下一次执行）。

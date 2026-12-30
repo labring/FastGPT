@@ -1,13 +1,25 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { Types } from 'mongoose';
-import { createContractBackends, type ContractBackendContext } from '@fastgpt/dal/testing';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Types, type Model } from 'mongoose';
+import {
+  createContractBackends,
+  createOceanBaseExplainCapture,
+  inspectMongoExplainResult,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '../../../../db/container';
+import { getOceanBaseExecutor } from '../../../../db/oceanbase/base';
+import { getDbRuntime } from '../../../../db/runtime';
 import { ScheduledTaskRepoToken } from '../../../../db/repos/scheduledTask/repo';
-import { scheduledTaskMongoCollection } from '../../../../db/repos/scheduledTask/mongo/schema';
+import {
+  scheduledTaskMongoCollection,
+  type ScheduledTaskMongoDoc
+} from '../../../../db/repos/scheduledTask/mongo/schema';
 import {
   SCHEDULED_TASK_OCEANBASE_DDL,
-  ScheduledTaskTableName
+  ScheduledTaskTableName,
+  type ScheduledTaskDatabase
 } from '../../../../db/repos/scheduledTask/oceanbase/table';
 import type { ScheduledTaskVersionWriteInput } from '../../../../db/repos/scheduledTask/repo.type';
 
@@ -86,9 +98,6 @@ describe.each(
     expect(await repo.listByAppId({ appId, versionId: versionB })).toMatchObject([
       { clientId: first.id }
     ]);
-    expect(new Set(await repo.listVersionIdsWithData({ appId }))).toEqual(
-      new Set([versionA, versionB])
-    );
 
     // 显式空列表清空该版本行。
     expect(await repo.replaceByVersion({ appId, teamId, versionId: versionB, tasks: [] })).toBe(0);
@@ -152,7 +161,41 @@ describe.each(
     expect(otherRows).toMatchObject([{ isPublished: false, nextRunAt: null }]);
   });
 
-  it('listDue and claimDue only touch published enabled rows', async () => {
+  it('retracts only rows that were really published and leaves never-published drafts untouched', async () => {
+    const appId = createEntityId();
+    const teamId = createEntityId();
+    const draftVersion = createEntityId();
+    const publishedVersion = createEntityId();
+
+    // 草稿版本：从未发布过（isPublished=false、nextRunAt=null）。
+    await repo.replaceByVersion({ appId, teamId, versionId: draftVersion, tasks: [makeTask()] });
+    const draftBefore = await repo.listByAppId({ appId, versionId: draftVersion });
+    expect(draftBefore).toHaveLength(1);
+    expect(draftBefore[0]).toMatchObject({ isPublished: false, nextRunAt: null });
+
+    await repo.replaceByVersion({
+      appId,
+      teamId,
+      versionId: publishedVersion,
+      tasks: [makeTask()]
+    });
+
+    // 用确定的发布时间（晚于写入时间）验证回退只改写「曾经发布过」的行。
+    const publishNow = new Date(draftBefore[0]!.updatedAt.getTime() + 60_000);
+    await repo.markVersionPublished({ appId, versionId: publishedVersion, now: publishNow });
+
+    // 草稿版本行未被回退改写：updatedAt 保持写入时的值。
+    const draftAfter = await repo.listByAppId({ appId, versionId: draftVersion });
+    expect(draftAfter[0]!.updatedAt.getTime()).toBe(draftBefore[0]!.updatedAt.getTime());
+    expect(draftAfter[0]).toMatchObject({ isPublished: false, nextRunAt: null });
+
+    // 已发布版本的行仍按规则安排下一次执行时间。
+    const publishedRows = await repo.listByAppId({ appId, versionId: publishedVersion });
+    expect(publishedRows[0]).toMatchObject({ isPublished: true });
+    expect(publishedRows[0]!.nextRunAt!.getTime()).toBeGreaterThan(publishNow.getTime());
+  });
+
+  it('listDueForDispatch and claimDue only touch published enabled rows', async () => {
     const appId = createEntityId();
     const teamId = createEntityId();
     const versionId = createEntityId();
@@ -212,12 +255,16 @@ describe.each(
 
     // 到期扫描只含已发布启用行（停用行与未发布启用行均被排除）。
     const dueRows = await repo.listByAppId({ appId });
+    const publishedRow = dueRows.find((row) => row.clientId === published.id)!;
     const dueNow = new Date(
       Math.max(...dueRows.map((row) => row.nextRunAt?.getTime() ?? 0)) + 60_000
     );
-    const due = await repo.listDue({ now: dueNow });
-    expect(due.map((row) => row.clientId)).toEqual([published.id]);
-    expect(due).toMatchObject([{ isPublished: true, enabled: true }]);
+    const due = await repo.listDueForDispatch({ now: dueNow });
+    // 到期扫描只返回推进调度所需的最小投影（行主键、应用 ID、规则与下次执行时间）。
+    expect(due).toHaveLength(1);
+    expect(due[0]!._id).toBe(publishedRow._id);
+    expect(due[0]!.appId).toBe(appId);
+    expect(due[0]!.rule).toMatchObject({ type: 'daily', timezone: 'UTC', time: '08:00' });
 
     const slot = due[0]!.nextRunAt!;
     expect(
@@ -316,5 +363,144 @@ describe.each(
     expect(await repo.countByAppId({ appId })).toBe(2);
     expect(await repo.deleteByAppId({ appId })).toBe(2);
     expect(await repo.countByAppId({ appId })).toBe(0);
+  });
+
+  it('scans due tasks through the published-due index without a blocking sort', async () => {
+    const now = new Date();
+    const appId = createEntityId();
+    const teamId = createEntityId();
+    const versionId = createEntityId();
+    const rule = { type: 'daily', timezone: 'UTC', time: '08:00' };
+    const dueDocId = createEntityId();
+
+    if (ctx.dialect === 'mongo') {
+      const model = getDbRuntime('mongo').bindMongoModel<
+        ScheduledTaskMongoDoc,
+        Model<ScheduledTaskMongoDoc>
+      >(scheduledTaskMongoCollection);
+
+      // 噪声行：命中索引等值前缀但尚未到期，迫使优化器选择索引扫描而不是全表扫描。
+      const noiseDocs = Array.from({ length: 600 }, (_, i) => ({
+        _id: new Types.ObjectId(createEntityId()),
+        appId: new Types.ObjectId(appId),
+        teamId: new Types.ObjectId(teamId),
+        clientId: createEntityId(),
+        name: `noise-${i}`,
+        enabled: true,
+        rule,
+        versionId,
+        isPublished: true,
+        globalVariables: [],
+        presetText: '',
+        files: [],
+        nextRunAt: new Date(now.getTime() + 3_600_000),
+        createdAt: now,
+        updatedAt: now
+      }));
+      await model.collection.insertMany(noiseDocs);
+      await model.collection.insertOne({
+        _id: new Types.ObjectId(dueDocId),
+        appId: new Types.ObjectId(appId),
+        teamId: new Types.ObjectId(teamId),
+        clientId: createEntityId(),
+        name: 'due-task',
+        enabled: true,
+        rule,
+        versionId,
+        isPublished: true,
+        globalVariables: [],
+        presetText: '',
+        files: [],
+        nextRunAt: new Date(now.getTime() - 60_000),
+        createdAt: now,
+        updatedAt: now
+      });
+
+      // 捕获仓储真实发出的查询并对其做执行计划断言。
+      const captured: Array<ReturnType<typeof model.find>> = [];
+      const origFind = model.find.bind(model);
+      const findSpy = vi
+        .spyOn(model, 'find')
+        .mockImplementation((...args: Parameters<typeof model.find>) => {
+          const query = origFind(...args);
+          const origLean = query.lean.bind(query);
+          vi.spyOn(query, 'lean').mockImplementation(
+            (...leanArgs: Parameters<typeof query.lean>) => {
+              captured.push(query.clone());
+              return origLean(...leanArgs);
+            }
+          );
+          return query;
+        });
+      try {
+        const due = await repo.listDueForDispatch({ now });
+        expect(due.map((row) => row._id)).toEqual([dueDocId]);
+      } finally {
+        findSpy.mockRestore();
+      }
+
+      expect(captured).toHaveLength(1);
+      const plan = inspectMongoExplainResult(await captured[0]!.clone().explain('executionStats'));
+      expect(plan.hasCollscan).toBe(false);
+      expect(plan.hasSort).toBe(false);
+      expect(plan.usesIndex('fg_sched_task_published_due')).toBe(true);
+      return;
+    }
+
+    // OceanBase：到期扫描必须走 published_due 索引，不允许全表扫描。
+    const obDb = getOceanBaseExecutor<ScheduledTaskDatabase>({ datasource: 'main' });
+    const noiseRows = Array.from({ length: 600 }, (_, i) => ({
+      _id: createEntityId(),
+      app_id: appId,
+      team_id: teamId,
+      client_id: createEntityId(),
+      name: `noise-${i}`,
+      enabled: 1,
+      rule_json: JSON.stringify(rule),
+      version_id: versionId,
+      is_published: 1,
+      global_variables_json: '[]',
+      preset_text: '',
+      files_json: '[]',
+      next_run_at: new Date(now.getTime() + 3_600_000),
+      created_at: now,
+      updated_at: now
+    }));
+    await obDb.insertInto(ScheduledTaskTableName).values(noiseRows).execute();
+    await obDb
+      .insertInto(ScheduledTaskTableName)
+      .values({
+        _id: dueDocId,
+        app_id: appId,
+        team_id: teamId,
+        client_id: createEntityId(),
+        name: 'due-task',
+        enabled: 1,
+        rule_json: JSON.stringify(rule),
+        version_id: versionId,
+        is_published: 1,
+        global_variables_json: '[]',
+        preset_text: '',
+        files_json: '[]',
+        next_run_at: new Date(now.getTime() - 60_000),
+        created_at: now,
+        updated_at: now
+      })
+      .execute();
+    await sql.raw(`ANALYZE TABLE \`${ScheduledTaskTableName}\``).execute(obDb);
+
+    const { captureNonTx, explainQueries } = createOceanBaseExplainCapture<ScheduledTaskDatabase>({
+      executor: obDb,
+      repoToken: ScheduledTaskRepoToken
+    });
+    const plans = await explainQueries(
+      await captureNonTx(async () => {
+        const due = await repo.listDueForDispatch({ now });
+        expect(due.map((row) => row._id)).toEqual([dueDocId]);
+      })
+    );
+    expect(plans).toHaveLength(1);
+    expect(plans[0]!.plan).toContain('fg_sched_task_published_due');
+    expect(plans[0]!.plan).not.toMatch(/TABLE FULL SCAN/i);
   });
 });

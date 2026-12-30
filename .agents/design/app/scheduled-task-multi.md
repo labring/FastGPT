@@ -22,7 +22,7 @@ MongoDB 索引（`fg_` 前缀）：
 |---|---|
 | `fg_sched_task_app` | `{ appId: 1, createdAt: -1, _id: -1 }` |
 | `fg_sched_task_app_version` | `{ appId: 1, versionId: 1 }` |
-| `fg_sched_task_published_due` | `{ isPublished: 1, nextRunAt: 1, _id: -1 }` |
+| `fg_sched_task_published_due` | `{ isPublished: 1, enabled: 1, nextRunAt: 1, _id: 1 }` |
 
 ### 版本语义
 

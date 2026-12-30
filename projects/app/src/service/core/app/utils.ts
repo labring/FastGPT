@@ -199,7 +199,7 @@ export const buildScheduledTriggerRunId = ({
 export const getDueScheduledTasks = async () => {
   const startAt = new Date();
   const taskRepo: ScheduledTaskRepository = injectRepo(ScheduledTaskRepoToken);
-  const tasks = await retryFn(() => taskRepo.listDue({ now: new Date(), limit: 100 }));
+  const tasks = await retryFn(() => taskRepo.listDueForDispatch({ now: new Date(), limit: 100 }));
   logger.info('Scheduled task scan completed', { dueCount: tasks.length, startAt });
 
   await batchRun({

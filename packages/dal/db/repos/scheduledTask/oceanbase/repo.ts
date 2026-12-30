@@ -10,8 +10,10 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  ScheduledTaskDueReadSchema,
   ScheduledTaskRecordReadSchema,
   ScheduledTaskVersionWriteSchema,
+  type ScheduledTaskDueDTO,
   type ScheduledTaskRecordDTO,
   type ScheduledTaskRepository,
   type ScheduledTaskVersionWriteInput
@@ -244,12 +246,14 @@ export class OceanBaseScheduledTaskRepository
     const normalizedAppId = this.tryNormalizeId(appId);
     if (normalizedAppId === null) return;
 
-    // 该应用所有非目标版本的行一律退回未发布并清空调度时间。
+    // 只回退「曾经发布过」的行（已发布或仍带调度时间）：从未发布的草稿版本行本就无需回退，
+    // 逐版本全量改写会把历史版本的无谓写入放大成发布路径上的写风暴。
     await executor
       .updateTable(ScheduledTaskTableName)
       .set({ is_published: 0, next_run_at: null, updated_at: now })
       .where('app_id', '=', normalizedAppId)
       .where('version_id', '!=', versionId)
+      .where((eb) => eb.or([eb('is_published', '=', 1), eb('next_run_at', 'is not', null)]))
       .executeTakeFirst();
 
     // 目标版本启用行置为已发布并按规则计算下次执行时间；停用行保持未发布。
@@ -279,28 +283,7 @@ export class OceanBaseScheduledTaskRepository
     }
   }
 
-  async listVersionIdsWithData({
-    appId,
-    tx
-  }: {
-    appId: string;
-    tx?: DbSession;
-  }): Promise<string[]> {
-    const executor = this.readDb({ tx });
-    const normalizedAppId = this.tryNormalizeId(appId);
-    if (normalizedAppId === null) return [];
-    const rows = await executor
-      .selectFrom(ScheduledTaskTableName)
-      .select('version_id')
-      .distinct()
-      .where('app_id', '=', normalizedAppId)
-      .execute();
-    return rows
-      .map((row) => row.version_id)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-  }
-
-  async listDue({
+  async listDueForDispatch({
     now,
     limit = DEFAULT_DUE_LIMIT,
     tx
@@ -308,11 +291,11 @@ export class OceanBaseScheduledTaskRepository
     now: Date;
     limit?: number;
     tx?: DbSession;
-  }): Promise<ScheduledTaskRecordDTO[]> {
+  }): Promise<ScheduledTaskDueDTO[]> {
     const executor = this.readDb({ tx });
     const rows = await executor
       .selectFrom(ScheduledTaskTableName)
-      .selectAll()
+      .select(['_id', 'app_id', 'rule_json', 'next_run_at'])
       .where('is_published', '=', 1)
       .where('enabled', '=', 1)
       .where('next_run_at', '<=', now)
@@ -320,7 +303,16 @@ export class OceanBaseScheduledTaskRepository
       .orderBy('_id', 'asc')
       .limit(limit)
       .execute();
-    return this.parseList(rows.map((row) => this.mapRow(row)));
+    // 扫描侧只推进调度，不需要预设输入、附件与展示字段。
+    return this.parseList(
+      rows.map((row) => ({
+        _id: row._id,
+        appId: row.app_id,
+        rule: parseOceanBaseJsonColumn(row.rule_json),
+        nextRunAt: row.next_run_at
+      })),
+      ScheduledTaskDueReadSchema
+    );
   }
 
   async claimDue({

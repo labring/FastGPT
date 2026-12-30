@@ -51,7 +51,9 @@ export const scheduledTaskMongoCollection = defineMongoCollection<ScheduledTaskM
     { key: { appId: 1, createdAt: -1, _id: -1 }, options: { name: 'fg_sched_task_app' } },
     { key: { appId: 1, versionId: 1 }, options: { name: 'fg_sched_task_app_version' } },
     {
-      key: { isPublished: 1, nextRunAt: 1, _id: -1 },
+      // 等值前缀（isPublished / enabled）+ 与扫描排序一致的 nextRunAt / _id 升序，
+      // 让到期扫描直接走索引顺序，避免额外排序。
+      key: { isPublished: 1, enabled: 1, nextRunAt: 1, _id: 1 },
       options: { name: 'fg_sched_task_published_due' }
     }
   ]

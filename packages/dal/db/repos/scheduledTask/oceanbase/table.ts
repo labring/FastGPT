@@ -44,5 +44,5 @@ export const SCHEDULED_TASK_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`app_sc
   PRIMARY KEY (\`_id\`),
   KEY \`fg_sched_task_app\` (\`app_id\`, \`created_at\`, \`_id\`),
   KEY \`fg_sched_task_app_version\` (\`app_id\`, \`version_id\`),
-  KEY \`fg_sched_task_published_due\` (\`is_published\`, \`next_run_at\`, \`_id\`)
+  KEY \`fg_sched_task_published_due\` (\`is_published\`, \`enabled\`, \`next_run_at\`, \`_id\`)
 ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`;
