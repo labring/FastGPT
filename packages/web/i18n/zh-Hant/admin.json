@@ -517,6 +517,7 @@
   "close": "關閉",
   "memory_mib": "記憶體規格 (MiB)",
   "internal_ip_allowlist": "內網存取白名單",
+  "internal_ip_allowlist_count": "白名單（{{count}}）",
   "internal_ip_allowlist_tip": "每行填寫一個 http:// 或 https:// 位址，可指定連接埠。*. 僅符合一層子網域。留空時封鎖所有內網請求，不影響公網存取。僅加入管理員控制的網域。",
   "internal_ip_allowlist_invalid": "請檢查每行的通訊協定、網域或 IP 和連接埠。僅允許在網域開頭使用 *.，不可包含路徑。",
   "internal_ip_access_blocking_ssrf": "內網 IP 存取攔截 (SSRF)",

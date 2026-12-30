@@ -22,14 +22,23 @@ vi.mock('@/pageComponents/admin/useAdminPermission', () => ({
   useAdminPermission: () => ({ isFieldVisible: () => false })
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
+  useSafeTranslation: () => ({
+    t: (key: string, options?: { count: number }) => (options ? key + ':' + options.count : key)
+  })
 }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@chakra-ui/react', () => ({
-  Input: React.forwardRef(function Input(props: any, ref: any) {
-    return React.createElement('input', { ...props, ref });
+  Flex: ({ children }: any) => React.createElement('div', null, children),
+  IconButton: ({ onClick, 'aria-label': label }: any) =>
+    React.createElement('button', { onClick, 'aria-label': label }),
+  Input: React.forwardRef(function Input({ isInvalid, ...props }: any, ref: any) {
+    return React.createElement('input', { ...props, ref, 'aria-invalid': isInvalid });
   }),
-  Textarea: React.forwardRef(function Textarea(props: any, ref: any) {
-    return React.createElement('textarea', { ...props, ref });
+  Button: ({ children, onClick, 'aria-haspopup': popup }: any) =>
+    React.createElement('button', { onClick, 'aria-haspopup': popup }, children),
+  Text: ({ children, role }: any) => React.createElement('p', { role }, children),
+  Textarea: React.forwardRef(function Textarea({ isInvalid, ...props }: any, ref: any) {
+    return React.createElement('textarea', { ...props, ref, 'aria-invalid': isInvalid });
   }),
   Box: ({ children }: any) => React.createElement('div', null, children),
   SimpleGrid: ({ children }: any) => React.createElement('div', { 'data-grid': '' }, children)
@@ -43,19 +52,25 @@ vi.mock('@/pageComponents/admin/settings/AdminSettingPage', () => ({
 vi.mock('@/pageComponents/admin/settings/AdminSettingSection', () => ({
   default: ({ children }: any) => children
 }));
-vi.mock('@/pageComponents/admin/settings/AdminFormItem', () => ({
-  default: ({ children, label }: any) => React.createElement('label', null, label, children)
+vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
+  default: ({ children, footer }: any) =>
+    React.createElement('div', { role: 'dialog' }, children, footer)
 }));
 vi.mock('@/pageComponents/admin/settings/AdminSwitchRow', () => ({
-  default: ({ label, isChecked, onChange }: any) =>
+  default: ({ label, isChecked, onChange, beforeSwitch }: any) =>
     React.createElement(
-      'button',
-      {
-        'data-label': label,
-        'aria-checked': isChecked,
-        onClick: () => onChange(!isChecked)
-      },
-      label
+      React.Fragment,
+      null,
+      beforeSwitch,
+      React.createElement(
+        'button',
+        {
+          'data-label': label,
+          'aria-checked': isChecked,
+          onClick: () => onChange(!isChecked)
+        },
+        label
+      )
     )
 }));
 
@@ -68,6 +83,8 @@ let dom: JSDOM;
 beforeEach(() => {
   // 共享 setup 先在 Node 环境加载服务端配置，再为表单交互挂载 DOM。
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
+  // React DOM 在挂载 JSDOM 之前已加载，新增行自动聚焦会进入旧版事件兼容分支。
+  Object.assign(dom.window.HTMLElement.prototype, { attachEvent: vi.fn(), detachEvent: vi.fn() });
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.window.document);
   vi.stubGlobal('navigator', dom.window.navigator);
@@ -97,32 +114,54 @@ const renderSettings = async (overrides: Record<string, unknown>) => {
   await act(async () => root!.render(React.createElement(SecuritySettings)));
 };
 
-/** 通过 React change 事件更新受 react-hook-form 管理的 textarea。 */
-const changeTextarea = async (textarea: HTMLTextAreaElement, value: string) => {
+/** 通过 React change 事件更新受 react-hook-form 管理的输入框。 */
+const changeInput = async (input: HTMLTextAreaElement | HTMLInputElement, value: string) => {
   await act(async () => {
-    textarea.value = value;
-    Simulate.change(textarea);
+    input.value = value;
+    Simulate.change(input);
   });
 };
 
 describe('security allowlist controls', () => {
-  it('开启内网拦截后编辑和清空白名单，关闭时不覆盖已保存的规则', async () => {
+  it('开启才显示白名单入口，取消不修改，确认后按非空行计数并随页面保存', async () => {
     const rule = 'https://*.apps.example.org';
     await renderSettings({ checkInternalIp: false, internalIpAllowlist: [rule] });
     const toggle = container.querySelector<HTMLButtonElement>(
       '[data-label="admin:internal_ip_access_blocking_ssrf"]'
     )!;
-    const field = () =>
-      container.querySelector<HTMLTextAreaElement>('[name="internalIpAllowlistText"]');
-    expect(field()).toBeNull();
+    const entry = () => container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]');
+    const fields = () => container.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
+    const clickAction = async (label: string) => {
+      const button = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')
+      ).find((el) => el.textContent === label || el.getAttribute('aria-label') === label)!;
+      await act(async () => button.click());
+    };
+
+    expect(entry()).toBeNull();
     await act(async () => toggle.click());
-    expect(field()?.value).toBe(rule);
-    await changeTextarea(field()!, 'https://*');
-    await act(async () => {
-      await mocks.save!();
-    });
+    expect(entry()?.textContent).toBe('admin:internal_ip_allowlist_count:1');
+    expect(fields()).toHaveLength(0);
+    await act(async () => entry()!.click());
+    await clickAction('common:Delete 1');
+    await clickAction('common:Cancel');
+    expect(fields()).toHaveLength(0);
+    await act(async () => entry()!.click());
+    expect(fields()[0].value).toBe(rule);
+
+    await clickAction('admin:add');
+    await changeInput(fields()[1], 'https://*');
+    await clickAction('common:Confirm');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'admin:internal_ip_allowlist_invalid'
+    );
+    expect(fields()[1].getAttribute('aria-invalid')).toBe('true');
+    await changeInput(fields()[1], ' http://10.20.30.40:8080 ');
+    await clickAction('admin:add');
+    await clickAction('common:Confirm');
+    expect(fields()).toHaveLength(0);
+    expect(entry()?.textContent).toBe('admin:internal_ip_allowlist_count:2');
     expect(mocks.patch).not.toHaveBeenCalled();
-    await changeTextarea(field()!, rule + '\n http://10.20.30.40:8080 ');
     await act(async () => {
       await mocks.save!();
     });
@@ -132,7 +171,13 @@ describe('security allowlist controls', () => {
         internalIpAllowlist: [rule, 'http://10.20.30.40:8080']
       })
     );
-    await changeTextarea(field()!, '');
+
+    await act(async () => entry()!.click());
+    await clickAction('common:Delete 1');
+    expect(fields()[0].value).toBe('http://10.20.30.40:8080');
+    await clickAction('common:Delete 1');
+    await clickAction('common:Confirm');
+    expect(entry()?.textContent).toBe('admin:internal_ip_allowlist_count:0');
     await act(async () => {
       await mocks.save!();
     });
@@ -140,6 +185,7 @@ describe('security allowlist controls', () => {
       expect.objectContaining({ internalIpAllowlist: [] })
     );
     await act(async () => toggle.click());
+    expect(entry()).toBeNull();
     await act(async () => {
       await mocks.save!();
     });
@@ -168,8 +214,8 @@ describe('security allowlist controls', () => {
     expect(origins.value).toBe(text);
     expect(whitelist.value).toBe(text);
 
-    await changeTextarea(origins, 'https://repaired.example.com');
-    await changeTextarea(whitelist, 'cdn.example.com');
+    await changeInput(origins, 'https://repaired.example.com');
+    await changeInput(whitelist, 'cdn.example.com');
     await act(async () => {
       await mocks.save!();
     });
@@ -201,7 +247,7 @@ describe('security allowlist controls', () => {
       expect.objectContaining({ checkExternalFile: true, fileUrlWhitelist: ['cdn.example.com'] })
     );
 
-    await changeTextarea(
+    await changeInput(
       container.querySelector<HTMLTextAreaElement>('[name="fileUrlWhitelistText"]')!,
       'cdn.example.com\nstatic.example.com'
     );
@@ -246,7 +292,7 @@ describe('security allowlist controls', () => {
     expect(textarea?.value).toBe(allowedOrigins.join('\n'));
     expect(textarea?.getAttribute('aria-label')).toBe('admin:allowed_origins');
     const editedOrigins = [...allowedOrigins, 'https://new.example.com'];
-    await changeTextarea(textarea!, editedOrigins.join('\n'));
+    await changeInput(textarea!, editedOrigins.join('\n'));
     await act(async () => {
       await mocks.save!();
     });
