@@ -378,6 +378,23 @@ it('deduplicates current app and dataset impact and counts soft-deleted sources 
     })
   ).resolves.toEqual([deletedLlmId, upcoming.modelId, deletedEmbeddingId]);
 
+  // 大批次只按团队遍历一次，在已有游标中求交集，避免将所有候选展开到每个知识库字段。
+  datasetFind.mockClear();
+  iterateModelResourcesSpy.mockClear();
+  const otherIds = Array.from({ length: 999 }, () => String(new Types.ObjectId()));
+  await expect(
+    getTeamReferencedModelIds({
+      teamId,
+      modelIds: [deletedLlmId, ...otherIds, upcoming.modelId, deletedEmbeddingId, deletedLlmId]
+    })
+  ).resolves.toEqual([deletedLlmId, upcoming.modelId, deletedEmbeddingId]);
+  expect(datasetFind).toHaveBeenCalledOnce();
+  expect(datasetFind.mock.calls[0]?.[0]).not.toHaveProperty('$or');
+  expect(iterateModelResourcesSpy).toHaveBeenCalledExactlyOnceWith({
+    ids: expect.any(Array),
+    modelIds: undefined
+  });
+
   const secondApp = await createApp(teamId, null, '');
   const resourceQuery = { teamId, modelId: upcoming.modelId, pageSize: 1 };
   await expect(

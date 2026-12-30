@@ -1,11 +1,15 @@
 import pLimit from 'p-limit';
 import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
+import { datasetModelSlots } from '@fastgpt/global/core/dataset/constants';
 import { getAppResourceModelIds } from '../../../app/resource/utils';
 import {
   iteratePublishedVersionModelResources,
   iterateTeamPublishedVersionIds
 } from '../../../app/resourceLookup';
 import { getDatasetReferenceIds, iterateDatasetModelReferences } from '../../../dataset/entity';
+
+// 每个知识库字段同时匹配字符串和 ObjectId，所有字段合计最多下推 1000 个查询值。
+const maxFilteredModels = Math.floor(1000 / (2 * Object.keys(datasetModelSlots).length));
 
 /** 按候选顺序返回团队当前引用的模型。复用游标与并发上限，全部命中才提前结束。 */
 export const getTeamReferencedModelIds = async ({
@@ -19,7 +23,8 @@ export const getTeamReferencedModelIds = async ({
   const pending = new Set(candidates);
   await teamUsesAnyModel({
     teamId,
-    modelIds: candidates,
+    // 大集合直接与团队知识库游标及分批的发布版本求交，避免按模型分片反复遍历同一团队。
+    modelIds: candidates.length <= maxFilteredModels ? candidates : undefined,
     matchesModelId: (id) => {
       pending.delete(id);
       return pending.size === 0;
