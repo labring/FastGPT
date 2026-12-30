@@ -427,8 +427,9 @@ export type SwitchTeamResponseType = z.infer<typeof SwitchTeamResponseSchema>;
  * Tags: ['团队管理', 'Write']
  * ============================================================================ */
 
-const returnChanges = z.boolean().optional().meta({
-  description: '设为 true 时返回更新结果，省略时保持原有空响应'
+const returnChanges = BoolSchema.optional().meta({
+  example: true,
+  description: '设为 true 时返回更新结果，省略或传 false 时返回 null'
 });
 
 export const UpdateNotificationAccountBodySchema = z.union([
@@ -452,10 +453,15 @@ export type UpdateNotificationAccountBodyType = z.infer<typeof UpdateNotificatio
 
 export const UpdateNotificationAccountResponseSchema = z
   .object({
-    notificationAccount: z.string().meta({ description: '当前团队通知账号，空串表示已解绑' }),
-    contact: z.string().optional().meta({ description: '同步补填的所有者本人通知账号' })
+    notificationAccount: z
+      .string()
+      .meta({ example: 'team@example.com', description: '当前团队通知账号，空串表示已解绑' }),
+    contact: z
+      .string()
+      .optional()
+      .meta({ example: 'team@example.com', description: '同步补填的所有者本人通知账号' })
   })
-  .optional();
+  .nullish();
 export type UpdateNotificationAccountResponseType = z.infer<
   typeof UpdateNotificationAccountResponseSchema
 >;

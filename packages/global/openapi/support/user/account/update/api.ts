@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BoolSchema } from '../../../../../common/zod';
 import { LanguageSchema } from '../../../../../common/i18n/type';
 import {
   AccountContactUsernameSchema,
@@ -48,8 +49,9 @@ export type UpdateUserAccountResponse = z.infer<typeof UpdateUserAccountResponse
  * Tags: ['用户账号', 'Write']
  * ============================================================================ */
 
-const returnChanges = z.boolean().optional().meta({
-  description: '设为 true 时返回更新结果，省略时保持原有空响应'
+const returnChanges = BoolSchema.optional().meta({
+  example: true,
+  description: '设为 true 时返回更新结果，省略或传 false 时返回 null'
 });
 
 export const UpdateContactBodySchema = z.union([
@@ -73,8 +75,13 @@ export type UpdateContactBodyType = z.infer<typeof UpdateContactBodySchema>;
 
 export const UpdateContactResponseSchema = z
   .object({
-    contact: z.string().meta({ description: '个人通知账号，空串表示已解绑' }),
-    notificationAccount: z.string().optional().meta({ description: '同步补填的当前团队通知账号' })
+    contact: z
+      .string()
+      .meta({ example: 'user@example.com', description: '个人通知账号，空串表示已解绑' }),
+    notificationAccount: z
+      .string()
+      .optional()
+      .meta({ example: 'user@example.com', description: '同步补填的当前团队通知账号' })
   })
-  .optional();
+  .nullish();
 export type UpdateContactResponseType = z.infer<typeof UpdateContactResponseSchema>;
