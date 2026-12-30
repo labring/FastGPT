@@ -7,27 +7,42 @@ import { useTranslation } from 'next-i18next';
 import React from 'react';
 import TestModeBetaTag from './TestModeBetaTag';
 
-/** 选择器只展示预警短标签，旧预警没有对应日期时不提供时间提示。 */
+/** 菜单项键盘聚焦时显示下架日，旧预警沿用短标签。 */
 const DeprecationTag = ({
   size = 'md',
   plannedDeprecationAt
 }: Pick<MyModelItemType, 'plannedDeprecationAt'> & { size?: 'sm' | 'md' }) => {
   const { t } = useTranslation();
-  const sizeProps = size === 'sm' ? { fontSize: '10px', px: '8px', py: '4px' } : {};
+  const tagProps = {
+    as: 'span',
+    type: 'fill',
+    colorSchema: 'lightRed',
+    ...(size === 'sm' ? { fontSize: '10px', px: '8px', py: '4px' } : {})
+  } as const;
+  const warning = t('common:model.upcoming_deprecation');
+  if (!plannedDeprecationAt) return <MyTag {...tagProps}>{warning}</MyTag>;
 
-  const tag = (
-    <MyTag as="span" type={'fill'} colorSchema={'lightRed'} {...sizeProps}>
-      {t('common:model.upcoming_deprecation')}
-    </MyTag>
-  );
-  if (!plannedDeprecationAt) return tag;
+  const date = formatDeprecationDate(plannedDeprecationAt);
   return (
-    <MyTooltip
-      label={t('common:model.deprecation_tip', {
-        date: formatDeprecationDate(plannedDeprecationAt)
-      })}
-    >
-      {tag}
+    <MyTooltip label={t('common:model.deprecation_tip', { date })}>
+      <MyTag
+        {...tagProps}
+        sx={{
+          '& > time': { display: 'none' },
+          // 焦点由外层菜单项接收。两段文案占用同一格，方向键切换时菜单宽度不变。
+          '[role="menuitem"] &': {
+            display: 'inline-grid',
+            justifyItems: 'center',
+            '& > *': { gridArea: '1 / 1' },
+            '& > time': { display: 'block', visibility: 'hidden' }
+          },
+          '[role="menuitem"]:focus-visible & > span': { visibility: 'hidden' },
+          '[role="menuitem"]:focus-visible & > time': { visibility: 'visible' }
+        }}
+      >
+        <span>{warning}</span>
+        <time dateTime={date}>{t('common:model.deprecation_date', { date })}</time>
+      </MyTag>
     </MyTooltip>
   );
 };
