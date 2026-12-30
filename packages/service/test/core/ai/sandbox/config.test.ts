@@ -5,11 +5,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { buildBackupErrorLogFields } from '@fastgpt/service/core/ai/sandbox/application/backup';
+import { CommandExecutionError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import {
   getAgentSandboxCommonConfig,
   getAgentSandboxDiskBytes,
   getAgentSandboxLifecycleConcurrency,
   getAgentSandboxOpenSandboxConfig,
+  getAgentSandboxPeriodicBackupIntervalMinutes,
   getAgentSandboxProxyConfig,
   getAgentSandboxStorageSizeGi,
   getInitialSandboxVolumeStorageSize,
@@ -97,6 +100,41 @@ describe('agent sandbox config', () => {
       common.lifecycleConcurrency = input;
       expect(getAgentSandboxLifecycleConcurrency()).toBe(expected);
     }
+
+    // 定时 S3 备份周期固定按 suspendMinutes / 2 推导且最低 30 分钟，随 suspendMinutes 热生效。
+    for (const [s, e] of [
+      [20, 30],
+      [60, 30],
+      [90, 45],
+      [120, 60],
+      [Number.NaN, 30]
+    ]) {
+      common.suspendMinutes = s;
+      expect(getAgentSandboxPeriodicBackupIntervalMinutes()).toBe(e);
+    }
+
+    // 脱敏结构化日志：校验安全错误名、剥离 V8 多行消息头并逐帧脱敏，绝不泄露凭据或原始命令。
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.apiKey = 'super-secret-api-key';
+    const f = buildBackupErrorLogFields(
+      new CommandExecutionError('exit 1: super-secret-api-key', {
+        command: 'curl -H super-secret-api-key'
+      }),
+      { sandboxId: 'sb-1', operation: 'pre_stop_backup' }
+    );
+    const fakeFrameErr = new Error('boom\n    at https://user:secret@host/path\nend');
+    fakeFrameErr.name = 'Bad\nName super-secret-api-key';
+    const f2 = buildBackupErrorLogFields(fakeFrameErr, { sandboxId: 'sb-2' });
+    const dump = (e: unknown) => (e instanceof Error ? `${e.name}|${e.message}|${e.stack}` : '');
+    const [s1, s2] = [dump(f.error), dump(f2.error)];
+    expect([
+      f.sandboxId,
+      f.operation,
+      f.errorCategory,
+      s1.startsWith('CommandExecutionError|') && s1.includes('at '),
+      s1.includes('super-secret-api-key') || s1.includes('curl -H'),
+      s2.startsWith('Error|') && s2.includes('at '),
+      s2.includes('user:secret') || s2.includes('Bad')
+    ]).toEqual(['sb-1', 'pre_stop_backup', 'unknown', true, false, true, false]);
   });
 
   it('reads runtime readiness and proxy fields strictly from the live snapshot without legacy ENV', () => {

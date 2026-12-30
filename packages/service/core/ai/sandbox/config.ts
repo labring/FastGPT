@@ -15,7 +15,10 @@ import {
 import { isDevSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { SANDBOX_PVC_RESIZE_INITIAL_GI } from './constants';
+import {
+  SANDBOX_PERIODIC_BACKUP_MIN_INTERVAL_MINUTES,
+  SANDBOX_PVC_RESIZE_INITIAL_GI
+} from './constants';
 
 type AgentSandboxInstanceConfig = ReturnType<
   typeof getSystemInstanceConfig
@@ -34,7 +37,7 @@ export const getAgentSandboxProxyConfig = () => getInstanceAgentSandboxConfig().
 /** 实例配置的公共资源与生命周期参数。 */
 export const getAgentSandboxCommonConfig = () => getInstanceAgentSandboxConfig().common;
 
-/** 获取 Agent Sandbox 后台生命周期与回收任务并发上限（非法值归一化至合法闭区间）。 */
+/** 获取 Agent Sandbox 后台任务与批量操作并发上限（非法值归一化至合法闭区间）。 */
 export const getAgentSandboxLifecycleConcurrency = (): number => {
   const raw = getAgentSandboxCommonConfig().lifecycleConcurrency;
   if (!Number.isFinite(raw)) return DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY;
@@ -42,6 +45,14 @@ export const getAgentSandboxLifecycleConcurrency = (): number => {
     SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
     Math.max(SANDBOX_LIFECYCLE_CONCURRENCY_MIN, Math.trunc(raw))
   );
+};
+
+/** 运行期定时 S3 备份周期（分钟）：按无操作自动挂起时间的一半计算且最低 30 分钟，随 `suspendMinutes` 热生效。 */
+export const getAgentSandboxPeriodicBackupIntervalMinutes = (): number => {
+  const raw = getAgentSandboxCommonConfig().suspendMinutes;
+  return Number.isFinite(raw)
+    ? Math.max(SANDBOX_PERIODIC_BACKUP_MIN_INTERVAL_MINUTES, raw / 2)
+    : SANDBOX_PERIODIC_BACKUP_MIN_INTERVAL_MINUTES;
 };
 
 /** OpenSandbox 连接配置。 */

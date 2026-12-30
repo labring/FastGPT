@@ -29,6 +29,11 @@ const optionalFiniteNumber = z.preprocess(
   z.number().optional()
 );
 
+const optionalNonNegativeInt = z.preprocess(
+  (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined),
+  z.number().int().nonnegative().optional()
+);
+
 /** 宽容解析无结构 `Mixed` 字段或权威窄读中的字符串：仅保留 `string`，非字符串与 `null` 统一归约为 `undefined`。 */
 const optionalTolerantString = z.preprocess(
   (value) => (typeof value === 'string' ? value : undefined),
@@ -184,6 +189,19 @@ export const SandboxArchiveInfoWriteSchema = z.object({
 });
 export type SandboxArchiveInfoType = z.infer<typeof SandboxArchiveInfoWriteSchema>;
 
+export const SandboxBackupStateReadSchema = z.object({
+  lastSnapshotAt: optionalTolerantPersistedDate,
+  cleanStoppedAt: optionalTolerantPersistedDate,
+  consecutiveBackupFailures: optionalNonNegativeInt
+});
+export type SandboxBackupStateReadDTO = z.infer<typeof SandboxBackupStateReadSchema>;
+export const SandboxBackupStateWriteSchema = z.object({
+  lastSnapshotAt: PersistedDateSchema.optional(),
+  cleanStoppedAt: PersistedDateSchema.optional(),
+  consecutiveBackupFailures: z.number().int().nonnegative().optional()
+});
+export type SandboxBackupStateWriteInput = z.input<typeof SandboxBackupStateWriteSchema>;
+
 /** 沙盒存储元数据读契约（宽容 `Mixed` 结构内的单对象或数组 `volumes`、空值或异类子字段，与运维聚合保持对称）。 */
 export const SandboxStorageReadSchema = z.object({
   volumes: z.preprocess((value) => {
@@ -196,6 +214,11 @@ export const SandboxStorageReadSchema = z.object({
   archive: z.preprocess(
     (value) => (isPlainRecord(value) ? value : undefined),
     SandboxArchiveInfoReadSchema.optional()
+  ),
+  /** @ob-pending [storage.backupState] 补齐 OceanBase 对 storage.backupState 与定时备份仓储方法的双库验证与适配 */
+  backupState: z.preprocess(
+    (value) => (isPlainRecord(value) ? value : undefined),
+    SandboxBackupStateReadSchema.optional()
   )
 });
 export type SandboxStorageReadDTO = z.infer<typeof SandboxStorageReadSchema>;
@@ -204,15 +227,17 @@ export type SandboxStorageReadDTO = z.infer<typeof SandboxStorageReadSchema>;
 export const SandboxStorageWriteSchema = z.object({
   volumes: z.array(SandboxVolumeSchema).optional(),
   mountPath: z.string().optional(),
-  archive: SandboxArchiveInfoWriteSchema.optional()
+  archive: SandboxArchiveInfoWriteSchema.optional(),
+  backupState: SandboxBackupStateWriteSchema.optional()
 });
 export type SandboxStorageType = z.infer<typeof SandboxStorageWriteSchema>;
 
-/** 沙盒生命周期检查点存储补丁契约（允许在归档/回滚阶段原样透传已读出的历史存储与归档元数据）。 */
+/** 沙盒生命周期检查点存储补丁契约（允许在归档/回滚阶段原样透传已读出的历史存储、归档与备份状态元数据）。 */
 export const SandboxStoragePatchSchema = z.object({
   volumes: z.array(SandboxVolumeReadSchema).optional(),
   mountPath: z.string().optional(),
-  archive: SandboxArchiveInfoReadSchema.optional()
+  archive: SandboxArchiveInfoReadSchema.optional(),
+  backupState: SandboxBackupStateReadSchema.optional()
 });
 export type SandboxStoragePatch = z.input<typeof SandboxStoragePatchSchema>;
 
@@ -468,6 +493,25 @@ export type FindSandboxArchiveCandidatesInput = {
   limit?: number;
 };
 
+export type CommitRunningSandboxBackupInput = {
+  sandboxId: string;
+  instanceId: string;
+  workspaceClaimName: string;
+  expectedArchiveObjectKey?: string;
+  expectedVersionId?: string;
+  archive: SandboxArchiveInfoType;
+  backupState: SandboxBackupStateWriteInput;
+};
+export type RecordSandboxBackupFailureInput = {
+  sandboxId: string;
+  status: 'running' | 'stopped';
+  instanceId?: string;
+  workspaceClaimName: string;
+  expectedArchiveObjectKey?: string;
+  expectedConsecutiveFailures: number;
+  consecutiveBackupFailures: number;
+};
+
 export type FindSandboxOpsInstancesPageInput = {
   status?: SandboxInstanceStatusType | 'transitional';
   sourceType?: SandboxSourceType;
@@ -601,11 +645,6 @@ export type SandboxInstanceRepository = {
     params: { sandboxId: string; source: SandboxSourceIdentity } & DbReadOptions
   ): Promise<boolean>;
 
-  /** 查询可被 stop cron 抢占的闲置 `running` 实例。 */
-  findInactiveRunning(
-    params: { inactiveBefore: Date } & DbReadOptions
-  ): Promise<SandboxInstanceDTO[]>;
-
   /** 统计符合归档筛选条件的候选总数（与 `findArchiveCandidates` 共享同一过滤口径）。 */
   countArchiveCandidates(
     params: {
@@ -657,4 +696,25 @@ export type SandboxInstanceRepository = {
   findOpsInstancesPage(
     params: FindSandboxOpsInstancesPageInput & DbReadOptions
   ): Promise<{ total: number; list: SandboxInstanceDTO[] }>;
+
+  /** 按 `(lastActiveAt, _id)` 升序无排序定长游标分页扫描 `running` 备份与闲置维护候选。 */
+  findRunningBackupCandidates?(
+    params?: { cursor?: SandboxArchiveCandidateCursor; limit?: number } & DbReadOptions
+  ): Promise<{ items: SandboxInstanceDTO[]; nextCursor?: SandboxArchiveCandidateCursor }>;
+  /** 按 `(lastActiveAt, _id)` 升序无排序定长游标分页扫描缺有效 `cleanStoppedAt` 且未超失败上限的 `stopped` 温盘候选。 */
+  findStoppedBackupCandidates?(
+    params?: {
+      cursor?: SandboxArchiveCandidateCursor;
+      limit?: number;
+      maxConsecutiveFailures?: number;
+    } & DbReadOptions
+  ): Promise<{ items: SandboxInstanceDTO[]; nextCursor?: SandboxArchiveCandidateCursor }>;
+  /** 原子 CAS 提交运行期 S3 归档与 `backupState`（支持 `skillEdit` `expectedVersionId` 锁版），绝不覆写 `volumes`/`mountPath`。 */
+  commitRunningBackup?(
+    params: CommitRunningSandboxBackupInput & DbWriteOptions
+  ): Promise<SandboxInstanceDTO | null>;
+  /** 按预期归档键与预期失败次数原子 CAS 更新 `storage.backupState.consecutiveBackupFailures`。 */
+  recordBackupFailure?(
+    params: RecordSandboxBackupFailureInput & DbWriteOptions
+  ): Promise<SandboxInstanceDTO | null>;
 };

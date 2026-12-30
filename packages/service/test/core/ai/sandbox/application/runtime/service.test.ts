@@ -19,6 +19,7 @@ import {
   SandboxNotFoundError,
   SandboxStateError
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { archiveSandboxResourceWithinLease } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import { ensureSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/service';
 import {
@@ -937,19 +938,19 @@ describe('ensureSandboxRuntime', () => {
     expect((await read())?.status).toBe('provisioning');
 
     const recovered = await ensureSandboxRuntime({ query });
-    expect(recovered.resource).toMatchObject({ status: 'running', versionId: '' });
+    expect(recovered.resource).toMatchObject({ status: 'running', versionId: 'v2' });
     expect(recovered.resource.storage?.volumes?.[0].claimName).toMatch(freshClaimRe);
     expect(mocks.ensureVolume).not.toHaveBeenCalled();
     expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to S3 restore with a fresh 8-hex PVC when stopped, dead-running, or upgrading instance loses its PVC', async () => {
-    // 1. stopped + PVC 404 + valid archive + stale skillEdit versionId -> converge archived (clearing versionId) -> restore onto fresh 8-hex PVC
+    // 1. stopped + PVC 404 + valid non-empty archive + versionId -> converge archived preserving versionId -> restore onto fresh 8-hex PVC
     await create('stopped', { versionId: 'v2', storage: archivedStorage });
     mocks.checkVolumeExists.mockResolvedValueOnce(false);
     const fromStopped = await ensureSandboxRuntime({ query });
     const restoredClaim = fromStopped.resource.storage?.volumes?.[0].claimName;
-    expect(fromStopped.resource).toMatchObject({ status: 'running', versionId: '' });
+    expect(fromStopped.resource).toMatchObject({ status: 'running', versionId: 'v2' });
     expect(restoredClaim).toMatch(freshClaimRe);
     expect(restoredClaim).not.toBe('test-existing-generation');
     expect(mocks.ensureVolume).not.toHaveBeenCalled();
@@ -1055,15 +1056,31 @@ describe('ensureSandboxRuntime', () => {
     expect(mocks.ensureVolume).not.toHaveBeenCalled();
   });
 
-  it('recreates empty PVC without archive (atomically clearing versionId with CAS fence) and restores sizeBytes===0 archive skipping S3 download', async () => {
-    // 1. No archive + versionId -> clears versionId at claim before ensureSessionVolume so transient 504 retry still keeps versionId === ''
-    await create('stopped', { versionId: 'v1', storage });
+  it('recreates empty PVC without archive (rotating 8-hex claimName, clearing versionId & backupState) and restores sizeBytes===0 archive skipping S3 download', async () => {
+    // 1. No archive + versionId + stale backupState -> rotates fresh 8-hex claimName, clears versionId & backupState before ensureSessionVolume
+    await create('stopped', {
+      versionId: 'v1',
+      storage: {
+        ...storage,
+        backupState: {
+          lastSnapshotAt: new Date('2026-07-01T00:00:00.000Z'),
+          cleanStoppedAt: new Date('2026-07-01T01:00:00.000Z'),
+          consecutiveBackupFailures: 4
+        }
+      }
+    });
     let pvcExists = false;
+    let allocatedClaim = '';
     mocks.checkVolumeExists
       .mockImplementationOnce(async () => pvcExists)
       .mockImplementationOnce(async () => pvcExists);
     mocks.ensureVolume.mockImplementationOnce(async (claimName: string) => {
-      expect((await read())?.versionId).toBe('');
+      const doc = await read();
+      expect(doc?.versionId).toBe('');
+      expect(doc?.storage?.backupState).toBeUndefined();
+      expect(claimName).toMatch(freshClaimRe);
+      expect(claimName).not.toBe('test-existing-generation');
+      allocatedClaim = claimName;
       pvcExists = true;
       events.push(`volume:${claimName}`);
       return claimName;
@@ -1073,6 +1090,15 @@ describe('ensureSandboxRuntime', () => {
     await expect(ensureSandboxRuntime({ query })).rejects.toThrow('Pod ready timeout');
     expect(pvcExists).toBe(true);
     expect(await read()).toMatchObject({ status: 'provisioning', versionId: '' });
+    expect(mocks.runtimeClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        volumes: [
+          expect.objectContaining({
+            pvc: expect.objectContaining({ claimName: allocatedClaim })
+          })
+        ]
+      })
+    );
     expect(mocks.log.warn).toHaveBeenCalledWith(
       SANDBOX_LOG_MESSAGES.volumeMissingWakeupRecreateEmpty,
       expect.objectContaining({
@@ -1087,7 +1113,8 @@ describe('ensureSandboxRuntime', () => {
 
     const retried = await ensureSandboxRuntime({ query });
     expect(retried.resource).toMatchObject({ status: 'running', versionId: '' });
-    expect(retried.resource.storage?.volumes?.[0].claimName).toBe('test-existing-generation');
+    expect(retried.resource.storage?.volumes?.[0].claimName).toBe(allocatedClaim);
+    expect(retried.resource.storage?.backupState).toBeUndefined();
     expect(mocks.ensureVolume).toHaveBeenCalledTimes(1);
     expect(mocks.downloadArchiveStream).not.toHaveBeenCalled();
 
@@ -1156,7 +1183,7 @@ describe('ensureSandboxRuntime', () => {
     const skillQuery = { ...query, ...skillMeta };
     const unsyncedErr = new UserError(SkillErrEnum.editSandboxNotRunning);
 
-    // 1. running/v2 + v1 archive + container & PVC 404 -> generic client rejects before S3 restore; init (allowUnsyncedSkillEdit) succeeds
+    // 1. running/v2 + non-empty S3 archive + container & PVC 404 -> unified S3 recovery preserves versionId and restores draft directly
     await create('running', {
       ...skillMeta,
       instanceId: 'dead-v2',
@@ -1164,17 +1191,55 @@ describe('ensureSandboxRuntime', () => {
       storage: archivedStorage
     });
     mocks.checkVolumeExists.mockResolvedValueOnce(false);
+    const restoredClient = await getSandboxClient(skillQuery);
+    expect(restoredClient.opensandbox.id).toBe('remote-1');
+    expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureVolume).not.toHaveBeenCalled();
+    const restoredDoc = await read();
+    expect(restoredDoc).toMatchObject({ status: 'running', versionId: 'v2' });
+    expect(restoredDoc?.storage?.volumes?.[0].claimName).toMatch(freshClaimRe);
+
+    const assertZeroClearedAndResynced = async () => {
+      expect(await read()).toMatchObject({ status: 'archived', versionId: '' });
+      await expect(getSandboxClient(skillQuery)).rejects.toThrow(unsyncedErr);
+      expect(
+        (await getSandboxClient(skillQuery, { allowUnsyncedSkillEdit: true })).opensandbox.id
+      ).toBe('remote-1');
+      expect(await read()).toMatchObject({ status: 'running', versionId: '' });
+    };
+
+    // 1b. running/v2 + empty S3 archive (sizeBytes === 0) + container & PVC 404 -> clears versionId & blocks generic client until init
+    await resetCase(false);
+    await create('running', {
+      ...skillMeta,
+      instanceId: 'dead-zero',
+      versionId: 'v2',
+      storage: { ...storage, archive: { ...defaultArchive, sizeBytes: 0 } }
+    });
+    mocks.checkVolumeExists.mockResolvedValueOnce(false);
     await expect(getSandboxClient(skillQuery)).rejects.toThrow(unsyncedErr);
     expect(mocks.downloadArchiveStream).not.toHaveBeenCalled();
-    expect(mocks.ensureVolume).not.toHaveBeenCalled();
-    expect(await read()).toMatchObject({ status: 'archived', versionId: '' });
+    await assertZeroClearedAndResynced();
 
-    const syncedByInit = await getSandboxClient(skillQuery, { allowUnsyncedSkillEdit: true });
-    expect(syncedByInit.opensandbox.id).toBe('remote-1');
-    expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(1);
-    const restoredDoc = await read();
-    expect(restoredDoc).toMatchObject({ status: 'running', versionId: '' });
-    expect(restoredDoc?.storage?.volumes?.[0].claimName).toMatch(freshClaimRe);
+    // 1c. clean stopped/v2 + empty S3 archive (sizeBytes === 0) fast-path cold archive -> clears versionId so generic client rejects and init re-deploys
+    await resetCase(true);
+    await create('stopped', {
+      ...skillMeta,
+      versionId: 'v2',
+      lastActiveAt: new Date(0),
+      storage: {
+        ...storage,
+        archive: { ...defaultArchive, sizeBytes: 0 },
+        backupState: { lastSnapshotAt: new Date(0), cleanStoppedAt: new Date(1000) }
+      }
+    });
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: (await read())!,
+        lease: { signal: new AbortController().signal, assertValid: () => undefined }
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    await assertZeroClearedAndResynced();
 
     // 2. Unarchived running/v2 + container & PVC 404 -> generic client rejects without creating empty PVC; init recreates empty PVC clearing versionId
     await resetCase(false);
@@ -1223,16 +1288,36 @@ describe('ensureSandboxRuntime', () => {
     expect(sameVolWrite).not.toHaveBeenCalled();
     await setDocField({ versionId: 'v2' });
 
+    // 5. Mid-flight container+PVC loss with non-empty S3 archive restores draft preserving versionId and replays callback cleanly
     remoteRunning = false;
     mocks.checkVolumeExists.mockResolvedValueOnce(false);
+    let attempts = 0;
     const midFlightOp = vi.fn(async () => {
-      throw new SandboxNotFoundError('container gone mid-flight');
+      attempts += 1;
+      if (attempts === 1) throw new SandboxNotFoundError('container gone mid-flight');
+      return 'recovered-ok';
     });
     await expect(
       warmClient.runWithRecovery(midFlightOp, { skipEnsureAvailable: true })
-    ).rejects.toThrow(unsyncedErr);
-    expect(midFlightOp).toHaveBeenCalledTimes(1);
-    expect(mocks.downloadArchiveStream).not.toHaveBeenCalled();
-    expect(await read()).toMatchObject({ status: 'archived', versionId: '' });
+    ).resolves.toBe('recovered-ok');
+    expect(midFlightOp).toHaveBeenCalledTimes(2);
+    expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(1);
+    expect(await read()).toMatchObject({ status: 'running', versionId: 'v2' });
+  });
+
+  it('clears stale cleanStoppedAt and zeroes consecutiveBackupFailures on warm wake-up', async () => {
+    const [snap, cleanAt] = [new Date('2026-07-01T00:00:00Z'), new Date('2026-07-01T01:00:00Z')];
+    await create('stopped', {
+      storage: {
+        ...archivedStorage,
+        backupState: { lastSnapshotAt: snap, cleanStoppedAt: cleanAt, consecutiveBackupFailures: 5 }
+      }
+    });
+    mocks.checkVolumeExists.mockResolvedValueOnce(true);
+    const woken = await ensureSandboxRuntime({ query });
+    expect([woken.resource.status, woken.resource.storage?.backupState]).toEqual([
+      'running',
+      { lastSnapshotAt: snap, consecutiveBackupFailures: 0 }
+    ]);
   });
 });

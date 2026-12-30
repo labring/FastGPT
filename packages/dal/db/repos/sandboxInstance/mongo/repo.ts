@@ -29,6 +29,7 @@ import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { applyKeysetCursor, buildEqOrInFilter, hasFieldPathOverlap } from '../../../mongo/query';
+import type { MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -37,16 +38,20 @@ import {
   extractSandboxVolumeClaimNamesFromDoc,
   SandboxArchiveCandidateCursorSchema,
   SandboxArchiveCandidateReadSchema,
+  SandboxArchiveInfoWriteSchema,
+  SandboxBackupStateWriteSchema,
   SandboxCheckpointPatchSchema,
   SandboxInstanceReadSchema,
   SandboxOrphanReconcileSnapshotReadSchema,
   type AdvanceSandboxOperationInput,
   type ClaimSandboxOperationInput,
+  type CommitRunningSandboxBackupInput,
   type CompleteSandboxOperationInput,
   type CreateSandboxProvisioningWriteInput,
   type FindSandboxArchiveCandidatesInput,
   type FindSandboxOpsInstancesPageInput,
   type GetSandboxOpsOverviewStatsInput,
+  type RecordSandboxBackupFailureInput,
   type SandboxArchiveCandidateCursor,
   type SandboxArchiveCandidateDTO,
   type SandboxArchiveCandidateStatus,
@@ -65,6 +70,7 @@ import {
   assertOperationMatchesStatus,
   getWorkspaceClaimName,
   SandboxOpsGlobalSummaryRowSchema,
+  stripBackupState,
   stripCheckpointStorage
 } from '../../_shared/sandboxInstance';
 import { sandboxInstanceMongoCollection, type SandboxInstanceMongoDoc } from './schema';
@@ -72,6 +78,28 @@ import { sandboxInstanceMongoCollection, type SandboxInstanceMongoDoc } from './
 const stableStatuses = new Set<string>(sandboxStableStatusList);
 const isSandboxStableStatus = (status: unknown): status is SandboxStableStatusType =>
   typeof status === 'string' && stableStatuses.has(status);
+
+const isBsonType = (v: string, t: string) => ({ $eq: [{ $type: v }, t] });
+const BACKUP_STATE_FIELD = '$storage.backupState';
+const BACKUP_FAILURES_FIELD = '$storage.backupState.consecutiveBackupFailures';
+const BACKUP_CLEAN_AT_FIELD = '$storage.backupState.cleanStoppedAt';
+
+/** 与读侧 `optionalNonNegativeInt` 对称：仅认有限非负安全整数，非整数/负数/NaN/非数字/非对象父级归约 `0`。 */
+const NORMALIZED_BACKUP_FAILURES_EXPR = {
+  $cond: [
+    {
+      $and: [
+        isBsonType(BACKUP_STATE_FIELD, 'object'),
+        { $in: [{ $type: BACKUP_FAILURES_FIELD }, ['int', 'long', 'double']] },
+        { $gte: [BACKUP_FAILURES_FIELD, 0] },
+        { $lte: [BACKUP_FAILURES_FIELD, Number.MAX_SAFE_INTEGER] },
+        { $eq: [BACKUP_FAILURES_FIELD, { $trunc: BACKUP_FAILURES_FIELD }] }
+      ]
+    },
+    BACKUP_FAILURES_FIELD,
+    0
+  ]
+};
 
 const DEFAULT_ARCHIVE_CANDIDATE_LIMIT = 50;
 const MAX_ARCHIVE_CANDIDATE_LIMIT = 500;
@@ -167,31 +195,29 @@ const buildNormalizedStorageVolumesExpr = (): Record<string, unknown> => ({
  * 与 `SandboxStorageReadSchema` 对称，同时兼容标准数组与历史单对象 `storage.volumes`，
  * 并严格要求 `name` 与 `claimName` 位于同一卷对象（不放宽跨元素匹配或旧代次并发保护）。
  */
-const buildWorkspaceClaimFilter = (claimName?: string): Record<string, unknown> =>
-  claimName
-    ? {
-        $expr: {
-          $gt: [
-            {
-              $size: {
-                $filter: {
-                  input: buildNormalizedStorageVolumesExpr(),
-                  as: 'vol',
-                  cond: {
-                    $and: [
-                      { $eq: [{ $type: '$$vol' }, 'object'] },
-                      { $eq: ['$$vol.name', SANDBOX_WORKSPACE_VOLUME_NAME] },
-                      { $eq: ['$$vol.claimName', { $literal: claimName }] }
-                    ]
-                  }
-                }
-              }
-            },
-            0
-          ]
+const buildWorkspaceClaimExpr = (claimName: string) => ({
+  $gt: [
+    {
+      $size: {
+        $filter: {
+          input: buildNormalizedStorageVolumesExpr(),
+          as: 'vol',
+          cond: {
+            $and: [
+              { $eq: [{ $type: '$$vol' }, 'object'] },
+              { $eq: ['$$vol.name', SANDBOX_WORKSPACE_VOLUME_NAME] },
+              { $eq: ['$$vol.claimName', { $literal: claimName }] }
+            ]
+          }
         }
       }
-    : {};
+    },
+    0
+  ]
+});
+
+const buildWorkspaceClaimFilter = (claimName?: string): Record<string, unknown> =>
+  claimName ? { $expr: buildWorkspaceClaimExpr(claimName) } : {};
 
 const buildRunningInstanceIdentityFilter = (
   resource: SandboxResourceRef
@@ -1000,27 +1026,6 @@ export class MongoSandboxInstanceRepository
     return Boolean(doc);
   }
 
-  async findInactiveRunning({
-    inactiveBefore,
-    tx,
-    useReadReplica
-  }: { inactiveBefore: Date } & DbReadOptions): Promise<SandboxInstanceDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const validBefore = PersistedDateSchema.parse(inactiveBefore);
-    const docs = await this.model
-      .find(
-        {
-          status: SandboxInstanceStatusEnum.running,
-          lastActiveAt: { $lt: validBefore },
-          operation: null
-        },
-        SANDBOX_INSTANCE_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(docs);
-  }
-
   async countArchiveCandidates({
     statuses,
     inactiveBefore,
@@ -1520,6 +1525,233 @@ export class MongoSandboxInstanceRepository
       maxLimit: PaginationPageSizeLimit,
       allowDiskUse: true,
       readOpts
+    });
+  }
+
+  private async findBackupCandidatePage(params: {
+    baseFilter: Record<string, unknown>;
+    cursor?: SandboxArchiveCandidateCursor;
+    limit?: number;
+    readOpts: MongoReadOpts;
+  }): Promise<{ items: SandboxInstanceDTO[]; nextCursor?: SandboxArchiveCandidateCursor }> {
+    const c = params.cursor ? SandboxArchiveCandidateCursorSchema.parse(params.cursor) : undefined;
+    const safeLimit = clampQueryLimit(params.limit, {
+      defaultLimit: DEFAULT_ARCHIVE_CANDIDATE_LIMIT,
+      maxLimit: MAX_ARCHIVE_CANDIDATE_LIMIT
+    });
+    const target = safeLimit + 1;
+    const ms = (d?: Record<string, unknown>) =>
+      d?.lastActiveAt instanceof Date ? d.lastActiveAt.getTime() : Number.NaN;
+    // 常规沿 status_1_lastActiveAt_1 扫描（零跨态回表、零 SORT）；仅单毫秒平局跨页借 fg_sandbox_inst_last_active 按 _id 决胜。
+    const query = (
+      extra: Record<string, unknown>,
+      opts: { sort: Record<string, 1>; hint: Record<string, 1 | -1>; limit: number }
+    ) =>
+      this.model
+        .find({ ...params.baseFilter, ...extra }, SANDBOX_INSTANCE_PROJECTION, {
+          ...params.readOpts,
+          sort: opts.sort,
+          limit: opts.limit
+        })
+        .hint(opts.hint)
+        .lean();
+    const sameMs = (ts: Date, opts: { afterId?: unknown; limit: number }) =>
+      query(
+        { lastActiveAt: ts, ...(opts.afterId !== undefined ? { _id: { $gt: opts.afterId } } : {}) },
+        {
+          sort: { lastActiveAt: 1, _id: 1 },
+          hint: { lastActiveAt: -1, _id: -1 },
+          limit: opts.limit
+        }
+      );
+    const rows: Array<Record<string, unknown>> = c
+      ? await sameMs(c.lastActiveAt, { afterId: this.validUniqueOids([c.id])[0], limit: target })
+      : [];
+    let afterTs = c?.lastActiveAt;
+    for (let i = 0; rows.length < target && i < 8; i++) {
+      const need = target - rows.length;
+      const range = afterTs ? { $gt: afterTs, $type: 'date' } : { $type: 'date' };
+      const batch = await query(
+        { lastActiveAt: range },
+        { sort: { lastActiveAt: 1 }, hint: { status: 1, lastActiveAt: 1 }, limit: need }
+      );
+      if (!batch.length) break;
+      const last = batch[batch.length - 1];
+      const prev = batch.length >= 2 ? batch[batch.length - 2] : rows[rows.length - 1];
+      if (batch.length < need || !(last?.lastActiveAt instanceof Date) || ms(prev) < ms(last)) {
+        rows.push(...batch);
+        break;
+      }
+      const bMs = ms(last);
+      rows.push(...batch.filter((d) => ms(d) < bMs));
+      rows.push(...(await sameMs(last.lastActiveAt, { limit: target - rows.length })));
+      afterTs = last.lastActiveAt;
+    }
+    const hasMore = rows.length > safeLimit;
+    const raw = (hasMore ? rows.slice(0, safeLimit) : rows).sort(
+      (a, b) => ms(a) - ms(b) || String(a._id).localeCompare(String(b._id))
+    );
+    const cur = hasMore
+      ? SandboxArchiveCandidateRawCursorSchema.safeParse(raw[raw.length - 1])
+      : undefined;
+    return {
+      items: this.parseList(raw, SandboxInstanceReadSchema),
+      ...(cur?.success ? { nextCursor: cur.data } : {})
+    };
+  }
+
+  private async updateBackupDoc(p: {
+    filter: Record<string, unknown>;
+    update: Record<string, unknown> | Record<string, unknown>[];
+    txOpts: ReturnType<MongoRepositoryBase['txOpts']>;
+  }) {
+    const doc = await this.model
+      .findOneAndUpdate({ provider: SANDBOX_PROVIDER, operation: null, ...p.filter }, p.update, {
+        returnDocument: 'after',
+        projection: SANDBOX_INSTANCE_PROJECTION,
+        ...p.txOpts
+      })
+      .lean();
+    return doc ? this.parseRow(doc) : null;
+  }
+
+  async findRunningBackupCandidates(
+    params?: { cursor?: SandboxArchiveCandidateCursor; limit?: number } & DbReadOptions
+  ) {
+    const readOpts = this.readOpts({ tx: params?.tx, useReadReplica: params?.useReadReplica });
+    return this.findBackupCandidatePage({
+      baseFilter: { status: SandboxInstanceStatusEnum.running, operation: null },
+      cursor: params?.cursor,
+      limit: params?.limit,
+      readOpts
+    });
+  }
+
+  async findStoppedBackupCandidates(
+    params?: {
+      cursor?: SandboxArchiveCandidateCursor;
+      limit?: number;
+      maxConsecutiveFailures?: number;
+    } & DbReadOptions
+  ) {
+    const readOpts = this.readOpts({ tx: params?.tx, useReadReplica: params?.useReadReplica });
+    const validMax =
+      params?.maxConsecutiveFailures !== undefined
+        ? z.number().int().positive().parse(params.maxConsecutiveFailures)
+        : undefined;
+    const cleanAt = {
+      $cond: [
+        isBsonType(BACKUP_CLEAN_AT_FIELD, 'date'),
+        BACKUP_CLEAN_AT_FIELD,
+        {
+          $cond: [
+            isBsonType(BACKUP_CLEAN_AT_FIELD, 'string'),
+            { $dateFromString: { dateString: BACKUP_CLEAN_AT_FIELD, onError: null, onNull: null } },
+            null
+          ]
+        }
+      ]
+    };
+    const exprAnd: Record<string, unknown>[] = [
+      {
+        $not: [
+          {
+            $and: [
+              isBsonType(BACKUP_STATE_FIELD, 'object'),
+              isBsonType('$lastActiveAt', 'date'),
+              { $gte: [cleanAt, '$lastActiveAt'] }
+            ]
+          }
+        ]
+      },
+      {
+        $or: [
+          { $ne: ['$sourceType', ChatSourceTypeEnum.skillEdit] },
+          { $and: [isBsonType('$versionId', 'string'), { $gt: ['$versionId', ''] }] }
+        ]
+      }
+    ];
+    if (validMax !== undefined) exprAnd.push({ $lt: [NORMALIZED_BACKUP_FAILURES_EXPR, validMax] });
+    return this.findBackupCandidatePage({
+      baseFilter: {
+        status: SandboxInstanceStatusEnum.stopped,
+        operation: null,
+        instanceId: { $in: [null, ''] },
+        $expr: { $and: exprAnd },
+        'storage.volumes.claimName': { $gt: '' }
+      },
+      cursor: params?.cursor,
+      limit: params?.limit,
+      readOpts
+    });
+  }
+
+  async commitRunningBackup(
+    params: CommitRunningSandboxBackupInput & DbWriteOptions
+  ): Promise<SandboxInstanceDTO | null> {
+    const txOpts = this.txOpts(params.tx);
+    if (!params.sandboxId || !params.instanceId || !params.workspaceClaimName) return null;
+    const ver =
+      params.expectedVersionId !== undefined
+        ? z.string().min(1).parse(params.expectedVersionId)
+        : undefined;
+    const archive = SandboxArchiveInfoWriteSchema.parse(params.archive);
+    const backupState = stripBackupState(SandboxBackupStateWriteSchema.parse(params.backupState));
+    return this.updateBackupDoc({
+      filter: {
+        sandboxId: params.sandboxId,
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: params.instanceId,
+        ...buildWorkspaceClaimFilter(params.workspaceClaimName),
+        'storage.archive.objectKey': params.expectedArchiveObjectKey || { $in: [null, ''] },
+        ...(ver !== undefined ? { versionId: ver } : {})
+      },
+      update: {
+        $set: {
+          'storage.archive': archive,
+          ...(backupState ? { 'storage.backupState': backupState } : {})
+        }
+      },
+      txOpts
+    });
+  }
+
+  async recordBackupFailure(
+    params: RecordSandboxBackupFailureInput & DbWriteOptions
+  ): Promise<SandboxInstanceDTO | null> {
+    const txOpts = this.txOpts(params.tx);
+    const isRunning = params.status === SandboxInstanceStatusEnum.running;
+    if (!params.sandboxId || !params.workspaceClaimName || (isRunning && !params.instanceId))
+      return null;
+    const int0 = z.number().int().nonnegative();
+    const [expected, next] = [
+      int0.parse(params.expectedConsecutiveFailures),
+      int0.parse(params.consecutiveBackupFailures)
+    ];
+    const prevState = { $cond: [isBsonType(BACKUP_STATE_FIELD, 'object'), BACKUP_STATE_FIELD, {}] };
+    return this.updateBackupDoc({
+      filter: {
+        sandboxId: params.sandboxId,
+        status: params.status,
+        instanceId: isRunning ? params.instanceId : { $in: [null, ''] },
+        'storage.archive.objectKey': params.expectedArchiveObjectKey || { $in: [null, ''] },
+        $expr: {
+          $and: [
+            buildWorkspaceClaimExpr(params.workspaceClaimName),
+            { $eq: [NORMALIZED_BACKUP_FAILURES_EXPR, expected] }
+          ]
+        }
+      },
+      update: [
+        {
+          $set: {
+            'storage.backupState': {
+              $mergeObjects: [prevState, { consecutiveBackupFailures: next }]
+            }
+          }
+        }
+      ],
+      txOpts
     });
   }
 }

@@ -5,7 +5,12 @@ import type {
   SandboxTransitionalStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
-import type { SandboxResourceRef, SandboxStoragePatchSchema } from '../sandboxInstance/repo.type';
+import { omitUndefinedFields } from '../../parse';
+import type {
+  SandboxBackupStateReadDTO,
+  SandboxResourceRef,
+  SandboxStoragePatchSchema
+} from '../sandboxInstance/repo.type';
 
 /** 沙盒运维总览全局汇总行 Schema（供 Mongo 与 OceanBase 双引擎复用）。 */
 export const SandboxOpsGlobalSummaryRowSchema = z.object({
@@ -37,41 +42,28 @@ export const extractWorkspaceClaimNameFromStorage = (
   return typeof claim === 'string' && claim.length > 0 ? claim : null;
 };
 
+/**
+ * 剥离备份状态中的 `undefined` 键；全部为空时返回 `undefined` 避免落盘空对象。
+ * @ob-pending [sandboxInstance.stripBackupState] 补齐 OceanBase 检查点写入与读取 storage.backupState 的双库契约验证
+ */
+export const stripBackupState = (
+  s?: SandboxBackupStateReadDTO
+): Record<string, unknown> | undefined => {
+  if (!s) return undefined;
+  const out = omitUndefinedFields(s);
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
 /** 剥离存储检查点补丁中的 `undefined` 键，确保 Mongo `$set` 与 OceanBase JSON 写入语义一致。 */
 export const stripCheckpointStorage = (
   storage: z.output<typeof SandboxStoragePatchSchema>
-): Record<string, unknown> => ({
-  ...(storage.volumes !== undefined
-    ? {
-        volumes: storage.volumes.map((volume) => ({
-          name: volume.name,
-          ...(volume.claimName !== undefined ? { claimName: volume.claimName } : {}),
-          ...(volume.mountPath !== undefined ? { mountPath: volume.mountPath } : {}),
-          ...(volume.subPath !== undefined ? { subPath: volume.subPath } : {})
-        }))
-      }
-    : {}),
-  ...(storage.mountPath !== undefined ? { mountPath: storage.mountPath } : {}),
-  ...(storage.archive !== undefined
-    ? {
-        archive: {
-          ...(storage.archive.objectKey !== undefined
-            ? { objectKey: storage.archive.objectKey }
-            : {}),
-          ...(storage.archive.generation !== undefined
-            ? { generation: storage.archive.generation }
-            : {}),
-          ...(storage.archive.format !== undefined ? { format: storage.archive.format } : {}),
-          ...(storage.archive.sizeBytes !== undefined
-            ? { sizeBytes: storage.archive.sizeBytes }
-            : {}),
-          ...(storage.archive.archivedAt !== undefined
-            ? { archivedAt: storage.archive.archivedAt }
-            : {})
-        }
-      }
-    : {})
-});
+): Record<string, unknown> =>
+  omitUndefinedFields({
+    volumes: storage.volumes?.map(omitUndefinedFields),
+    mountPath: storage.mountPath,
+    archive: storage.archive && omitUndefinedFields(storage.archive),
+    backupState: stripBackupState(storage.backupState)
+  });
 
 /**
  * 校验沙盒稳定态 / 过渡态与操作类型的生命周期状态机不变量，

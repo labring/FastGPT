@@ -1,4 +1,10 @@
-import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import type {
+  SandboxArchiveInfoReadDTO,
+  SandboxBackupStateReadDTO,
+  SandboxInstanceDTO,
+  SandboxStoragePatch,
+  SandboxStorageReadDTO
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import {
@@ -168,3 +174,38 @@ export function isSandboxActivationRecoverable(
     })
   );
 }
+
+/** 提取可继承至 `archived`/`restoring` 的备份元信息：保留 `lastSnapshotAt`，清 `cleanStoppedAt` 与失败计数。 */
+export const buildArchivedBackupState = (
+  s?: SandboxBackupStateReadDTO
+): SandboxBackupStateReadDTO | undefined =>
+  s?.lastSnapshotAt instanceof Date && !Number.isNaN(s.lastSnapshotAt.getTime())
+    ? { lastSnapshotAt: s.lastSnapshotAt }
+    : undefined;
+export const buildArchivedCheckpointSet = (
+  resource: Pick<SandboxInstanceDTO, 'storage' | 'versionId'>,
+  archiveOverride?: SandboxArchiveInfoReadDTO
+): { storage?: SandboxStoragePatch; versionId?: string } => {
+  const archive = archiveOverride ?? resource.storage?.archive;
+  if (!archive) return {};
+  const backupState = buildArchivedBackupState(resource.storage?.backupState);
+  return {
+    storage: { archive, ...(backupState ? { backupState } : {}) },
+    ...(resource.versionId && archive.sizeBytes === 0 ? { versionId: '' } : {})
+  };
+};
+export const buildWarmStorageBackupPatch = (params: {
+  storage?: SandboxStorageReadDTO;
+  mode: 'wakeup' | 'strip_clean_stop' | 'clean_stop';
+  cleanStoppedAt?: Date;
+}): SandboxStoragePatch => {
+  const { storage, mode, cleanStoppedAt } = params;
+  const failures =
+    mode === 'strip_clean_stop' ? storage?.backupState?.consecutiveBackupFailures : 0;
+  const next = {
+    ...buildArchivedBackupState(storage?.backupState),
+    ...(mode === 'clean_stop' ? { cleanStoppedAt } : {}),
+    ...(failures !== undefined ? { consecutiveBackupFailures: failures } : {})
+  };
+  return { ...storage, backupState: Object.keys(next).length ? next : undefined };
+};
