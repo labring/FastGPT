@@ -3,7 +3,13 @@ import { ObjectIdSchema } from '../../../common/type/mongo';
 import { BoolSchema, DateSchema } from '../../../common/zod';
 import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { SourceMemberSchema } from '../../user/type';
-import { UsageSourceEnum } from './constants';
+import {
+  teamUsageCategories,
+  teamUsageScenes,
+  usageChannels,
+  usageScenes,
+  UsageSourceEnum
+} from './constants';
 import { UsageSourceWriteSchema } from './type';
 
 const UsageIdsSchema = z.array(ObjectIdSchema).overwrite((ids) => [...new Set(ids)]);
@@ -27,6 +33,18 @@ export const UsageSubjectFilterSchema = z.discriminatedUnion('type', [
 export type UsageSubjectFilter = z.infer<typeof UsageSubjectFilterSchema>;
 
 export const UsageCommonFiltersSchema = z.object({
+  sourceChannel: z
+    .literal(usageChannels)
+    .optional()
+    .meta({ description: '发起使用的入口', example: 'web' }),
+  usageCategory: strictEnum(teamUsageCategories, { reason: '仅允许团队可见的一级来源' })
+    .optional()
+    .meta({ description: '使用来源一级分类', example: 'debug' }),
+  usageScenes: z
+    .array(z.literal(teamUsageScenes))
+    .overwrite((values) => [...new Set(values)])
+    .optional()
+    .meta({ description: '同一一级来源下的二级分类，空数组表示全部', example: ['app', 'node'] }),
   dateStart: DateSchema.optional().meta({
     example: '2026-01-01T00:00:00+08:00',
     description: '查询开始时间（包含），按自带偏移解释；无偏移时按服务器时区'
@@ -45,6 +63,11 @@ export const UsageCommonFiltersSchema = z.object({
   projectName: z.string().optional().meta({ example: '客服助手', description: '应用名称筛选' })
 });
 export type UsageCommonFilters = z.infer<typeof UsageCommonFiltersSchema>;
+
+export const validUsageCategories = ({ usageCategory, usageScenes: second }: UsageCommonFilters) =>
+  !second?.length ||
+  (usageCategory !== undefined &&
+    second.every((value) => usageScenes[usageCategory].some((item) => item === value)));
 
 export const UsageSourceMemberSchema = SourceMemberSchema.extend({
   unavailable: BoolSchema.optional().meta({ description: '成员记录物理缺失' })

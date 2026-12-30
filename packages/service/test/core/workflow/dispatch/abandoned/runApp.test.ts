@@ -1,9 +1,11 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
   getCapturedTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   NodeInputKeyEnum,
@@ -46,7 +48,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'team',
       tmbId: 'parent-tmb',
       name: 'parent'
@@ -153,7 +156,8 @@ describe('abandoned dispatchAppRequest', () => {
     const nodeSummary = createNodeSummary();
     const result = await dispatchAppRequest({
       runningAppInfo: {
-        id: 'parent-app',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'parent-app',
         teamId: 'team',
         tmbId: 'parent-tmb',
         name: 'parent'
@@ -195,6 +199,9 @@ describe('abandoned dispatchAppRequest', () => {
     expect(usagePush).toHaveBeenCalledWith([
       {
         moduleName: 'child',
+        appId: 'child-app',
+        itemType: UsageItemTypeEnum.appCall,
+        summaryId: expect.any(String),
         totalPoints: 5
       }
     ]);

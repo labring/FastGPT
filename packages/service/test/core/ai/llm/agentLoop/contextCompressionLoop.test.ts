@@ -440,7 +440,7 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
     };
 
     // Case 1: Failed overflow attempt has NO upstream rawUsage (only createLLMResponse local fallback usage)
-    // -> must NOT bill fallback estimate; only retry usage is billed and recorded.
+    // -> must NOT bill fallback estimate; both attempts are recorded, only the retry is charged.
     {
       const events: AgentLoopEvent[] = [];
       const pushedUsages: Array<{
@@ -527,8 +527,10 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
 
       expect(result.status).toBe('done');
       const expectedOnlyRetry = { inputTokens: 17, outputTokens: 4, totalPoints: 1 };
-      expect(pushedUsages).toHaveLength(1);
-      expect(pushedUsages[0]).toMatchObject(expectedOnlyRetry);
+      expect(pushedUsages).toMatchObject([
+        { inputTokens: 100, outputTokens: 100, totalPoints: 0 },
+        expectedOnlyRetry
+      ]);
       expect(result.usages[0]).toMatchObject(expectedOnlyRetry);
       const agentNodeDetail = nodeResponses.find((item) =>
         item.llmRequestIds?.includes('req_overflow_retry_ok')
@@ -651,8 +653,10 @@ describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recove
         cacheCreationTokens: 50,
         totalPoints: 2
       };
-      expect(pushedUsages).toHaveLength(1);
-      expect(pushedUsages[0]).toMatchObject(expectedCombined);
+      expect(pushedUsages).toMatchObject([
+        { inputTokens: 1200, outputTokens: 0, totalPoints: 1 },
+        { inputTokens: 320, outputTokens: 25, totalPoints: 1 }
+      ]);
       expect(result.usages[0]).toMatchObject(expectedCombined);
       const agentNodeDetail = nodeResponses.find((item) =>
         item.llmRequestIds?.includes('req_overflow_billed_ok')

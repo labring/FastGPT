@@ -1,7 +1,7 @@
 import {
-  enqueueUsageSettlement,
-  newUsageEvent
-} from '@fastgpt/service/support/wallet/usage/submit';
+  createParseUsageRecorder,
+  createQaUsageRecorder
+} from '@fastgpt/service/support/wallet/usage/training';
 import { VectorInsertOutcomeUnknownError } from '@fastgpt/service/common/vectorDB/type';
 import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
@@ -68,7 +68,6 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import type { AdminDatasetTrainingEnhanceResponse } from '@fastgpt/global/openapi/admin/dataset/training/api';
-import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { runInTransaction, withMongoCommitTimeout } from '@fastgpt/dal/db/transaction';
@@ -123,7 +122,6 @@ import {
   checkDatasetIndexLimit,
   checkTeamAIPoints
 } from '@fastgpt/service/support/permission/teamLimit';
-import { pushLLMTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { postDatasetTrainingEnhance } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import {
   rebuildDatasetDataIndexes,
@@ -1027,8 +1025,7 @@ async function processParse(
   // 短事务原子提交 parseRunId、stagedCount 与 usage_tasks 用量事件 -> 同 Worker 逐页搬运转正至目标表。
   const parseRunId = randomUUID();
   const stagedAt = new Date();
-  const paragraphUsageEvent = prepared.paragraphUsage ? newUsageEvent() : undefined;
-  const mediaParseUsageEvent = prepared.mediaParseUsage ? newUsageEvent() : undefined;
+  const parseUsage = createParseUsageRecorder(prepared);
 
   type StageAndCommitResult =
     | { status: 'committed'; stagedCount: number }
@@ -1161,10 +1158,7 @@ async function processParse(
 
         const parseCommitRepos: DialectAwareRepoToken[] = [
           DatasetCollectionRepoToken,
-          ...((prepared.paragraphUsage && paragraphUsageEvent) ||
-          (prepared.mediaParseUsage && mediaParseUsageEvent)
-            ? [UsageTaskRepoToken]
-            : []),
+          ...(parseUsage ? [UsageTaskRepoToken] : []),
           ...(hasDeletableTempRawText ? [S3TtlRepoToken] : [])
         ];
 
@@ -1182,18 +1176,7 @@ async function processParse(
               });
               if (!ok) return false;
               await scheduleTempRawTextDeletionInTx(tx);
-              if (prepared.paragraphUsage && paragraphUsageEvent) {
-                await pushLLMTrainingUsage(prepared.paragraphUsage, {
-                  event: paragraphUsageEvent,
-                  tx
-                });
-              }
-              if (prepared.mediaParseUsage && mediaParseUsageEvent) {
-                await pushLLMTrainingUsage(prepared.mediaParseUsage, {
-                  event: mediaParseUsageEvent,
-                  tx
-                });
-              }
+              await parseUsage?.record(tx);
               return true;
             },
             parseCommitRepos
@@ -1218,18 +1201,7 @@ async function processParse(
                 });
                 if (!committed) return false;
                 await scheduleTempRawTextDeletionInTx(tx);
-                if (prepared.paragraphUsage && paragraphUsageEvent) {
-                  await pushLLMTrainingUsage(prepared.paragraphUsage, {
-                    event: paragraphUsageEvent,
-                    tx
-                  });
-                }
-                if (prepared.mediaParseUsage && mediaParseUsageEvent) {
-                  await pushLLMTrainingUsage(prepared.mediaParseUsage, {
-                    event: mediaParseUsageEvent,
-                    tx
-                  });
-                }
+                await parseUsage?.record(tx);
                 return true;
               },
               parseCommitRepos
@@ -1263,9 +1235,7 @@ async function processParse(
               error: commitError
             });
             // 事务已在主库原子提交（parseRunId 与 usage_tasks 同事务落盘），补投一次结算唤醒避免等待定时巡检。
-            if ((prepared.paragraphUsage || prepared.mediaParseUsage) && isProVersion()) {
-              await enqueueUsageSettlement(teamId);
-            }
+            await parseUsage?.wakeAfterConfirmedCommit();
             stagingCommitted = true;
           } else {
             throw commitError;
@@ -1390,7 +1360,12 @@ async function processQa(context: DocumentTrainingContext) {
     if (!generated) return;
 
     const synonymVersion = await getSynonymVersion(context);
-    const event = newUsageEvent();
+    const recordUsage = createQaUsageRecorder({
+      teamId,
+      usageId,
+      model: generated.model,
+      usage: generated.usage
+    });
     const hasQaOutputS3Ttl = generated.chunks.some(
       (chunk) => Boolean(chunk.imageId) && isS3ObjectKey(chunk.imageId, 'dataset')
     );
@@ -1420,16 +1395,7 @@ async function processQa(context: DocumentTrainingContext) {
           },
           tx
         );
-        await pushLLMTrainingUsage(
-          {
-            teamId,
-            model: generated.model,
-            ...generated.usage,
-            usageId,
-            type: UsageItemTypeEnum.training_qa
-          },
-          { event, tx }
-        );
+        await recordUsage(tx);
         return true;
       },
       [
@@ -1636,11 +1602,11 @@ async function processIndexes(context: DocumentTrainingContext) {
           type: 'embedding'
         });
         const recordUsage = createVectorUsageRecorder({
+          datasetId: String(dataset._id),
           teamId,
           tmbId: String(item.tmbId),
           model,
-          usageId,
-          includeZero: true
+          usageId
         });
         const commit = async (
           write: (tx: DbSession) => Promise<void>,

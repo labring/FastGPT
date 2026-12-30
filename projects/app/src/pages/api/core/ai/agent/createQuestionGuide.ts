@@ -1,9 +1,10 @@
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { createQuestionGuideUsageRecorder } from '@/service/support/wallet/usage/questionGuide';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import type { NextApiResponse } from 'next';
 
 import { NextAPI } from '@/service/middleware/entry';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
-import { pushQuestionGuideUsage } from '@/service/support/wallet/usage/push';
 import { type ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import {
   CreateQuestionGuideBodySchema,
@@ -25,7 +26,7 @@ async function handler(
 ): Promise<CreateQuestionGuideResponseType> {
   const { messages } = parseApiInput({ req, bodySchema: CreateQuestionGuideBodySchema }).body;
 
-  const { tmbId, teamId, authType, isRoot } = await authChatCert({
+  const { tmbId, teamId, authType, isRoot, appId } = await authChatCert({
     req,
     authToken: true,
     authApiKey: true
@@ -40,22 +41,20 @@ async function handler(
   });
   const qgModel = modelHandle.getDefaultModelData('llm', { authorizedIds });
 
-  const { result, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
-    await createQuestionGuide({
-      messages: messages as ChatCompletionMessageParam[],
-      model: qgModel,
-      teamId
-    });
-
-  await pushQuestionGuideUsage({
-    model: qgModel,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
+  const recordUsage = createQuestionGuideUsageRecorder({
     teamId,
-    tmbId
+    tmbId,
+    model: qgModel,
+    authType,
+    target: appId ? { type: ChatSourceTypeEnum.app, id: appId } : undefined
   });
+  const { result, ...usage } = await createQuestionGuide({
+    messages: messages as ChatCompletionMessageParam[],
+    model: qgModel,
+    teamId
+  });
+
+  await recordUsage(usage);
 
   return CreateQuestionGuideResponseSchema.parse(result);
 }
@@ -78,6 +77,7 @@ async function authChatCert(props: AuthModeType): Promise<{
   canWrite: boolean;
   isRoot?: boolean;
   outLinkUid?: string;
+  appId?: string;
 }> {
   const { shareId, outLinkUid } =
     ((props.req as ApiRequestProps).body as { outLinkAuthData?: OutLinkChatAuthProps })
@@ -87,6 +87,7 @@ async function authChatCert(props: AuthModeType): Promise<{
     const { outLinkConfig, uid } = await authOutLink({ shareId, outLinkUid, req: props.req });
 
     return {
+      appId: String(outLinkConfig.appId),
       teamId: String(outLinkConfig.teamId),
       tmbId: String(outLinkConfig.tmbId),
       authType: AuthUserTypeEnum.outLink,

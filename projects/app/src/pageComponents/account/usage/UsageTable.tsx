@@ -3,7 +3,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { getUsageSourceLabel } from '@fastgpt/global/support/wallet/usage/constants';
+import { formatUsageType, usageTimeFormat } from '@fastgpt/global/support/wallet/usage/constants';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -14,7 +14,8 @@ import dynamic from 'next/dynamic';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import type { UsageFilterController } from './useUsageFilterController';
-import UsageExportButton from './UsageExportButton';
+import UsageExportButton, { usageColumns } from './UsageExportButton';
+import { formatUsageObject } from './usageObject';
 import { UsageMember } from './UsageMember';
 
 const UsageDetail = dynamic(() => import('./UsageDetail'));
@@ -46,7 +47,21 @@ const UsageTableList = ({
     scrollContainerRef
   });
 
-  const [usageDetail, setUsageDetail] = useState<UsageListItemResponseType>();
+  const detailScope = `${controller.queryKey}:${paginationProps.pageNum}`;
+  const [scopeTracker, setScopeTracker] = useState({ scope: detailScope, epoch: 0 });
+  const detailEpoch =
+    scopeTracker.scope === detailScope ? scopeTracker.epoch : scopeTracker.epoch + 1;
+  if (scopeTracker.scope !== detailScope) {
+    setScopeTracker({ scope: detailScope, epoch: detailEpoch });
+  }
+  const detailRequestSeqRef = useRef(0);
+  const [loadingState, setLoadingState] = useState<{ epoch: number; seq: number; id: string }>();
+  const [detailState, setDetailState] = useState<{
+    epoch: number;
+    usage: UsageListItemResponseType;
+  }>();
+  const loadingId = loadingState?.epoch === detailEpoch ? loadingState.id : undefined;
+  const usageDetail = detailState?.epoch === detailEpoch ? detailState.usage : undefined;
 
   return (
     <MyBox
@@ -86,6 +101,11 @@ const UsageTableList = ({
       </Flex>
       <FixedTableContainer
         maxH="none"
+        sx={{
+          '& [data-fixed-table-body-content]': { w: '100%' },
+          '& th': { textTransform: 'none', whiteSpace: 'normal', py: 1, h: '40px' },
+          '& td': { whiteSpace: 'normal', overflowWrap: 'anywhere' }
+        }}
         ref={scrollContainerRef}
         {...accountContentScrollStyles}
         mt={3}
@@ -97,38 +117,60 @@ const UsageTableList = ({
         }
         h={['60dvh', 0]}
       >
-        <Table>
+        <Table layout="fixed" minW="1080px">
           <Thead>
             <Tr>
-              <Th>{t('common:user.Time')}</Th>
-              <Th>{t('account_usage:member')}</Th>
-              <Th>{t('account_usage:user_type')}</Th>
-              <Th>{t('account_usage:project_name')}</Th>
-              <Th>{t('account_usage:total_points')}</Th>
-              <Th></Th>
+              {usageColumns.map((key, index) => (
+                <Th key={key} w={index === 0 ? '240px' : undefined}>
+                  {t(key)}
+                </Th>
+              ))}
+              <Th>{t('account_usage:details')}</Th>
             </Tr>
           </Thead>
           <Tbody fontSize={'sm'}>
-            {usages.map((item) => (
-              <Tr key={item.id}>
-                <Td>{dayjs(item.time).format('YYYY/MM/DD HH:mm:ss')}</Td>
-                <Td>
-                  <UsageMember member={item.sourceMember} />
-                </Td>
-                <Td>{t(getUsageSourceLabel(item.source))}</Td>
-                <Td maxW={'400px'}>
-                  <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
-                    <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
-                  </MyTooltip>
-                </Td>
-                <Td>{formatNumber(item.totalPoints) || 0}</Td>
-                <Td>
-                  <Button size={'sm'} variant={'whitePrimary'} onClick={() => setUsageDetail(item)}>
-                    {t('account_usage:details')}
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
+            {usages.map((item) => {
+              const objectName = formatUsageObject(item, t);
+              return (
+                <Tr key={item.id}>
+                  <Td>{dayjs(item.time).format(usageTimeFormat)}</Td>
+                  <Td>
+                    <UsageMember member={item.sourceMember} />
+                  </Td>
+                  <Td>{formatUsageType(item, t)}</Td>
+                  <Td>
+                    <MyTooltip label={objectName} showOnlyWhenOverflow>
+                      <Box className="textEllipsis">{objectName}</Box>
+                    </MyTooltip>
+                  </Td>
+                  <Td>{item.totalTokens?.toLocaleString() ?? '—'}</Td>
+                  <Td>{formatNumber(item.totalPoints) || 0}</Td>
+                  <Td>
+                    <Button
+                      size={'sm'}
+                      variant={'whitePrimary'}
+                      isLoading={loadingId === item.id}
+                      isDisabled={!!loadingId}
+                      onClick={async () => {
+                        const epoch = detailEpoch;
+                        const seq = ++detailRequestSeqRef.current;
+                        setLoadingState({ epoch, seq, id: item.id });
+                        try {
+                          const usage = await controller.fetchDetail(item.id);
+                          if (detailRequestSeqRef.current === seq && usage) {
+                            setDetailState({ epoch, usage });
+                          }
+                        } finally {
+                          setLoadingState((prev) => (prev?.seq === seq ? undefined : prev));
+                        }
+                      }}
+                    >
+                      {t('account_usage:details')}
+                    </Button>
+                  </Td>
+                </Tr>
+              );
+            })}
           </Tbody>
         </Table>
         {!isLoading && usages.length === 0 && (
@@ -156,7 +198,13 @@ const UsageTableList = ({
       </FixedTableContainer>
 
       {!!usageDetail && usages.some((item) => item.id === usageDetail.id) && (
-        <UsageDetail usage={usageDetail} onClose={() => setUsageDetail(undefined)} />
+        <UsageDetail
+          usage={usageDetail}
+          onClose={() => {
+            detailRequestSeqRef.current += 1;
+            setDetailState(undefined);
+          }}
+        />
       )}
     </MyBox>
   );

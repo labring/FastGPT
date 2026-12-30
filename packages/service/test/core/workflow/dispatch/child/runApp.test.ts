@@ -1,3 +1,5 @@
+import { chargeLabels, UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
@@ -41,7 +43,8 @@ const createParentVariableState = () =>
   WorkflowVariableState.create({
     timezone: 'Asia/Shanghai',
     runningAppInfo: {
-      id: 'parent-app',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'parent-app',
       teamId: 'parent-team',
       tmbId: 'parent-owner-tmb',
       name: 'parent-app'
@@ -53,12 +56,14 @@ const createParentVariableState = () =>
   });
 
 describe('dispatchRunAppNode', () => {
+  const childId = '68ad85a7463006c963799a05';
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getUserChatInfo.mockResolvedValue({ externalProvider: undefined });
     mocks.loadChildWorkflowWithResource.mockResolvedValue({
       appData: {
-        _id: 'child-app-id',
+        _id: childId,
         name: 'Child App',
         avatar: 'child-avatar',
         teamId: 'child-team-id',
@@ -111,7 +116,7 @@ describe('dispatchRunAppNode', () => {
       histories: [],
       query: [{ type: 'text', text: { content: 'hello' } }],
       node: {
-        pluginId: 'child-app-id',
+        pluginId: childId.toUpperCase(),
         version: 'v1'
       },
       params: {
@@ -129,7 +134,7 @@ describe('dispatchRunAppNode', () => {
     const result = await dispatchRunAppNode(props);
     // 验证资源加载时使用当前运行用户身份
     expect(mocks.loadChildWorkflowWithResource).toHaveBeenCalledWith({
-      appId: 'child-app-id',
+      appId: childId.toUpperCase(),
       versionId: 'v1',
       tmbId: 'caller-tmb-id',
       type: 'agent'
@@ -141,7 +146,7 @@ describe('dispatchRunAppNode', () => {
         runningUserInfo: callerUserInfo,
         runningAppInfo: expect.objectContaining({
           sourceType: ChatSourceTypeEnum.app,
-          sourceId: 'child-app-id',
+          sourceId: childId,
           teamId: 'child-team-id',
           tmbId: 'child-owner-tmb',
           isChildApp: true
@@ -152,6 +157,9 @@ describe('dispatchRunAppNode', () => {
     expect(result.data?.[NodeOutputKeyEnum.answerText]).toBe('child output');
     expect(usagePush).toHaveBeenCalledWith([
       {
+        appId: childId,
+        itemType: UsageItemTypeEnum.appCall,
+        summaryId: expect.any(String),
         moduleName: 'Child App',
         totalPoints: 10
       }
@@ -351,6 +359,7 @@ describe('dispatchRunAppNode', () => {
     const parent = await createParentVariableState();
     await parent.set('a', 'parent');
     const resource = await mocks.loadChildWorkflowWithResource();
+    resource.appData.name = '';
     resource.childVersion.chatConfig.variables = [
       { key: 'a', label: 'displayed', type: 'input', valueType: 'string', defaultValue: 'A0' },
       {
@@ -413,6 +422,7 @@ describe('dispatchRunAppNode', () => {
       timezone: 'Asia/Shanghai',
       uid: 'caller',
       chatId: 'checkpoint-chat',
+      usageId: '68ad85a7463006c963799a06',
       usagePush: vi.fn(),
       nodeSummary: createNodeSummary()
     };
@@ -452,6 +462,31 @@ describe('dispatchRunAppNode', () => {
     expect(mocks.runWorkflow).toHaveBeenCalledTimes(2);
     expect(parent.get('a')).toBe('parent');
     expect(resumedVariables).toHaveBeenCalledExactlyOnceWith('checkpoint', undefined);
+    expect(props.usagePush).toHaveBeenCalledTimes(2);
+    const [[[before]], [[after]]] = props.usagePush.mock.calls;
+    expect(before.summaryId).toBeDefined();
+    expect(after.summaryId).toBe(before.summaryId);
+    for (const [child] of mocks.runWorkflow.mock.calls) {
+      const { invokeToken } = await prepareSystemToolInvoke({
+        appId: child.runningAppInfo.sourceId,
+        teamId: child.runningUserInfo.teamId,
+        tmbId: child.runningUserInfo.tmbId,
+        chatId: child.chatId,
+        uId: child.uid,
+        usageId: child.usageId,
+        toolId: 'systemTool-search',
+        permissions: ['model:invoke'],
+        rawToolInput: {},
+        parentCharge: getCapturedTestWorkflowContext(child).parentCharge
+      });
+      const session = InvokeProcessor.getInstanceFromToken(invokeToken).getModelInvokeSession();
+      expect(session.parentCharge).toEqual({
+        itemType: UsageItemTypeEnum.appCall,
+        appId: childId,
+        moduleName: chargeLabels.appCall,
+        summaryId: before.summaryId
+      });
+    }
   });
 
   it('propagates full histories, toolResponse text, and sandbox usage for nested chatAgent', async () => {

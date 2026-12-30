@@ -525,7 +525,7 @@ describe('usage scope resolution', () => {
 describe('usage common filter', () => {
   it('builds DB-agnostic filter with closed date bounds, legacy empty sources, and raw projectName', () => {
     const teamId = id();
-    const filter = buildUsageTeamFilter({
+    const { filter } = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'self', tmbId: aId },
       filters: {
@@ -542,7 +542,7 @@ describe('usage common filter', () => {
       projectName: 'App.[a]'
     });
 
-    const modernEmptySources = buildUsageTeamFilter({
+    const { filter: modernEmptySources } = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'all' },
       filters: {
@@ -553,7 +553,7 @@ describe('usage common filter', () => {
     });
     expect(modernEmptySources.sources).toBeUndefined();
 
-    const legacyEmptySources = buildUsageTeamFilter({
+    const { filter: legacyEmptySources } = buildUsageTeamFilter({
       teamId,
       scope: { kind: 'none' },
       filters: {

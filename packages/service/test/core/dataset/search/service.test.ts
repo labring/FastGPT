@@ -199,7 +199,6 @@ describe('member knowledge search orchestration', () => {
           phase: 'embedding',
           model: embedding,
           inputTokens: 10,
-          outputTokens: 0,
           usedUserOpenAIKey: false
         }
       ]
@@ -269,10 +268,10 @@ describe('member knowledge search orchestration', () => {
     });
     mocks.recall.mockResolvedValue({
       searchRes: [],
-      embeddingTokens: 35,
+      embeddingTokens: 15,
       embeddingUsages: [
         { model: embedding, inputTokens: 15 },
-        { model: embedding2, inputTokens: 20 }
+        { model: embedding2, inputTokens: 0 }
       ],
       reRankInputTokens: 25,
       searchMode: 'embedding',
@@ -308,21 +307,18 @@ describe('member knowledge search orchestration', () => {
           phase: 'embedding',
           model: embedding,
           inputTokens: 15,
-          outputTokens: 0,
           usedUserOpenAIKey: false
         },
         {
           phase: 'embedding',
           model: embedding2,
-          inputTokens: 20,
-          outputTokens: 0,
+          inputTokens: 0,
           usedUserOpenAIKey: false
         },
         {
           phase: 'rerank',
           model: rerank,
           inputTokens: 25,
-          outputTokens: 0,
           usedUserOpenAIKey: false
         }
       ]
@@ -1026,14 +1022,12 @@ describe('member knowledge search orchestration', () => {
           phase: 'embedding',
           model: embedding,
           inputTokens: 12,
-          outputTokens: 0,
           usedUserOpenAIKey: false
         },
         {
           phase: 'rerank',
           model: rerank,
           inputTokens: 34,
-          outputTokens: 0,
           usedUserOpenAIKey: false
         }
       ]

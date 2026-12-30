@@ -168,6 +168,7 @@ export const search = async ({
   const topk = input.result.topk;
 
   const usageCollector = createDatasetSearchUsageCollector({
+    datasetId: datasetIds.length === 1 ? datasetIds[0] : undefined,
     embeddingModel: vectorModel,
     rerankModel,
     extensionModel,
@@ -179,7 +180,12 @@ export const search = async ({
     const items = usageCollector.toUsageItems();
     if (requireNonEmpty && items.length === 0) return;
     settledUsage = true;
-    await deps.onUsage({ items });
+    await deps.onUsage({
+      items,
+      ...(datasets.length === 1
+        ? { datasetName: datasets[0]?.name, datasetId: datasetIds[0] }
+        : {})
+    });
   };
 
   let result: SearchDatasetDataResponse;

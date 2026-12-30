@@ -6,14 +6,12 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import type { BlockedToolCallReason, CompleteResponse, LLMAccumulatedUsage } from '../types';
-import { normalizeLLMCacheUsage } from '../response/normalize';
+import { normalizeLLMUsage } from '../response/normalize';
 
 const createEmptyUsage = (): LLMAccumulatedUsage => ({
   prompt_tokens: 0,
   completion_tokens: 0,
-  total_tokens: 0,
-  cache_read_tokens: 0,
-  cache_write_tokens: 0
+  total_tokens: 0
 });
 
 /**
@@ -111,15 +109,16 @@ export const useLLMResponseAccumulator = ({
       finishReason = response.finish_reason;
       error = response.error;
 
-      if (response.usage) {
-        // 多轮连续输出需要合并成一次调用的总消耗。
-        usage.prompt_tokens += response.usage.prompt_tokens || 0;
-        usage.completion_tokens += response.usage.completion_tokens || 0;
-        usage.total_tokens += response.usage.total_tokens || 0;
-        const { cacheReadTokens, cacheCreationTokens } = normalizeLLMCacheUsage(response.usage);
-        usage.cache_read_tokens += cacheReadTokens;
-        usage.cache_write_tokens += cacheCreationTokens;
-      }
+      // 每一轮只解析一次，明细和累计计价使用同一份有效计量。
+      const call = normalizeLLMUsage(response.usage);
+      usage.prompt_tokens += call.inputTokens ?? 0;
+      usage.completion_tokens += call.outputTokens ?? 0;
+      usage.total_tokens += call.totalTokens ?? 0;
+      if (call.cacheReadTokens !== undefined)
+        usage.cache_read_tokens = (usage.cache_read_tokens ?? 0) + call.cacheReadTokens;
+      if (call.cacheCreationTokens !== undefined)
+        usage.cache_write_tokens = (usage.cache_write_tokens ?? 0) + call.cacheCreationTokens;
+      return call;
     },
 
     /**

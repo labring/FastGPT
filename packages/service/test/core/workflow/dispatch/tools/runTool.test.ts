@@ -1,3 +1,4 @@
+import { chargeLabels, UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext,
@@ -309,6 +310,26 @@ describe('dispatchRunTool runtime toolset auth', () => {
     }
   );
 
+  it('keeps the resolved tool ID when the node has no billing name', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 2,
+      secretsVal: {}
+    });
+    const props = createRunToolProps({ systemTool: { toolId: 'systemTool-search' } });
+    props.node.name = '';
+    await dispatchRunTool(props);
+    expect(props.usagePush).toHaveBeenCalledWith([
+      {
+        moduleName: chargeLabels.toolCall,
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'search',
+        totalPoints: 2
+      }
+    ]);
+  });
+
   it.each([
     {
       systemInputConfig: { type: SystemToolSecretInputTypeEnum.system, value: {} },
@@ -355,6 +376,8 @@ describe('dispatchRunTool runtime toolset auth', () => {
       expect(props.usagePush).toHaveBeenCalledWith([
         {
           moduleName: 'Tool node',
+          itemType: UsageItemTypeEnum.toolCall,
+          toolId: 'search',
           totalPoints: expectedPoints
         }
       ]);
@@ -1562,6 +1585,8 @@ describe('parseToolId', () => {
     expect(legacyProps.usagePush).toHaveBeenCalledWith([
       {
         moduleName: 'Tool node',
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'search',
         totalPoints: 6
       }
     ]);

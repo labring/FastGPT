@@ -7,10 +7,7 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { getErrText, isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import {
-  ChatCompletionRequestMessageRoleEnum,
-  ModelTypeEnum
-} from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   ChatCompletionChunk,
   ChatCompletionCreateParams,
@@ -18,12 +15,7 @@ import type {
   ChatCompletionCreateParamsStreaming,
   CompletionUsage
 } from 'openai/resources';
-import type {
-  ChatCompletionAssistantMessageParam,
-  ChatCompletionMessageParam,
-  ChatCompletionTool,
-  LLMCompletionUsage
-} from '@fastgpt/global/core/ai/llm/type';
+import type { ChatCompletionTool } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
@@ -34,11 +26,9 @@ import {
   type InvokeChatCompletionsBodyType,
   type InvokeOpenAIErrorResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
-import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken';
 import {
   ApiRequestInputParseError,
   parseApiInput
@@ -46,19 +36,11 @@ import {
 import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
-import { normalizeLLMCacheUsage } from '@fastgpt/service/core/ai/llm/request/response/normalize';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import {
-  extractBearerToken,
-  InvokeProcessor,
-  isDebugInvokeToolId
-} from '@fastgpt/service/support/invoke/invoke';
-import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
+import { extractBearerToken, InvokeProcessor } from '@fastgpt/service/support/invoke/invoke';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
+import { pushInvokeModelUsage, type InvokeModelUsage } from '@/service/support/wallet/usage/invoke';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -78,57 +60,6 @@ type OpenAIErrorPayload = {
 type UpstreamChatCompletion = z.infer<typeof InvokeUpstreamChatCompletionSchema>;
 type UpstreamChatCompletionChunk = z.infer<typeof InvokeUpstreamChatCompletionChunkSchema>;
 type UpstreamUsage = NonNullable<UpstreamChatCompletion['usage']>;
-
-const toLLMCompletionUsage = (usage: CompletionUsage | UpstreamUsage): LLMCompletionUsage => {
-  const rawDetails =
-    'prompt_tokens_details' in usage &&
-    typeof usage.prompt_tokens_details === 'object' &&
-    usage.prompt_tokens_details !== null
-      ? usage.prompt_tokens_details
-      : undefined;
-  const readNum = (obj: object, key: string): number | undefined => {
-    const val: unknown = Reflect.get(obj, key);
-    return typeof val === 'number' ? val : undefined;
-  };
-  return {
-    prompt_tokens: usage.prompt_tokens ?? 0,
-    completion_tokens: usage.completion_tokens ?? 0,
-    total_tokens: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
-    cache_creation_tokens: readNum(usage, 'cache_creation_tokens'),
-    prompt_cache_hit_tokens: readNum(usage, 'prompt_cache_hit_tokens'),
-    ...(rawDetails
-      ? {
-          prompt_tokens_details: {
-            cached_tokens: readNum(rawDetails, 'cached_tokens'),
-            audio_tokens: readNum(rawDetails, 'audio_tokens'),
-            cache_read_tokens: readNum(rawDetails, 'cache_read_tokens'),
-            cache_write_tokens: readNum(rawDetails, 'cache_write_tokens'),
-            cache_creation_tokens: readNum(rawDetails, 'cache_creation_tokens')
-          }
-        }
-      : {})
-  };
-};
-
-/**
- * 反向模型调用单次请求结算上下文，供后续实时账单计费（Task 6）直接消费。
- * 非流式请求在拿到响应后结算一次；流式请求在正常完成、客户端断连或流异常的 finally 阶段幂等结算一次。
- */
-export type InvokeChatCompletionUsageContext = {
-  processor: InvokeProcessor;
-  session: InvokeSessionType;
-  modelData: LLMModelDataType;
-  requestBody: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming;
-  usage?: CompletionUsage | UpstreamUsage;
-  streamAccumulated?: {
-    answerText: string;
-    reasoningText: string;
-    toolCallArguments: string;
-  };
-  usedUserOpenAIKey: boolean;
-  aborted: boolean;
-  lang?: string;
-};
 
 /**
  * 从非流式完整响应中提取生成的文本、思考内容与工具调用参数，
@@ -161,137 +92,6 @@ const extractAccumulatedFromCompletion = (completion: UpstreamChatCompletion) =>
     reasoningText,
     toolCallArguments
   };
-};
-
-/**
- * 反向模型调用实时计费结算：
- * 1. 优先使用上游返回的 prompt_tokens / completion_tokens；缺失或流提前中断时回退到 countGptMessagesTokens 估算实际收发 Token；
- * 2. 通过 formatModelChars2Points 计算积分（用户自定义 OpenAI Key 场景积分记为 0）；
- * 3. 解析发起调用的工具名称作为 moduleName，存在 usageId 时调用 pushChatItemUsage 追加明细，无 usageId 且非调试工具时登记独立用量；
- * 4. 内部吞掉任何非预期异常并记录错误日志，确保绝不阻断 JSON 返回或 SSE res.end()。
- */
-export const settleInvokeModelUsage = async (
-  context: InvokeChatCompletionUsageContext
-): Promise<void> => {
-  try {
-    const answerText = context.streamAccumulated?.answerText ?? '';
-    const reasoningText = context.streamAccumulated?.reasoningText ?? '';
-    const toolCallArguments = context.streamAccumulated?.toolCallArguments ?? '';
-    const hasAccumulatedOutput =
-      answerText !== '' || reasoningText !== '' || toolCallArguments !== '';
-
-    // 1. 计算输入与输出 Token：缺失真实 usage 时使用 tiktoken worker 兜底统计。
-    const inputTokens = await (async () => {
-      if (typeof context.usage?.prompt_tokens === 'number' && context.usage.prompt_tokens > 0) {
-        return context.usage.prompt_tokens;
-      }
-      return countGptMessagesTokens({
-        source: 'invoke_usage_fallback',
-        messages: context.requestBody.messages as ChatCompletionMessageParam[],
-        tools: context.requestBody.tools as ChatCompletionTool[] | undefined
-      });
-    })();
-
-    const outputTokens = await (async () => {
-      if (
-        typeof context.usage?.completion_tokens === 'number' &&
-        (context.usage.completion_tokens > 0 || !hasAccumulatedOutput)
-      ) {
-        return context.usage.completion_tokens;
-      }
-
-      if (!hasAccumulatedOutput) {
-        return 0;
-      }
-
-      const assistantMessage: ChatCompletionAssistantMessageParam = {
-        role: ChatCompletionRequestMessageRoleEnum.Assistant,
-        ...(answerText !== '' ? { content: answerText } : {}),
-        ...(reasoningText !== '' ? { reasoning_content: reasoningText } : {}),
-        ...(toolCallArguments !== ''
-          ? {
-              tool_calls: [
-                {
-                  id: 'invoke_tool_call',
-                  type: 'function',
-                  function: {
-                    name: '',
-                    arguments: toolCallArguments
-                  }
-                }
-              ]
-            }
-          : {})
-      };
-
-      return countGptMessagesTokens({
-        source: 'invoke_usage_fallback',
-        messages: [assistantMessage]
-      });
-    })();
-
-    // 2. 提取缓存读写 Token 并按最新模型定价计算积分（用户自带 Key 时按平台惯例记为 0 积分）。
-    const { cacheReadTokens, cacheCreationTokens } = context.usage
-      ? normalizeLLMCacheUsage(toLLMCompletionUsage(context.usage))
-      : { cacheReadTokens: 0, cacheCreationTokens: 0 };
-    const { totalPoints: calculatedPoints, modelId } = formatModelChars2Points({
-      model: context.modelData,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
-    const totalPoints = context.usedUserOpenAIKey ? 0 : calculatedPoints;
-
-    // 3. 解析工具展示名作为账单模块名。
-    const moduleName = await context.processor.resolveToolName({ lang: context.lang });
-
-    // 4. 优先写入当前对话/工作流 usageId；无 usageId 且非调试来源时创建独立插件账单。
-    const usageId = context.session.usageId?.trim() ?? '';
-    if (usageId !== '') {
-      await pushChatItemUsage({
-        teamId: context.session.teamId,
-        usageId,
-        nodeUsages: [
-          {
-            moduleName,
-            modelId,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheCreationTokens,
-            totalPoints
-          }
-        ]
-      });
-      return;
-    }
-
-    if (isDebugInvokeToolId(context.session.toolId)) {
-      return;
-    }
-
-    await submitNewUsage({
-      teamId: context.session.teamId,
-      tmbId: context.session.tmbId,
-      appName: moduleName,
-      totalPoints,
-      source: UsageSourceEnum.plugin,
-      list: [
-        {
-          moduleName,
-          amount: totalPoints,
-          modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
-    });
-  } catch (error) {
-    logger.error('Failed to settle invoke model usage', { error });
-  }
 };
 
 /**
@@ -903,20 +703,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   const lang = getLocale(req);
   let usageSettled = false;
-  const settleOnce = async (
-    context: Omit<
-      InvokeChatCompletionUsageContext,
-      'processor' | 'session' | 'modelData' | 'requestBody' | 'lang'
-    >
-  ) => {
+  const settleOnce = async (context: InvokeModelUsage) => {
     if (usageSettled) return;
     usageSettled = true;
-    await settleInvokeModelUsage({
-      processor,
+    await pushInvokeModelUsage({
       session,
-      modelData,
+      model: modelData,
       requestBody,
-      lang,
+      resolveToolName: () => processor.resolveToolName({ lang }),
       ...context
     }).catch((error) => {
       logger.error('Failed to settle invoke model usage', { error });
@@ -959,8 +753,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       await settleOnce({
         usage: validatedResponse.response.usage ?? undefined,
         streamAccumulated: extractAccumulatedFromCompletion(validatedResponse.response),
-        usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey,
-        aborted: abortController.signal.aborted
+        usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey
       });
 
       if (!isResponseClosed()) {
@@ -1006,17 +799,40 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       toolCallArguments: ''
     };
 
-    const writeSseChunk = (chunk: Record<string, unknown> | ChatCompletionChunk) => {
+    const settleStream = async () => {
+      if (hasValidStreamPayload || latestUsage !== undefined) {
+        await settleOnce({
+          usage: latestUsage,
+          streamAccumulated,
+          usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey
+        });
+      }
+    };
+
+    // 评测可能在工具收到结束帧时立即提交答案。先登记反向调用，避免成功计数读不到模型。
+    const finishedChoices = new Set<number>();
+    const terminalFrames: string[] = [];
+    const flushTerminalFrames = () => {
+      for (const frame of terminalFrames.splice(0)) res.write(frame);
+    };
+    const writeSseChunk = (
+      chunk: Record<string, unknown> | ChatCompletionChunk,
+      terminal = false
+    ) => {
       if (!isResponseClosed()) {
-        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        const frame = `data: ${JSON.stringify(chunk)}\n\n`;
+        if (session.evaluation && terminal) terminalFrames.push(frame);
+        else res.write(frame);
       }
     };
 
     // 统一结束流输出：按客户端是否开启 include_usage 决定是否在 [DONE] 前追加独立空 choices 用量尾帧。
-    const finishSseStream = () => {
+    const finishSseStream = async () => {
+      if (session.evaluation) await settleStream();
       if (abortController.signal.aborted || isResponseClosed()) {
         return;
       }
+      flushTerminalFrames();
       if (callerRequestedUsage && latestUsage && !emittedUsageOnlyChunk) {
         writeSseChunk(
           buildUsageOnlyChunk({
@@ -1047,8 +863,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         streamAccumulated.answerText = fallbackAccumulated.answerText;
         streamAccumulated.reasoningText = fallbackAccumulated.reasoningText;
         streamAccumulated.toolCallArguments = fallbackAccumulated.toolCallArguments;
-        writeSseChunk(buildFallbackContentChunkFromCompletion(validatedFallbackResponse.response));
-        finishSseStream();
+        writeSseChunk(
+          buildFallbackContentChunkFromCompletion(validatedFallbackResponse.response),
+          true
+        );
+        await finishSseStream();
       } else if (completionResult.isStreamResponse) {
         for await (const rawChunk of completionResult.response) {
           if (abortController.signal.aborted || isResponseClosed()) {
@@ -1077,6 +896,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           }
 
           for (const choice of chunk.choices ?? []) {
+            if (session.evaluation && choice.finish_reason) finishedChoices.add(choice.index ?? 0);
             const delta = choice?.delta as
               | (ChatCompletionChunk.Choice.Delta & { reasoning_content?: string })
               | undefined;
@@ -1100,28 +920,35 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             if (!callerRequestedUsage) {
               continue;
             }
-            writeSseChunk(chunk);
+            writeSseChunk(chunk, true);
             emittedUsageOnlyChunk = true;
             continue;
           }
 
+          // 多候选独立结束。仍有候选在生成时，直接转发整帧（含同帧的其他候选内容）。
+          const terminal =
+            session.evaluation &&
+            finishedChoices.size >= (requestBody.n ?? 1) &&
+            chunk.choices?.every((choice) => Boolean(choice.finish_reason));
           // 内容帧统一剥离内嵌 usage，确保所有流响应只在独立尾帧输出 usage。
           if ('usage' in chunk && chunk.usage !== undefined) {
             const { usage: _omittedUsage, ...chunkWithoutUsage } = chunk;
-            writeSseChunk(chunkWithoutUsage);
+            writeSseChunk(chunkWithoutUsage, terminal);
             continue;
           }
 
-          writeSseChunk(chunk);
+          writeSseChunk(chunk, terminal);
         }
 
-        finishSseStream();
+        await finishSseStream();
       }
     } catch (streamError) {
       if (completionResult.isStreamResponse) {
         completionResult.response.controller?.abort();
       }
+      if (session.evaluation) await settleStream();
       if (!abortController.signal.aborted && !isResponseClosed()) {
+        flushTerminalFrames();
         logger.error('Invoke chat completion stream interrupted', { error: streamError });
         const errPayload: InvokeOpenAIErrorResponseType = {
           error: {
@@ -1136,14 +963,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         res.write(`event: error\ndata: ${JSON.stringify(errPayload)}\n\n`);
       }
     } finally {
-      if (hasValidStreamPayload || latestUsage !== undefined) {
-        await settleOnce({
-          usage: latestUsage,
-          streamAccumulated,
-          usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey,
-          aborted: abortController.signal.aborted
-        });
-      }
+      await settleStream();
 
       if (!res.writableEnded && !res.destroyed) {
         res.end();

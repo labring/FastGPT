@@ -1,3 +1,11 @@
+import {
+  UsageCategoryReadSchema,
+  UsageChannelReadSchema,
+  UsageObjectReadSchema,
+  UsageSceneReadSchema,
+  TeamUsageOriginSchema,
+  PlatformUsageOriginSchema
+} from '@fastgpt/global/support/wallet/usage/origin';
 import z from 'zod';
 import {
   EntityIdSchema,
@@ -178,7 +186,14 @@ const OptionalLegacyUsageListReadSchema = z
 const UsageDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  tmbId: EntityIdSchema,
+  tmbId: optionalNullToUndefined(EntityIdSchema),
+  usageCategory: UsageCategoryReadSchema,
+  usageScene: UsageSceneReadSchema,
+  totalTokens: optionalNullToUndefined(FiniteNumericReadSchema),
+  relatedObjectType: UsageObjectReadSchema,
+  relatedObjectId: optionalNullToUndefined(z.string()),
+  relatedObjectName: optionalNullToUndefined(z.string()),
+  sourceChannel: UsageChannelReadSchema,
   // 复用共享用量来源读契约，存量或滚动升级期间的未知来源统一回退为 'unknown'，避免列表页静默丢行并与 total 口径漂移。
   source: UsageSourceReadSchema,
   appName: nullishToDefault(z.string(), ''),
@@ -193,12 +208,20 @@ const UsageDomainBaseReadSchema = z.object({
 export const UsageDomainReadSchema = UsageDomainBaseReadSchema.transform((doc) => ({
   _id: doc._id,
   teamId: doc.teamId,
-  tmbId: doc.tmbId,
+
   source: doc.source,
   appName: doc.appName,
   totalPoints: doc.totalPoints,
   time: doc.time,
   ...omitUndefinedFields({
+    tmbId: doc.tmbId,
+    usageCategory: doc.usageCategory,
+    usageScene: doc.usageScene,
+    totalTokens: doc.totalTokens,
+    relatedObjectType: doc.relatedObjectType,
+    relatedObjectId: doc.relatedObjectId,
+    relatedObjectName: doc.relatedObjectName,
+    sourceChannel: doc.sourceChannel,
     appId: doc.appId,
     skillId: doc.skillId,
     datasetId: doc.datasetId,
@@ -237,10 +260,23 @@ const ExportTotalPointsReadSchema = z.unknown().transform((val): number | undefi
 /** CSV/XLSX 导出窄视图契约（严格投影基础字段，不拉取历史内嵌 `list` 数组；保留历史 `source: null`/未知来源、无法解析的 `tmbId` 与非数字 `totalPoints` 的基线输出）。 */
 export const UsageExportRowReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
+  usageCategory: true,
+  usageScene: true,
+  sourceChannel: true,
+  relatedObjectType: true,
+  relatedObjectName: true,
+  relatedObjectId: true,
+  appId: true,
+  skillId: true,
+  datasetId: true,
+  totalTokens: true,
   appName: true,
   time: true
 }).extend({
-  tmbId: ExportTmbIdReadSchema,
+  tmbId: ExportTmbIdReadSchema.optional(),
+  appId: ExportTmbIdReadSchema.optional(),
+  skillId: ExportTmbIdReadSchema.optional(),
+  datasetId: ExportTmbIdReadSchema.optional(),
   source: nullishToDefault(z.string(), ''),
   totalPoints: ExportTotalPointsReadSchema
 });
@@ -249,10 +285,14 @@ export type UsageExportRowDTO = z.infer<typeof UsageExportRowReadSchema>;
 /** 批量合并写入前的账单归属窄视图契约，隔离无关历史字段。 */
 export const UsageOwnerReadSchema = UsageDomainBaseReadSchema.pick({
   _id: true,
-  teamId: true
+  teamId: true,
+  usageCategory: true,
+  usageScene: true
 });
 
 export type UsageScopeKeyDTO = {
+  usageCategory?: UsageDomainDTO['usageCategory'];
+  usageScene?: UsageDomainDTO['usageScene'];
   teamId: string;
   usageId: string;
 };
@@ -265,20 +305,49 @@ export const UsagePointsBucketReadSchema = z.object({
 export type UsagePointsBucketDTO = z.infer<typeof UsagePointsBucketReadSchema>;
 
 /** 用量账单严格写契约（新写不接受已弃用的内嵌 `list`，明细统一写入 `usage_items`）。 */
-export const CreateUsageWriteSchema = z.object({
+const usageBase = z.object({
   _id: EntityIdStringSchema.optional(),
+  appName: z.string().default(''),
+  time: PersistedDateSchema.optional()
+});
+const legacyTeamColumns = usageBase.extend({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   source: UsageSourceSchema,
-  appName: z.string().default(''),
   totalPoints: z.number().finite(),
-  time: PersistedDateSchema.optional(),
   appId: EntityIdStringSchema.optional(),
   skillId: EntityIdStringSchema.optional(),
   datasetId: EntityIdStringSchema.optional(),
   trainingCollectionId: EntityIdStringSchema.optional()
 });
-export type CreateUsageWriteInput = z.input<typeof CreateUsageWriteSchema>;
+export const CreateTeamUsageWriteSchema = z.union([
+  usageBase
+    .extend({
+      teamId: EntityIdStringSchema,
+      tmbId: EntityIdStringSchema.optional(),
+      totalPoints: z.number().nonnegative(),
+      totalTokens: z.number().nonnegative().optional()
+    })
+    .and(TeamUsageOriginSchema),
+  legacyTeamColumns.extend({
+    usageCategory: z.never().optional(),
+    usageScene: z.never().optional(),
+    relatedObjectType: z.never().optional(),
+    relatedObjectId: z.never().optional(),
+    relatedObjectName: z.never().optional(),
+    sourceChannel: z.never().optional(),
+    totalTokens: z.never().optional()
+  })
+]);
+// 旧仓储只持久化已有列。同时验证完整分类、关联对象和旧表必填列，不能把非法新单当成旧单。
+export const CreateUsageWriteSchema = CreateTeamUsageWriteSchema.and(legacyTeamColumns);
+export const CreateUsageBatchWriteSchema = z.union([
+  CreateTeamUsageWriteSchema,
+  usageBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageOriginSchema)
+]);
+export type CreateUsageBatchWriteInput = z.input<typeof CreateUsageBatchWriteSchema>;
+export type CreateUsageWriteInput = CreateUsageBatchWriteInput;
+export type CreateTeamUsageWriteInput = z.input<typeof CreateTeamUsageWriteSchema>;
 
 /** 账单积分累加与版本锁推进写契约（单条更新强制携带 `teamId` 租户边界）。 */
 export const IncrementUsagePointsWriteSchema = z.object({
@@ -298,6 +367,8 @@ export type IncrementUsagePointsWriteInput = z.input<typeof IncrementUsagePoints
  * 用量结算按团队和账单同时匹配。省略团队只用于兼容原有仓储调用。
  */
 export const BulkIncrementUsagePointsWriteSchema = IncrementUsagePointsWriteSchema.extend({
+  /** @ob-pending [bulkIncrementPoints.totalTokensDelta] 累计主单 Token，区分缺报和零值 */
+  totalTokensDelta: z.number().nonnegative().optional(),
   teamId: EntityIdStringSchema.optional()
 });
 export type BulkIncrementUsagePointsWriteInput = z.input<
@@ -320,6 +391,16 @@ export type UsageQueryScope =
   | { kind: 'members'; ids: readonly string[] }
   | { kind: 'none' };
 
+/** 分类、场景和渠道与历史来源的对应关系。旧仓储不能忽略这些条件。 */
+export type UsageCategoryFilter = {
+  category?: string;
+  sourceChannel?: string;
+  scenes: string[];
+  legacySources: UsageSource[];
+  legacyNames?: string[];
+  excludedNames?: string[];
+};
+
 /** 团队用量列表、导出与趋势看板共用的 DB 无关筛选参数。 */
 export type UsageTeamQueryFilter = {
   teamId: string;
@@ -332,10 +413,12 @@ export type UsageTeamQueryFilter = {
 };
 
 export type UsageRepository = {
-  create: (params: { data: CreateUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
+  /** @ob-pending [create.origin] 单笔建单保存分类、场景、渠道、关联对象及总 Token，支持无成员系统任务 */
+  create: (params: { data: CreateTeamUsageWriteInput } & DbWriteOptions) => Promise<UsageDomainDTO>;
 
+  /** @ob-pending [createMany.origin] 批量建单与单笔同口径，支持无团队和积分的标题单 */
   createMany: (
-    params: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions
+    params: { items: readonly CreateUsageBatchWriteInput[] } & DbWriteOptions
   ) => Promise<string[]>;
 
   claimTrainingBill: (params: ClaimTrainingUsageWriteInput & DbWriteOptions) => Promise<boolean>;
@@ -354,17 +437,34 @@ export type UsageRepository = {
    * 按 `usageIds` 批量查询存量父账单及其实际归属团队，供异步批处理精确区分
    * 归属匹配、跨团队错配（父账单存在但属于其他团队）与父账单缺失/已过期三类场景。
    */
+  /** @ob-pending [listOwnersByIds.usageCategory] 归属投影补分类和场景，排除平台单 */
   listOwnersByIds: (
     params: { usageIds: readonly string[] } & DbReadOptions
   ) => Promise<UsageScopeKeyDTO[]>;
 
+  /** 仅用于确认同一事件的标题事务是否已提交，不返回跨团队数据。 */
+  hasPlatformTitle?: (params: { usageId: string } & DbReadOptions) => Promise<boolean>;
+  findTeamUsage?: (
+    params: { teamId: string; usageId: string } & DbReadOptions
+  ) => Promise<UsageDomainDTO | null>;
+  /** 仅为本次查询绑定分类条件，沿用原有租户、分页和事务边界。不支持时调用方须拒绝筛选。 */
+  withCategoryFilter?: (
+    filter: UsageCategoryFilter
+  ) => Pick<
+    UsageRepository,
+    'findTeamPage' | 'findTeamExportPage' | 'aggregateTeamDashboardPoints'
+  >;
+  /** @ob-pending [findTeamPage.origin] 主单投影补分类、场景、渠道、关联对象及总 Token */
   findTeamPage: (
     params: UsageTeamQueryFilter & {
+      /** @ob-pending [findTeamPage.summaryOnly] 摘要省略历史内嵌明细 */
+      summaryOnly?: boolean;
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: UsageDomainDTO[] }>;
 
+  /** @ob-pending [findTeamExportPage.origin] 导出补分类、场景、渠道、关联对象、应用和数据集等旧目标及总 Token */
   findTeamExportPage: (
     params: UsageTeamQueryFilter & {
       cursor?: string;
@@ -379,6 +479,7 @@ export type UsageRepository = {
     } & DbReadOptions
   ) => Promise<UsagePointsBucketDTO[]>;
 
+  /** @ob-pending [aggregateAdminCostPoints.usageCategory] 排除平台单，含正积分历史记录 */
   aggregateAdminCostPoints: (
     params: {
       startTime: Date;

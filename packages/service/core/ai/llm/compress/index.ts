@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { countGptMessagesTokens, countPromptTokens } from '../../../../common/string/tiktoken';
 import {
@@ -48,6 +49,7 @@ import {
 } from './toolResponse';
 import type { ContextCheckpointValueType } from '@fastgpt/global/core/chat/type';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
@@ -612,6 +614,8 @@ export const compressRequestMessages = async ({
           cacheCreationTokens: usage.cacheCreationTokens
         }).totalPoints;
     const compressedUsage = {
+      ...(usage.calls ? { calls: modelCallCharges(usage, totalPoints) } : {}),
+      itemType: UsageItemTypeEnum.contextCompress,
       moduleName: i18nT('account_usage:compress_llm_messages'),
       modelId: model.modelId,
       totalPoints,
@@ -762,6 +766,7 @@ export const compressLargeContent = async ({
   content,
   model,
   compressedTokenLimit,
+  itemType = UsageItemTypeEnum.contextCompress,
   moduleName = i18nT('account_usage:llm_compress_text'),
   reasoningEffort,
   userKey,
@@ -772,6 +777,7 @@ export const compressLargeContent = async ({
   content: string;
   model: LLMModelDataType;
   compressedTokenLimit: number;
+  itemType?: UsageItemTypeEnum.contextCompress | UsageItemTypeEnum.toolResponseCompress;
   moduleName?: string;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   userKey?: OpenaiAccountType;
@@ -785,10 +791,11 @@ export const compressLargeContent = async ({
 }> => {
   const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
   type CompressUsageType = {
+    calls: ReturnType<typeof modelCallCharges>;
     inputTokens: number;
     outputTokens: number;
-    cacheReadTokens: number;
-    cacheCreationTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
     totalPoints: number;
     requestIds: string[];
   };
@@ -818,9 +825,8 @@ export const compressLargeContent = async ({
           usage: {
             inputTokens: 0,
             outputTokens: 0,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
             totalPoints: 0,
+            calls: [],
             requestIds: []
           }
         };
@@ -875,9 +881,8 @@ export const compressLargeContent = async ({
           }).totalPoints;
       const chunkUsage = {
         ...usage,
-        cacheReadTokens: usage.cacheReadTokens ?? 0,
-        cacheCreationTokens: usage.cacheCreationTokens ?? 0,
         totalPoints,
+        calls: modelCallCharges(usage, totalPoints),
         requestIds: [requestId]
       };
 
@@ -933,10 +938,21 @@ export const compressLargeContent = async ({
     const usage: CompressUsageType = {
       inputTokens: 0,
       outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
       totalPoints: 0,
+      calls: [],
       requestIds: []
+    };
+
+    // 分块和合并重试共用累计逻辑，只有上游返回过缓存数量时才展示。
+    const addUsage = (chunk: CompressUsageType) => {
+      usage.inputTokens += chunk.inputTokens;
+      usage.outputTokens += chunk.outputTokens;
+      for (const key of ['cacheReadTokens', 'cacheCreationTokens'] as const) {
+        if (chunk[key] !== undefined) usage[key] = (usage[key] ?? 0) + chunk[key];
+      }
+      usage.totalPoints += chunk.totalPoints;
+      usage.calls.push(...chunk.calls);
+      usage.requestIds.push(...chunk.requestIds);
     };
 
     const compressedChunks = await batchRun({
@@ -949,12 +965,7 @@ export const compressLargeContent = async ({
           chunkTokenLimit,
           chunkIndex: index
         });
-        usage.inputTokens += result.usage.inputTokens;
-        usage.outputTokens += result.usage.outputTokens;
-        usage.cacheReadTokens += result.usage.cacheReadTokens;
-        usage.cacheCreationTokens += result.usage.cacheCreationTokens;
-        usage.totalPoints += result.usage.totalPoints;
-        usage.requestIds.push(...result.usage.requestIds);
+        addUsage(result.usage);
 
         return result.compressed;
       }
@@ -1005,12 +1016,7 @@ export const compressLargeContent = async ({
           chunkTokenLimit: Math.max(1, Math.floor(compressedTokenLimit * 0.9)),
           chunkIndex: undefined
         });
-        usage.inputTokens += result.usage.inputTokens;
-        usage.outputTokens += result.usage.outputTokens;
-        usage.cacheReadTokens += result.usage.cacheReadTokens;
-        usage.cacheCreationTokens += result.usage.cacheCreationTokens;
-        usage.totalPoints += result.usage.totalPoints;
-        usage.requestIds.push(...result.usage.requestIds);
+        addUsage(result.usage);
 
         if (isStopped()) {
           return {
@@ -1150,6 +1156,8 @@ export const compressLargeContent = async ({
       ...(hasUsage
         ? {
             usage: {
+              ...(result.usage.calls.length > 0 ? { calls: result.usage.calls } : {}),
+              itemType,
               moduleName,
               modelId: model.modelId,
               totalPoints: result.usage.totalPoints,
@@ -1301,6 +1309,7 @@ export const compressToolResponse = async ({
     content: lightProcessed.processed,
     model,
     compressedTokenLimit: llmCompressedTokenLimit,
+    itemType: UsageItemTypeEnum.toolResponseCompress,
     moduleName: i18nT('account_usage:tool_response_compress'),
     reasoningEffort,
     userKey,

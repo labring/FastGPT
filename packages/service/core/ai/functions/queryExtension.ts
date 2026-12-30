@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
@@ -143,6 +144,8 @@ export const queryExtension = async ({
   cacheCreationTokens?: number;
   usedUserOpenAIKey: boolean;
   embeddingTokens: number;
+  calls?: ModelCallUsage[];
+  embeddingCalled?: boolean;
 }> =>
   trackQueryExtensionPerf({ teamId, model: llmModel }, async () => {
     const startTime = Date.now();
@@ -187,7 +190,7 @@ export const queryExtension = async ({
     const {
       answerText: answer,
       requestId,
-      usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, usedUserOpenAIKey }
+      usage
     } = await createLLMResponse({
       userKey,
       teamId,
@@ -208,11 +211,7 @@ export const queryExtension = async ({
         embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
-        inputTokens: inputTokens,
-        outputTokens: outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
         embeddingTokens: 0
       };
     }
@@ -235,11 +234,7 @@ export const queryExtension = async ({
         embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
         embeddingTokens: 0
       };
     }
@@ -254,11 +249,7 @@ export const queryExtension = async ({
         embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
         embeddingTokens: 0
       };
     }
@@ -272,11 +263,7 @@ export const queryExtension = async ({
         embeddingModel: '',
         requestId,
         seconds: getSeconds(),
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
         embeddingTokens: 0
       };
     }
@@ -287,7 +274,11 @@ export const queryExtension = async ({
         embeddingModel
       });
 
-      const { selectedData: selectedQueries, embeddingTokens } = await lazyGreedyQuerySelection({
+      const {
+        selectedData: selectedQueries,
+        embeddingTokens,
+        embeddingCalled
+      } = await lazyGreedyQuerySelection({
         originalText: query,
         candidates: queries,
         k: Math.min(3, queries.length), // 至多 3 个
@@ -301,11 +292,8 @@ export const queryExtension = async ({
         embeddingModel: useEmbeddingModel,
         requestId,
         seconds: getSeconds(),
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
+        embeddingCalled,
         embeddingTokens
       };
     } catch (error) {
@@ -320,11 +308,7 @@ export const queryExtension = async ({
         embeddingModel: embeddingModel?.model ?? '',
         requestId,
         seconds: getSeconds(),
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usedUserOpenAIKey,
+        ...usage,
         embeddingTokens: 0
       };
     }

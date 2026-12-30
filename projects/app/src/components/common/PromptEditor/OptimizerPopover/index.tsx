@@ -1,3 +1,4 @@
+import { useEditorTarget } from '@/web/common/hooks/useRequiredQueryParam';
 import React, { useMemo, useRef, useState } from 'react';
 import { onOptimizePrompt } from '@/web/common/api/fetch';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
@@ -19,6 +20,8 @@ export type OptimizerPromptProps = {
 };
 
 export type OnOptimizePromptProps = {
+  appId?: string;
+  skillId?: string;
   originalPrompt?: string;
   input: string;
   modelId: string;
@@ -34,6 +37,7 @@ const OptimizerPopover = ({
   iconButtonStyle?: FlexProps;
 }) => {
   const { t } = useTranslation();
+  const target = useEditorTarget();
 
   const InputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -64,6 +68,7 @@ const OptimizerPopover = ({
     setAbortController(controller);
 
     await onOptimizePrompt({
+      ...target,
       originalPrompt: defaultPrompt,
       input: optimizerInput,
       modelId: selectedModel,

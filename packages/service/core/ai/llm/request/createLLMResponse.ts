@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type { ChatCompletionCreateParams } from 'openai/resources';
 import type {
   ChatCompletionMessageParam,
@@ -22,6 +23,7 @@ import {
 } from './records';
 import { createCompleteResponse } from './response/complete';
 import {
+  resolveCallTokens,
   isTerminatedFinishReason,
   normalizeCompletionFinishReason,
   reconcileFinalToolCalls,
@@ -93,6 +95,17 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     ...body,
     messages: rewriteMessages
   });
+  const calls: ModelCallUsage[] = [];
+  // 单次调用默认复用计价分项，只有额外的上游总量或续写需要单列。
+  const usageCalls = (inputTokens: number, outputTokens: number) => {
+    const [call] = calls;
+    if (!call) return {};
+    if (calls.length > 1) return { calls };
+    const meter = resolveCallTokens(call, { inputTokens, outputTokens });
+    return meter.totalTokens !== undefined && meter.totalTokens !== inputTokens + outputTokens
+      ? { calls: [meter] }
+      : {};
+  };
   const accumulator = useLLMResponseAccumulator({ supportReason: model.config.reasoning });
   const initialRequestMessages = normalizeRequestMessages(
     requestBody.messages as ChatCompletionMessageParam[]
@@ -407,7 +420,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         }
       }
 
-      accumulator.appendResponse({
+      // 以请求结束为边界，流式分片不单独记账。
+      const call = accumulator.appendResponse({
         ...parsedResponse,
         finish_reason: effectiveRoundFinishReason,
         toolCalls: reconciledRoundToolCalls,
@@ -415,6 +429,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         errorRecordToolCalls: redactToolCalls(rawRoundToolCalls, moderatedToolCallIds),
         blockedToolCalls: roundBlockedToolCalls
       });
+      calls.push(call);
 
       if (!isUserAborted() && accumulator.shouldContinue()) {
         // 继续输出时，用原始 requestBody.messages 做基础，避免把 rewrite 前 messages 混回上下文。
@@ -494,6 +509,25 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         messages: [rawAssistantMessage]
       }));
 
+    // 续写按整次响应估算，每个方向只在末轮分配一次估算量。
+    // 各轮只汇总实际参与计价的分项，避免末轮缺另一侧时丢掉估算量。
+    const estimatedInput = inputTokens !== usage.prompt_tokens;
+    const estimatedOutput = outputTokens !== usage.completion_tokens;
+    if (calls.length > 1 && (estimatedInput || estimatedOutput)) {
+      const last = calls[calls.length - 1]!;
+      if (estimatedInput) last.inputTokens = inputTokens;
+      if (estimatedOutput) last.outputTokens = outputTokens;
+      for (const call of calls) {
+        if (
+          call.inputTokens !== undefined ||
+          call.outputTokens !== undefined ||
+          call.totalTokens !== undefined
+        ) {
+          call.totalTokens = (call.inputTokens ?? 0) + (call.outputTokens ?? 0);
+        }
+      }
+    }
+
     /**
      * 空响应不一定是请求异常，可能是模型返回 stop 但没有内容。
      * 用户自定义 key 场景需要给出更明确的排查信息，系统 key 场景保持 i18n 文案。
@@ -569,6 +603,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       ...(Object.keys(blockedToolCalls).length > 0 ? { blockedToolCalls } : {}),
       finish_reason,
       usage: {
+        ...usageCalls(inputTokens, outputTokens),
         inputTokens,
         outputTokens,
         cacheReadTokens: usage.cache_read_tokens,
@@ -611,6 +646,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         ...(toolCalls?.length ? { toolCalls } : {}),
         finish_reason: 'close',
         usage: {
+          ...usageCalls(usage.prompt_tokens, usage.completion_tokens),
           inputTokens: usage.prompt_tokens,
           outputTokens: usage.completion_tokens,
           cacheReadTokens: usage.cache_read_tokens,
@@ -648,8 +684,6 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       usage: {
         inputTokens: 0,
         outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
         usedUserOpenAIKey: false
       },
       requestMessages: initialRequestMessages,

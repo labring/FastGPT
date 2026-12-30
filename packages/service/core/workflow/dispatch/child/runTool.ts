@@ -29,6 +29,7 @@ import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getOptionalToolInput } from '../utils/toolInput';
+import { toolCharge } from '../utils/usage';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
 import {
   getWorkflowContext,
@@ -341,6 +342,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         usageId: props.usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
+        evaluation: workflowContext.evaluationUsage,
+        parentCharge: workflowContext.parentCharge,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
         rawToolInput,
@@ -449,12 +452,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         tool,
         useSystemKey
       });
-      props.usagePush([
-        {
-          moduleName: name,
-          totalPoints: usagePoints
-        }
-      ]);
+      props.usagePush([{ ...toolCharge(tool.id, name), totalPoints: usagePoints }]);
 
       pushTrack.runSystemTool({
         teamId: runningUserInfo.teamId,

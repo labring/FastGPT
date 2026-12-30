@@ -908,6 +908,7 @@ export const executeAppTestRealtimeRun = async ({
         requestOrigin: input.requestContext.requestOrigin,
         requestId: input.requestContext.requestId,
         mode: 'test',
+        isWorkflowTool: app.type === AppTypeEnum.workflowTool,
         usageSource: UsageSourceEnum.fastgpt,
         usageId: activeReusedUsageId ?? prepared.activeCheckpoint?.usageId,
         uid: input.uid,

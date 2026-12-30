@@ -67,11 +67,14 @@ describe('multiQueryRecall collection filter routing', () => {
     vi.clearAllMocks();
     getForbidCollectionIdListMock.mockResolvedValue([]);
     filterCollectionByMetadataMock.mockResolvedValue([]);
-    embeddingRecallMock.mockResolvedValue({
-      tokens: 0,
-      textEmbeddingRecallResults: [],
-      imageCaptionEmbeddingRecallResults: [],
-      imageVectorRecallResults: []
+    embeddingRecallMock.mockImplementation(async ({ model, onEmbeddingUsage }) => {
+      onEmbeddingUsage?.({ model, inputTokens: 0 });
+      return {
+        tokens: 0,
+        textEmbeddingRecallResults: [],
+        imageCaptionEmbeddingRecallResults: [],
+        imageVectorRecallResults: []
+      };
     });
     fullTextRecallMock.mockResolvedValue({
       textFullTextRecallResults: [],
@@ -79,6 +82,15 @@ describe('multiQueryRecall collection filter routing', () => {
     });
   });
 
+  it('distinguishes an explicit embedding zero from no call', async () => {
+    filterCollectionByMetadataMock.mockResolvedValue(undefined);
+    const result = await multiQueryRecall({ ...baseParams });
+    expect(embeddingRecallMock).toHaveBeenCalledOnce();
+    expect(result.embeddingUsages).toEqual([{ model: defaultModel, inputTokens: 0 }]);
+    expect((await multiQueryRecall({ ...baseParams, embeddingLimit: 0 })).embeddingUsages).toEqual(
+      []
+    );
+  });
   it('calls filterCollectionByMetadata with provided collectionFilterMatch', async () => {
     await multiQueryRecall({ ...baseParams });
     expect(filterCollectionByMetadataMock).toHaveBeenCalledExactlyOnceWith({

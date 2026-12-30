@@ -1,3 +1,5 @@
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { recordChatTitleUsage } from '../../support/wallet/usage/title';
 import { LangEnum, type localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { withTimeout } from '@fastgpt/global/common/system/utils';
@@ -193,6 +195,7 @@ Return only the title.`;
   const lowestReasoningEffort = getLowestReasoningEffort(titleModel);
   let answerText = '';
   try {
+    const usageId = createEntityId();
     const response = await createLLMResponse({
       teamId,
       throwError: false,
@@ -215,7 +218,22 @@ Return only the title.`;
         ...(lowestReasoningEffort ? { reasoning_effort: lowestReasoningEffort } : {})
       }
     });
+    // 请求失败或首轮响应前取消时，调用层会用全零计数兜底。已收到的用量（含显式 0）仍应入账。
+    if (
+      !response.rawUsage &&
+      !response.usage?.calls?.length &&
+      (response.finish_reason === 'error' || response.finish_reason === 'close')
+    )
+      return;
     answerText = response.answerText;
+    await recordChatTitleUsage({ usageId, model: titleModel, usage: response.usage }).catch(
+      (error) => {
+        logger.warn('Failed to record title usage', {
+          usageId,
+          errorType: error instanceof Error ? error.name : 'unknown'
+        });
+      }
+    );
     logger.info('Generate title success', {
       usage: response.rawUsage
     });
@@ -301,7 +319,11 @@ export const syncGeneratedChatTitleFromUserContent = async ({
           }
           // 有问题，ai 生成
           if (questionText) {
-            return generateChatTitleFromQuestion({ question: questionText, teamId, signal });
+            return generateChatTitleFromQuestion({
+              question: questionText,
+              teamId,
+              signal
+            });
           }
         })();
         if (!nextTitle) return;

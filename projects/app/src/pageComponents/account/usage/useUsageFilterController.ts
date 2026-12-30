@@ -74,7 +74,8 @@ export const useUsageFilterController = ({
     return {
       dateStart: formatToISOWithTimezone(range.from),
       dateEnd: formatToISOWithTimezone(range.to),
-      sources: toMultiSelectFilterQuery(filters.sourceFilter),
+      usageCategory: filters.usageCategory,
+      usageScenes: toMultiSelectFilterQuery(filters.sceneFilter),
       projectName: filters.projectName
     };
   }, [filters]);
@@ -299,12 +300,27 @@ export const useUsageFilterController = ({
     }
   });
 
+  const fetchDetail = useMemoizedFn(async (usageId: string) => {
+    const isCurrent = captureSnapshot({ filters: true, subject: true });
+    try {
+      const response = await getUserUsages({ ...requestParams, usageId, pageNum: 1, pageSize: 1 });
+      if (!isCurrent()) return;
+      syncQueryContext(response.context);
+      const detail = response.list.find((row) => row.id === usageId);
+      if (!detail) toast({ status: 'warning', title: t('account_usage:no_matching_records') });
+      return detail;
+    } catch (error) {
+      if (isCurrent()) toast({ status: 'error', title: getErrorMessage(error) });
+    }
+  });
+
   /** 供 UsageTable 的 usePagination 调用，并在返回时同步服务端规范化后的筛选上下文。 */
   const fetchUsages = useMemoizedFn(
     async (params: PaginationProps<GetUsageBodyType>, cancelToken?: AbortController) => {
       const isCurrent = captureSnapshot({ filters: true, subject: true });
       const response = await getUserUsages({
         ...params,
+        summaryOnly: true,
         subjectFilter: stateRef.current.subject,
         expectedScope: stateRef.current.scope
       });
@@ -335,7 +351,9 @@ export const useUsageFilterController = ({
   /** 签票同时校验范围与权限，只有 409 冲突时才刷新筛选状态。 */
   const download = useExportDownload(exportPaths.exportUsage);
   const exportUsage = useMemoizedFn(
-    async (mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'title'>) => {
+    async (
+      mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'categoryMap' | 'title'>
+    ) => {
       if (exportRef.current?.pending && exportRef.current.isCurrent()) return;
       const submission = {
         isCurrent: captureSnapshot({ filters: true, subject: true }),
@@ -423,6 +441,7 @@ export const useUsageFilterController = ({
     queryKey,
     canManageMembers,
     clear,
+    fetchDetail,
     fetchUsages,
     fetchDashboard,
     exportUsage,
