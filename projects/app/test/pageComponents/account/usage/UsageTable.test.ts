@@ -159,6 +159,27 @@ describe('UsageTableList', () => {
     return clearButton!;
   };
 
+  const renderSummary = async () => {
+    const summary = {
+      id: '68ee0bd23d17260b7829b139',
+      time: new Date(),
+      source: UNKNOWN_ENUM_VALUE,
+      totalPoints: 0,
+      totalTokens: 0,
+      list: []
+    };
+    const detail = {
+      ...summary,
+      totalPoints: 1,
+      totalTokens: 5,
+      list: [{ moduleName: 'Chat', amount: 1, totalTokens: 5 }]
+    };
+    const page = { total: 1, context: contextFor() };
+    mocks.getUserUsages.mockResolvedValue({ ...page, list: [summary] });
+    await renderPage();
+    return { summary, detail, page };
+  };
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('React', React);
@@ -205,23 +226,7 @@ describe('UsageTableList', () => {
   });
 
   it('opens details with one request and uses the returned order instead of the stale summary', async () => {
-    const summary = {
-      id: '68ee0bd23d17260b7829b139',
-      time: new Date(),
-      source: UNKNOWN_ENUM_VALUE,
-      totalPoints: 0,
-      totalTokens: 0,
-      list: []
-    };
-    const detail = {
-      ...summary,
-      totalPoints: 1,
-      totalTokens: 5,
-      list: [{ moduleName: 'Chat', amount: 1, totalTokens: 5 }]
-    };
-    const page = { total: 1, context: contextFor() };
-    mocks.getUserUsages.mockResolvedValue({ ...page, list: [summary] });
-    await renderPage();
+    const { summary, detail, page } = await renderSummary();
     expect(mocks.getUserUsages).toHaveBeenCalledWith(
       expect.objectContaining({ summaryOnly: true })
     );
@@ -532,23 +537,7 @@ describe('UsageTableList', () => {
   });
 
   it('clears detail modal and stale loading state across filter changes without reviving old details', async () => {
-    const summary = {
-      id: '68ee0bd23d17260b7829b139',
-      time: new Date(),
-      source: UNKNOWN_ENUM_VALUE,
-      totalPoints: 0,
-      totalTokens: 0,
-      list: []
-    };
-    const detail = {
-      ...summary,
-      totalPoints: 1,
-      totalTokens: 5,
-      list: [{ moduleName: 'Chat', amount: 1, totalTokens: 5 }]
-    };
-    const page = { total: 1, context: contextFor() };
-    mocks.getUserUsages.mockResolvedValue({ ...page, list: [summary] });
-    await renderPage();
+    const { detail, page } = await renderSummary();
 
     mocks.getUserUsages.mockResolvedValueOnce({ ...page, list: [detail] });
     await clickOption('account_usage:details');

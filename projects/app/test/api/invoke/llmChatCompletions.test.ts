@@ -882,10 +882,27 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       claimToken: 'lease',
       leaseMs: 60000
     };
+    const createEvaluationStream = (
+      options: { n: number } | { stream_options: { include_usage: boolean } }
+    ) => {
+      const token = createInvokeToken({ evaluation });
+      const { req, res } = createNextHttpContext({
+        headers: { authorization: `Bearer ${token}` },
+        body: {
+          model: ACTIVE_SYSTEM_LLM_ID,
+          messages: [{ role: 'user', content: 'Ask' }],
+          stream: true,
+          ...options
+        }
+      });
+      const write = vi.spyOn(res, 'write');
+      const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
+      return { req, res, output };
+    };
+
     it.each([true, false])(
       'registers evaluation usage before streaming terminal frames (native=%s)',
       async (native) => {
-        const token = createInvokeToken({ evaluation });
         const meta = { id: 'chatcmpl-eval', created: 1700000101, model: 'gpt-4o-2024-11-20' };
         const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
         const chunk = { ...meta, object: 'chat.completion.chunk' };
@@ -915,17 +932,9 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           isStreamResponse: native,
           requestMeta: { usedUserOpenAIKey: false }
         });
-        const { req, res } = createNextHttpContext({
-          headers: { authorization: `Bearer ${token}` },
-          body: {
-            model: ACTIVE_SYSTEM_LLM_ID,
-            messages: [{ role: 'user', content: 'Ask' }],
-            stream: true,
-            stream_options: { include_usage: true }
-          }
+        const { req, res, output } = createEvaluationStream({
+          stream_options: { include_usage: true }
         });
-        const write = vi.spyOn(res, 'write');
-        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
         let beforeCommit = '';
         mocks.pushChatItemUsage.mockImplementationOnce(async () => {
           await Promise.resolve();
@@ -1075,18 +1084,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
     it.each([false, true])(
       'streams the remaining choice immediately after the first finishes (interrupted=%s)',
       async (interrupted) => {
-        const token = createInvokeToken({ evaluation });
-        const { req, res } = createNextHttpContext({
-          headers: { authorization: `Bearer ${token}` },
-          body: {
-            model: ACTIVE_SYSTEM_LLM_ID,
-            messages: [{ role: 'user', content: 'Ask' }],
-            stream: true,
-            n: 2
-          }
-        });
-        const write = vi.spyOn(res, 'write');
-        const output = () => write.mock.calls.map(([frame]) => String(frame)).join('');
+        const { req, res, output } = createEvaluationStream({ n: 2 });
         let beforeEnd = '';
         const meta = {
           id: 'chatcmpl-two',
