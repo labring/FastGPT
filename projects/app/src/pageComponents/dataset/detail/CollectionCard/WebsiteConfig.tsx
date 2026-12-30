@@ -1,3 +1,4 @@
+import { buildWebsiteConfigUpdate } from './websiteConfigForm';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { useTranslation } from 'next-i18next';
@@ -66,7 +67,7 @@ const WebsiteConfigModal = ({
   const {
     register: websiteInfoForm,
     handleSubmit: websiteInfoHandleSubmit,
-    formState: { errors },
+    formState: { errors, defaultValues },
     getValues: websiteInfoGetValues
   } = useForm({
     defaultValues: {
@@ -271,10 +272,10 @@ const WebsiteConfigModal = ({
               onConfirm={() =>
                 form.handleSubmit((data) =>
                   onSuccess({
-                    websiteConfig: {
-                      ...websiteInfoGetValues(),
-                      saveUrlPrefix: limitPath ? websiteInfoGetValues('saveUrlPrefix').trim() : null
-                    },
+                    websiteConfig: buildWebsiteConfigUpdate(websiteInfoGetValues(), {
+                      limitPath,
+                      initialPrefix: defaultValues?.saveUrlPrefix
+                    }),
                     chunkSettings: computedCollectionChunkSettings({
                       ...data,
                       llmModel: datasetDetail.agentModel,
