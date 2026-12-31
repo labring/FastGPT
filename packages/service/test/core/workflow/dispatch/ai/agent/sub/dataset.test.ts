@@ -314,6 +314,44 @@ describe('dispatchAgentDatasetSearch', () => {
     );
   });
 
+  it('skips the automatic tag filter extraction when only external datasets are selected', async () => {
+    isProVersionMock.mockReturnValue(true);
+    // 只选外部库时没有本地标签目录：不加载标签模型，也不发起抽取。
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'ext_1',
+            name: 'External 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+  });
+
   it('skips extraction when auto filter is explicitly closed (open:false)', async () => {
     isProVersionMock.mockReturnValue(true);
     defaultSearchDatasetDataMock.mockResolvedValue({

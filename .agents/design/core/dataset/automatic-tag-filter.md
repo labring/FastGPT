@@ -24,8 +24,8 @@
 
 ## 3. 检索接入与计费
 
-- 工作流检索节点（`dispatch/dataset/search.ts`）：`isProVersion() && isActiveAutoDatasetTagFilterValue(collectionFilterMatch)` 时用 `loadWorkflowModelResource(collectionFilterModelId)` 取模型，`query = textQueries.join('\n')`、`datasetIds = nativeDatasetIds`（标签目录只存在于本地原生库，外部库不做空目录查询），抽取一次；成功写入 `nodeResponse.collectionFilterMatch = { ...value, mode: 'auto', filterTime }`。抽取用量与检索阶段共用 `createDatasetSearchUsageCollector` 账源，两处 dispatch 只关联模型并整体登记 `usage`，由归集器统一按 `modelCallCharges` 展开上游调用明细（总 token 以上游返回为准而非输入输出之和），积分以 `formatModelChars2Points` 计入 `nodeUsages`（用户 Key 时积分 0）。
-- Agent 普通检索（`dispatch/ai/agent/sub/dataset/index.ts`）：主模型 `llmModel`，`query = userQuery || query || ''`，标签目录按 `effectiveAppTeamId = appTeamId || teamId` 读取，且只按原生库读取（与工作流检索节点同一口径）；成功写入 `nodeResponse.collectionFilterMatch`，抽取 usage 计入 `usages`。
+- 工作流检索节点（`dispatch/dataset/search.ts`）：`isProVersion() && isActiveAutoDatasetTagFilterValue(collectionFilterMatch) && nativeDatasetIds.length > 0` 时用 `loadWorkflowModelResource(collectionFilterModelId)` 取模型，`query = textQueries.join('\n')`、`datasetIds = nativeDatasetIds`（标签目录只存在于本地原生库，外部库不做空目录查询），抽取一次；只选外部库时没有本地标签目录，不加载标签模型也不发起抽取；成功写入 `nodeResponse.collectionFilterMatch = { ...value, mode: 'auto', filterTime }`。抽取用量与检索阶段共用 `createDatasetSearchUsageCollector` 账源，两处 dispatch 只关联模型并整体登记 `usage`，由归集器统一按 `modelCallCharges` 展开上游调用明细（总 token 以上游返回为准而非输入输出之和），积分以 `formatModelChars2Points` 计入 `nodeUsages`（用户 Key 时积分 0）。
+- Agent 普通检索（`dispatch/ai/agent/sub/dataset/index.ts`）：主模型 `llmModel`，`query = userQuery || query || ''`，标签目录按 `effectiveAppTeamId = appTeamId || teamId` 读取，且只按原生库读取（与工作流检索节点同一口径），只选外部库时不加载标签模型也不发起抽取；成功写入 `nodeResponse.collectionFilterMatch`，抽取 usage 计入 `usages`。
 - 非 Pro 不抽取；`metadataFilterEnabled` 继续传给 `defaultSearchDatasetData`。
 
 ## 4. 原生 UI
@@ -38,7 +38,7 @@
 
 ## 5. 测试与验证结果
 
-- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（20）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（3）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（22）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（31）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（47）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/tagFilterModelReference.test.ts`（5）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/tagFilterRenderType.test.ts`（4）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
+- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（20）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（3）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（24）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（33）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（47）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/tagFilterModelReference.test.ts`（5）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/tagFilterRenderType.test.ts`（4）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
 - 门禁：`pnpm lint:diff --base upstream/main`（0 error / 0 warning）、`pnpm typecheck:test --diff upstream/main`（exit 0）、`pnpm --dir packages/workflow-core typecheck`（exit 0）、`pnpm --dir projects/app typecheck`（exit 0）、`packages/service` 的 `tsc --noEmit`（exit 0）、`pnpm --dir packages/dal typecheck`（exit 0）。
 
 ## 6. 已知限制
@@ -46,5 +46,5 @@
 1. 标签目录为所选知识库并集；现有 DSL 无 dataset scope，单库特有标签可能作用于其他知识库。
 2. 插件边界（agent-builder 的 assistant/agentic 路由）自动抽取未接入引擎 `usagePush`；引擎内两个 dispatch 路径已计费。
 3. 抽取调用未设置独立短超时，沿用 `createLLMResponse` 默认超时。
-5. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行在解析阶段已被跳过，回退路径的计数可能低估原始规模；适配时需在 OB 实现里同样补齐 `{ rows, exceeded }` 并恢复相同边界测试。建议按 P1 排入 `needs-oceanbase-adapt`。
-4. 旧版简易应用只持久化主模型名称（`aiSettings.model`）：表单转图把旧名写入标签模型的旧名通道，旧名同样按系统模型名称解析；名称无法解析时仍需在模型选择器重新指定主模型。本次改动前保存的存量图（只有隐藏的 `collectionFilterModelId` 输入）继续按存量隐藏控件判定派生，读取主模型引用时兼容沙箱工具图的 `toolCall` 节点。
+4. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行在解析阶段已被跳过，回退路径的计数可能低估原始规模；适配时需在 OB 实现里同样补齐 `{ rows, exceeded }` 并恢复相同边界测试。建议按 P1 排入 `needs-oceanbase-adapt`。
+5. 旧版简易应用只持久化主模型名称（`aiSettings.model`）：表单转图把旧名写入标签模型的旧名通道，旧名同样按系统模型名称解析；名称无法解析时仍需在模型选择器重新指定主模型。本次改动前保存的存量图（只有隐藏的 `collectionFilterModelId` 输入）继续按存量隐藏控件判定派生，读取主模型引用时兼容沙箱工具图的 `toolCall` 节点。

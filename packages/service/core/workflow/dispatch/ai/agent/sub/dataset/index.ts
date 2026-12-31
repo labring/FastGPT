@@ -338,7 +338,12 @@ export const dispatchAgentDatasetSearch = async ({
           filterTime?: number;
         }
       | undefined;
-    if (isProVersion() && isActiveAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch)) {
+    // 只选外部库时没有本地标签目录：不再加载标签模型，也不发起抽取。
+    if (
+      isProVersion() &&
+      isActiveAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch) &&
+      nativeDatasetIds.length > 0
+    ) {
       try {
         const extracted = await extractMetadataFilter({
           // 自动标签条件来自用户的原始问题：Agent 生成的工具检索词往往会去掉“标签=值”约束只留正文关键词。

@@ -237,7 +237,12 @@ export const dispatchDatasetSearch = async (
           filterTime?: number;
         }
       | undefined;
-    if (isProVersion() && isActiveAutoDatasetTagFilterValue(collectionFilterMatch)) {
+    // 只选外部库时没有本地标签目录：不再加载标签模型，也不发起抽取。
+    if (
+      isProVersion() &&
+      isActiveAutoDatasetTagFilterValue(collectionFilterMatch) &&
+      nativeDatasetIds.length > 0
+    ) {
       try {
         const modelHandle = await getTeamModelHandle({ teamId });
         const filterModel = await loadWorkflowModelResource({
