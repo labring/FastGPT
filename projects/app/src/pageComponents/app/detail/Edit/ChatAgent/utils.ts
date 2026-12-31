@@ -406,8 +406,6 @@ export function agentForm2AppWorkflow(
                 datasetSearchExtensionModel: data.dataset.datasetSearchExtensionModel,
                 datasetSearchExtensionBg: data.dataset.datasetSearchExtensionBg,
                 collectionFilterMatch: data.dataset.collectionFilterMatch,
-                // 自动过滤复用 AI 配置中的大模型
-                collectionFilterModelId: data.aiSettings.modelId,
                 [NodeInputKeyEnum.authTmbId]: data.dataset.authTmbId
               })
             },

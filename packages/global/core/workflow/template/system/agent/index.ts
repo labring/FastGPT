@@ -276,14 +276,6 @@ export const AgentNode: FlowNodeTemplateType = {
       valueDesc: datasetTagFilterValueDesc
     },
     {
-      key: NodeInputKeyEnum.collectionFilterModelId,
-      renderTypeList: [FlowNodeInputTypeEnum.hidden],
-      label: '',
-      valueType: WorkflowIOValueTypeEnum.string,
-      isPro: true,
-      canAgentGenerated: false
-    },
-    {
       ...Input_Template_File_Link,
       toolDescription: i18nT('app:workflow.user_file_input')
     },

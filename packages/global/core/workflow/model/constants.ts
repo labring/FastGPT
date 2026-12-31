@@ -42,10 +42,14 @@ export const workflowSystemModelSlots = [
   }
 ] as const;
 
+/**
+ * Agent 知识库参数内的模型槽位。
+ * Agent 运行时始终复用主模型抽取标签条件，不维护运行时不消费的并行模型槽位；
+ * 自动标签过滤模型只属于工作流检索节点，仍由 workflowSystemModelSlots 提供。
+ */
 export const workflowDatasetParamModelSlots = [
   workflowSystemModelSlots[1],
-  workflowSystemModelSlots[2],
-  workflowSystemModelSlots[3]
+  workflowSystemModelSlots[2]
 ] as const;
 
 export const workflowModelKeyMappings = workflowSystemModelSlots.flatMap(

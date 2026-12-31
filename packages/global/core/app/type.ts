@@ -591,9 +591,7 @@ export const AppDatasetSearchParamsTypeSchema = z.object({
   datasetSearchExtensionBg: z.string().optional(),
   [NodeInputKeyEnum.authTmbId]: BoolSchema.optional(),
 
-  collectionFilterMatch: z.union([z.string(), DatasetTagFilterRawValueSchema]).optional(),
-  /** 自动标签过滤复用的 LLM。应用入口由主模型写入，工作流节点单独配置。 */
-  collectionFilterModelId: OptionalDatasetModelSchema
+  collectionFilterMatch: z.union([z.string(), DatasetTagFilterRawValueSchema]).optional()
 });
 export type AppDatasetSearchParamsType = z.infer<typeof AppDatasetSearchParamsTypeSchema>;
 

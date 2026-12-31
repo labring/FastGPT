@@ -3,7 +3,7 @@ import { ModelTypeEnum } from '../../../core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '../../../core/ai/model/reference';
 import { isSystemModel } from '../../../core/ai/model/utils';
 import type { AppChatConfigType } from '../../../core/app/type';
-import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
+import { WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
 import {
   workflowDatasetParamModelSlots,
   workflowSystemModelSlots
@@ -16,7 +16,6 @@ import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
-import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter/normalizer';
 import {
   getAgentDatasetParams,
   getWorkflowNodeModelInputs,
@@ -175,7 +174,8 @@ export const formatModels = ({
     modelIdKey = 'modelId',
     type,
     featureEnabled,
-    feature
+    feature,
+    defaultWhenEmpty = true
   }: {
     config?: Record<string, unknown>;
     legacyKey?: string | null;
@@ -183,6 +183,8 @@ export const formatModels = ({
     type: ModelTypeEnum;
     featureEnabled: boolean;
     feature: WorkflowModelFeature;
+    /** 空值是否回填默认模型，与 checkWorkflowModels 的同名参数保持同一口径。 */
+    defaultWhenEmpty?: boolean;
   }) => {
     if (!config) return;
     const resolvedLegacyKey = legacyKey === null ? undefined : (legacyKey ?? 'model');
@@ -205,7 +207,7 @@ export const formatModels = ({
       model,
       type,
       featureEnabled,
-      defaultWhenEmpty: true,
+      defaultWhenEmpty,
       feature
     });
     if (resolvedLegacyKey) delete config[resolvedLegacyKey];
@@ -215,13 +217,15 @@ export const formatModels = ({
     config: chatConfig?.questionGuide,
     type: ModelTypeEnum.llm,
     featureEnabled: chatConfig?.questionGuide?.open === true,
-    feature: 'question_guide'
+    feature: 'question_guide',
+    defaultWhenEmpty: true
   });
   formatConfigModelReference({
     config: chatConfig?.ttsConfig,
     type: ModelTypeEnum.tts,
     featureEnabled: chatConfig?.ttsConfig?.type === 'model',
-    feature: 'tts'
+    feature: 'tts',
+    defaultWhenEmpty: true
   });
 
   if (!nodes) {
@@ -298,14 +302,9 @@ export const formatModels = ({
         legacyKey: slot.legacyKey ?? null,
         modelIdKey: slot.modelIdKey,
         type: slot.type,
-        featureEnabled:
-          hasSelectedAgentDataset &&
-          (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-            ? isActiveAutoDatasetTagFilterValue(
-                datasetParams[NodeInputKeyEnum.collectionFilterMatch]
-              )
-            : datasetParams[slot.featureKey] === true),
-        feature: slot.feature
+        featureEnabled: hasSelectedAgentDataset && datasetParams[slot.featureKey] === true,
+        feature: slot.feature,
+        defaultWhenEmpty: slot.defaultWhenEmpty
       });
     }
   });

@@ -189,6 +189,42 @@ describe('form2AppWorkflow model reference', () => {
     );
   });
 
+  it('reuses the app main model as the tag filter model of the search node', () => {
+    const form = getFormWithDataset();
+    form.aiSettings.modelId = 'main-model-id';
+
+    const inputs = form2AppWorkflow(form, (key: string) => key).nodes.flatMap(
+      (node) => node.inputs
+    );
+
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: NodeInputKeyEnum.collectionFilterModelId,
+          value: 'main-model-id'
+        })
+      ])
+    );
+  });
+
+  it('leaves the tag filter model empty for legacy apps that only persist the model name', () => {
+    const form = getFormWithDataset();
+    form.aiSettings.model = 'legacy-model';
+
+    const inputs = form2AppWorkflow(form, (key: string) => key).nodes.flatMap(
+      (node) => node.inputs
+    );
+
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: NodeInputKeyEnum.collectionFilterModelId,
+          value: undefined
+        })
+      ])
+    );
+  });
+
   it('saves a structured filter marker and round-trips conditions without a form version', () => {
     const form = getFormWithDataset();
     form.dataset.collectionFilterMatch = {

@@ -202,10 +202,6 @@ export const appWorkflow2Form = ({
         node.inputs,
         NodeInputKeyEnum.collectionFilterMatch
       );
-      defaultAppForm.dataset.collectionFilterModelId = findInputValueByKey(
-        node.inputs,
-        NodeInputKeyEnum.collectionFilterModelId
-      );
     } else if (
       node.flowNodeType === FlowNodeTypeEnum.pluginModule ||
       node.flowNodeType === FlowNodeTypeEnum.appModule ||

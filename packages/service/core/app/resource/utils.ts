@@ -13,7 +13,6 @@ import {
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { splitCombineToolId, splitToolsetToolPluginId } from '@fastgpt/global/core/app/tool/utils';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -270,13 +269,8 @@ export const extractAppResources = ({
     if (!isRecord(params)) return;
     if (!Array.isArray(params.datasets) || params.datasets.length === 0) return;
     for (const { featureKey, modelIdKey } of workflowDatasetParamModelSlots) {
-      const enabled =
-        modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-          ? isActiveAutoDatasetTagFilterValue(params[NodeInputKeyEnum.collectionFilterMatch])
-          : params[featureKey] === true;
-      if (enabled) {
-        addModelReference(params[modelIdKey]);
-      }
+      if (params[featureKey] !== true) continue;
+      addModelReference(params[modelIdKey]);
     }
   };
 

@@ -17,6 +17,7 @@ import {
   createEmptyTagFilterCondition,
   isWorkflowTagFilterTagType
 } from './type';
+import { isAutoDatasetTagFilterValue } from './normalizer';
 
 /** 只由外部接口/适配下发的标签类型：不进条件行下拉，界面无入口创建。 */
 export const isInterfaceOnlyTagFilterTagType = (tagType?: DatasetCollectionTagType) =>
@@ -107,12 +108,15 @@ const uiSupportedTagTypeSet = new Set<string>(UI_SUPPORTED_TAG_TYPES);
 /**
  * 知识库变动时裁剪条件行：仅剔除能正面确认已失效的 UI 受管自定义标签行（number/datetime/array）。
  * 文件属性、未知 field、未选择标签的空行、接口下发的 string 及未知/缺省 tagType 一律原样保留；
+ * 自动过滤的条件恒为空（检索时按用户问题生成），不参与裁剪；
  * 无行被裁剪时直接返回原对象引用，不剥离原始扩展字段与未知枚举值。
  */
 export const pruneTagFilterConditions = (
   value: DatasetTagFilterRawValue,
   options: WorkflowTagFilterOption[]
 ): DatasetTagFilterRawValue => {
+  // 自动模式不得注入空手动行，否则会破坏「自动过滤 conditions 恒为空」的契约。
+  if (isAutoDatasetTagFilterValue(value)) return value;
   const valid = new Set(options.map((item) => formatTagOptionKey(item.tag, item.tagType)));
   const conditions = value.conditions.filter((condition) => {
     const { field, tag, tagType } = condition;

@@ -269,14 +269,7 @@ export const checkWorkflowModels = ({
           type: slot.type,
           slotKey: slot.modelIdKey,
           enabled:
-            hasAgentDataset &&
-            (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-              ? isActiveAutoDatasetTagFilterValue(
-                  datasetParams[NodeInputKeyEnum.collectionFilterMatch]
-                )
-              : slot.featureKey
-                ? Boolean(datasetParams[slot.featureKey])
-                : false),
+            hasAgentDataset && (slot.featureKey ? Boolean(datasetParams[slot.featureKey]) : false),
           location: {
             nodeId: node.nodeId,
             inputKey: NodeInputKeyEnum.datasetParams,

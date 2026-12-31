@@ -22,7 +22,6 @@ import {
   getSelectedInputRenderType,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
-import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 
 import {
   workflowDatasetParamModelSlots,
@@ -165,20 +164,11 @@ export const getWorkflowModelCheckData = async ({
       const datasetParams = data.inputs.find(
         (input) => input.key === NodeInputKeyEnum.datasetParams
       )?.value;
-      const isActiveAutoTagFilter = isActiveAutoDatasetTagFilterValue(
-        datasetParams?.[NodeInputKeyEnum.collectionFilterMatch]
-      );
       for (const { legacyKey, modelIdKey, type, featureKey } of workflowDatasetParamModelSlots) {
         add(
           datasetParams?.[modelIdKey],
           legacyKey ? datasetParams?.[legacyKey] : undefined,
-          modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-            ? isActiveAutoTagFilter
-              ? type
-              : undefined
-            : featureKey && datasetParams?.[featureKey]
-              ? type
-              : undefined
+          featureKey && datasetParams?.[featureKey] ? type : undefined
         );
       }
     }

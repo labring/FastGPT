@@ -396,6 +396,20 @@ describe('pruneTagFilterConditions', () => {
     expect(result.conditions).toEqual([stringCondition]);
   });
 
+  it('keeps the automatic filter marker unchanged when no dataset is selected', () => {
+    const autoValue = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      mode: 'auto' as const,
+      conditions: []
+    };
+
+    // 空知识库时不得注入空手动行，否则会破坏「自动过滤 conditions 恒为空」的契约。
+    expect(pruneTagFilterConditions(autoValue, [])).toBe(autoValue);
+
+    const closedAutoValue = { ...autoValue, open: false };
+    expect(pruneTagFilterConditions(closedAutoValue, [])).toBe(closedAutoValue);
+  });
+
   it('preserves unknown tagType, unknown field, and extension fields without widening filter scope', () => {
     const rawWithMixed = {
       logic: DatasetTagFilterLogicEnum.AND,

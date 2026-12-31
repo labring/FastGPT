@@ -253,6 +253,21 @@ describe('checkWorkflowModels', () => {
     expect(check(makeDocument(closedAutoFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
   });
 
+  it('does not require a tag filter model in agent dataset params', () => {
+    const inputs = [
+      makeInput(NodeInputKeyEnum.aiModelId, { value: 'llm-id' }),
+      makeInput(NodeInputKeyEnum.datasetParams, {
+        value: {
+          datasets: [{ datasetId: 'dataset' }],
+          collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] }
+        }
+      })
+    ];
+
+    // Agent 复用主模型抽取标签条件，知识库参数内不存在标签模型槽位。
+    expect(check(makeDocument(inputs, FlowNodeTypeEnum.agent))).toEqual([]);
+  });
+
   it('keeps Web defaults for auxiliary slots and ignores retired search fields', () => {
     const inputs = [
       makeInput(NodeInputKeyEnum.datasetSearchUsingReRank, { value: true }),
