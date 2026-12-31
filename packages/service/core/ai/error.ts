@@ -283,10 +283,25 @@ const INVALID_IMAGE_CODES = new Set([
   'oversizeimage'
 ]);
 
-// 覆盖常见视觉模型供应商的图片格式损坏、像素/尺寸/长宽比/patch 数超限及需缩放提示。
+// 覆盖常见视觉模型供应商的图片格式损坏、像素/尺寸/长宽比超限及明确缩图提示。
 // 所有扩展规则均限定 image 上下文，避免误伤普通文本上下文超长（inputTooLong）或非图片参数校验错误（invalidRequest）。
 const INVALID_IMAGE_PATTERN =
-  /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:file )?(?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?|patch(?:es)?)|\bimage\b[^\n]{0,80}\bpatches\b|\bresize\s+(?:the\s+|your\s+)?(?:input\s+)?image\b|\b(?:size|resolution|dimensions?|length|width|height|aspect\s+ratio|pixels?|patches)\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\boversize[_\s-]?image\b|\boversized\s+image\b|\bimage(?:\s+file)?\s+(?:is\s+)?too\s+(?:large|big|small)\b|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素|大小|过大|过小|切片)/i;
+  /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:file )?(?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?)|\bresize\s+(?:the\s+|your\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\b(?:size|resolution|dimensions?|length|width|height|aspect\s+ratio|pixels?)\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\boversize[_\s-]?image\b|\boversized\s+image\b|\bimage(?:\s+file)?\s+(?:is\s+)?too\s+(?:large|big|small)\b|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素|大小|过大|过小)/i;
+
+// 仅在错误明确指向图片 patch 数量超限或越界时归类为 invalidImage；
+// 单纯提及 image patches / 图片切片（如上下文 token 超长说明或代理包装的内部统计故障）不得命中。
+const IMAGE_PATCH_LIMIT_PATTERNS: readonly RegExp[] = [
+  // 1. 直接声明图片 patch 数量限制，如 "image patch limit exceeded"
+  /\bimage\s+patch(?:es)?(?:\s+count)?\s+limit\b/i,
+  // 2. 前置数量/超限修饰语直接指向图片 patch，如 "too many image patches"、"exceeded the maximum number of image patches"
+  /\b(?:too\s+many|max(?:imum)?(?:\s+number\s+of)?|exceed(?:s|ed|ing)?(?:\s+the)?(?:\s+max(?:imum)?)?(?:\s+number\s+of)?)\s+(?:image\s+patch(?:es)?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b/i,
+  // 3. 同一子句中 image 与 patch(es) 紧随明确的越界/超限谓词，并排除 context/token 上下文超长表述
+  /\b(?:image\b[^.)\n]{0,80}\bpatch(?:es)?(?:\s+count)?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b[^.)\n]{0,40}\b(?:(?:exceed(?:s|ed|ing)?|cannot\s+exceed)\b(?!\s+(?:(?:the\s+)?(?:max(?:imum)?\s+)?(?:allowed\s+|number\s+of\s+)?(?:context|token|input|prompt|sequence|batch)|(?:(?:the\s+)?(?:max(?:imum)?\s+)?limit\s+of\s+)?[\d,]+\s+tokens?\b))|(?:is|are)\s+too\s+(?:many|large|big|high)\b|(?:over|above)\s+(?:the\s+)?(?:max(?:imum)?\s+)?limit\b|out\s+of\s+range\b|must\s+be\s+(?:<=|(?:less\s+than|at\s+most|no\s+more\s+than|within)\b)|do(?:es)?\s+not\s+meet\b)/i,
+  // 4. 同一子句中 image 紧随超限谓词指向 patch(es)，如 "The image exceeds the maximum number of patches"
+  /\bimage\b[^.)\n]{0,60}\b(?:exceed(?:s|ed|ing)?(?!\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:allowed\s+|number\s+of\s+)?(?:context|token|input|prompt|sequence|batch))|too\s+many|(?:over|above)\s+(?:the\s+)?max(?:imum)?)\b[^.()\n]{0,40}\bpatch(?:es)?\b/i,
+  // 5. 中文图片切片数量超限/不支持，不匹配单纯提及"图片切片"的上下文超长或内部报错
+  /图片切片(?:数|数量)?\s*(?:超限|超出|超过|过多|过大|不支持|不符合|超出范围)/
+];
 
 // 覆盖常见模型供应商（OpenAI、火山方舟、百炼等）的远程图片/多模态资源拉取失败文案，
 // 包括 "Error while downloading: https://..."、"Timeout while downloading https://..." 等不带 image 名词的格式。
@@ -820,7 +835,8 @@ export const classifyModelUpstreamError = (
   if (
     matchesCodeOrSuffix(codeKeys, INVALID_IMAGE_CODES) ||
     matchesCodeOrSuffix(signals.types, INVALID_IMAGE_CODES) ||
-    INVALID_IMAGE_PATTERN.test(signals.payloadText)
+    INVALID_IMAGE_PATTERN.test(signals.payloadText) ||
+    IMAGE_PATCH_LIMIT_PATTERNS.some((pattern) => pattern.test(signals.payloadText))
   ) {
     return classified({
       category: 'invalidImage',

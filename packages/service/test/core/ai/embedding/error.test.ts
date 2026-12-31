@@ -9,6 +9,7 @@ import {
   createEmptyInputEmbeddingError,
   createInvalidResponseEmbeddingError,
   EmbeddingRequestError,
+  inspectEmbeddingFailure,
   isEmbeddingRequestError,
   normalizeEmbeddingError
 } from '@fastgpt/service/core/ai/embedding/error';
@@ -964,6 +965,17 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         fixedUpstream: false
       },
       {
+        name: 'Chinese image patch limit exceeded',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '图片切片数超过最大限制',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
         name: 'context length overflow mentioning image inputs stays inputTooLong',
         status: 400,
         code: 'invalid_request_error',
@@ -976,11 +988,57 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         fixedUpstream: true
       },
       {
+        name: 'context length overflow mentioning image patches stays inputTooLong',
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message:
+          "This model's maximum context length is 128000 tokens. However, your messages (including image patches) resulted in 140000 tokens.",
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong,
+        fixedUpstream: true
+      },
+      {
+        name: 'context length overflow with image patches before exceeded stays inputTooLong',
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message:
+          'Your messages (including image patches) exceeded the maximum context length of 128000 tokens.',
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong,
+        fixedUpstream: true
+      },
+      {
         name: '500 upstream outage mentioning image patches remains retryable unavailable',
         status: 500,
         code: 'internal_error',
         type: 'server_error',
         message: 'Internal error while counting image patches',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        fixedUpstream: false
+      },
+      {
+        name: 'HTTP 400 wrapped internal_error mentioning image patches remains retryable unavailable',
+        status: 400,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal error while counting image patches',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        fixedUpstream: false
+      },
+      {
+        name: 'HTTP 400 wrapped internal_error mentioning Chinese image patches remains retryable unavailable',
+        status: 400,
+        code: 'internal_error',
+        type: 'server_error',
+        message: '计算图片切片时发生内部错误',
         category: 'upstreamUnavailable',
         retryable: true,
         errorCode: ModelErrEnum.serviceUnavailable,
@@ -1065,6 +1123,26 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         expect(processError({ error: normalized }).statusText).toBe(errorCode);
       }
     );
+
+    it('preserves embedding and training retry eligibility for HTTP 400 wrapped internal_error mentioning image patches', () => {
+      const raw = makeApiError({
+        status: 400,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal error while counting image patches'
+      });
+
+      const failure = inspectEmbeddingFailure(raw);
+      expect(failure.classification).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+      expect(failure.retryDirective).toEqual({ allowsRequestRetry: true });
+
+      const normalized = normalizeEmbeddingError(raw);
+      expect(isNonRetryableModelError(normalized)).toBe(false);
+    });
 
     it('rejects retryable transient imageDownloadFailed and invalidRequest in isFixedUpstreamModelError and validates structural guards strictly', () => {
       const transientDownload = classifyModelUpstreamError(
