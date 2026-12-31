@@ -1,14 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InvalidStorageObjectKeyError, assertStorageObjectKey } from '@fastgpt-sdk/storage';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { S3PublicBucket } from '@fastgpt/service/common/s3/buckets/public';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
-  createPublicUrl: vi.fn((key: string) => {
-    assertStorageObjectKey(key);
-    return `https://cdn.example.com/fastgpt-public/${key}`;
-  }),
   loggerError: vi.fn()
 }));
 
@@ -52,15 +48,17 @@ const createPluginContext = (path: string | string[] | undefined) => {
 
 describe('GET /api/system/plugin/[...path]', () => {
   const originalBucketMap = global.s3BucketMap;
+  let publicBucket: S3PublicBucket;
+  let createPublicUrlSpy: MockInstance<S3PublicBucket['createPublicUrl']>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    publicBucket = new S3PublicBucket();
+    createPublicUrlSpy = vi.spyOn(publicBucket, 'createPublicUrl');
     global.s3BucketMap = {
       ...originalBucketMap,
-      [S3Buckets.public]: {
-        createPublicUrl: mocks.createPublicUrl
-      }
-    } as typeof global.s3BucketMap;
+      [S3Buckets.public]: publicBucket
+    };
   });
 
   afterEach(() => {
@@ -77,6 +75,11 @@ describe('GET /api/system/plugin/[...path]', () => {
       label: 'models logo without extension',
       path: ['models', 'openai'],
       expectedKey: 'system/plugin/models/openai/logo'
+    },
+    {
+      label: 'single-segment string path',
+      path: 'openai.svg',
+      expectedKey: 'system/plugin/openai/logo'
     },
     {
       label: 'tools logo with extension',
@@ -103,9 +106,9 @@ describe('GET /api/system/plugin/[...path]', () => {
 
     await handler(req, res);
 
-    expect(mocks.createPublicUrl).toHaveBeenCalledWith(expectedKey);
+    expect(createPublicUrlSpy).toHaveBeenCalledWith(expectedKey);
     expect(redirectSpy).toHaveBeenCalledWith(
-      `https://cdn.example.com/fastgpt-public/${expectedKey}`
+      `http://localhost:9000/public/${encodeURIComponent(S3Buckets.public)}/${encodeURIComponent(expectedKey)}`
     );
     expect(res.statusCode).toBe(307);
     expect(res.getHeader('x-request-id')).toBeTruthy();
@@ -113,12 +116,33 @@ describe('GET /api/system/plugin/[...path]', () => {
     expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 
+  // 注：根路径部署下 Next.js 在进入 handler 前会对原始 URL 的尾随/连续斜杠返回 308 规范化；
+  // 以下用例验证经路由解析或直接调用进入 handler 的空路径段参数也会在请求契约层被拒绝。
   it.each([
     { label: 'missing path', path: undefined },
+    { label: 'empty string path', path: '' },
     { label: 'empty array', path: [] },
-    { label: 'trailing slash', path: ['models', ''] },
-    { label: 'consecutive slashes', path: ['models', '', 'foo'] },
-    { label: 'leading empty segment', path: ['', 'models'] },
+    { label: 'parsed trailing empty segment', path: ['models', ''] },
+    { label: 'parsed middle empty segment', path: ['models', '', 'foo'] },
+    { label: 'parsed leading empty segment', path: ['', 'models'] }
+  ])('returns HTTP 400 validation error without error log for $label', async ({ path }) => {
+    const { req, res, redirectSpy } = createPluginContext(path);
+
+    await handler(req, res);
+
+    expect(createPublicUrlSpy).not.toHaveBeenCalled();
+    expect(redirectSpy).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 400,
+        zodError: expect.anything()
+      })
+    );
+    expect(mocks.loggerError).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { label: 'whitespace-only segment', path: ['models', '   '] },
     { label: 'dot-prefixed segment (.env)', path: ['models', '.env'] },
     { label: 'root dot-prefixed segment (.env)', path: ['.env'] },
@@ -130,30 +154,38 @@ describe('GET /api/system/plugin/[...path]', () => {
     { label: 'control character inside segment', path: ['models', 'a\u0000b'] },
     { label: 'unpaired UTF-16 surrogate', path: ['models', '\ud800'] },
     { label: 'key exceeding 800 UTF-8 bytes', path: ['models', 'a'.repeat(800)] }
-  ])('returns HTTP 400 without System unexpected error for $label', async ({ path }) => {
-    const { req, res, redirectSpy } = createPluginContext(path);
+  ])(
+    'returns HTTP 400 invalidParams without System unexpected error for $label',
+    async ({ path }) => {
+      const { req, res, redirectSpy } = createPluginContext(path);
 
-    await handler(req, res);
+      await handler(req, res);
 
-    expect(mocks.createPublicUrl).not.toHaveBeenCalled();
-    expect(redirectSpy).not.toHaveBeenCalled();
-    expect(res.statusCode).toBe(400);
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({
-        statusText: CommonErrEnum.invalidParams
-      })
-    );
-    expect(mocks.loggerError).not.toHaveBeenCalled();
-  });
+      expect(createPublicUrlSpy).not.toHaveBeenCalled();
+      expect(redirectSpy).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusText: CommonErrEnum.invalidParams
+        })
+      );
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+    }
+  );
 
-  it('maps InvalidStorageObjectKeyError thrown by bucket.createPublicUrl to HTTP 400 without error log', async () => {
-    const crossBundleError = Object.assign(new Error('Invalid storage object key'), {
-      name: InvalidStorageObjectKeyError.name,
-      field: 'key',
-      reason: 'empty_path_segment'
-    });
-    mocks.createPublicUrl.mockImplementationOnce(() => {
-      throw crossBundleError;
+  it('maps cross-bundle InvalidStorageObjectKeyError thrown by bucket.createPublicUrl to HTTP 400 without error log', async () => {
+    class MinifiedSdkKeyError extends Error {
+      readonly field = 'key';
+      readonly reason = 'empty_path_segment';
+
+      constructor() {
+        super('Invalid storage object key');
+        this.name = 'InvalidStorageObjectKeyError';
+      }
+    }
+
+    createPublicUrlSpy.mockImplementationOnce(() => {
+      throw new MinifiedSdkKeyError();
     });
 
     const { req, res, redirectSpy } = createPluginContext(['models', 'openai']);
@@ -170,7 +202,7 @@ describe('GET /api/system/plugin/[...path]', () => {
   });
 
   it('keeps unexpected storage failures as HTTP 500 with System unexpected error', async () => {
-    mocks.createPublicUrl.mockImplementationOnce(() => {
+    createPublicUrlSpy.mockImplementationOnce(() => {
       throw new Error('Public bucket endpoint unavailable');
     });
 

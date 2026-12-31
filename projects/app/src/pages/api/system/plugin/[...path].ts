@@ -1,28 +1,25 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { GetSystemPluginLogoQuerySchema } from '@fastgpt/global/openapi/common/system/api';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import type { S3PublicBucket } from '@fastgpt/service/common/s3/buckets/public';
 import { isInvalidStorageObjectKeyError } from '@fastgpt/service/common/s3/utils/assert';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   collectStorageObjectKeyViolations,
   containsStorageObjectControlCharacter
 } from '@fastgpt-sdk/storage';
 
 /**
- * 校验并构造插件 Logo 的公开对象键。
- * 拒绝空段、点号开头段、斜杠/反斜杠、控制字符及不符合存储 SDK 契约的路径，
+ * 基于已通过请求契约校验的路径段构造插件 Logo 的公开对象键。
+ * 拒绝空白段、点号开头段、斜杠/反斜杠、控制字符及不符合存储 SDK 契约的路径，
  * 仅对末尾段去除可选文件扩展名，避免中间段含点号时截断出非法对象键。
  */
-const resolvePluginLogoObjectKey = (rawPath: NextApiRequest['query'][string]): string | null => {
-  const segments = Array.isArray(rawPath) ? rawPath : typeof rawPath === 'string' ? [rawPath] : [];
-  if (segments.length === 0) return null;
-
+const resolvePluginLogoObjectKey = (segments: string[]): string | null => {
   for (const segment of segments) {
-    if (typeof segment !== 'string') return null;
     const trimmed = segment.trim();
     if (
-      segment.length === 0 ||
       trimmed.length === 0 ||
       trimmed.startsWith('.') ||
       segment.includes('/') ||
@@ -48,8 +45,13 @@ const resolvePluginLogoObjectKey = (rawPath: NextApiRequest['query'][string]): s
   return objectKey;
 };
 
-async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const objectKey = resolvePluginLogoObjectKey(req.query.path);
+async function handler(req: NextApiRequest, res: NextApiResponse): Promise<void> {
+  const { path } = parseApiInput({
+    req,
+    querySchema: GetSystemPluginLogoQuerySchema
+  }).query;
+
+  const objectKey = resolvePluginLogoObjectKey(path);
   if (!objectKey) {
     return Promise.reject(CommonErrEnum.invalidParams);
   }

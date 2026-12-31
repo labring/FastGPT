@@ -6,7 +6,7 @@ import {
   assertStorageObjectKey,
   createVitestStorageMock
 } from '@fastgpt-sdk/storage';
-import { createStreamingNextHttpContext } from '@test/utils/httpFixture';
+import { createNextHttpContext, createStreamingNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { jsonRes, processError } from '@fastgpt/service/common/response';
@@ -615,28 +615,26 @@ describe('handleS3ProxyUploadPart', () => {
       publicError: CommonErrEnum.invalidParams
     });
 
-    const crossBundleError = Object.assign(new Error('Invalid storage object key'), {
-      name: InvalidStorageObjectKeyError.name,
-      field: 'key',
-      reason: 'dot_path_segment'
-    });
+    class MinifiedCrossBundleKeyError extends Error {
+      readonly field = 'key';
+      readonly reason = 'dot_path_segment';
+
+      constructor() {
+        super('Invalid storage object key');
+        this.name = 'InvalidStorageObjectKeyError';
+      }
+    }
+    const crossBundleError = new MinifiedCrossBundleKeyError();
+    expect(crossBundleError).not.toBeInstanceOf(InvalidStorageObjectKeyError);
     expect(resolveS3ProxyErrorResponse(crossBundleError)).toEqual({
       httpStatus: 400,
       publicError: CommonErrEnum.invalidParams
     });
 
-    const res = {
-      destroyed: false,
-      closed: false,
-      writableEnded: false,
-      headersSent: false,
-      status: vi.fn().mockReturnThis(),
-      json: vi.fn(),
-      end: vi.fn()
-    };
+    const { res } = createNextHttpContext();
 
     handleS3ProxyRouteError({
-      res: res as any,
+      res,
       error: sdkError
     });
 

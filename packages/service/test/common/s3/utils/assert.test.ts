@@ -45,21 +45,27 @@ describe('isFileNotFoundError', () => {
 });
 
 describe('isInvalidStorageObjectKeyError', () => {
-  it('recognizes SDK instances and cross-bundle error shapes', () => {
+  it('recognizes SDK instances and cross-bundle error shapes with minified constructors', () => {
     expect(
       isInvalidStorageObjectKeyError(
         new InvalidStorageObjectKeyError({ field: 'key', reason: 'empty_path_segment' })
       )
     ).toBe(true);
-    expect(
-      isInvalidStorageObjectKeyError(
-        Object.assign(new Error('Invalid key'), {
-          name: InvalidStorageObjectKeyError.name,
-          field: 'key',
-          reason: 'dot_path_segment'
-        })
-      )
-    ).toBe(true);
+
+    // 模拟经 SWC/Webpack 压缩后不同构造器名、但保留固定实例名的跨 bundle SDK 错误。
+    class MinifiedCrossBundleKeyError extends Error {
+      readonly field = 'key';
+      readonly reason = 'dot_path_segment';
+
+      constructor() {
+        super('Invalid storage object key: must not contain dot path segments');
+        this.name = 'InvalidStorageObjectKeyError';
+      }
+    }
+
+    const crossBundleError = new MinifiedCrossBundleKeyError();
+    expect(crossBundleError).not.toBeInstanceOf(InvalidStorageObjectKeyError);
+    expect(isInvalidStorageObjectKeyError(crossBundleError)).toBe(true);
   });
 
   it('rejects unrelated errors and incomplete error shapes', () => {
@@ -69,8 +75,15 @@ describe('isInvalidStorageObjectKeyError', () => {
     expect(isInvalidStorageObjectKeyError(new Error('Invalid key'))).toBe(false);
     expect(
       isInvalidStorageObjectKeyError({
-        name: InvalidStorageObjectKeyError.name,
+        name: 'InvalidStorageObjectKeyError',
         field: 'key'
+      })
+    ).toBe(false);
+    expect(
+      isInvalidStorageObjectKeyError({
+        name: 'OtherError',
+        field: 'key',
+        reason: 'too_long'
       })
     ).toBe(false);
   });
