@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import OpenAI from '@fastgpt/global/core/ai';
 import { isAxiosError } from 'axios';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -221,18 +222,46 @@ const LOCAL_SYSTEM_RESOURCE_CODES = new Set(['EMFILE', 'ENFILE', 'ENOMEM', 'ENOS
 
 const MAX_CAUSE_TRAVERSAL_NODES = 16;
 
+const isErrorInstance = (value: unknown): value is Error =>
+  value instanceof Error || types.isNativeError(value);
+
 /**
- * 仅沿异常自身及其底层 `cause` / `AggregateError.errors` 链检查明确的本机资源故障码，
- * 不读取上游 HTTP 响应体中的 `code`，避免远端返回同名字段被误判为本机系统故障。
+ * 判断对象是否携带已收到上游 HTTP 响应的权威信号（状态码、响应对象、响应头或非连接类 OpenAI APIError），
+ * 用于区分上游返回的业务响应体与本机抛出的传输/系统异常。
+ */
+const hasReceivedHttpResponse = (error: unknown): boolean => {
+  if (error instanceof OpenAI.APIError && !(error instanceof OpenAI.APIConnectionError)) {
+    return true;
+  }
+  const record = recordOf(error);
+  const response = recordOf(record.response);
+  return (
+    readHttpStatus(record.status) !== undefined ||
+    readHttpStatus(response.status) !== undefined ||
+    (typeof record.response === 'object' && record.response !== null) ||
+    (typeof record.headers === 'object' && record.headers !== null)
+  );
+};
+
+/**
+ * 仅对未收到上游 HTTP 响应的本机抛出 `Error` 异常及其 `Error` 原因链（`cause` / `AggregateError.errors`）
+ * 检查明确的本机资源耗尽码，不读取普通响应体对象或已收到 HTTP 响应的异常字段，
+ * 避免远端 2xx/4xx/5xx 业务错误体中的同名 `code`（如 `ENOSPC`）被误判为本机系统故障。
  */
 const hasLocalSystemResourceError = (error: unknown): boolean => {
+  if (!isErrorInstance(error) || hasReceivedHttpResponse(error)) {
+    return false;
+  }
+
   const visited = new WeakSet<object>();
   const queue: unknown[] = [error];
   let inspected = 0;
 
   while (queue.length > 0 && inspected < MAX_CAUSE_TRAVERSAL_NODES) {
     const current = queue.shift();
-    if (typeof current !== 'object' || current === null || visited.has(current)) continue;
+    if (!isErrorInstance(current) || visited.has(current) || hasReceivedHttpResponse(current)) {
+      continue;
+    }
     visited.add(current);
     inspected++;
 
@@ -637,9 +666,10 @@ export const classifyModelUpstreamError = (
     };
   }
 
-  // 无上游 HTTP 响应时若底层 cause 链携带明确本机资源耗尽码（如 EMFILE/ENOSPC），
-  // 保留为未归类系统异常，避免被 OpenAI APIConnectionError / fetch failed 误降为上游网络故障。
-  if (signals.status === undefined && hasLocalSystemResourceError(error)) {
+  // 仅对未收到上游 HTTP 响应的本机抛出异常检查明确本机资源耗尽码（如 EMFILE/ENOSPC），
+  // 保留为未归类系统异常，避免被 OpenAI APIConnectionError / fetch failed 误降为上游网络故障；
+  // 已收到的上游 2xx/4xx/5xx 业务响应体不进入此分支。
+  if (hasLocalSystemResourceError(error)) {
     return {
       category: 'unknown',
       retryable: false

@@ -1258,5 +1258,62 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         upstreamStatus: 500
       });
     });
+
+    it('does not treat received 2xx response payloads or APIError with ENOSPC/EMFILE codes as local system resource errors', () => {
+      const payloadWithRetryAfter = {
+        error: 'Service unavailable',
+        code: 'ENOSPC',
+        headers: { 'retry-after': '30' }
+      };
+      expect(classifyModelUpstreamError(payloadWithRetryAfter)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        upstreamCode: 'ENOSPC'
+      });
+      const normalizedPayload = normalizeEmbeddingError(payloadWithRetryAfter);
+      expect(normalizedPayload).toBeInstanceOf(EmbeddingRequestError);
+      expect(normalizedPayload).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        retryAfterMs: 30_000
+      });
+      expect(processError({ error: normalizedPayload })).toMatchObject({
+        statusText: ModelErrEnum.serviceUnavailable,
+        httpStatus: 503
+      });
+
+      const plainPayload = {
+        error: 'Service unavailable',
+        code: 'ENOSPC'
+      };
+      expect(classifyModelUpstreamError(plainPayload)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+
+      const statuslessApiError = new OpenAI.APIError(
+        undefined,
+        { error: 'Service unavailable', code: 'ENOSPC' },
+        'Service unavailable',
+        new Headers({ 'retry-after': '30' })
+      );
+      expect(classifyModelUpstreamError(statuslessApiError)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+
+      const errorWrappingResponseBody = new Error('Service unavailable', {
+        cause: { code: 'ENOSPC', error: 'Service unavailable' }
+      });
+      expect(classifyModelUpstreamError(errorWrappingResponseBody)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+    });
   });
 });
