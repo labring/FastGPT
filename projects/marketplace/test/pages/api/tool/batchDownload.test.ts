@@ -391,4 +391,129 @@ describe('/api/tool/batchDownload/[filename]', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('guards prefetched S3 stream when client disconnects during increaseDownloadCount without unhandled error', async () => {
+    const uncaughtErrors: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaughtErrors.push(error);
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      dataMocks.getToolList.mockResolvedValue([
+        {
+          toolId: 'tool-a',
+          type: 'tool',
+          downloadObjectKey: 'pkgs/tool-a.pkg',
+          filename: 'tool-a.pkg'
+        },
+        {
+          toolId: 'tool-b',
+          type: 'tool',
+          downloadObjectKey: 'pkgs/tool-b.pkg',
+          filename: 'tool-b.pkg'
+        }
+      ]);
+
+      let activeStream!: Readable;
+      s3Mocks.downloadStreamFromS3.mockImplementationOnce(
+        async (_objectKey: string, abortSignal?: AbortSignal) => {
+          activeStream = new Readable({ read() {} });
+          abortSignal?.addEventListener(
+            'abort',
+            () => {
+              activeStream.destroy(
+                abortSignal.reason instanceof Error
+                  ? abortSignal.reason
+                  : new Error('aborted stream')
+              );
+            },
+            { once: true }
+          );
+          return activeStream;
+        }
+      );
+
+      const countStarted = createDeferred<void>();
+      const releaseCount = createDeferred<void>();
+      downloadMocks.increaseDownloadCount.mockImplementationOnce(() => {
+        countStarted.resolve();
+        return releaseCount.promise;
+      });
+
+      const ctx = createStreamingNextHttpContext({
+        method: 'GET',
+        query: { filename: 'bundle.zip', toolIds: 'tool-a,tool-b', type: 'tool' }
+      });
+      const { default: handler } =
+        await import('../../../../src/pages/api/tool/batchDownload/[filename]');
+
+      const handlerPromise = handler(ctx.req, ctx.res);
+      await countStarted.promise;
+      ctx.res.emit('close');
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseCount.resolve();
+      await handlerPromise;
+
+      expect(uncaughtErrors).toEqual([]);
+      expect(activeStream.destroyed).toBe(true);
+      expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledTimes(1);
+      expect(ctx.getRawResponseBuffer().length).toBe(0);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
+  it('sanitizes 500 JSON response when prefetched S3 stream errors during increaseDownloadCount', async () => {
+    const uncaughtErrors: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaughtErrors.push(error);
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      const upstreamError = new Error('S3 reset: secret-object-path');
+      dataMocks.getToolList.mockResolvedValue([
+        {
+          toolId: 'tool-a',
+          type: 'tool',
+          downloadObjectKey: 'pkgs/tool-a.pkg',
+          filename: 'tool-a.pkg'
+        }
+      ]);
+
+      const failingStream = new Readable({ read() {} });
+      s3Mocks.downloadStreamFromS3.mockResolvedValueOnce(failingStream);
+
+      const countStarted = createDeferred<void>();
+      const releaseCount = createDeferred<void>();
+      downloadMocks.increaseDownloadCount.mockImplementationOnce(() => {
+        countStarted.resolve();
+        return releaseCount.promise;
+      });
+
+      const ctx = createNextHttpContext({
+        method: 'GET',
+        query: { filename: 'bundle.zip', toolIds: 'tool-a', type: 'tool' }
+      });
+      const { default: handler } =
+        await import('../../../../src/pages/api/tool/batchDownload/[filename]');
+
+      const handlerPromise = handler(ctx.req, ctx.res);
+      await countStarted.promise;
+      failingStream.destroy(upstreamError);
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseCount.resolve();
+      await handlerPromise;
+
+      expect(uncaughtErrors).toEqual([]);
+      expect(ctx.res.statusCode).toBe(500);
+      expect(ctx.res.getHeader('content-type')).toBeUndefined();
+      expect(ctx.res.json).toHaveBeenCalledWith({
+        code: 500,
+        message: 'Internal Server Error'
+      });
+      expect(loggerMocks.error).toHaveBeenCalledWith('Marketplace batch download failed', {
+        error: upstreamError
+      });
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
 });

@@ -302,11 +302,6 @@ export const updateMarketplaceInstalledPluginStatus = <T extends MarketplaceInst
   } satisfies MarketplaceInstalledPlugins<T>;
 };
 
-export const MAX_MARKETPLACE_BATCH_DOWNLOAD_TOOLS =
-  DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP;
-export const MAX_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH =
-  DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH;
-
 /**
  * 构建插件市场无压缩流式 `.zip` 批量下载 URL 列表。
  * 当工具数量或 URL 长度超过阈值时自动拆分为多个 `.zip` 分片，兼容 `fastgpt-plugin` 的 `.zip` 扩展名检测与 HTTP GET 限制。
@@ -316,8 +311,8 @@ export const buildMarketplaceBatchDownloadUrls = ({
   toolIds,
   type,
   filename = 'fastgpt-plugins.zip',
-  maxToolsPerZip = MAX_MARKETPLACE_BATCH_DOWNLOAD_TOOLS,
-  maxUrlLength = MAX_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+  maxToolsPerZip = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP,
+  maxUrlLength = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
 }: {
   marketplaceUrl: string;
   toolIds: readonly string[];
@@ -531,8 +526,8 @@ export const buildTeamPluginInstallBatches = ({
   tools,
   type,
   filename = 'fastgpt-plugins.zip',
-  maxToolsPerZip = MAX_MARKETPLACE_BATCH_DOWNLOAD_TOOLS,
-  maxUrlLength = MAX_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+  maxToolsPerZip = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP,
+  maxUrlLength = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
 }: {
   marketplaceUrl: string;
   toolIds: readonly string[];

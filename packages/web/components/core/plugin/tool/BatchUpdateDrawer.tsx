@@ -83,6 +83,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   const [selectedVersion, setSelectedVersion] = useState<string>();
   const [isUpdatingSingle, setIsUpdatingSingle] = useState(false);
   const [failureReasons, setFailureReasons] = useState<Record<string, string>>({});
+  const [retryingToolIds, setRetryingToolIds] = useState<ReadonlySet<string>>(() => new Set());
   const isMountedRef = useRef(true);
   const drawerSessionIdRef = useRef(0);
   const pendingBatchCountRef = useRef(0);
@@ -242,6 +243,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     setSelectedVersion(undefined);
     setSelectedItems([]);
     setFailureReasons({});
+    setRetryingToolIds(new Set());
     onClose();
   }, [onClose, setSelectedItems]);
 
@@ -315,13 +317,33 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
       if (targetToolIds.length === 0) return [];
 
       const targetIdSet = new Set(targetToolIds);
+      const failedTargetIds = targetToolIds.filter((toolId) =>
+        Boolean(failureReasonsRef.current[toolId])
+      );
       const submitSessionId = drawerSessionIdRef.current;
       pendingBatchCountRef.current += 1;
+
+      if (failedTargetIds.length > 0) {
+        setRetryingToolIds((prev) => {
+          const next = new Set(prev);
+          failedTargetIds.forEach((toolId) => next.add(toolId));
+          return next;
+        });
+      }
 
       const clearedReasons = { ...failureReasonsRef.current };
       targetToolIds.forEach((toolId) => delete clearedReasons[toolId]);
       failureReasonsRef.current = clearedReasons;
       setFailureReasons(clearedReasons);
+
+      const clearRetryingTargetIds = () => {
+        if (failedTargetIds.length === 0) return;
+        setRetryingToolIds((prev) => {
+          const next = new Set(prev);
+          failedTargetIds.forEach((toolId) => next.delete(toolId));
+          return next;
+        });
+      };
 
       try {
         const rawResult = await onBatchUpdate(targetToolIds);
@@ -343,6 +365,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
         });
         failureReasonsRef.current = nextFailureReasons;
         setFailureReasons(nextFailureReasons);
+        clearRetryingTargetIds();
 
         const nextSelectedItems = selectedItemsRef.current.filter(
           (tool) => !targetIdSet.has(tool.id) || failedToolIds.has(tool.id)
@@ -399,6 +422,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
         };
         failureReasonsRef.current = nextFailureReasons;
         setFailureReasons(nextFailureReasons);
+        clearRetryingTargetIds();
         return failures;
       }
     },
@@ -520,6 +544,9 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
               {updatableTools.map((tool) => {
                 const failureReason = failureReasons[tool.id];
                 const isBusy = isToolBusy(tool.id);
+                const isRetryingFailed = retryingToolIds.has(tool.id);
+                const isRetryButtonBusy = isBusy || isRetryingFailed;
+                const showRetryButton = Boolean(failureReason) || isRetryingFailed;
 
                 return (
                   <Grid
@@ -568,54 +595,93 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
                       </Box>
                     </Flex>
                     <Flex px={3} align="center" gap={1} minW={0}>
-                      {isBusy ? (
-                        <Flex align="center" gap={1} color="myGray.600" fontSize="xs">
+                      {!isRetryButtonBusy && failureReason && (
+                        <Box
+                          key="failed-label"
+                          color="red.600"
+                          fontSize="xs"
+                          lineHeight="16px"
+                          whiteSpace="nowrap"
+                        >
+                          {t('app:toolkit_update_failed')}
+                        </Box>
+                      )}
+                      {!isRetryButtonBusy && failureReason && (
+                        <MyTooltip
+                          key="failed-info"
+                          label={failureReason}
+                          maxW="240px"
+                          shouldWrapChildren={false}
+                        >
+                          <Box w={3} h={3} display="flex" alignItems="center">
+                            <MyIcon name="infoRounded" w={3} h={3} color="red.600" />
+                          </Box>
+                        </MyTooltip>
+                      )}
+                      {showRetryButton && (
+                        <MyTooltip
+                          key="retry-button"
+                          label={t('app:toolkit_retry_update')}
+                          shouldWrapChildren={false}
+                        >
+                          <Button
+                            type="button"
+                            variant="unstyled"
+                            display="inline-flex"
+                            alignItems="center"
+                            justifyContent="center"
+                            w="16px"
+                            h="16px"
+                            minW="16px"
+                            p={0}
+                            borderRadius="sm"
+                            color="myGray.500"
+                            cursor={isRetryButtonBusy ? 'not-allowed' : 'pointer'}
+                            aria-disabled={isRetryButtonBusy}
+                            _hover={
+                              isRetryButtonBusy
+                                ? undefined
+                                : { bg: 'myGray.05', color: 'primary.600' }
+                            }
+                            _focusVisible={{
+                              outline: '2px solid',
+                              outlineColor: 'primary.600',
+                              outlineOffset: '2px'
+                            }}
+                            aria-label={t('app:toolkit_retry_update')}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (isRetryButtonBusy) return;
+                              void handleUpdateTools([tool.id]);
+                            }}
+                          >
+                            {isRetryButtonBusy ? (
+                              <Spinner size="xs" color="primary.500" />
+                            ) : (
+                              <MyIcon name="common/refreshLight" w="12px" h="12px" />
+                            )}
+                          </Button>
+                        </MyTooltip>
+                      )}
+                      {isBusy && !showRetryButton && (
+                        <Flex
+                          key="busy-spinner"
+                          align="center"
+                          gap={1}
+                          color="myGray.600"
+                          fontSize="xs"
+                        >
                           <Spinner size="xs" color="primary.500" />
                         </Flex>
-                      ) : failureReason ? (
-                        <>
-                          <Box color="red.600" fontSize="xs" lineHeight="16px" whiteSpace="nowrap">
-                            {t('app:toolkit_update_failed')}
-                          </Box>
-                          <MyTooltip label={failureReason} maxW="240px" shouldWrapChildren={false}>
-                            <Box w={3} h={3} display="flex" alignItems="center">
-                              <MyIcon name="infoRounded" w={3} h={3} color="red.600" />
-                            </Box>
-                          </MyTooltip>
-                          <MyTooltip
-                            label={t('app:toolkit_retry_update')}
-                            shouldWrapChildren={false}
-                          >
-                            <Button
-                              type="button"
-                              variant="unstyled"
-                              display="inline-flex"
-                              alignItems="center"
-                              justifyContent="center"
-                              w="16px"
-                              h="16px"
-                              minW="16px"
-                              p={0}
-                              borderRadius="sm"
-                              color="myGray.500"
-                              _hover={{ bg: 'myGray.05', color: 'primary.600' }}
-                              _focusVisible={{
-                                outline: '2px solid',
-                                outlineColor: 'primary.600',
-                                outlineOffset: '2px'
-                              }}
-                              aria-label={t('app:toolkit_retry_update')}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void handleUpdateTools([tool.id]);
-                              }}
-                            >
-                              <MyIcon name="common/refreshLight" w="12px" h="12px" />
-                            </Button>
-                          </MyTooltip>
-                        </>
-                      ) : (
-                        <Flex align="center" gap={1} color="myGray.600" fontSize="xs">
+                      )}
+                      {!isBusy && !showRetryButton && (
+                        <Flex
+                          key="pending-label"
+                          align="center"
+                          gap={1}
+                          color="myGray.600"
+                          fontSize="xs"
+                        >
                           <Box whiteSpace="nowrap">{t('app:toolkit_update_pending')}</Box>
                         </Flex>
                       )}

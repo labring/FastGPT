@@ -738,4 +738,94 @@ describe('BatchUpdateDrawer', () => {
     await renderWith([], []);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the retry button mounted and focused while retry is pending, preventing duplicate submits and preserving focus on repeat failure', async () => {
+    const updatableTools = [
+      { id: 'tool-b', name: 'Tool B', icon: '', version: '2.0.0', installed: true, update: true }
+    ];
+    const retryDeferred = createDeferred<BatchUpdateResult>();
+    const onBatchUpdate = vi
+      .fn<(toolIds: string[]) => Promise<BatchUpdateResult>>()
+      .mockResolvedValueOnce({
+        failures: [{ toolId: 'tool-b', reason: 'First failure' }],
+        allSucceeded: false
+      })
+      .mockImplementationOnce(() => retryDeferred.promise)
+      .mockResolvedValueOnce({
+        failures: [{ toolId: 'tool-b', reason: 'Third failure' }],
+        allSucceeded: false
+      });
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(BatchUpdateDrawer, {
+            isOpen: true,
+            onClose: vi.fn(),
+            updatableTools,
+            onBatchUpdate,
+            onUpdate: vi.fn().mockResolvedValue(undefined),
+            onDelete: vi.fn(),
+            isBatchUpdating: false
+          })
+        )
+      );
+    });
+
+    const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const submitBtn = Array.from(document.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('app:toolkit_update_selected')
+    )!;
+    await act(async () => {
+      checkbox.click();
+    });
+    await act(async () => {
+      submitBtn.click();
+      await flushPromises();
+    });
+
+    const retryBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="app:toolkit_retry_update"]'
+    )!;
+    expect(retryBtn).toBeTruthy();
+    retryBtn.focus();
+    expect(document.activeElement).toBe(retryBtn);
+
+    // Trigger retry (stays pending): exact same button stays mounted and focused with aria-disabled="true".
+    await act(async () => {
+      retryBtn.click();
+    });
+    const retryBtnWhilePending = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="app:toolkit_retry_update"]'
+    );
+    expect(retryBtnWhilePending).toBe(retryBtn);
+    expect(document.activeElement).toBe(retryBtn);
+    expect(retryBtn.getAttribute('aria-disabled')).toBe('true');
+
+    // Second click while pending must be ignored.
+    await act(async () => {
+      retryBtn.click();
+    });
+    expect(onBatchUpdate).toHaveBeenCalledTimes(2);
+
+    // Resolve retry with another failure: focus stays on the same button and next click retries immediately.
+    await act(async () => {
+      retryDeferred.resolve({
+        failures: [{ toolId: 'tool-b', reason: 'Second failure' }],
+        allSucceeded: false
+      });
+      await flushPromises();
+    });
+    expect(document.activeElement).toBe(retryBtn);
+    expect(retryBtn.getAttribute('aria-disabled')).toBe('false');
+
+    await act(async () => {
+      retryBtn.click();
+      await flushPromises();
+    });
+    expect(onBatchUpdate).toHaveBeenCalledTimes(3);
+    expect(onBatchUpdate).toHaveBeenLastCalledWith(['tool-b']);
+  });
 });

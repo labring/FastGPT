@@ -199,13 +199,28 @@ async function handler(
     installedItem?: InstallPluginFromUrlInstalledItemType;
     downloadUrl?: string;
   };
+  const missingInstalledEntries: Array<{
+    rawPluginId: string;
+    downloadUrl?: string;
+  }> = [];
   const installedPluginEntries: InstalledPluginEntry[] = (() => {
     // 1. 新版插件服务返回精确的 installed 标识列表，兼容单/多 .zip 合集包与普通 .pkg URL。
     if (hasInstalledList) {
       return plugins.flatMap((plugin, index) => {
         const rawPluginId = getRawPluginIdFromSystemToolId(plugin.pluginId);
+        const downloadUrl = resolvePluginDownloadUrl({
+          rawPluginId,
+          index,
+          downloadUrls,
+          pluginsLength: plugins.length,
+          chunkUrlByRawPluginId
+        });
         const installedItem = installedByRawId.get(rawPluginId);
         if (!installedItem) {
+          missingInstalledEntries.push({
+            rawPluginId,
+            downloadUrl
+          });
           return [];
         }
         return [
@@ -213,13 +228,7 @@ async function handler(
             plugin,
             rawPluginId,
             installedItem,
-            downloadUrl: resolvePluginDownloadUrl({
-              rawPluginId,
-              index,
-              downloadUrls,
-              pluginsLength: plugins.length,
-              chunkUrlByRawPluginId
-            })
+            downloadUrl
           }
         ];
       });
@@ -358,7 +367,25 @@ async function handler(
     );
   }
 
-  const allFailed = [...failed, ...localWriteFailures];
+  const failedUrlSet = new Set(failed.map((item) => item.url));
+  const missingInstalledFailures: Array<{
+    url: string;
+    reason: I18nStringType;
+  }> = [];
+  if (hasInstalledList && missingInstalledEntries.length > 0) {
+    const missingReason = await resolveI18nStringFromKey(TEAM_PLUGIN_SOURCE_VERIFY_FAILED_I18N_KEY);
+    for (const entry of missingInstalledEntries) {
+      const targetUrl = entry.downloadUrl ?? entry.rawPluginId;
+      if (failedUrlSet.has(targetUrl)) continue;
+      failedUrlSet.add(targetUrl);
+      missingInstalledFailures.push({
+        url: targetUrl,
+        reason: missingReason
+      });
+    }
+  }
+
+  const allFailed = [...failed, ...localWriteFailures, ...missingInstalledFailures];
   if (allFailed.length > 0) {
     // 全量失败时返回可读的 HTTP 500 业务异常；部分成功则与 admin 接口对齐，返回 200 + installed/failed 供前端展示明细。
     if (committedEntries.length === 0) {

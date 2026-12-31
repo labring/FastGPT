@@ -114,6 +114,44 @@ export const resolveBatchDownloadEntries = async ({
   return entries;
 };
 
+export type GuardedReadableStream = {
+  stream: Readable;
+  getEarlyError: () => unknown;
+  /** 停止记录提前错误并保留无害 error 兜底监听，防止流销毁期未处理事件击穿进程。 */
+  detach: () => void;
+  destroySafely: (error?: Error) => void;
+};
+
+/**
+ * 在 Readable 被消费前立即绑定 error 监听，记录提前错误并避免 Unhandled 'error' event 击穿进程。
+ */
+export const guardReadableBeforeConsume = (stream: Readable): GuardedReadableStream => {
+  let earlyError: unknown;
+  let active = true;
+
+  const onError = (error: unknown) => {
+    if (active && earlyError === undefined) {
+      earlyError = error;
+    }
+  };
+
+  stream.on('error', onError);
+
+  return {
+    stream,
+    getEarlyError: () => earlyError ?? stream.errored ?? undefined,
+    detach: () => {
+      active = false;
+    },
+    destroySafely: (error?: Error) => {
+      active = false;
+      if (!stream.destroyed) {
+        stream.destroy(error);
+      }
+    }
+  };
+};
+
 const getAbortReason = (signal: AbortSignal) =>
   signal.reason instanceof Error ? signal.reason : new Error('Marketplace archive aborted');
 
@@ -135,8 +173,10 @@ export const writeMarketplacePluginsZip = async ({
   prefetchedFirstStream?: Readable;
 }): Promise<void> => {
   const archive = new ZipArchive({ store: true });
-  let currentStream: Readable | undefined;
-  let unusedPrefetchedStream = prefetchedFirstStream;
+  let currentGuard: GuardedReadableStream | undefined;
+  let unusedPrefetchedGuard = prefetchedFirstStream
+    ? guardReadableBeforeConsume(prefetchedFirstStream)
+    : undefined;
   let stopped = false;
   let rejectFailure!: (error: unknown) => void;
   const failure = new Promise<never>((_, reject) => {
@@ -149,9 +189,10 @@ export const writeMarketplacePluginsZip = async ({
     if (stopped) return;
     stopped = true;
     rejectFailure(error);
-    unusedPrefetchedStream?.destroy();
-    unusedPrefetchedStream = undefined;
-    currentStream?.destroy();
+    unusedPrefetchedGuard?.destroySafely();
+    unusedPrefetchedGuard = undefined;
+    currentGuard?.destroySafely();
+    currentGuard = undefined;
     archive.unpipe(destination);
     archive.destroy();
   };
@@ -172,29 +213,40 @@ export const writeMarketplacePluginsZip = async ({
       if (signal.aborted) throw getAbortReason(signal);
       const entry = entries[index];
 
-      if (index === 0 && unusedPrefetchedStream) {
-        currentStream = unusedPrefetchedStream;
-        unusedPrefetchedStream = undefined;
+      if (index === 0 && unusedPrefetchedGuard) {
+        currentGuard = unusedPrefetchedGuard;
+        unusedPrefetchedGuard = undefined;
       } else {
-        currentStream = await Promise.race([
+        currentGuard = await Promise.race([
           openEntryStream(entry.objectKey, signal).then((stream) => {
-            currentStream = stream;
+            const streamGuard = guardReadableBeforeConsume(stream);
+            currentGuard = streamGuard;
             if (stopped || signal.aborted) {
-              stream.destroy();
+              streamGuard.destroySafely();
             }
-            return stream;
+            return streamGuard;
           }),
           failure
         ]);
       }
 
       if (signal.aborted) throw getAbortReason(signal);
+      const earlyStreamError = currentGuard.getEarlyError();
+      if (earlyStreamError !== undefined) {
+        throw earlyStreamError;
+      }
 
+      const currentStream = currentGuard.stream;
+      if (currentStream.destroyed && !currentStream.readableEnded) {
+        throw new Error('Marketplace entry stream closed before consumption');
+      }
+
+      currentGuard.detach();
       const sourceFinished = finished(currentStream, { cleanup: true });
       void sourceFinished.catch(fail);
       archive.append(currentStream, { name: entry.entryName, store: true });
       await Promise.race([sourceFinished, failure]);
-      currentStream = undefined;
+      currentGuard = undefined;
     }
 
     const finalized = archive.finalize();

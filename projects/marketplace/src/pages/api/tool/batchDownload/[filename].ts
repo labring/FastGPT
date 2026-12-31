@@ -11,9 +11,11 @@ import { increaseDownloadCount } from '@/service/downloadCount';
 import { getLogger, LogCategories } from '@/service/logger';
 import { downloadStreamFromS3 } from '@/service/s3';
 import {
+  guardReadableBeforeConsume,
   MarketplaceToolsNotFoundError,
   resolveBatchDownloadEntries,
-  writeMarketplacePluginsZip
+  writeMarketplacePluginsZip,
+  type GuardedReadableStream
 } from '@/service/tool/archive';
 import { z } from 'zod';
 
@@ -90,7 +92,7 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
   })();
 
   const abortContext = createClientAbortController(req, res);
-  let firstStream: Awaited<ReturnType<typeof downloadStreamFromS3>> | undefined;
+  let firstStreamGuard: GuardedReadableStream | undefined;
 
   try {
     const entries = await resolveBatchDownloadEntries({ toolIds, type });
@@ -98,21 +100,29 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
       return;
     }
 
-    // 1. 先预打开首个 S3 对象流；若失败则仍处于 JSON 响应阶段，避免向客户端输出损坏的 ZIP。
-    firstStream = await downloadStreamFromS3(entries[0].objectKey, abortContext.signal);
+    // 1. 先预打开首个 S3 对象流并立即绑定预消费 error 监听；若失败则仍处于 JSON 响应阶段，避免向客户端输出损坏的 ZIP。
+    const firstStream = await downloadStreamFromS3(entries[0].objectKey, abortContext.signal);
+    firstStreamGuard = guardReadableBeforeConsume(firstStream);
     if (abortContext.signal.aborted || res.destroyed) {
-      firstStream.destroy();
+      firstStreamGuard.destroySafely();
       return;
     }
+    const earlyFirstStreamError = firstStreamGuard.getEarlyError();
+    if (earlyFirstStreamError !== undefined) {
+      throw earlyFirstStreamError;
+    }
 
-    // 2. 确认可开始传输后再累计下载次数。
+    // 2. 确认可开始传输后再累计下载次数；每次等待后检查断连与首流提前报错。
     for (const entry of entries) {
       await increaseDownloadCount(entry.toolId, entry.type);
-    }
-
-    if (abortContext.signal.aborted || res.destroyed) {
-      firstStream.destroy();
-      return;
+      if (abortContext.signal.aborted || res.destroyed) {
+        firstStreamGuard.destroySafely();
+        return;
+      }
+      const earlyDuringCountError = firstStreamGuard.getEarlyError();
+      if (earlyDuringCountError !== undefined) {
+        throw earlyDuringCountError;
+      }
     }
 
     // 3. 设置无压缩流式 ZIP 响应头并顺序写入所有 .pkg 文件。
@@ -127,16 +137,18 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
 
+    const prefetchedFirstStream = firstStreamGuard.stream;
+    firstStreamGuard.detach();
     await writeMarketplacePluginsZip({
       destination: res,
       entries,
       signal: abortContext.signal,
-      prefetchedFirstStream: firstStream,
+      prefetchedFirstStream,
       openEntryStream: downloadStreamFromS3
     });
-    firstStream = undefined;
+    firstStreamGuard = undefined;
   } catch (error) {
-    firstStream?.destroy();
+    firstStreamGuard?.destroySafely();
 
     if (abortContext.signal.aborted || res.destroyed) {
       return;

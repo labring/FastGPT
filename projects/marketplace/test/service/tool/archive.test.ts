@@ -227,4 +227,68 @@ describe('marketplace tool archive service', () => {
     await expect(writePromise).rejects.toThrow('client cancelled');
     expect(destroySpy).toHaveBeenCalled();
   });
+
+  it('catches pre-consume errors on prefetched and subsequent entry streams without unhandled error events', async () => {
+    const uncaughtErrors: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaughtErrors.push(error);
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      const earlyPrefetchedStream = new Readable({ read() {} });
+      const earlyError = new Error('prefetched stream broke');
+      const prefetchedPromise = writeMarketplacePluginsZip({
+        destination: new PassThrough(),
+        entries: [
+          {
+            toolId: 'tool-a',
+            type: 'tool',
+            objectKey: 'pkgs/tool-a.pkg',
+            entryName: 'tool-a.pkg'
+          }
+        ],
+        signal: new AbortController().signal,
+        prefetchedFirstStream: earlyPrefetchedStream,
+        openEntryStream: async () => new Readable({ read() {} })
+      });
+      earlyPrefetchedStream.destroy(earlyError);
+      await expect(prefetchedPromise).rejects.toThrow('prefetched stream broke');
+
+      const controller = new AbortController();
+      const secondStream = new Readable({ read() {} });
+      const destroySecondSpy = vi.spyOn(secondStream, 'destroy');
+      const firstStream = Readable.from([Buffer.from('ok')]);
+
+      const secondPromise = writeMarketplacePluginsZip({
+        destination: new PassThrough(),
+        entries: [
+          {
+            toolId: 'tool-a',
+            type: 'tool',
+            objectKey: 'pkgs/tool-a.pkg',
+            entryName: 'tool-a.pkg'
+          },
+          {
+            toolId: 'tool-b',
+            type: 'tool',
+            objectKey: 'pkgs/tool-b.pkg',
+            entryName: 'tool-b.pkg'
+          }
+        ],
+        signal: controller.signal,
+        prefetchedFirstStream: firstStream,
+        openEntryStream: async () => {
+          controller.abort(new Error('aborted during second stream open'));
+          secondStream.destroy(new Error('second stream destroyed by abort'));
+          return secondStream;
+        }
+      });
+
+      await expect(secondPromise).rejects.toThrow('aborted during second stream open');
+      expect(destroySecondSpy).toHaveBeenCalled();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uncaughtErrors).toEqual([]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+  });
 });

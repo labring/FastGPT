@@ -573,4 +573,73 @@ describe('install team plugin from URL handler', () => {
     expect(res.code).toBe(500);
     expect(mocks.addAuditLogs).not.toHaveBeenCalled();
   });
+
+  it('reports missing requested plugins when upstream returns installed list with empty failed array', async () => {
+    const zipUrl =
+      'https://marketplace.fastgpt.io/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=a,b';
+    const plugins = [
+      { pluginId: 'a', version: '1.0.0', etag: 'etag-a', permission: [] },
+      { pluginId: 'b', version: '1.0.0', etag: 'etag-b', permission: [] }
+    ];
+
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [{ pluginId: 'a', version: '1.0.0', etag: 'etag-a' }],
+      failed: []
+    });
+
+    const partialRes = await Call(handler, {
+      body: {
+        downloadUrls: [zipUrl],
+        plugins
+      }
+    });
+
+    expect(partialRes.code).toBe(200);
+    expect(partialRes.data).toEqual({
+      installed: [{ pluginId: 'a', version: '1.0.0', etag: 'etag-a' }],
+      failed: [
+        {
+          url: zipUrl,
+          reason: {
+            en: enApp.team_plugin_source_verify_failed,
+            'zh-CN': zhCNApp.team_plugin_source_verify_failed,
+            'zh-Hant': zhHantApp.team_plugin_source_verify_failed,
+            'ko-KR': koKRApp.team_plugin_source_verify_failed,
+            'tr-TR': trTRApp.team_plugin_source_verify_failed,
+            ar: arApp.team_plugin_source_verify_failed
+          }
+        }
+      ]
+    });
+    expect(mocks.addAuditLogs).toHaveBeenCalledTimes(1);
+    expect(mocks.addAuditLogs).toHaveBeenCalledWith([
+      {
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        params: { pluginId: 'a', version: '1.0.0' }
+      }
+    ]);
+
+    mocks.addAuditLogs.mockReset();
+    mocks.upsertTeamInstalledPluginPolicy.mockReset();
+    mocks.installPlugins.mockResolvedValueOnce({
+      installed: [],
+      failed: []
+    });
+
+    const totalMissingRes = await Call(handler, {
+      headers: { cookie: 'NEXT_LOCALE=zh-CN' },
+      body: {
+        downloadUrls: [zipUrl],
+        plugins
+      }
+    });
+
+    expect(totalMissingRes.code).toBe(500);
+    expect(totalMissingRes.error).toBeInstanceOf(UserError);
+    expect(totalMissingRes.error?.displayMessage).toBe(zhCNApp.team_plugin_source_verify_failed);
+    expect(mocks.upsertTeamInstalledPluginPolicy).not.toHaveBeenCalled();
+    expect(mocks.addAuditLogs).not.toHaveBeenCalled();
+  });
 });
