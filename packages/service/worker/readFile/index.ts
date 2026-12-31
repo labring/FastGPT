@@ -20,7 +20,8 @@ import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
-import { runWithWorkerLogger } from '../utils/logger';
+import { createWorkerLogger, runWithWorkerLogger } from '../utils/logger';
+import { handleEscapedLiteParseWasmTrap, isLiteParseWasmPoisoned } from './utils/LiteParse';
 
 type IncomingMessage = {
   id: string;
@@ -142,16 +143,55 @@ type ReadTaskState = {
   sourceMetadata?: MaterializedWorkerFile['metadata'];
 };
 
+type ActiveReadTaskContext = {
+  workerId: string;
+  extension: string;
+  bufferSize: number;
+};
+
+let lastWorkerId: string | undefined;
+let activeTaskContext: ActiveReadTaskContext | undefined;
+
+/**
+ * 拦截脱离 `parser.parse()` Promise 链的 LiteParse WASM trap（如 `queueMicrotask`、
+ * 未挂接 `.catch` 的内部 Promise 或 `FinalizationRegistry` 回调），将其收敛到活跃任务回退或后台抑制；
+ * 非 LiteParse 异常原样重新抛出，保持原有的 `worker.on('error')` 故障上报。
+ */
+const handleWorkerProcessError = (
+  error: unknown,
+  origin: 'uncaughtException' | 'unhandledRejection'
+) => {
+  const stage = handleEscapedLiteParseWasmTrap(error);
+  if (stage === 'unhandled') {
+    throw error;
+  }
+
+  const workerId = activeTaskContext?.workerId ?? lastWorkerId;
+  if (workerId && parentPort) {
+    const workerLogger = createWorkerLogger({ taskId: workerId, parentPort });
+    workerLogger.warn('Intercepted escaped LiteParse WASM runtime trap in readFile worker', {
+      eventName: 'worker.read_file.liteparse_escaped_wasm_trap',
+      origin,
+      stage,
+      extension: activeTaskContext?.extension,
+      bufferSize: activeTaskContext?.bufferSize,
+      error
+    });
+  }
+};
+
 /**
  * 解析输入缓冲并直接尾返回解析 Promise，避免外层异步帧或闭包在解析等待期间继续持有输入 Buffer。
  */
 const startReadTask = async ({
   props,
   state,
+  taskContext,
   uploadFile
 }: {
   props: IncomingMessage;
   state: ReadTaskState;
+  taskContext: ActiveReadTaskContext;
   uploadFile?: UploadFileHandler;
 }): Promise<ReadFileResponse> => {
   const loadedFile =
@@ -162,16 +202,20 @@ const startReadTask = async ({
   if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
   const sourceMetadata = loadedFile?.metadata;
+  const effectiveExtension = sourceMetadata?.extension ?? props.extension;
+  const effectiveBufferSize = loadedFile?.bufferSize ?? props.bufferSize;
   state.sourceMetadata = sourceMetadata;
+  taskContext.extension = effectiveExtension;
+  taskContext.bufferSize = effectiveBufferSize;
   // 解析墙钟时间包含解析器等待图片上传的时间，不含文件加载和 worker 启动。
   state.processingStartedAt = performance.now();
 
   return read(
     {
-      extension: sourceMetadata?.extension ?? props.extension,
+      extension: effectiveExtension,
       encoding: sourceMetadata?.encoding ?? props.encoding,
       // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-      buffer: Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? props.bufferSize)
+      buffer: Buffer.from(rawBuffer, 0, effectiveBufferSize)
     },
     {
       uploadFile,
@@ -203,6 +247,8 @@ const finishReadTask = ({
         id,
         type: 'success',
         processingDurationMs,
+        // LiteParse WASM 实例受损后主动请求主线程回收当前 worker，避免残留受损内存或后续 GC 二次 trap。
+        ...(isLiteParseWasmPoisoned() ? { recycleWorker: true } : {}),
         data: state.sourceMetadata ? { ...data, sourceMetadata: state.sourceMetadata } : data
       });
     })
@@ -211,6 +257,7 @@ const finishReadTask = ({
         id,
         type: 'error',
         data: error,
+        ...(isLiteParseWasmPoisoned() ? { recycleWorker: true } : {}),
         processingDurationMs:
           state.processingStartedAt === undefined
             ? undefined
@@ -220,24 +267,51 @@ const finishReadTask = ({
     .finally(cleanup);
 };
 
-parentPort?.on('message', (props: IncomingMessage) => {
-  if (isWorkerUploadFileResponse(props.type) || isLoadFileResponse(props.type)) {
-    return;
-  }
+if (parentPort) {
+  process.on('uncaughtException', (error) => {
+    handleWorkerProcessError(error, 'uncaughtException');
+  });
+  process.on('unhandledRejection', (reason) => {
+    handleWorkerProcessError(reason, 'unhandledRejection');
+  });
 
-  const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
-    taskId: props.id,
-    parentPort,
-    enabled: Boolean(props.imageKeyOptions?.prefix)
+  parentPort.on('message', (props: IncomingMessage) => {
+    if (isWorkerUploadFileResponse(props.type) || isLoadFileResponse(props.type)) {
+      return;
+    }
+
+    lastWorkerId = props.id;
+    const taskContext: ActiveReadTaskContext = {
+      workerId: props.id,
+      extension: props.extension,
+      bufferSize: props.bufferSize
+    };
+    activeTaskContext = taskContext;
+
+    const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
+      taskId: props.id,
+      parentPort,
+      enabled: Boolean(props.imageKeyOptions?.prefix)
+    });
+    const state: ReadTaskState = {};
+    const taskPromise = runWithWorkerLogger({ taskId: props.id, parentPort }, () =>
+      startReadTask({
+        props,
+        state,
+        taskContext,
+        uploadFile: uploadFileHandler.uploadFile
+      })
+    );
+    finishReadTask({
+      id: props.id,
+      state,
+      cleanup: () => {
+        if (activeTaskContext === taskContext) {
+          activeTaskContext = undefined;
+        }
+        uploadFileHandler.cleanup();
+      },
+      taskPromise
+    });
   });
-  const state: ReadTaskState = {};
-  const taskPromise = runWithWorkerLogger({ taskId: props.id, parentPort }, () =>
-    startReadTask({ props, state, uploadFile: uploadFileHandler.uploadFile })
-  );
-  finishReadTask({
-    id: props.id,
-    state,
-    cleanup: uploadFileHandler.cleanup,
-    taskPromise
-  });
-});
+}

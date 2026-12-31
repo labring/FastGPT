@@ -89,6 +89,7 @@ parentPort.on('message', (message) => {
         id,
         type: message.fail ? 'error' : 'success',
         processingDurationMs: message.processingDurationMs,
+        ...(message.recycleWorker ? { recycleWorker: true } : {}),
         data: message.fail ? 'simple failure' : { payload: message.payload }
       });
     }, message.delayMs || 0);
@@ -292,6 +293,45 @@ describe('worker/utils WorkerPool', () => {
       'Worker thread deleted',
       expect.objectContaining({ reason: 'resource_recycle' })
     );
+  });
+
+  it('worker 在任务回包中主动请求 recycleWorker 时，返回任务结果并回收受污染线程', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const logger = createLogger();
+    const pool = createPool<
+      { simple: true; payload: string; fail?: boolean; recycleWorker?: boolean },
+      { payload: string }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      logger
+    });
+
+    await expect(
+      pool.run({ simple: true, payload: 'fallback-ok', recycleWorker: true })
+    ).resolves.toEqual({ payload: 'fallback-ok' });
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({ reason: 'worker_recycle' })
+    );
+
+    // 失败回包同样触发回收，避免受损线程继续接单
+    await expect(
+      pool.run({ simple: true, payload: 'fallback-err', fail: true, recycleWorker: true })
+    ).rejects.toBe('simple failure');
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({ reason: 'worker_recycle' })
+    );
+
+    // 后续任务会在全新线程上正常执行并复用
+    await expect(pool.run({ simple: true, payload: 'fresh-worker' })).resolves.toEqual({
+      payload: 'fresh-worker'
+    });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].status).toBe('idle');
   });
 
   it('回收资源线程时等待终止完成后再派发等待任务并释放预留', async () => {

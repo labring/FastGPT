@@ -231,6 +231,7 @@ type WorkerResponse<T = any> = {
   type: string;
   requestId?: string;
   processingDurationMs?: number;
+  recycleWorker?: boolean;
   data: T;
 };
 
@@ -1065,7 +1066,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     // watch response
     worker.on('message', (message: WorkerResponse<Response>) => {
-      const { id, type, requestId, data, processingDurationMs } = message;
+      const { id, type, requestId, data, processingDurationMs, recycleWorker } = message;
       if (id !== item.id) {
         const error = new Error(`Worker response id mismatch: expected ${item.id}, received ${id}`);
         handleWorkerFailure({
@@ -1093,7 +1094,12 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       }
 
       if (type === 'success' || type === 'error') {
-        this.completeTask(item, { type, data, processingDurationMs });
+        this.completeTask(item, {
+          type,
+          data,
+          processingDurationMs,
+          recycleWorker: recycleWorker === true
+        });
       } else {
         const error = new Error(`Unknown worker response type: ${type}`);
         handleWorkerFailure({
@@ -1143,7 +1149,12 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
   private completeTask(
     item: WorkerQueueItem<Props>,
-    result: { type: 'success' | 'error'; data: unknown; processingDurationMs?: number }
+    result: {
+      type: 'success' | 'error';
+      data: unknown;
+      processingDurationMs?: number;
+      recycleWorker?: boolean;
+    }
   ) {
     const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
     if (!task) return;
@@ -1160,15 +1171,17 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     const deleteReason =
       item.envVersion !== this.workerEnvVersion
         ? 'config_change'
-        : item.tasksCompleted >= this.maxTasksPerWorker
-          ? 'max_tasks'
-          : this.shouldRecycleWorkerAfterTask?.({
-                taskType: task.taskType,
-                resourceBytes: task.resourceBytes,
-                processingDurationMs: result.processingDurationMs
-              })
-            ? 'resource_recycle'
-            : undefined;
+        : result.recycleWorker
+          ? 'worker_recycle'
+          : item.tasksCompleted >= this.maxTasksPerWorker
+            ? 'max_tasks'
+            : this.shouldRecycleWorkerAfterTask?.({
+                  taskType: task.taskType,
+                  resourceBytes: task.resourceBytes,
+                  processingDurationMs: result.processingDurationMs
+                })
+              ? 'resource_recycle'
+              : undefined;
     if (!deleteReason) {
       this.releaseReservedResourceBytes(task.resourceBytes);
     }
@@ -1464,6 +1477,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       | 'idle_timeout'
       | 'max_tasks'
       | 'resource_recycle'
+      | 'worker_recycle'
       | 'config_change'
       | 'terminated';
     heldResourceBytes?: number;
@@ -1494,6 +1508,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         reason === 'idle_timeout' ||
         reason === 'max_tasks' ||
         reason === 'resource_recycle' ||
+        reason === 'worker_recycle' ||
         reason === 'config_change' ||
         reason === 'terminated'
           ? 'worker_error'

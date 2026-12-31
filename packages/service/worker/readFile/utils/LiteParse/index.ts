@@ -13,12 +13,21 @@ type LiteParseInstance = InstanceType<LiteParseWasmModule['LiteParse']>;
 type LiteParsePoisonState = {
   // @llamaindex/liteparse-wasm 构造时会将实例注册到 FinalizationRegistry；
   // WASM trap 后跳过显式 free() 若放任 parser 被 GC，终结器仍会在 try/catch 之外调用
-  // 受损实例的 wasm.__wbg_liteparse_free。保留该单个实例的强引用直至当前 worker 线程被回收。
-  parser?: LiteParseInstance;
+  // 受损实例的 wasm.__wbg_liteparse_free。保留相关实例的强引用直至当前 worker 线程被回收。
+  retainedParsers: Set<LiteParseInstance>;
 };
 
+type ActiveLiteParseRun = {
+  parser: LiteParseInstance;
+  reject: (error: unknown) => void;
+};
+
+type EscapedLiteParseWasmTrapOutcome = 'active_parse' | 'background' | 'unhandled';
+
 let liteParseWasmModulePromise: Promise<LiteParseWasmModule> | undefined;
+let liteParseWasmLoaded = false;
 let liteParsePoisonState: LiteParsePoisonState | undefined;
+let activeLiteParseRun: ActiveLiteParseRun | undefined;
 
 /**
  * 判断错误是否为 LiteParse WASM 运行时 trap（如 Rust panic 触发的 `RuntimeError: unreachable`）。
@@ -38,7 +47,41 @@ export const isLiteParseWasmRuntimeError = (error: unknown): boolean => {
 
 /** 记录当前 worker 内的 WASM 污染状态，并可选保留触发 trap 的 parser 强引用以阻止 GC 终结器重入受损 WASM。 */
 const markLiteParseWasmPoisoned = (parser?: LiteParseInstance) => {
-  liteParsePoisonState = parser ? { parser } : {};
+  if (!liteParsePoisonState) {
+    liteParsePoisonState = { retainedParsers: new Set() };
+  }
+  if (parser) {
+    liteParsePoisonState.retainedParsers.add(parser);
+  }
+};
+
+/** 返回当前 worker 内的 LiteParse WASM 实例是否已因 runtime trap 被污染。 */
+export const isLiteParseWasmPoisoned = (): boolean => liteParsePoisonState !== undefined;
+
+/**
+ * 接管脱离 `parser.parse()` Promise 链逃逸的 LiteParse WASM trap（如 `queueMicrotask`、
+ * 未挂接 `.catch` 的内部 Promise 或 `FinalizationRegistry` 回调中的 `RuntimeError: unreachable`）。
+ *
+ * 仅当当前 worker 已加载或正在执行 LiteParse WASM 且错误属于 WASM runtime trap 时接管，
+ * 避免吞掉非 WASM 异常或其他解析模块的未捕获故障。
+ */
+export const handleEscapedLiteParseWasmTrap = (error: unknown): EscapedLiteParseWasmTrapOutcome => {
+  if (!isLiteParseWasmRuntimeError(error)) {
+    return 'unhandled';
+  }
+  if (!liteParseWasmLoaded && !activeLiteParseRun) {
+    return 'unhandled';
+  }
+
+  const activeRun = activeLiteParseRun;
+  markLiteParseWasmPoisoned(activeRun?.parser);
+  if (activeRun) {
+    activeLiteParseRun = undefined;
+    activeRun.reject(error);
+    return 'active_parse';
+  }
+
+  return 'background';
 };
 
 /**
@@ -56,10 +99,14 @@ const loadLiteParseWasm = () => {
       const wasmModule = await import('@llamaindex/liteparse-wasm');
       const wasmPath = workerRequire.resolve('@llamaindex/liteparse-wasm/liteparse_wasm_bg.wasm');
       const wasmBytes = await readFile(wasmPath);
+      liteParseWasmLoaded = true;
       await wasmModule.default({ module_or_path: wasmBytes });
       return wasmModule;
     } catch (error) {
       liteParseWasmModulePromise = undefined;
+      if (isLiteParseWasmRuntimeError(error)) {
+        markLiteParseWasmPoisoned();
+      }
       throw new Error('LiteParse WASM initialization failed', { cause: error });
     }
   })();
@@ -85,10 +132,15 @@ export const readPdfByLiteParse = async ({
   const pages: ParsedPage[] = [];
 
   for (let pageStart = 1; pageStart <= LITE_PARSE_MAX_PAGES; pageStart += LITE_PARSE_BATCH_PAGES) {
+    if (liteParsePoisonState) {
+      throw new WebAssembly.RuntimeError('LiteParse WASM instance poisoned after previous trap');
+    }
+
     const pageEnd = pageStart + LITE_PARSE_BATCH_PAGES - 1;
     let parser: LiteParseInstance | undefined;
     const result = await (async () => {
       let parseError: unknown;
+      let activeRun: ActiveLiteParseRun | undefined;
       try {
         parser = new LiteParse({
           ocrEnabled: false,
@@ -96,7 +148,18 @@ export const readPdfByLiteParse = async ({
           targetPages: `${pageStart}-${pageEnd}`,
           quiet: true
         });
-        return await parser.parse(buffer);
+        const currentParser = parser;
+        const escapedTrapPromise = new Promise<never>((_, reject) => {
+          activeRun = {
+            parser: currentParser,
+            reject
+          };
+          activeLiteParseRun = activeRun;
+        });
+        const parsePromise = parser.parse(buffer);
+        // 逃逸 trap 提前终止竞争后，原 parsePromise 仍可能延迟 reject；挂接空捕获避免二次 unhandledRejection。
+        void Promise.resolve(parsePromise).catch(() => undefined);
+        return await Promise.race([parsePromise, escapedTrapPromise]);
       } catch (error) {
         parseError = error;
         if (isLiteParseWasmRuntimeError(error)) {
@@ -106,6 +169,9 @@ export const readPdfByLiteParse = async ({
         }
         throw error;
       } finally {
+        if (activeRun && activeLiteParseRun === activeRun) {
+          activeLiteParseRun = undefined;
+        }
         // WASM trap 后跳过 parser.free()，避免二次 trap 覆盖原始 RuntimeError。
         if (parser && !isLiteParseWasmRuntimeError(parseError)) {
           try {

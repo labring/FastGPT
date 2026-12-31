@@ -211,4 +211,104 @@ describe('readPdfByLiteParse', () => {
 
     expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
   });
+
+  it('逃逸 WASM trap 发生时立即拒绝活跃解析、标记污染且忽略原 Promise 迟到拒绝', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const {
+      handleEscapedLiteParseWasmTrap: freshHandleEscapedTrap,
+      isLiteParseWasmPoisoned: freshIsPoisoned,
+      readPdfByLiteParse: freshReadPdfByLiteParse
+    } = await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+    // 未加载 LiteParse WASM 时，即使收到 WASM RuntimeError 也不应误吞或标记污染
+    expect(freshHandleEscapedTrap(new WebAssembly.RuntimeError('unreachable'))).toBe('unhandled');
+    expect(freshIsPoisoned()).toBe(false);
+
+    let rejectOriginal!: (error: unknown) => void;
+    mockLiteParseParse.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOriginal = reject;
+        })
+    );
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const parseTask = freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('corrupt pdf')
+      });
+
+      await vi.waitFor(() => expect(mockLiteParseParse).toHaveBeenCalledTimes(1));
+
+      // 非 WASM 异常保持 unhandled，不污染状态
+      expect(freshHandleEscapedTrap(new Error('non-wasm error'))).toBe('unhandled');
+      expect(freshIsPoisoned()).toBe(false);
+
+      const escapedTrap = new WebAssembly.RuntimeError('unreachable');
+      expect(freshHandleEscapedTrap(escapedTrap)).toBe('active_parse');
+      expect(freshIsPoisoned()).toBe(true);
+      await expect(parseTask).rejects.toBe(escapedTrap);
+      expect(mockLiteParseFree).not.toHaveBeenCalled();
+
+      // 后台终结器或二次微任务再次触发 trap 时只抑制并返回 background
+      expect(freshHandleEscapedTrap(new WebAssembly.RuntimeError('unreachable'))).toBe(
+        'background'
+      );
+      expect(freshIsPoisoned()).toBe(true);
+
+      // 原 parse Promise 迟到 reject 不应泄露为 unhandledRejection
+      rejectOriginal(new Error('late rejection'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('分批解析间隙被后台 trap 污染后，下一批直接短路不再构造新 LiteParse 实例', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const {
+      handleEscapedLiteParseWasmTrap: freshHandleEscapedTrap,
+      readPdfByLiteParse: freshReadPdfByLiteParse
+    } = await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+    mockLiteParseParse.mockImplementationOnce(async () => ({
+      text: 'page 1',
+      pages: [
+        {
+          pageNum: 1,
+          width: 1000,
+          height: 1000,
+          text: '',
+          textItems: [{ text: 'page 1', x: 10, y: 10, width: 50, height: 12 }]
+        }
+      ]
+    }));
+    mockLiteParseFree.mockImplementationOnce(() => {
+      // 模拟第一批释放期间外部终结器触发后台 trap 标记污染
+      expect(freshHandleEscapedTrap(new WebAssembly.RuntimeError('unreachable'))).toBe(
+        'background'
+      );
+    });
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('multi-batch pdf')
+      })
+    ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+
+    expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
+    expect(mockLiteParseParse).toHaveBeenCalledTimes(1);
+  });
 });
