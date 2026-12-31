@@ -35,12 +35,9 @@ export type ParsedAutoTagFilterValue = {
   filterTime?: number;
 };
 
-/** 可展示的标量值：非空字符串、有限数字与布尔值。对象与空串无法展示。 */
-const isDisplayableScalar = (value: unknown): value is string | number | boolean => {
-  if (typeof value === 'string') return value.trim().length > 0;
-  if (typeof value === 'number') return Number.isFinite(value);
-  return typeof value === 'boolean';
-};
+/** 非空字符串：字符串标签与数组标签的取值形态（空串渲染后与缺值无异）。 */
+const isDisplayableString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
 
 /** 时间取值：有限数字或可解析的日期字符串。 */
 const isDisplayableDatetimeValue = (value: unknown): boolean => {
@@ -54,16 +51,18 @@ const isDisplayableDatetimeValue = (value: unknown): boolean => {
 /** 集合 ID 取值：非空 ID 列表或 ID 字符串。 */
 const isDisplayableCollectionIdValue = (value: unknown): boolean => {
   if (Array.isArray(value)) {
-    return (
-      value.length > 0 && value.every((item) => typeof item === 'string' && item.trim().length > 0)
-    );
+    return value.length > 0 && value.every((item) => isDisplayableString(item));
   }
-  return typeof value === 'string' && value.trim().length > 0;
+  return isDisplayableString(value);
 };
 
 /**
- * 按标签类型校验值：数字与时间标签必须落在各自取值域内，字符串与数组标签接受可展示标量。
- * 数组值逐个元素检查，任一元素不可展示则整行不可展示。
+ * 按标签类型决定允许的值形态，与抽取层 `normalizeConditionValue` 同口径：
+ * - number：只接受有限数字或非空数值字符串；
+ * - datetime：只接受有限数字或可解析的日期字符串；
+ * - array：接受非空字符串列表（元素逐个校验）或单个非空字符串（`$contains` / `$notContains`）；
+ * - string 与未知类型：只接受非空字符串。
+ * 数组值只在 array 标签下合法：数字、日期与字符串标签收到数组一律整行跳过。
  */
 const isDisplayableTagValue = (tagType: string | undefined, value: unknown): boolean => {
   if (tagType === DatasetCollectionTagTypeEnum.number) {
@@ -76,11 +75,18 @@ const isDisplayableTagValue = (tagType: string | undefined, value: unknown): boo
   if (tagType === DatasetCollectionTagTypeEnum.datetime) {
     return isDisplayableDatetimeValue(value);
   }
-  return isDisplayableScalar(value);
+  if (tagType === DatasetCollectionTagTypeEnum.array) {
+    if (Array.isArray(value)) {
+      return value.length > 0 && value.every((item) => isDisplayableString(item));
+    }
+    return isDisplayableString(value);
+  }
+  return isDisplayableString(value);
 };
 
 /**
- * 条件行的值是否可展示：对象值与缺值的有值操作符都不可展示，
+ * 条件行的值是否可展示：取值形态按标签类型判定，
+ * 对象值、越界的数组值与缺值的有值操作符都不可展示，
  * 无值操作符（$empty / $notEmpty）与引用行保留原样展示。
  */
 const isDisplayableConditionValue = (condition: DatasetTagFilterCondition): boolean => {
@@ -101,10 +107,7 @@ const isDisplayableConditionValue = (condition: DatasetTagFilterCondition): bool
     return isDisplayableCollectionIdValue(value);
   }
 
-  // 数组值逐个元素检查。
-  if (Array.isArray(value)) {
-    return value.length > 0 && value.every((item) => isDisplayableScalar(item));
-  }
+  // 标签条件：取值形态按标签类型判定，数组只对 array 标签合法。
   return isDisplayableTagValue(tagType, value);
 };
 
