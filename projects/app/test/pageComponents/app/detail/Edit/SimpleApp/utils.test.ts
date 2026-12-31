@@ -246,7 +246,9 @@ describe('form2AppWorkflow model reference', () => {
         }),
         expect.objectContaining({
           key: NodeInputKeyEnum.collectionFilterMatch,
-          renderTypeList: ['datasetTagFilter', 'reference'],
+          // 控件类型与检索节点模板保持一致，手动条件仍是手动控件。
+          renderTypeList: ['datasetTagFilter', 'datasetTagFilterAuto', 'off', 'reference'],
+          selectedType: 'datasetTagFilter',
           value: form.dataset.collectionFilterMatch
         })
       ])

@@ -189,18 +189,17 @@ export const formatModels = ({
     defaultWhenEmpty?: boolean;
   }) => {
     if (!config) return;
-    const resolvedLegacyKey = legacyKey ?? 'model';
     const modelId = config[modelIdKey];
-    const model = config[resolvedLegacyKey];
+    const model = config[legacyKey];
     if (modelId === undefined && model === undefined && (!canMaterializeDefault || !featureEnabled))
       return;
     if (isDynamicModelValue(modelId)) {
-      delete config[resolvedLegacyKey];
+      delete config[legacyKey];
       return;
     }
     if (modelId === undefined && isDynamicModelValue(model)) {
       config[modelIdKey] = model;
-      delete config[resolvedLegacyKey];
+      delete config[legacyKey];
       return;
     }
 
@@ -212,7 +211,7 @@ export const formatModels = ({
       defaultWhenEmpty,
       feature
     });
-    delete config[resolvedLegacyKey];
+    delete config[legacyKey];
   };
 
   formatConfigModelReference({

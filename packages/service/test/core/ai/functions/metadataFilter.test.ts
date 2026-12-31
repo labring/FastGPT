@@ -172,6 +172,10 @@ describe('extractMetadataFilter', () => {
     const requestBody = createLLMResponseMock.mock.calls[0][0].body;
     expect(requestBody.model).toBe(llmModel);
     expect(requestBody.messages[0].role).toBe('system');
+    // 提示词里的操作符说明与执行器白名单同源：array 只支持包含与空值类操作符。
+    expect(requestBody.messages[0].content).toContain(
+      'array: $contains、$notContains、$empty、$notEmpty'
+    );
     const userPayload = JSON.parse(requestBody.messages[1].content);
     expect(userPayload.query).toBe('查询产品线 A 且评分大于 9 的材料');
     expect(userPayload.fields).toEqual([
@@ -571,5 +575,69 @@ describe('extractMetadataFilter', () => {
         teamId: 'team_1'
       })
     ).rejects.toThrow('llm down');
+  });
+
+  it('still extracts when the model output limit covers the whole context window', async () => {
+    // 内置默认模型就是 maxContext=16000、maxResponse=16000：
+    // 输出预留按原值扣减会把输入预算压到 0，自动过滤在调用模型前就被永久静默跳过。
+    const defaultLikeModel: LLMModelDataType = {
+      ...llmModel,
+      config: { ...llmModel.config, maxContext: 16000, maxResponse: 16000 }
+    };
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    createLLMResponseMock.mockResolvedValue(
+      llmResponse(
+        JSON.stringify({
+          logic: 'AND',
+          conditions: [{ tag: '产品线', tagType: 'string', op: '$eq', value: 'A' }]
+        })
+      )
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: defaultLikeModel,
+      teamId: 'team_1'
+    });
+
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+    expect(result?.value?.conditions).toEqual([
+      { tag: '产品线', tagType: 'string', op: '$eq', value: 'A' }
+    ]);
+  });
+
+  it('degrades to no filtering when the prompt exceeds the capped input budget', async () => {
+    const defaultLikeModel: LLMModelDataType = {
+      ...llmModel,
+      config: { ...llmModel.config, maxContext: 16000, maxResponse: 16000 }
+    };
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    // 预留输出后仍可用的输入预算为 9600 token（16000 减去封顶后的输出预留与安全余量）。
+    countGptMessagesTokensMock.mockResolvedValueOnce(12000);
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: defaultLikeModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the catalog read and the model call when the query is empty', async () => {
+    // 纯图片等无文本查询没有可抽取的语义：不读目录，也不发起模型调用。
+    const result = await extractMetadataFilter({
+      query: '   ',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(listForCatalogMock).not.toHaveBeenCalled();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,7 @@ import {
   DatasetSearchModeEnum,
   DatasetTagFilterVersionEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
@@ -42,6 +43,14 @@ import {
   splitPersistedReasoningEffort,
   stripToolInputDefaultMode
 } from '@fastgpt/global/core/app/formEdit/utils';
+
+/**
+ * 标签过滤输入的控件类型取自检索节点模板：
+ * 表单转图与画布模板共用同一份定义，避免自动过滤在物化后被固化为手动输入。
+ */
+const collectionFilterRenderTypeList = DatasetSearchModule.inputs.find(
+  (input) => input.key === NodeInputKeyEnum.collectionFilterMatch
+)?.renderTypeList ?? [FlowNodeInputTypeEnum.datasetTagFilter, FlowNodeInputTypeEnum.reference];
 
 /** 将简易应用的已存工作流还原为表单；标签过滤版本沿用默认的 structured。 */
 export const appWorkflow2Form = ({
@@ -625,7 +634,12 @@ export function form2AppWorkflow(
         },
         {
           key: NodeInputKeyEnum.collectionFilterMatch,
-          renderTypeList: [FlowNodeInputTypeEnum.datasetTagFilter, FlowNodeInputTypeEnum.reference],
+          renderTypeList: collectionFilterRenderTypeList,
+          // 自动过滤显式写入控件类型：selectedType 缺省时会在归一化阶段被固化为手动输入，
+          // 画布会同时渲染手动条件行与标签模型选择器，用户改写的手动条件还会被运行时的自动抽取忽略。
+          selectedType: isAutoDatasetTagFilterValue(formData.dataset.collectionFilterMatch)
+            ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+            : FlowNodeInputTypeEnum.datasetTagFilter,
           label: i18nT('workflow:tag_filter'),
           valueType: WorkflowIOValueTypeEnum.string,
           isPro: true,
