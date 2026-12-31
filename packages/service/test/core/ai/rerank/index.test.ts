@@ -90,7 +90,9 @@ describe('reRankRecall', () => {
         meta: { tokens: { input_tokens: body.documents.length + 1 } }
       };
     });
+    const onPartialUsage = vi.fn();
     const result = await reRankRecall({
+      onPartialUsage,
       model: buildModel({ batchSize: 64 }),
       query: 'q',
       documents
@@ -98,6 +100,7 @@ describe('reRankRecall', () => {
     expect(mockAxiosPost.mock.calls.map(([, body]) => body.documents.length)).toEqual([64, 1]);
     expect(result.results.map(({ id }) => id)).toEqual(documents.map(({ id }) => id).reverse());
     expect(result.inputTokens).toBe(67);
+    expect(onPartialUsage).not.toHaveBeenCalled();
     expect(mockCountPromptTokens).not.toHaveBeenCalled();
     expect(mockCountPromptTokensBatch).not.toHaveBeenCalled();
   });
@@ -186,23 +189,27 @@ describe('reRankRecall', () => {
   });
 
   it('后续批失败时停止请求，保留成功批用量，不返回部分排名', async () => {
-    const onBatchUsage = vi.fn();
+    const onPartialUsage = vi.fn();
     mockAxiosPost
       .mockResolvedValueOnce({
         results: [{ index: 0, relevance_score: 1 }],
         meta: { tokens: { input_tokens: 9 } }
+      })
+      .mockResolvedValueOnce({
+        results: [{ index: 0, relevance_score: 0.5 }],
+        meta: { tokens: { input_tokens: 8 } }
       })
       .mockRejectedValueOnce(new Error('upstream error'));
     await expect(
       reRankRecall({
         model: buildModel({ batchSize: 1 }),
         query: 'q',
-        onBatchUsage,
-        documents: ['a', 'b', 'c'].map((text) => ({ id: text, text }))
+        onPartialUsage,
+        documents: ['a', 'b', 'c', 'd'].map((text) => ({ id: text, text }))
       })
     ).rejects.toThrow('upstream error');
-    expect(mockAxiosPost).toHaveBeenCalledTimes(2);
-    expect(onBatchUsage).toHaveBeenCalledExactlyOnceWith(9);
+    expect(mockAxiosPost).toHaveBeenCalledTimes(3);
+    expect(onPartialUsage).toHaveBeenCalledExactlyOnceWith(17);
   });
 
   // ── 基础场景 ──────────────────────────────────────────────────────────────

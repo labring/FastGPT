@@ -158,7 +158,7 @@ export async function reRankRecall({
   timeoutMs,
   signal,
   onRequestStart,
-  onBatchUsage
+  onPartialUsage
 }: {
   model?: RerankModelDataType;
   query: string;
@@ -167,7 +167,8 @@ export async function reRankRecall({
   timeoutMs?: number;
   signal?: AbortSignal;
   onRequestStart?: () => void;
-  onBatchUsage?: (tokens: number) => void;
+  /** 仅异常退出时补报已完成的用量。正常返回时由 inputTokens 提供总量。 */
+  onPartialUsage?: (tokens: number) => void;
 }): Promise<ReRankCallResult> {
   const model = inputModel ?? (await getSystemModelHandle()).getDefaultModelData('rerank');
 
@@ -202,54 +203,58 @@ export async function reRankRecall({
     }
   }
 
-  for (const batch of batches) {
-    throwIfAborted(signal);
-    await assertTeamModelRuntimeLimit({ model });
-    throwIfAborted(signal);
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error('Rerank request timed out');
-    const texts = batch.map((doc) => doc.text);
-    for (const key of limitKeys) defaults[key] = texts.length;
-    onRequestStart?.();
-    const { data } = await getModelRequestClient(model)
-      .post<PostReRankResponse>(
-        axiosConfig.url,
-        {
-          model: model.model,
-          ...defaults,
-          query,
-          documents: texts
-        },
-        {
-          headers: axiosConfig.headers,
-          timeout: remaining,
-          signal
-        }
-      )
-      .catch((error) => {
-        logger.error('Rerank request failed', { error });
-        throw normalizeRelayNoChannelError(error);
-      });
+  try {
+    for (const batch of batches) {
+      throwIfAborted(signal);
+      await assertTeamModelRuntimeLimit({ model });
+      throwIfAborted(signal);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Rerank request timed out');
+      const texts = batch.map((doc) => doc.text);
+      for (const key of limitKeys) defaults[key] = texts.length;
+      onRequestStart?.();
+      const { data } = await getModelRequestClient(model)
+        .post<PostReRankResponse>(
+          axiosConfig.url,
+          {
+            model: model.model,
+            ...defaults,
+            query,
+            documents: texts
+          },
+          {
+            headers: axiosConfig.headers,
+            timeout: remaining,
+            signal
+          }
+        )
+        .catch((error) => {
+          logger.error('Rerank request failed', { error });
+          throw normalizeRelayNoChannelError(error);
+        });
 
-    const usage =
-      data?.meta?.tokens?.input_tokens ??
-      (data?.results?.length
-        ? await countPromptTokens(texts.join('\n') + query, {
-            source: 'rerank_usage_fallback'
-          })
-        : 0);
-    inputTokens += usage;
-    if (usage > 0) onBatchUsage?.(usage);
-    if (!data?.results?.length) {
-      logger.error('Rerank returned empty results');
-      return { results: [], inputTokens };
+      const usage =
+        data?.meta?.tokens?.input_tokens ??
+        (data?.results?.length
+          ? await countPromptTokens(texts.join('\n') + query, {
+              source: 'rerank_usage_fallback'
+            })
+          : 0);
+      inputTokens += usage;
+      if (!data?.results?.length) {
+        logger.error('Rerank returned empty results');
+        return { results: [], inputTokens };
+      }
+      throwIfAborted(signal);
+      for (const { index, relevance_score: score } of data.results) {
+        const doc = batch[index];
+        if (!doc || !Number.isFinite(score)) throw new Error('Invalid rerank result');
+        scores.set(doc.id, Math.max(scores.get(doc.id) ?? -Infinity, score));
+      }
     }
-    throwIfAborted(signal);
-    for (const { index, relevance_score: score } of data.results) {
-      const doc = batch[index];
-      if (!doc || !Number.isFinite(score)) throw new Error('Invalid rerank result');
-      scores.set(doc.id, Math.max(scores.get(doc.id) ?? -Infinity, score));
-    }
+  } catch (error) {
+    if (inputTokens > 0) onPartialUsage?.(inputTokens);
+    throw error;
   }
 
   const durationMs = Date.now() - start;

@@ -5,38 +5,50 @@ import { serviceEnv } from '../../../env';
 
 type RerankDocument = { id: string; text: string; datasetId: string };
 
-/**
- * 对原始文本和按知识库规则标准化的临时文本分别重排，逐条保留较高分。
- * 同义词准备或次路重排失败时保留基线；基线失败向上抛出，成功请求的 token 累加用于计费。
- */
-export const rerankDatasetWithSynonyms = async ({
-  model,
-  teamId,
-  query,
-  documents,
-  onSynonymRerankResult,
-  onBatchUsage,
-  stopSignal
-}: {
+type RerankOptions = {
   model?: RerankModelDataType;
   teamId: string;
   query: string;
   documents: RerankDocument[];
   onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
-  onBatchUsage?: (tokens: number) => void;
   stopSignal?: AbortSignal;
-}) => {
-  if (stopSignal?.aborted) {
-    return { results: [], inputTokens: 0 };
-  }
+};
 
-  const baselinePromise = reRankRecall({
-    model,
-    query,
-    documents: documents.map(({ id, text }) => ({ id, text })),
-    onBatchUsage,
-    signal: stopSignal
-  });
+/** 基线和同义词重排共用一次结算。失败或取消也只登记已完成请求的总量。 */
+export const rerankDatasetWithSynonyms = async ({
+  onUsage,
+  ...options
+}: RerankOptions & { onUsage?: (tokens: number) => void }) => {
+  let inputTokens = 0;
+  const rerank = async (query: string, documents: RerankDocument[]) => {
+    const response = await reRankRecall({
+      model: options.model,
+      query,
+      documents: documents.map(({ id, text }) => ({ id, text })),
+      signal: options.stopSignal,
+      onPartialUsage: (tokens) => {
+        inputTokens += tokens;
+      }
+    });
+    inputTokens += response.inputTokens;
+    return response.results;
+  };
+
+  try {
+    const results = await rankSynonymGroups(options, rerank);
+    return { results, inputTokens };
+  } finally {
+    if (inputTokens > 0) onUsage?.(inputTokens);
+  }
+};
+
+/** 逐条保留基线和同义词重排的较高分。次路失败保留基线，基线失败向上抛出。 */
+const rankSynonymGroups = async (
+  { teamId, query, documents, onSynonymRerankResult, stopSignal }: RerankOptions,
+  rerank: (query: string, documents: RerankDocument[]) => Promise<{ id: string; score?: number }[]>
+) => {
+  if (stopSignal?.aborted) return [];
+  const baselinePromise = rerank(query, documents);
   if (!serviceEnv.DATASET_SYNONYM_ENABLED || documents.length === 0) return baselinePromise;
 
   /** 按知识库读取当前规则并按转换后的问题分组；单个知识库配置读取异常时标记降级并保留原文输入。 */
@@ -93,7 +105,7 @@ export const rerankDatasetWithSynonyms = async ({
   });
   const baseline = await baselinePromise.catch((error) => {
     if (stopSignal?.aborted) {
-      return { results: [], inputTokens: 0 };
+      return [];
     }
     throw error;
   });
@@ -130,14 +142,8 @@ export const rerankDatasetWithSynonyms = async ({
   const responses = await Promise.all(
     changedGroups.map(async ({ query, documents }) => {
       try {
-        const res = await reRankRecall({
-          model,
-          query,
-          documents: documents.map(({ id, text }) => ({ id, text })),
-          onBatchUsage,
-          signal: stopSignal
-        });
-        if (!stopSignal?.aborted && documents.length > 0 && res.results.length === 0) {
+        const res = await rerank(query, documents);
+        if (!stopSignal?.aborted && documents.length > 0 && res.length === 0) {
           secondPassFailed = true;
         }
         return res;
@@ -145,7 +151,7 @@ export const rerankDatasetWithSynonyms = async ({
         if (!stopSignal?.aborted) {
           secondPassFailed = true;
         }
-        return { results: [], inputTokens: 0 };
+        return [];
       }
     })
   );
@@ -153,10 +159,10 @@ export const rerankDatasetWithSynonyms = async ({
     onSynonymRerankResult?.({ triggered: true, failed: configLoadFailed || secondPassFailed });
   }
 
-  // 4. 以基线分数为下限逐条保留较高分，并累加两路成功请求的 inputTokens。
-  const merged = new Map(baseline.results.map((result) => [result.id, result]));
+  // 4. 以基线分数为下限逐条保留较高分，保持降序。
+  const merged = new Map(baseline.map((result) => [result.id, result]));
   for (const response of responses) {
-    for (const result of response.results) {
+    for (const result of response) {
       const original = merged.get(result.id);
       if (
         originalTexts.has(result.id) &&
@@ -169,9 +175,5 @@ export const rerankDatasetWithSynonyms = async ({
     }
   }
 
-  return {
-    results: [...merged.values()].sort((left, right) => (right.score ?? 0) - (left.score ?? 0)),
-    inputTokens:
-      baseline.inputTokens + responses.reduce((total, response) => total + response.inputTokens, 0)
-  };
+  return [...merged.values()].sort((left, right) => (right.score ?? 0) - (left.score ?? 0));
 };

@@ -7,67 +7,26 @@ import { concatWeightedRecallLists, removeDuplicateSearchResults } from './resul
 import { rerankDatasetWithSynonyms } from '../../synonym/rerank';
 import { trackDatasetRerankPerf } from '../../../../common/opsPerf/datasetSearch';
 
-const datasetDataReRank = async ({
-  rerankModel,
-  data,
-  query,
-  teamId,
-  onSynonymRerankResult,
-  onUsage,
-  stopSignal
-}: {
-  rerankModel?: RerankModelDataType;
-  data: SearchDataResponseItemType[];
-  query: string;
-  teamId: string;
-  onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
-  onUsage?: (inputTokens: number) => void;
-  stopSignal?: AbortSignal;
-}): Promise<{
-  results: SearchDataResponseItemType[];
-  inputTokens: number;
-}> => {
-  // 归集器接收累计值。基线和同义词各批成功即登记，避免后续异常或取消丢失用量。
-  let completedTokens = 0;
-  const { results, inputTokens } = await rerankDatasetWithSynonyms({
-    onBatchUsage: (tokens) => {
-      completedTokens += tokens;
-      onUsage?.(completedTokens);
-    },
-    model: rerankModel,
-    teamId,
-    query,
-    stopSignal,
-    documents: data.map((item) => ({
-      id: item.id,
-      datasetId: String(item.datasetId),
-      text: `${formatMediaChunkContextText({ q: item.q, metadata: item.metadata })}\n${item.a}`.trim()
-    })),
-    onSynonymRerankResult
-  });
+const toRerankDocument = ({ id, datasetId, q, a, metadata }: SearchDataResponseItemType) => ({
+  id,
+  datasetId: String(datasetId),
+  text: `${formatMediaChunkContextText({ q, metadata })}\n${a}`.trim()
+});
 
-  if (results.length === 0) {
-    return Promise.reject('Rerank error');
+/** 恢复原召回项和重排名次。模型返回的索引已经在重排层映射为原文 ID。 */
+const applyRerankScores = (
+  candidates: SearchDataResponseItemType[],
+  scores: { id: string; score?: number }[]
+): SearchDataResponseItemType[] => {
+  const byId = new Map<string, SearchDataResponseItemType>();
+  for (const item of candidates) {
+    if (!byId.has(item.id)) byId.set(item.id, item);
   }
-
-  // add new score to data
-  const mergeResult = results
-    .map((item, index) => {
-      const target = data.find((dataItem) => dataItem.id === item.id);
-      if (!target) return null;
-      const score = item.score || 0;
-
-      return {
-        ...target,
-        score: [{ type: SearchScoreTypeEnum.reRank, value: score, index }]
-      };
-    })
-    .filter(Boolean) as SearchDataResponseItemType[];
-
-  return {
-    results: mergeResult,
-    inputTokens
-  };
+  return scores.flatMap(({ id, score }, index) => {
+    const item = byId.get(id);
+    if (!item) return [];
+    return [{ ...item, score: [{ type: SearchScoreTypeEnum.reRank, value: score ?? 0, index }] }];
+  });
 };
 
 /**
@@ -101,12 +60,13 @@ export const reRankSearchResults = async ({
   inputTokens: number;
   usingReRank: boolean;
 }> => {
+  const fallback = (inputTokens = 0) => ({
+    results: textRecallResults,
+    inputTokens,
+    usingReRank: false
+  });
   if (!usingReRank || !query || textRecallResults.length === 0 || stopSignal?.aborted) {
-    return {
-      results: textRecallResults,
-      inputTokens: 0,
-      usingReRank: false
-    };
+    return fallback();
   }
 
   // mixed 模式先完成 embedding/fullText 的 RRF 融合，再在这里按融合顺序截断；
@@ -122,60 +82,42 @@ export const reRankSearchResults = async ({
       candidateCount: candidates.length
     },
     async ({ onSynonymRerankResult, recordResult, recordFallback }) => {
+      let inputTokens = 0;
       try {
-        const { results: reRankResults, inputTokens } = await datasetDataReRank({
+        const { results } = await rerankDatasetWithSynonyms({
           teamId,
-          rerankModel,
+          model: rerankModel,
           query,
-          data: candidates,
+          documents: candidates.map(toRerankDocument),
           onSynonymRerankResult,
-          onUsage,
+          onUsage: (tokens) => {
+            inputTokens = tokens;
+            onUsage?.(tokens);
+          },
           stopSignal
         });
+        if (stopSignal?.aborted) return fallback(inputTokens);
+        if (!results.length) throw new Error('Rerank error');
         recordResult({ inputTokens });
 
-        if (stopSignal?.aborted) {
-          return {
-            results: textRecallResults,
-            inputTokens,
-            usingReRank: false
-          };
-        }
-
-        if (rerankWeight === 1) {
-          return {
-            results: reRankResults,
-            inputTokens,
-            usingReRank: true
-          };
-        }
-
-        // 只融合送入重排的候选：超出部分没有重排分，会被按重排分过滤的阈值直接放行。
+        const ranked = applyRerankScores(candidates, results);
+        // 只融合送入重排的候选，避免无重排分的项绕过相似度阈值。
         return {
-          results: concatWeightedRecallLists([
-            { weight: 1 - rerankWeight, list: candidates },
-            { weight: rerankWeight, list: reRankResults }
-          ]),
+          results:
+            rerankWeight === 1
+              ? ranked
+              : concatWeightedRecallLists([
+                  { weight: 1 - rerankWeight, list: candidates },
+                  { weight: rerankWeight, list: ranked }
+                ]),
           inputTokens,
           usingReRank: true
         };
       } catch (error) {
-        if (stopSignal?.aborted) {
-          return {
-            results: textRecallResults,
-            inputTokens: 0,
-            usingReRank: false
-          };
-        }
-        if (throwOnError) {
-          throw error;
-        }
+        if (stopSignal?.aborted) return fallback(inputTokens);
+        if (throwOnError) throw error;
         recordFallback();
-        return {
-          results: textRecallResults,
-          inputTokens: 0,
-          usingReRank: false
-        };
+        return fallback(inputTokens);
       }
     }
   );
