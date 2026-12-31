@@ -5,6 +5,7 @@ import {
   UserConfigError,
   UserError
 } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 
 const WORKER_NETWORK_ERROR_CODES = [
   'ENOTFOUND',
@@ -54,9 +55,6 @@ export type WorkerCallbackErrorSnapshot = {
   errorMeta?: WorkerErrorMeta;
   identity?: WorkerErrorIdentity;
 };
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isWorkerSerializedErrorKind = (value: unknown): value is WorkerSerializedErrorKind =>
   value === 'Error' ||
