@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
+import { InvalidStorageObjectKeyError } from '@fastgpt-sdk/storage';
+import {
+  isFileNotFoundError,
+  isInvalidStorageObjectKeyError
+} from '@fastgpt/service/common/s3/utils/assert';
 
 describe('isFileNotFoundError', () => {
   it('recognizes provider-neutral 404 response shapes', () => {
@@ -36,6 +40,38 @@ describe('isFileNotFoundError', () => {
           $metadata: { httpStatusCode: 404 }
         })
       )
+    ).toBe(false);
+  });
+});
+
+describe('isInvalidStorageObjectKeyError', () => {
+  it('recognizes SDK instances and cross-bundle error shapes', () => {
+    expect(
+      isInvalidStorageObjectKeyError(
+        new InvalidStorageObjectKeyError({ field: 'key', reason: 'empty_path_segment' })
+      )
+    ).toBe(true);
+    expect(
+      isInvalidStorageObjectKeyError(
+        Object.assign(new Error('Invalid key'), {
+          name: InvalidStorageObjectKeyError.name,
+          field: 'key',
+          reason: 'dot_path_segment'
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('rejects unrelated errors and incomplete error shapes', () => {
+    expect(isInvalidStorageObjectKeyError(undefined)).toBe(false);
+    expect(isInvalidStorageObjectKeyError(null)).toBe(false);
+    expect(isInvalidStorageObjectKeyError('InvalidStorageObjectKeyError')).toBe(false);
+    expect(isInvalidStorageObjectKeyError(new Error('Invalid key'))).toBe(false);
+    expect(
+      isInvalidStorageObjectKeyError({
+        name: InvalidStorageObjectKeyError.name,
+        field: 'key'
+      })
     ).toBe(false);
   });
 });

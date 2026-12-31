@@ -1,5 +1,6 @@
 import {
   assertStorageObjectKey,
+  InvalidStorageObjectKeyError,
   type MultipartUploadPart,
   type S3MultipartUploadSession
 } from '@fastgpt-sdk/storage';
@@ -58,6 +59,21 @@ export const getExpectedMultipartPartLength = ({
     throw new Error('Multipart part number is out of range');
   }
   return partNumber === partCount ? totalSize - partSize * (partCount - 1) : partSize;
+};
+
+/** 判断是否为对象存储 SDK 抛出的非法对象键错误（兼容跨 bundle / 跨 realm 实例）。 */
+export const isInvalidStorageObjectKeyError = (error: unknown): boolean => {
+  if (error instanceof InvalidStorageObjectKeyError) return true;
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === InvalidStorageObjectKeyError.name &&
+    'field' in error &&
+    typeof error.field === 'string' &&
+    'reason' in error &&
+    typeof error.reason === 'string'
+  );
 };
 
 /** 将对象存储返回的常见“对象不存在”错误转换为可幂等处理的判断结果。 */
