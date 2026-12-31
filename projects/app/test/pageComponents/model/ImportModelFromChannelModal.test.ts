@@ -10,6 +10,9 @@ const apiMocks = vi.hoisted(() => ({
   getImportPreviewFromChannel: vi.fn(),
   getModelTemplates: vi.fn(),
   postImportModelsFromChannel: vi.fn(),
+  getModelPresetStatus: vi.fn(),
+  postSyncModelPresets: vi.fn(),
+  postUploadModelPresets: vi.fn(),
   testModelChannel: vi.fn(),
   toast: vi.fn()
 }));
@@ -81,6 +84,40 @@ vi.mock('@chakra-ui/react', () => {
 });
 
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
+  default: ({
+    Button,
+    menuList
+  }: {
+    Button: React.ReactNode;
+    menuList: Array<{
+      children: Array<{ label: React.ReactNode; onClick?: () => void; disabled?: boolean }>;
+    }>;
+  }) =>
+    React.createElement(
+      'div',
+      { 'data-testid': 'model-preset-menu' },
+      Button,
+      ...menuList.flatMap((group, gi) =>
+        group.children.map((item, ci) =>
+          React.createElement(
+            'button',
+            {
+              key: `${gi}-${ci}`,
+              type: 'button',
+              disabled: item.disabled,
+              onClick: item.onClick
+            },
+            item.label
+          )
+        )
+      )
+    )
+}));
+vi.mock('@/web/common/system/useSystemStore', () => ({
+  useSystemStore: () => ({ feConfigs: { disableMarketplace: false } })
+}));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon/button', () => ({
   default: ({
@@ -242,6 +279,13 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  apiMocks.getModelPresetStatus.mockResolvedValue({
+    updatedAt: '2026-12-29T03:15:00.000Z',
+    modelCount: 248,
+    providerCount: 38,
+    marketplaceEnabled: true,
+    marketplaceReachable: true
+  });
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -465,7 +509,12 @@ describe('ImportModelFromChannelModal', () => {
     expect(toolbar?.firstElementChild?.textContent).toBe(
       'config_model:channel_import_channel:Import channel'
     );
-    expect(toolbar?.lastElementChild?.textContent).toBe('common:model.model_type');
+    if (channelType === 'system') {
+      expect(toolbar?.querySelector('[data-testid="model-preset-menu"]')).not.toBeNull();
+    } else {
+      expect(toolbar?.querySelector('[data-testid="model-preset-menu"]')).toBeNull();
+      expect(toolbar?.lastElementChild?.textContent).toBe('common:model.model_type');
+    }
     expect(host.textContent).not.toContain('installed-model');
     const scrollContainer = host.querySelector<HTMLDivElement>('[data-testid="virtual-list"]')!;
     Object.defineProperty(scrollContainer, 'clientHeight', { configurable: true, value: 64 });
@@ -535,6 +584,142 @@ describe('ImportModelFromChannelModal', () => {
     expect(apiMocks.toast).toHaveBeenCalledExactlyOnceWith({
       status: 'success',
       title: 'common:import_success'
+    });
+  });
+
+  it('preserves user selections and auto-fills newly matched presets after preset sync in system scope', async () => {
+    const matchedTemplate: AIModelDocumentDataType = {
+      model: 'gpt-6.3-astra',
+      name: 'GPT-6.3 Astra',
+      provider: 'OpenAI',
+      scope: ModelScopeEnum.system,
+      type: ModelTypeEnum.llm,
+      config: { maxContext: 1050000, maxResponse: 32000, quoteMaxToken: 100000 }
+    };
+
+    apiMocks.getImportPreviewFromChannel
+      .mockResolvedValueOnce({
+        items: [
+          {
+            providerModelSlug: 'gpt-6.3-astra',
+            candidate: {
+              category: 'blank',
+              modelData: {
+                provider: 'OpenAI',
+                type: ModelTypeEnum.llm
+              }
+            }
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            providerModelSlug: 'gpt-6.3-astra',
+            candidate: {
+              category: 'template',
+              template: { type: ModelTypeEnum.llm, model: 'gpt-6.3-astra' },
+              modelData: matchedTemplate
+            }
+          }
+        ]
+      });
+    apiMocks.getModelTemplates
+      .mockResolvedValueOnce({ models: [], providers: [] })
+      .mockResolvedValueOnce({
+        models: [matchedTemplate],
+        providers: [
+          {
+            provider: 'OpenAI',
+            value: { en: 'OpenAI', 'zh-CN': 'OpenAI' },
+            avatar: 'model/openai'
+          }
+        ]
+      });
+    apiMocks.postSyncModelPresets.mockResolvedValue({
+      status: 'updated',
+      updatedProviders: ['OpenAI'],
+      modelCount: 249,
+      providerCount: 38,
+      updatedAt: '2026-12-29T04:00:00.000Z'
+    });
+    apiMocks.postImportModelsFromChannel.mockResolvedValue({
+      results: [{ model: 'gpt-6.3-astra', status: 'success', modelId: 'created-astra' }]
+    });
+
+    const props = {
+      channelType: 'system' as const,
+      channels: [
+        {
+          id: 1,
+          name: 'OpenAI Channel',
+          status: 1,
+          protocol: { name: { en: 'OpenAI', 'zh-CN': 'OpenAI' }, avatar: 'model/openai' }
+        }
+      ],
+      installedModels: [],
+      providers: [],
+      createModelData: (): AIModelDocumentDataType => ({
+        model: '',
+        name: '',
+        provider: '',
+        scope: ModelScopeEnum.system,
+        type: ModelTypeEnum.llm,
+        config: { maxContext: 64000, maxResponse: 16000, quoteMaxToken: 64000 }
+      }),
+      onSuccess: vi.fn(async () => undefined),
+      onClose: vi.fn()
+    };
+    const getButton = (text: string) =>
+      [...host.querySelectorAll('button')].find(
+        (button) => button.textContent === text && !button.closest('[hidden]')
+      )!;
+
+    await act(async () => {
+      root.render(React.createElement(ImportModelFromChannelModal, props));
+      await flush();
+    });
+    await act(async () => getButton('choose channel').click());
+    await act(async () => {
+      getButton('config_model:next_step').click();
+      await flush();
+    });
+
+    // User checks the blank row and turns active off BEFORE syncing presets
+    const rowCheckbox = host.querySelector<HTMLInputElement>(
+      'input[aria-label="config_model:channel_import_model gpt-6.3-astra"]'
+    )!;
+    const rowActiveSwitch = host.querySelector<HTMLInputElement>(
+      'input[aria-label="config_model:model.active gpt-6.3-astra"]'
+    )!;
+    await act(async () => {
+      rowCheckbox.click();
+      rowActiveSwitch.click();
+    });
+    expect(rowCheckbox.checked).toBe(true);
+    expect(rowActiveSwitch.checked).toBe(false);
+
+    // Click "Sync from Marketplace" inside ModelPresetMenu
+    const syncButton = getButton('config_model:model_preset_sync_from_marketplace');
+    await act(async () => {
+      syncButton.click();
+      await flush();
+    });
+
+    expect(apiMocks.postSyncModelPresets).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getImportPreviewFromChannel).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getModelTemplates).toHaveBeenCalledTimes(2);
+    // Selection and manual active toggle MUST remain preserved
+    expect(rowCheckbox.checked).toBe(true);
+    expect(rowActiveSwitch.checked).toBe(false);
+
+    // Submitting now uses the newly matched preset template while keeping isActive: false
+    await act(async () => getButton('config_model:next_step').click());
+    await act(async () => getButton('common:Confirm').click());
+    expect(apiMocks.postImportModelsFromChannel).toHaveBeenCalledWith({
+      channelId: 1,
+      channelType: 'system',
+      models: [{ ...matchedTemplate, isActive: false }]
     });
   });
 });

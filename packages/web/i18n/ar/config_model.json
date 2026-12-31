@@ -422,5 +422,20 @@
   "replace_target_requires_audio": "يرجى اختيار نموذج لغوي يدعم التعرف على الصوت لاستبدال نموذج فهم الصوت لقاعدة المعرفة.",
   "replace_target_requires_video": "يرجى اختيار نموذج لغوي يدعم التعرف على الفيديو لاستبدال نموذج فهم الفيديو لقاعدة المعرفة.",
   "team_model_limit_exceeded": "تم بلوغ الحد الأقصى لنماذج الفريق. يرجى حذف النماذج غير المستخدمة أو التواصل مع المسؤول لتعديل الحصة.",
-  "team_channel_limit_exceeded": "تم بلوغ الحد الأقصى لقنوات الفريق. يرجى حذف القنوات غير المستخدمة أو التواصل مع المسؤول لتعديل الحصة."
+  "team_channel_limit_exceeded": "تم بلوغ الحد الأقصى لقنوات الفريق. يرجى حذف القنوات غير المستخدمة أو التواصل مع المسؤول لتعديل الحصة.",
+  "model_preset_entry": "قوالب النماذج",
+  "model_preset_updated_at": "محدّث {{time}} · {{count}} نموذج",
+  "model_preset_builtin_status": "افتراضي مدمج · {{count}} نموذج",
+  "model_preset_sync_from_marketplace": "مزامنة من السوق",
+  "model_preset_retry_sync": "إعادة المحاولة",
+  "model_preset_upload_package": "رفع حزمة الإعدادات (.zip / .pkg)",
+  "model_preset_upload_short": "رفع الإعدادات",
+  "model_preset_marketplace_unreachable": "يتعذر الاتصال بسوق الإضافات حالياً",
+  "model_preset_sync_updated": "تم تحديث إعدادات {{providerCount}} مزود (الإجمالي {{modelCount}} نموذج)",
+  "model_preset_sync_not_modified": "إعدادات النماذج محدثة بالفعل",
+  "model_preset_upload_success": "تم استيراد إعدادات {{providerCount}} مزود (الإجمالي {{modelCount}} نموذج)",
+  "model_preset_sync_failed": "فشلت مزامنة إعدادات النماذج",
+  "model_preset_upload_failed": "فشل رفع حزمة إعدادات النماذج",
+  "model_preset_syncing": "جارٍ المزامنة...",
+  "model_preset_uploading": "جارٍ الرفع..."
 }

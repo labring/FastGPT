@@ -12,6 +12,7 @@ import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './c
 import { resolveChannelForOperation } from './channel/resolve';
 import { getChannelCatalogForImport } from './channel/service';
 import { getModelProviders } from './provider/controller';
+import { ensureFreshModelProviders } from './provider/version';
 import { createModel, listCurrentBindingIds } from './service';
 import { refreshModelTemplates } from './template';
 import { classifyChannelModels, inferFastGPTProvider } from './importFromChannelUtils';
@@ -28,14 +29,15 @@ export const previewImportFromChannel = async ({
   teamId,
   tmbId
 }: ChannelImportScope): Promise<PreviewImportFromChannelResponse> => {
-  // 1. 并行读取渠道目录、当前作用域已安装模型和模板；渠道存在性与 501 归一化收口在渠道层。
+  // 1. 并行读取渠道目录、当前作用域已安装模型和模板；同步刷新 Provider 缓存以匹配最新预设。
   const [{ channel, channelModels, channelTypeName }, installedModels, templates] =
     await Promise.all([
       getChannelCatalogForImport({ channelId, channelType, tmbId }),
       channelType === 'team'
         ? getTeamModelHandle({ teamId }).then((handle) => handle.getTeamModels(tmbId))
         : getSystemModelHandle().then((handle) => handle.getSystemModels()),
-      refreshModelTemplates()
+      refreshModelTemplates(),
+      ensureFreshModelProviders()
     ]);
 
   // 2. 只在协议名与 FastGPT provider 名唯一相同时填 provider。

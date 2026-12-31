@@ -23,7 +23,8 @@ const marketplaceOperations = [
   ['/marketplace/api/tool/getDownloadUrl', 'get'],
   ['/marketplace/api/tool/getDownloadUrl', 'post'],
   ['/marketplace/api/tool/tags', 'get'],
-  ['/marketplace/api/tool/versions', 'get']
+  ['/marketplace/api/tool/versions', 'get'],
+  ['/marketplace/api/modelPreset/downloadZip', 'get']
 ] as const;
 
 describe('marketplace OpenAPI contracts', () => {
@@ -92,7 +93,7 @@ describe('marketplace OpenAPI contracts', () => {
       downloadCount: 0
     };
 
-    expect(MARKETPLACE_PLUGIN_TYPES).toEqual(['tool', 'moderation', 'externalDataset']);
+    expect(MARKETPLACE_PLUGIN_TYPES).toEqual(['tool', 'moderation', 'externalDataset', 'model']);
     expect(MarketplacePluginTypeReadSchema.parse('future')).toBe(UNKNOWN_ENUM_VALUE);
     expect(MarketplacePluginTypeStrictSchema.safeParse(UNKNOWN_ENUM_VALUE).success).toBe(false);
 
@@ -104,6 +105,7 @@ describe('marketplace OpenAPI contracts', () => {
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'externalDataset' }).type).toBe(
       'externalDataset'
     );
+    expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'model' }).type).toBe('model');
     expect(MarketplaceToolBaseSchema.parse({ ...baseRecord, type: 'future' }).type).toBe(
       UNKNOWN_ENUM_VALUE
     );

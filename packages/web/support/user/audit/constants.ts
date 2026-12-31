@@ -167,6 +167,9 @@ export const adminAuditLogMap = {
   },
   [AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM]: {
     typeLabel: i18nT('account_team:admin_recover_model_deprecation_inform')
+  },
+  [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_PRESETS]: {
+    typeLabel: i18nT('account_team:admin_update_model_presets')
   }
 };
 

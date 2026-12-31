@@ -340,7 +340,7 @@ export const buildMarketplaceDisplayTools = ({
 
   return tools
     .flatMap((tool): ToolCardItemType[] => {
-      if (tool.type === UNKNOWN_ENUM_VALUE) {
+      if (tool.type === UNKNOWN_ENUM_VALUE || tool.type === 'model') {
         return [];
       }
       // 兼容旧版未实现 type 筛选的远端市场：防止在外部知识库/内容审核 Tab 下错展示系统工具

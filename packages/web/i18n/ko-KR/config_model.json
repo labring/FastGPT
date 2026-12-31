@@ -422,5 +422,20 @@
   "replace_target_requires_audio": "데이터셋의 오디오 이해 모델을 교체하려면 오디오를 지원하는 언어 모델을 선택하세요.",
   "replace_target_requires_video": "데이터셋의 비디오 이해 모델을 교체하려면 비디오를 지원하는 언어 모델을 선택하세요.",
   "team_model_limit_exceeded": "팀 모델 개수 상한에 도달했습니다. 사용하지 않는 모델을 삭제하거나 관리자에게 할당량 조정을 요청하세요.",
-  "team_channel_limit_exceeded": "팀 채널 개수 상한에 도달했습니다. 사용하지 않는 채널을 삭제하거나 관리자에게 할당량 조정을 요청하세요."
+  "team_channel_limit_exceeded": "팀 채널 개수 상한에 도달했습니다. 사용하지 않는 채널을 삭제하거나 관리자에게 할당량 조정을 요청하세요.",
+  "model_preset_entry": "모델 프리셋",
+  "model_preset_updated_at": "{{time}} 업데이트 · {{count}}개 모델",
+  "model_preset_builtin_status": "기본 내장 · {{count}}개 모델",
+  "model_preset_sync_from_marketplace": "마켓플레이스에서 동기화",
+  "model_preset_retry_sync": "동기화 다시 시도",
+  "model_preset_upload_package": "프리셋 패키지 업로드 (.zip / .pkg)",
+  "model_preset_upload_short": "프리셋 업로드",
+  "model_preset_marketplace_unreachable": "마켓플레이스에 연결할 수 없습니다",
+  "model_preset_sync_updated": "{{providerCount}}개 공급자 프리셋을 업데이트했습니다 (총 {{modelCount}}개 모델)",
+  "model_preset_sync_not_modified": "이미 최신 모델 프리셋입니다",
+  "model_preset_upload_success": "{{providerCount}}개 공급자 프리셋을 가져왔습니다 (총 {{modelCount}}개 모델)",
+  "model_preset_sync_failed": "모델 프리셋 동기화에 실패했습니다",
+  "model_preset_upload_failed": "모델 프리셋 패키지 업로드에 실패했습니다",
+  "model_preset_syncing": "동기화 중...",
+  "model_preset_uploading": "업로드 중..."
 }

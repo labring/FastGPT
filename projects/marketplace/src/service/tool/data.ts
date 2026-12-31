@@ -3,7 +3,9 @@ import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketpl
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getDownloadCounts } from '../downloadCount';
+import { invalidateModelPresetZipCache } from '../modelPreset/zip';
 import { compareVersions, MARKETPLACE_TOOL_LIST_CACHE_TTL_MS, pluginRepo } from '../plugin/repo';
+import { getPkgDownloadURLByKey, getPkgObjectKey } from '../s3';
 import type { MarketplaceToolManifestSchemaType } from '../mongo/models/tool';
 
 export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
@@ -16,6 +18,7 @@ export type MarketplaceToolListDataItem = Omit<ToolDetailType, 'type'> & {
   readmeUrls?: Partial<Record<localeType, string>>;
   parentId?: string;
   source?: string;
+  meta?: Record<string, unknown>;
 };
 
 declare global {
@@ -38,7 +41,10 @@ export const getToolVersionList = async (toolId?: string, type?: MarketplacePlug
       toolId: record.pluginId,
       version: record.version,
       etag: record.etag,
-      type: record.type
+      type: record.type,
+      ...(record.type === 'model'
+        ? { downloadUrl: getPkgDownloadURLByKey(getPkgObjectKey(record)) }
+        : {})
     }));
 };
 
@@ -154,6 +160,18 @@ export const getToolList = async ({
     return getToolListFromRepo({ type, toolId, version, latestOnly: !version });
   }
 
+  if (type === 'model') {
+    const items = await getToolListFromRepo({ type: 'model', latestOnly: true });
+    return items.sort((a, b) => {
+      const orderA =
+        typeof a.meta?.order === 'number' ? a.meta.order : Number.MAX_SAFE_INTEGER;
+      const orderB =
+        typeof b.meta?.order === 'number' ? b.meta.order : Number.MAX_SAFE_INTEGER;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.toolId.localeCompare(b.toolId);
+    });
+  }
+
   if (type && type !== 'tool') {
     return getToolListFromRepo({ type, latestOnly: true });
   }
@@ -238,4 +256,5 @@ export const refreshToolList = async () => {
   global.toolListData = [];
   global.expire = new Date(0);
   pluginRepo.invalidateToolCache();
+  invalidateModelPresetZipCache();
 };

@@ -24,6 +24,12 @@ import type {
   UpdateSystemModelsWithJsonBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
 
+import type {
+  GetModelPresetStatusResponse,
+  SyncModelPresetsResponse,
+  UploadModelPresetsResponse
+} from '@fastgpt/global/openapi/core/ai/model/preset';
+
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import {
   GetModelIssuesResponseSchema,
@@ -198,3 +204,22 @@ export const putUpdateWithJson = (data: UpdateSystemModelsWithJsonBody) =>
 /** 更新系统默认模型配置 */
 export const putUpdateDefaultModels = (data: UpdateDefaultModelsBody) =>
   PUT({ url: `${coreModelPath}/updateDefault`, data });
+
+/** 获取模型预设同步状态与插件市场可达性 */
+export const getModelPresetStatus = () =>
+  GET<GetModelPresetStatusResponse>({ url: `${coreModelPath}/preset/status` });
+
+/** 从插件市场增量同步模型预设 */
+export const postSyncModelPresets = () =>
+  POST<SyncModelPresetsResponse>({
+    url: `${coreModelPath}/preset/sync`,
+    config: { timeout: 0 }
+  });
+
+/** 离线上传模型预设包（.zip / .pkg） */
+export const postUploadModelPresets = (formData: FormData) =>
+  POST<UploadModelPresetsResponse>({
+    url: `${coreModelPath}/preset/upload`,
+    data: formData,
+    config: { timeout: 0 }
+  });

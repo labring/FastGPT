@@ -704,5 +704,11 @@
   "audit_detail_deprecation_terminate_result": "Sonlandırılan Turlar: {{terminatedCount}}, Atlanan Turlar: {{skippedCount}}",
   "audit_deprecation_channel_sms": "SMS",
   "dataset_config_item_audioModel": "Ses Anlama Modeli",
-  "dataset_config_item_videoModel": "Video Anlama Modeli"
+  "dataset_config_item_videoModel": "Video Anlama Modeli",
+  "admin_update_model_presets": "Model Ön Ayarlarını Güncelle",
+  "audit_model_preset_source_marketplace": "Pazar Yeri Senkronizasyonu",
+  "audit_model_preset_source_upload": "Çevrimdışı Yükleme",
+  "audit_detail_model_preset_source": "Kaynak: {{source}}",
+  "audit_detail_model_preset_providers": "Güncellenen Sağlayıcılar ({{count}}): {{providers}}",
+  "audit_detail_model_preset_totals": "Mevcut Toplam: {{providerCount}} sağlayıcı, {{modelCount}} model"
 }

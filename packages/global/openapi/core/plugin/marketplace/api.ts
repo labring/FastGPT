@@ -61,6 +61,32 @@ export const MarketplaceToolDetailChildSchema = MarketplaceToolChildSchema.exten
 });
 export type MarketplaceToolDetailChildType = z.infer<typeof MarketplaceToolDetailChildSchema>;
 
+export const MarketplaceModelPresetSummarySchema = z.object({
+  model: z.string().meta({ example: 'gpt-6.3-astra', description: '模型 ID' }),
+  name: z.string().optional().meta({ example: 'gpt-6.3-astra', description: '模型展示名称' }),
+  type: z.string().meta({ example: 'llm', description: '模型类型' }),
+  maxContext: z.number().optional().meta({ example: 1050000, description: '上下文长度' }),
+  maxToken: z.number().optional().meta({ example: 8000, description: '最大 Token' }),
+  vision: z.boolean().optional().meta({ example: true, description: '是否支持视觉' }),
+  audio: z.boolean().optional().meta({ example: false, description: '是否支持音频' }),
+  video: z.boolean().optional().meta({ example: false, description: '是否支持视频' }),
+  reasoning: z.boolean().optional().meta({ example: true, description: '是否支持思考' }),
+  toolChoice: z.boolean().optional().meta({ example: true, description: '是否支持工具调用' })
+});
+export type MarketplaceModelPresetSummaryType = z.infer<typeof MarketplaceModelPresetSummarySchema>;
+
+export const MarketplaceModelPresetMetaSchema = z.object({
+  schemaVersion: z.number().optional().meta({ example: 1, description: '预设结构版本' }),
+  provider: z.string().meta({ example: 'OpenAI', description: '模型提供商标识' }),
+  order: z.number().optional().meta({ example: 1, description: '排序权重' }),
+  modelCount: z.number().meta({ example: 24, description: '模型预设数量' }),
+  models: z.array(MarketplaceModelPresetSummarySchema).meta({
+    example: [],
+    description: '模型预设摘要列表'
+  })
+});
+export type MarketplaceModelPresetMetaType = z.infer<typeof MarketplaceModelPresetMetaSchema>;
+
 export const MarketplaceToolBaseSchema = z.object({
   // 旧版市场响应可能省略 type（默认按 'tool' 兼容）；显式返回未知类型（如 'future'）时经共享读 Schema 降级为 'unknown'。
   type: MarketplacePluginTypeReadSchema.default('tool').meta({
@@ -126,6 +152,10 @@ export const MarketplaceToolBaseSchema = z.object({
   children: z.array(MarketplaceToolChildSchema).optional().meta({
     example: [],
     description: '工具集子工具列表'
+  }),
+  meta: z.record(z.string(), z.unknown()).optional().meta({
+    example: { provider: 'OpenAI', modelCount: 24 },
+    description: '插件类型扩展元信息（如模型预设提供商及模型摘要）'
   })
 });
 export type MarketplaceToolBaseType = z.infer<typeof MarketplaceToolBaseSchema>;
@@ -208,7 +238,7 @@ export const GetMarketplaceToolsBodySchema = createPaginationSchema({
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
     description:
-      '插件类型，支持系统工具 (tool)、内容审核 (moderation) 和第三方知识库 (externalDataset)'
+      '插件类型，支持系统工具 (tool)、内容审核 (moderation)、第三方知识库 (externalDataset) 和模型预设 (model)'
   }),
   searchKey: z.string().optional().meta({
     example: 'search',
@@ -261,7 +291,7 @@ export const GetMarketplaceToolDetailQuerySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool、moderation 或 externalDataset)'
+    description: '插件类型 (tool、moderation、externalDataset 或 model)'
   })
 });
 export type GetMarketplaceToolDetailQueryType = z.infer<typeof GetMarketplaceToolDetailQuerySchema>;
@@ -311,7 +341,7 @@ export const GetMarketplaceDownloadUrlsBodySchema = z.object({
     }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型（tool / moderation / externalDataset）；省略时默认查询系统工具'
+    description: '插件类型（tool / moderation / externalDataset / model）；省略时默认查询系统工具'
   })
 });
 export type GetMarketplaceDownloadUrlsBodyType = z.infer<
@@ -371,7 +401,7 @@ export const DeleteMarketplacePkgBodySchema = z.object({
   }),
   type: MarketplacePluginTypeStrictSchema.optional().meta({
     example: 'tool',
-    description: '插件类型 (tool、moderation 或 externalDataset)'
+    description: '插件类型 (tool、moderation、externalDataset 或 model)'
   }),
   etag: z.string().trim().min(1).optional().meta({
     example: 'abcdef123456',
@@ -428,7 +458,7 @@ export const GetMarketplaceToolVersionsQuerySchema = z.object({
   }),
   type: optionalFallbackEnum(MARKETPLACE_PLUGIN_TYPES).meta({
     example: 'tool',
-    description: '插件类型 (tool、moderation 或 externalDataset)'
+    description: '插件类型 (tool、moderation、externalDataset 或 model)'
   })
 });
 export type GetMarketplaceToolVersionsQueryType = z.infer<
@@ -444,6 +474,10 @@ export const MarketplaceToolVersionSchema = z.object({
   etag: z.string().optional().meta({
     example: 'sha256:abc123',
     description: '插件包内容标识'
+  }),
+  downloadUrl: z.string().optional().meta({
+    example: 'https://example.com/model-provider-openai.pkg',
+    description: '插件包下载地址（模型预设版本列表返回）'
   })
 });
 export type MarketplaceToolVersionType = z.infer<typeof MarketplaceToolVersionSchema>;

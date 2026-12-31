@@ -704,5 +704,11 @@
   "audit_detail_deprecation_terminate_result": "Terminated Runs: {{terminatedCount}}, Skipped Runs: {{skippedCount}}",
   "audit_deprecation_channel_sms": "SMS",
   "dataset_config_item_audioModel": "Audio Model",
-  "dataset_config_item_videoModel": "Video Model"
+  "dataset_config_item_videoModel": "Video Model",
+  "admin_update_model_presets": "Update Model Presets",
+  "audit_model_preset_source_marketplace": "Marketplace Sync",
+  "audit_model_preset_source_upload": "Offline Upload",
+  "audit_detail_model_preset_source": "Source: {{source}}",
+  "audit_detail_model_preset_providers": "Updated Providers ({{count}}): {{providers}}",
+  "audit_detail_model_preset_totals": "Current Total: {{providerCount}} providers, {{modelCount}} models"
 }

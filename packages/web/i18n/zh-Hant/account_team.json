@@ -704,5 +704,11 @@
   "audit_detail_deprecation_terminate_result": "終止輪次：{{terminatedCount}}，略過輪次：{{skippedCount}}",
   "audit_deprecation_channel_sms": "簡訊",
   "dataset_config_item_audioModel": "音訊理解模型",
-  "dataset_config_item_videoModel": "影片理解模型"
+  "dataset_config_item_videoModel": "影片理解模型",
+  "admin_update_model_presets": "更新模型預設",
+  "audit_model_preset_source_marketplace": "外掛市場同步",
+  "audit_model_preset_source_upload": "離線上傳",
+  "audit_detail_model_preset_source": "來源：{{source}}",
+  "audit_detail_model_preset_providers": "更新提供商（{{count}}）：{{providers}}",
+  "audit_detail_model_preset_totals": "目前總計：{{providerCount}} 個提供商，{{modelCount}} 個模型"
 }

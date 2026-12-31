@@ -51,6 +51,7 @@ import dynamic from 'next/dynamic';
 import ModelConfigForm, { type ModelConfigFormGetValues } from './ModelConfigForm';
 import ModelChannelModal, { ModelChannelSelector } from './ModelChannelModal';
 import ModelLinkedChannels from './ModelLinkedChannels';
+import ModelPresetMenu from './ModelPresetMenu';
 import { submitCreatedModel } from './submit';
 import ModelListFilters from '@/components/core/ai/ModelListFilters';
 import ModelCapabilityTags from '@/components/core/ai/ModelCapabilityTags';
@@ -543,6 +544,10 @@ const TemplateCreateModal = ({
     manual: false,
     errorToast: ''
   });
+  const handlePresetsUpdated = useCallback(async () => {
+    await refreshTemplates();
+    void onRefresh?.();
+  }, [onRefresh, refreshTemplates]);
 
   const installedModelNames = useMemo(
     () => new Set(installedModels.map((model) => model.model)),
@@ -709,6 +714,11 @@ const TemplateCreateModal = ({
                 onModelTypeChange={setTypeFilter}
                 search={templateSearch}
                 onSearchChange={setTemplateSearch}
+                actions={
+                  channelType === 'system' ? (
+                    <ModelPresetMenu onUpdated={handlePresetsUpdated} />
+                  ) : undefined
+                }
               />
               <Flex
                 borderWidth="1px"

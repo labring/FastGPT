@@ -348,4 +348,43 @@ describe('uploadMarketplacePkg', () => {
     );
     expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
   });
+
+  it('allows uploading type: model with official source and forbids community source', async () => {
+    const modelPresetInfo = {
+      type: 'model',
+      pluginId: 'model-provider-openai',
+      version: '1.0.0',
+      etag: 'm-etag-1',
+      name: { en: 'OpenAI', 'zh-CN': 'OpenAI' },
+      description: { en: 'OpenAI presets', 'zh-CN': 'OpenAI 预设' },
+      icon: 'https://cdn.example.com/logo.svg',
+      meta: { provider: 'OpenAI', order: 1, modelCount: 1, models: [] }
+    };
+    sdkMocks.parsePkg.mockResolvedValue([
+      {
+        info: modelPresetInfo,
+        files: {
+          logos: [createFile('logo.svg', '<svg />', 'image/svg+xml')]
+        }
+      },
+      null
+    ]);
+    s3Mocks.uploadPkgToS3.mockResolvedValue(undefined);
+    s3Mocks.uploadBufferToS3.mockResolvedValue(undefined);
+    dataMocks.refreshToolList.mockResolvedValue(undefined);
+
+    const { MarketplaceUploadForbiddenError, uploadMarketplacePkg } =
+      await import('../../../src/service/tool/upload');
+
+    await expect(
+      uploadMarketplacePkg({ buffer: Buffer.from('pkg'), source: 'community' })
+    ).rejects.toBeInstanceOf(MarketplaceUploadForbiddenError);
+    expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+
+    const result = await uploadMarketplacePkg({ buffer: Buffer.from('pkg'), source: 'official' });
+    expect(result.pluginId).toBe('model-provider-openai');
+    expect(result.source).toBe('official');
+    expect(s3Mocks.uploadPkgToS3).toHaveBeenCalledTimes(1);
+    expect(dataMocks.refreshToolList).toHaveBeenCalledTimes(1);
+  });
 });

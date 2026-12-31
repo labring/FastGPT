@@ -9,7 +9,10 @@ const multerMocks = vi.hoisted(() => ({
   clearDiskTempFiles: vi.fn()
 }));
 
-vi.mock('../../../../../src/service/tool/upload', () => uploadMocks);
+vi.mock('../../../../../src/service/tool/upload', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../../src/service/tool/upload')>()),
+  ...uploadMocks
+}));
 vi.mock('@fastgpt/service/common/file/multerCore', () => ({
   createMulter: () => multerMocks
 }));
@@ -158,6 +161,33 @@ describe('/api/admin/pkg/upload', () => {
     expect(res.body).toEqual({
       code: 503,
       message: 'Marketplace version lock busy for tool-a@1.0.0'
+    });
+  });
+
+  it('returns 403 when community token attempts to upload model preset package', async () => {
+    mockUploadForm();
+    const { MarketplaceUploadForbiddenError } =
+      await import('../../../../../src/service/tool/upload');
+    uploadMocks.uploadMarketplacePkg.mockRejectedValue(
+      new MarketplaceUploadForbiddenError(
+        'Model preset packages can only be uploaded with official token'
+      )
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer community-token' }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      code: 403,
+      message: 'Model preset packages can only be uploaded with official token'
     });
   });
 

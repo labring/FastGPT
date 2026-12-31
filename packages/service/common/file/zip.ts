@@ -3,6 +3,7 @@
  * 并作为 ZIP → `.tar.zst` 转码的唯一入口（如导入 Skill 包注入沙盒）。
  */
 import { PassThrough, Readable } from 'node:stream';
+import JSZip from 'jszip';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { fromRandomAccessReader, RandomAccessReader, type Entry, type ZipFile } from 'yauzl';
 import { normalizeArchiveEntryPath, type TarEntry } from './tarZst';
@@ -423,4 +424,44 @@ export async function* iterateRemoteZipAsTarEntries({
     }
     reader.dispose();
   }
+}
+
+export type ZipBufferEntry = {
+  name: string;
+  content: Buffer | Uint8Array | string;
+  date?: Date;
+};
+
+const DETERMINISTIC_ZIP_ENTRY_DATE = new Date('2026-01-01T00:00:00.000Z');
+
+/**
+ * 将一组内存文件确定性打包为 ZIP Buffer（供模型预设批量聚合下载等场景复用）。
+ */
+export async function createZipBuffer(
+  entries: readonly ZipBufferEntry[],
+  options: { compression?: 'STORE' | 'DEFLATE' } = {}
+): Promise<Buffer> {
+  const zip = new JSZip();
+  const sortedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const entry of sortedEntries) {
+    zip.file(entry.name, entry.content, {
+      date: entry.date ?? DETERMINISTIC_ZIP_ENTRY_DATE
+    });
+  }
+
+  return zip.generateAsync({
+    type: 'nodebuffer',
+    compression: options.compression ?? 'STORE'
+  });
+}
+
+export async function readZipEntries(buffer: Buffer): Promise<Map<string, Buffer>> {
+  const zip = await JSZip.loadAsync(buffer);
+  const result = new Map<string, Buffer>();
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (entry.dir) continue;
+    result.set(name, await entry.async('nodebuffer'));
+  }
+  return result;
 }

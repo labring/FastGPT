@@ -13,6 +13,8 @@ import {
 import { getCurrentRequestAbortController } from '@fastgpt/web/hooks/usePaginatedRequest';
 import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
+export const MODEL_PRESET_ZIP_DOWNLOAD_PATH = 'api/modelPreset/downloadZip';
+
 const requestMarketplace = async <T>(
   url: string,
   schema: z.ZodType<T>,

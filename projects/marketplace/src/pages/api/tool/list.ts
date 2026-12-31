@@ -27,6 +27,23 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
   return itemSource === source;
 };
 
+const getModelSearchText = (meta: Record<string, unknown> | undefined): string => {
+  if (!meta) return '';
+  const parts: string[] = [];
+  if (typeof meta.provider === 'string') {
+    parts.push(meta.provider);
+  }
+  if (Array.isArray(meta.models)) {
+    for (const model of meta.models) {
+      if (!model || typeof model !== 'object') continue;
+      const item = model as { model?: unknown; name?: unknown };
+      if (typeof item.model === 'string') parts.push(item.model);
+      if (typeof item.name === 'string') parts.push(item.name);
+    }
+  }
+  return parts.join(' ');
+};
+
 async function handler(
   req: ApiRequestProps<GetMarketplaceToolsBodyType, Record<string, never>>
 ): Promise<MarketplaceToolsResponseType> {
@@ -38,19 +55,24 @@ async function handler(
   const { searchKey, tags, source, type = 'tool' } = body;
 
   const data = await getToolList({ type });
+  const normalizedSearch = searchKey?.trim().toLowerCase();
   const filteredData = data.filter((item) => {
     if (item.parentId) {
       return false;
     }
-    if (
-      searchKey &&
-      !(
-        Object.values(item.name).join('') +
-        Object.values(item.description).join('') +
-        item.toolId
-      ).includes(searchKey)
-    )
-      return false;
+    if (normalizedSearch) {
+      const searchable = [
+        ...Object.values(item.name),
+        ...Object.values(item.description),
+        item.toolId,
+        ...(type === 'model' ? [getModelSearchText(item.meta)] : [])
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!searchable.includes(normalizedSearch)) {
+        return false;
+      }
+    }
     if (tags && !tags.some((tag) => getToolTags(item).includes(tag))) return false;
     if (source && !matchSource(item.source, source)) return false;
     return true;

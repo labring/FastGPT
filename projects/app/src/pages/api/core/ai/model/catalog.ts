@@ -13,6 +13,7 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getModelProviderMetadata } from '@fastgpt/service/core/ai/model/provider/controller';
+import { ensureFreshModelProviders } from '@fastgpt/service/core/ai/model/provider/version';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { inspectAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
@@ -33,7 +34,10 @@ export async function handler(
   }).query;
 
   const catalogIdentity = await authModelViewer({ req, outLinkAuthData });
-  const modelHandle = await getTeamModelHandle({ teamId: catalogIdentity.teamId });
+  const [modelHandle] = await Promise.all([
+    getTeamModelHandle({ teamId: catalogIdentity.teamId }),
+    ensureFreshModelProviders()
+  ]);
   const providers = getModelProviderMetadata().providers;
   // 复用同一目录快照计算使用权，保证目录内容与 version 对应同一快照。
   const authorizedIds = await getAuthorizedModelIds({

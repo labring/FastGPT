@@ -545,6 +545,34 @@ describe('adminAudit presenter & event lists', () => {
       })
     ).toBe('计划 ID：plan-1\n执行轮次：第 2 轮');
 
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_PRESETS,
+        metadata: {
+          source: 'marketplace',
+          updatedProviders: ['OpenAI', 'DeepSeek'],
+          providerCount: 38,
+          modelCount: 402
+        },
+        t
+      })
+    ).toBe('来源：插件市场同步\n更新提供商（2）：OpenAI, DeepSeek\n当前总计：38 个提供商，402 个模型');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_PRESETS,
+        metadata: {
+          source: 'upload',
+          updatedProviders: ['OpenAI', 'Anthropic', 'Gemini', 'DeepSeek', 'Qwen', 'GLM'],
+          providerCount: 39,
+          modelCount: 410
+        },
+        t
+      })
+    ).toBe(
+      '来源：离线上传\n更新提供商（6）：OpenAI, Anthropic, Gemini, DeepSeek, Qwen (+1)\n当前总计：39 个提供商，410 个模型'
+    );
+
     const unknownResources = resolveAdminAuditResources({
       event: 'unknown',
       resources: [

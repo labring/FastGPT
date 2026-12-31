@@ -178,11 +178,32 @@ vi.mock('@/web/common/i18n/utils', () => ({
 }));
 
 vi.mock('@/web/api', () => ({
+  MODEL_PRESET_ZIP_DOWNLOAD_PATH: 'api/modelPreset/downloadZip',
   getDownloadURL: vi.fn(),
   getMarketplaceToolDetail: vi.fn(),
   getMarketplaceToolVersions: vi.fn(),
   getMarketplaceTools: vi.fn(),
   getToolTags: vi.fn()
+}));
+
+vi.mock('@/web/components/ModelPresetCard', () => ({
+  default: ({ item, onClick }: { item: { id: string }; onClick?: () => void }) =>
+    React.createElement(
+      'button',
+      { 'data-testid': `model-card-${item.id}`, onClick },
+      item.id
+    )
+}));
+
+vi.mock('@/web/components/ModelPresetDrawer', () => ({
+  default: ({ item, onClose }: { item: { id: string } | null; onClose: () => void }) =>
+    item
+      ? React.createElement(
+          'div',
+          { 'data-testid': 'model-preset-drawer', 'data-preset-id': item.id },
+          React.createElement('button', { onClick: onClose }, 'close')
+        )
+      : null
 }));
 
 import ToolkitMarketplace from '@/pages/index';

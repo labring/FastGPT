@@ -88,6 +88,7 @@ const ImportModelFromChannelModal = ({
             installedModels={installedModels}
             providers={providers}
             createModelData={createModelData}
+            onPresetsUpdated={onSuccess}
             onSubmit={(models) => setFlow((current) => ({ ...current, step: 'results', models }))}
             onPrevious={() => setFlow((current) => ({ ...current, step: 'select' }))}
           />
