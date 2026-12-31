@@ -37,6 +37,7 @@ const EditForm = ({
   setHeaderSecret: (headerSecret: StoreSecretValueType) => void;
 }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v.appId);
 
   const [toolDetail, setToolDetail] = useState<McpToolConfigType | null>(null);
 
@@ -84,7 +85,7 @@ const EditForm = ({
             onClick={() => {
               const trimmedUrl = url.trim();
               if (!trimmedUrl) return;
-              runGetMCPTools({ url: trimmedUrl, headerSecret });
+              runGetMCPTools({ ...(appId ? { appId } : {}), url: trimmedUrl, headerSecret });
             }}
           >
             {t('common:Parse')}

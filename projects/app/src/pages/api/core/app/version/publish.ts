@@ -35,7 +35,8 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { createReferenceModelLookup } from '@fastgpt/service/core/ai/model/issue';
 import {
-  beforeUpdateAppFormat,
+  formatAppWorkflowSecretsForStorage,
+  prepareAppWorkflowFormat,
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/dataset/model';
@@ -43,6 +44,7 @@ import {
   getAppDraftVersion,
   normalizeAppVersionWorkflow,
   normalizeAppWorkflowForWrite,
+  resolveAppSecretSourceWorkflow,
   resolveChatConfigTtsForSave,
   type AppVersionWorkflowInput
 } from '@fastgpt/service/core/app/version/controller';
@@ -57,6 +59,11 @@ import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
+import {
+  containsMaskedSecretValue,
+  hydrateClientWorkflowSecrets,
+  maskChatConfigSecretsForDetail
+} from '@fastgpt/service/core/app/tool/secretConfig';
 import { prepareWorkflowPublication } from '@/global/core/workflow/publish';
 import {
   assertNodesTeamSecretAccess,
@@ -122,7 +129,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: isPublish ? 'validate' : 'preserve'
   });
-  await beforeUpdateAppFormat({
+
+  const agentToolPreviews = await prepareAppWorkflowFormat({
     nodes: normalizedWorkflow.nodes,
     teamId,
     tmbId
@@ -151,12 +159,42 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
     ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
     : [AppRepoToken, AppVersionRepoToken, DatasetRepoToken];
 
-  /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
+  /** 事务重试时读取同一草稿快照并回填脱敏凭据、继承引用快照与鉴权（DAL §4.1 I2 / §4.2 I3）。 */
   const resolveSaveMetadata = async (tx: DbSession) => {
     const draftVersion = await getAppDraftVersion(appId, tx);
+    // 每次事务尝试都从原始未回填的请求克隆，确保重试或并发写入时基于最新快照重新回填与加密。
+    const workflowNodes = structuredClone(normalizedWorkflow.nodes);
+    const workflowChatConfig = structuredClone(normalizedWorkflow.chatConfig);
+    const hasMaskedSecrets =
+      containsMaskedSecretValue(workflowNodes) || containsMaskedSecretValue(workflowChatConfig);
+    const secretSourceWorkflow = hasMaskedSecrets
+      ? await resolveAppSecretSourceWorkflow({
+          appId,
+          app,
+          sourceVersionId,
+          draftVersion,
+          hasMaskedSecrets,
+          tx
+        })
+      : undefined;
+    hydrateClientWorkflowSecrets({
+      nodes: workflowNodes,
+      previousNodes: secretSourceWorkflow?.nodes,
+      chatConfig: workflowChatConfig,
+      previousChatConfig: secretSourceWorkflow?.chatConfig,
+      agentToolPreviews
+    });
+    formatAppWorkflowSecretsForStorage({
+      nodes: workflowNodes,
+      chatConfig: workflowChatConfig,
+      agentToolPreviews
+    });
+
     await assertNodesTeamSecretAccess({
-      nodes: normalizedWorkflow.nodes,
-      previousNodes: draftVersion?.nodes as TeamSecretInspectableNode[] | undefined,
+      nodes: workflowNodes,
+      previousNodes: (draftVersion?.nodes ?? secretSourceWorkflow?.nodes) as
+        | TeamSecretInspectableNode[]
+        | undefined,
       teamId,
       tmbId
     });
@@ -165,10 +203,10 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       referenceSnapshots === undefined
         ? (draftVersion?.referenceSnapshots ?? [])
         : normalizedWorkflow.referenceSnapshots;
-    // 旧引用转换只作用于本次尝试的节点副本，事务重试仍从原请求解析。
     const workflow = {
       ...normalizedWorkflow,
-      nodes: isPublish ? structuredClone(normalizedWorkflow.nodes) : normalizedWorkflow.nodes,
+      nodes: workflowNodes,
+      chatConfig: workflowChatConfig,
       referenceSnapshots: snapshots
     };
     if (isPublish) {
@@ -194,7 +232,7 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       publishedVersionId: app.publishedVersionId,
       sourceVersionId,
       draftVersion,
-      nextChatConfig: normalizedWorkflow.chatConfig,
+      nextChatConfig: workflow.chatConfig,
       tx
     });
     return {
@@ -225,7 +263,13 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ versionId, workflow });
+    return PublishAppResponseSchema.parse({
+      versionId,
+      workflow: {
+        ...workflow,
+        chatConfig: maskChatConfigSecretsForDetail(workflow.chatConfig)
+      }
+    });
   };
 
   if (autoSave) {

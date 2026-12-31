@@ -8,6 +8,7 @@ import {
   type WorkflowStreamResponseContext
 } from '../workflow/dispatch/context/streamResponse';
 import { WorkflowVariableState } from '../workflow/dispatch/context/variables';
+import { maskChatPasswordVariables } from './utils';
 
 /**
  * 入口审核阶段已被主动停止时，向流式工作流接口写入统一的停止态 SSE（不创建流恢复镜像）。
@@ -93,11 +94,15 @@ export const writeStoppedChatCompletionResponse = async ({
     });
   }
 
-  const stoppedVariables = WorkflowVariableState.toInitialStoreRecord({
-    variablesConfig,
-    inputVariables,
-    maxFileAmount
-  });
+  const stoppedVariables =
+    maskChatPasswordVariables({
+      variables: WorkflowVariableState.toInitialStoreRecord({
+        variablesConfig,
+        inputVariables,
+        maxFileAmount
+      }),
+      variableConfig: variablesConfig
+    }) ?? {};
   res.json({
     ...(detail ? { responseData: [], newVariables: stoppedVariables } : {}),
     id: chatId,

@@ -663,5 +663,10 @@
   "chat_agent_config_ready": "Configuration generated",
   "chat_agent_config_apply": "Apply configuration",
   "chat_agent_config_applied": "Configuration applied successfully",
-  "chat_agent_config_expired": "Configuration expired"
+  "chat_agent_config_expired": "Configuration expired",
+  "secret_source_version_reload_tip": "Source version is no longer available. Please reload the page before saving.",
+  "http_tool_secret_ambiguous_match": "Multiple saved HTTP tools match this endpoint. Please re-enter credentials.",
+  "secret_target_url_changed": "Target URL changed. Please re-enter credentials instead of reusing saved secrets.",
+  "saved_secret_unavailable_reenter": "Saved credentials are unavailable for this request. Please re-enter credentials.",
+  "workflow_debug_secret_persist_failed": "Failed to save debug credential state. Unable to continue to the next step; please restart debugging or re-enter credentials."
 }

@@ -1873,4 +1873,93 @@ describe('POST /api/core/chat/interrupt/cancel & submit', () => {
       acceptedInterruptIds: ['int-hot-1']
     });
   });
+
+  it('merges password variables via mergeChatRequestVariables on cold interrupt submit (hydrates masked placeholder and rejects raw ciphertext)', async () => {
+    const { SecretMaskedValue } = await import('@fastgpt/global/common/secret/constants');
+    const { getSecretCipherValue } = await import('@fastgpt/global/common/secret/utils');
+    const { VariableInputEnum } = await import('@fastgpt/global/core/workflow/constants');
+    const { UserConfigError } = await import('@fastgpt/global/common/error/utils');
+    const { decryptSecret, encryptSecret } =
+      await import('@fastgpt/service/common/secret/aes256gcm');
+
+    const storedCipher = encryptSecret('INT-STORED-SECRET');
+    const stolenCipher = encryptSecret('INT-STOLEN-SECRET');
+    const passwordChatConfig = {
+      variables: [
+        {
+          id: 'v-pwd',
+          key: 'apiKey',
+          label: 'API Secret',
+          type: VariableInputEnum.password
+        }
+      ]
+    };
+
+    mocks.getChatGenerationLeaseState.mockResolvedValue({
+      status: ChatGenerateStatusEnum.done
+    });
+    mocks.getAppLatestVersion.mockResolvedValue({
+      versionId: createEntityId(),
+      nodes: [],
+      edges: [],
+      chatConfig: passwordChatConfig
+    });
+    mocks.findInitDetailBySourceChatId.mockResolvedValue({
+      _id: createEntityId(),
+      teamId,
+      tmbId,
+      source: ChatSourceEnum.online,
+      variables: {
+        apiKey: { secret: storedCipher },
+        kept: 'yes'
+      }
+    });
+
+    // 1. 收到密码脱敏占位时回填会话库中保存的真实密文
+    mocks.preChatRound.mockResolvedValueOnce(
+      makePreparedRound({
+        chatId: 'chat-cold-pwd',
+        runId: 'run-cold-pwd',
+        answeringInterrupts: [
+          { entry: makeSelectEntry('int-pwd-1'), payload: 'Yes', isStructuredAnswer: true }
+        ]
+      })
+    );
+    mocks.enqueue.mockClear();
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-cold-pwd',
+          variables: { apiKey: { secret: SecretMaskedValue } },
+          answers: [{ interruptId: 'int-pwd-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).resolves.toMatchObject({ runId: 'run-cold-pwd', streamMode: 'attach' });
+
+    const enqueuedVars = mocks.enqueue.mock.lastCall?.[0]?.input?.variables as Record<
+      string,
+      unknown
+    >;
+    expect(decryptSecret(getSecretCipherValue(enqueuedVars?.apiKey))).toBe('INT-STORED-SECRET');
+    expect(enqueuedVars?.kept).toBe('yes');
+
+    // 2. 通过 key 或 label 别名提交真实密文一律拒绝，不进入 preChatRound / enqueue
+    mocks.preChatRound.mockClear();
+    mocks.enqueue.mockClear();
+    await expect(
+      submitHandler(
+        createReq({
+          appId,
+          chatId: 'chat-cold-pwd',
+          variables: { 'API Secret': { secret: stolenCipher } },
+          answers: [{ interruptId: 'int-pwd-1', payload: 'Yes' }]
+        }),
+        createRes()
+      )
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
 });

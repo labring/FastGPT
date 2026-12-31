@@ -679,5 +679,10 @@
   "chat_agent_config_apply": "تطبيق الإعداد",
   "chat_agent_config_applied": "تم تطبيق الإعداد بنجاح",
   "chat_agent_config_expired": "انتهت صلاحية الإعداد",
-  "switched_to_published_version": "تم التبديل إلى الإصدار المنشور حاليًا."
+  "switched_to_published_version": "تم التبديل إلى الإصدار المنشور حاليًا.",
+  "secret_source_version_reload_tip": "لم يعد الإصدار المصدر متاحًا. يرجى إعادة تحميل الصفحة قبل الحفظ.",
+  "http_tool_secret_ambiguous_match": "تطابق عدة أدوات HTTP محفوظة نقطة النهاية هذه. يرجى إعادة إدخال بيانات الاعتماد.",
+  "secret_target_url_changed": "تغيّر عنوان URL المستهدف. يرجى إعادة إدخال بيانات الاعتماد بدلاً من إعادة استخدام الأسرار المحفوظة.",
+  "saved_secret_unavailable_reenter": "بيانات الاعتماد المحفوظة غير متاحة لهذا الطلب. يرجى إعادة إدخال بيانات الاعتماد.",
+  "workflow_debug_secret_persist_failed": "فشل حفظ حالة بيانات اعتماد التصحيح. يتعذر المتابعة إلى الخطوة التالية؛ يرجى إعادة بدء التصحيح أو إعادة إدخال بيانات الاعتماد."
 }

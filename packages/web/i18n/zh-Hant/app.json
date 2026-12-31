@@ -659,5 +659,10 @@
   "chat_agent_config_ready": "配置已生成",
   "chat_agent_config_apply": "套用配置",
   "chat_agent_config_applied": "配置套用成功",
-  "chat_agent_config_expired": "配置已過期"
+  "chat_agent_config_expired": "配置已過期",
+  "secret_source_version_reload_tip": "目前編輯版本已失效，請重新整理頁面載入後再儲存",
+  "http_tool_secret_ambiguous_match": "存在多個符合同一介面位址的已儲存工具，請重新填寫驗證憑證",
+  "secret_target_url_changed": "目標位址已變更，請重新填寫驗證憑證後再繼續",
+  "saved_secret_unavailable_reenter": "找不到對應的已儲存憑證，請重新填寫後再儲存或重試",
+  "workflow_debug_secret_persist_failed": "儲存除錯憑證狀態失敗，無法繼續下一步，請重新開始除錯或重新填寫憑證"
 }

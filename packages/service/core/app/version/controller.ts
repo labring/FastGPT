@@ -6,6 +6,7 @@ import type {
   AppVersionWorkflowDTO
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -555,12 +556,32 @@ export type AppVersionLookupApp = Partial<AppEntityType> & {
     resourceRefs?: unknown;
   };
 
-const loadApp = async (appId: string, app?: AppVersionLookupApp) =>
-  app ?? (await injectRepo(AppRepoToken).findById({ id: appId }));
+const loadApp = async ({
+  appId,
+  app,
+  tx
+}: {
+  appId: string;
+  app?: AppVersionLookupApp;
+  tx?: DbSession;
+}) =>
+  tx
+    ? await injectRepo(AppRepoToken).findById({ id: appId, tx })
+    : (app ?? (await injectRepo(AppRepoToken).findById({ id: appId })));
 
 /** Version 不保存 App.type；调用方未提供 App 时只查询该字段供根节点归一化。 */
-const loadAppType = async (appId: string, app?: AppVersionLookupApp) =>
-  app?.type ?? (await injectRepo(AppRepoToken).findTypeById({ id: appId })) ?? undefined;
+const loadAppType = async ({
+  appId,
+  app,
+  tx
+}: {
+  appId: string;
+  app?: AppVersionLookupApp;
+  tx?: DbSession;
+}) =>
+  app?.type ??
+  (await injectRepo(AppRepoToken).findTypeById({ id: appId, ...(tx ? { tx } : {}) })) ??
+  undefined;
 
 /**
  * 在非阻塞迁移窗口内读取无正式 Version 应用的旧工作流。
@@ -592,10 +613,31 @@ const normalizeLegacyAppWorkflow = (app?: AppVersionLookupApp | null): AppVersio
 
 /**
  * 读取当前正式工作流：优先 publishedVersionId，否则最新 isPublish Version。
+ * 传入 `tx` 时在事务快照内重新读取发布指针与版本内容，保证并发更新满足 DAL §4.1（I2）。
  * 找不到正式 Version 时为尚未补建的历史 App 读取旧图；已有草稿不能让线上应用变空。
  */
-export const getAppLatestVersion = async (appId: string, app?: AppVersionLookupApp) => {
-  const migrationApp = await loadApp(appId, app);
+export const getAppPublishedWorkflow = async ({
+  appId,
+  app,
+  tx
+}: {
+  appId: string;
+  app?: AppVersionLookupApp;
+  tx?: DbSession;
+}) => {
+  if (tx) {
+    const pointer = await injectRepo(AppRepoToken).findPublishedPointerById({ id: appId, tx });
+    const version = await getAppPublishedVersion({
+      appId: String(appId),
+      publishedVersionId: pointer?.publishedVersionId,
+      tx
+    });
+    if (version) return normalizeAppVersionWorkflow(version, await loadAppType({ appId, app, tx }));
+    const migrationApp = await injectRepo(AppRepoToken).findById({ id: appId, tx });
+    return normalizeLegacyAppWorkflow(migrationApp);
+  }
+
+  const migrationApp = await loadApp({ appId, app });
   const version = await getAppPublishedVersion({
     appId: String(appId),
     publishedVersionId: migrationApp?.publishedVersionId
@@ -605,14 +647,65 @@ export const getAppLatestVersion = async (appId: string, app?: AppVersionLookupA
   return normalizeLegacyAppWorkflow(migrationApp);
 };
 
+/** 读取当前正式工作流（非事务便捷入口，复用 `getAppPublishedWorkflow`）。 */
+export const getAppLatestVersion = async (appId: string, app?: AppVersionLookupApp) =>
+  getAppPublishedWorkflow({ appId, app });
+
 /**
  * 读取编辑器工作副本：始终取该 App 最新写入的 Version，包含自动保存记录。
  * 找不到 Version 时仅为尚未补建 Version 的历史 App 读取旧图，避免保存空图抢先生成 Version。
  */
 export const getAppDraftWorkflow = async (appId: string, app?: AppVersionLookupApp) => {
   const draft = await getAppDraftVersion(appId);
-  if (draft) return normalizeAppVersionWorkflow(draft, await loadAppType(appId, app));
-  const migrationApp = await loadApp(appId, app);
+  if (draft) return normalizeAppVersionWorkflow(draft, await loadAppType({ appId, app }));
+  const migrationApp = await loadApp({ appId, app });
+  return normalizeLegacyAppWorkflow(migrationApp);
+};
+
+/**
+ * 统一解析保存/发布时的凭据回填来源工作流：
+ * - 显式传入 `sourceVersionId` 时严格按 `(appId, sourceVersionId)` 定位；来源已失效且本次提交含脱敏占位时提示刷新重载，避免静默借用其他草稿；
+ * - 未传 `sourceVersionId` 时复用当前事务快照 `draftVersion`，若历史应用尚未生成任何 Version 则与 `getAppDraftWorkflow` 对齐，回退读取旧 `App` 图。
+ */
+export const resolveAppSecretSourceWorkflow = async ({
+  appId,
+  app,
+  sourceVersionId,
+  draftVersion,
+  hasMaskedSecrets,
+  tx
+}: {
+  appId: string;
+  app?: AppVersionLookupApp;
+  sourceVersionId?: string;
+  draftVersion?: AppVersionDTO | null;
+  hasMaskedSecrets: boolean;
+  tx?: DbSession;
+}): Promise<AppVersionWorkflow | undefined> => {
+  if (sourceVersionId) {
+    const sourceVersion =
+      draftVersion && normalizeEntityId(draftVersion._id) === normalizeEntityId(sourceVersionId)
+        ? draftVersion
+        : await injectRepo(AppVersionRepoToken).findByIdAndAppId({
+            id: sourceVersionId,
+            appId: String(appId),
+            tx
+          });
+    if (sourceVersion) {
+      return normalizeAppVersionWorkflow(sourceVersion, await loadAppType({ appId, app, tx }));
+    }
+    if (hasMaskedSecrets) {
+      throw new UserConfigError(i18nT('app:secret_source_version_reload_tip'));
+    }
+    return undefined;
+  }
+
+  if (draftVersion) {
+    return normalizeAppVersionWorkflow(draftVersion, await loadAppType({ appId, app, tx }));
+  }
+
+  const migrationApp = await loadApp({ appId, app, tx });
+  if (!migrationApp) return undefined;
   return normalizeLegacyAppWorkflow(migrationApp);
 };
 
@@ -812,7 +905,7 @@ export const getAppVersionById = async ({
       appId: String(appId)
     });
 
-    if (version) return normalizeAppVersionWorkflow(version, await loadAppType(appId, app));
+    if (version) return normalizeAppVersionWorkflow(version, await loadAppType({ appId, app }));
   }
 
   return getAppLatestVersion(appId, app);

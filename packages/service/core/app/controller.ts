@@ -1,7 +1,7 @@
 import pLimit from 'p-limit';
 import { isValidEntityId, toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import type { AppEntityType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppEntityType } from '@fastgpt/global/core/app/type';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import {
   AppFieldNames,
@@ -20,11 +20,18 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { isSystemOrCommercialToolId } from '@fastgpt/global/core/app/tool/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getClientToolPreviewNode } from './tool/utils/client';
-import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
+import {
+  formatAgentSelectedToolConfigSecrets,
+  formatChatConfigSecrets,
+  formatToolConfigHeaderSecrets,
+  formatToolInputSecrets,
+  getAgentToolPreviewKey
+} from './tool/secretConfig';
 import { storeSecretValue } from '../../common/secret/utils';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
@@ -70,14 +77,24 @@ import { MAX_SYNC_DELETE_AFFECTED_ROWS, SyncDeleteLimitExceededError } from './s
 const logger = getLogger(LogCategories.MODULE.APP.FOLDER);
 const EVALUATION_JOB_REMOVE_CONCURRENCY = 10;
 
+export type AgentToolPreviewFormatSchema = {
+  flowNodeType: FlowNodeTypeEnum;
+  inputs: Awaited<ReturnType<typeof getClientToolPreviewNode>>['inputs'];
+};
+
+const formatDatasetSelectValue = (value: unknown) => {
+  return normalizeDatasetSelectValue(value).map(({ datasetId }) => ({ datasetId }));
+};
+
+const formatToolDatasetSelectValue = (value: unknown) => {
+  return normalizeDatasetIdList(value).map((datasetId) => ({ datasetId }));
+};
+
 /**
- * 在更新应用前，对工作流节点数据进行格式化和安全处理。
- * 主要职责：
- * 1. 知识库：仅保存 datasetId，展示信息由应用详情接口实时补全。
- * 2. Skill: 移除编辑态状态并保留展示快照（skillId, avatar, name, description）。
- * 3. 密钥输入与 MCP/HTTP 工具集鉴权：使用服务级密钥加密。
+ * 预处理工作流节点中的非凭据字段（知识库、Skill）并拉取 Agent 子工具预览定义。
+ * 该步骤包含外部工具查询，应在事务外执行；返回的子工具定义供事务内纯函数完成凭据加密。
  */
-export const beforeUpdateAppFormat = async ({
+export const prepareAppWorkflowFormat = async ({
   nodes,
   teamId,
   tmbId
@@ -85,62 +102,16 @@ export const beforeUpdateAppFormat = async ({
   nodes?: StoreNodeItemType[];
   teamId?: string;
   tmbId?: string;
-}) => {
-  if (!nodes) return;
-
-  /**
-   * 格式化知识库选择值，仅保留 datasetId；详情接口实时补全展示信息，编辑态临时字段不落库。
-   * 引用模式由调用处判断并跳过，避免把 [nodeId, key] 误压缩成空数组。
-   * 未配置的草稿节点按空数组保存，仍由发布/运行前的工作流校验提示必填。
-   * 兼容历史单选格式 { datasetId }，避免旧应用再次保存时丢失知识库配置。
-   * 过滤无效项，避免旧引用值或导入脏数据阻断保存；不展开嵌套数组猜测其业务语义。
-   */
-  const formatDatasetSelectValue = (value: unknown) => {
-    return normalizeDatasetSelectValue(value).map(({ datasetId }) => ({ datasetId }));
-  };
-  const formatToolDatasetSelectValue = (value: unknown) => {
-    return normalizeDatasetIdList(value).map((datasetId) => ({ datasetId }));
-  };
+}): Promise<Map<string, AgentToolPreviewFormatSchema>> => {
+  const agentToolPreviews = new Map<string, AgentToolPreviewFormatSchema>();
+  if (!nodes) return agentToolPreviews;
 
   nodes.forEach((node) => {
-    const mcpToolSet = node.toolConfig?.mcpToolSet;
-    if (
-      mcpToolSet &&
-      'url' in mcpToolSet &&
-      mcpToolSet.headerSecret !== null &&
-      mcpToolSet.headerSecret !== undefined
-    ) {
-      mcpToolSet.headerSecret = storeSecretValue(mcpToolSet.headerSecret);
-    }
-    const httpToolSet = node.toolConfig?.httpToolSet;
-    if (httpToolSet && !('toolId' in httpToolSet)) {
-      const headerSecret = StoreSecretValueTypeSchema.safeParse(httpToolSet.headerSecret);
-      if (headerSecret.success) {
-        Object.assign(httpToolSet, { headerSecret: storeSecretValue(headerSecret.data) });
-      }
-
-      const runtimeToolSet = HttpToolSetRuntimeConfigSchema.safeParse(httpToolSet);
-      if (runtimeToolSet.success) {
-        const toolList = runtimeToolSet.data.toolList.map((tool, index) => {
-          if (tool.headerSecret === undefined || tool.headerSecret === null) {
-            return httpToolSet.toolList[index];
-          }
-          return {
-            ...httpToolSet.toolList[index],
-            headerSecret: storeSecretValue(tool.headerSecret)
-          };
-        });
-        Object.assign(httpToolSet, { toolList });
-      }
-    }
-
     const isDatasetNode =
       node.flowNodeType === FlowNodeTypeEnum.datasetSearchNode ||
       node.flowNodeType === FlowNodeTypeEnum.agent;
 
-    // Format header secret
     node.inputs.forEach((input) => {
-      formatToolInputSecrets({ inputs: [input], flowNodeType: node.flowNodeType });
       if (nodeInputIsReference(input)) return;
       // 知识库
       if (isDatasetNode) {
@@ -191,9 +162,7 @@ export const beforeUpdateAppFormat = async ({
       if (!Array.isArray(selectedToolsInput.value)) return;
 
       await Promise.all(
-        selectedToolsInput.value.map(async (selectedTool: any) => {
-          // 即使工具预览不可用，已确认的鉴权容器也不能保存明文。
-          formatToolConfigHeaderSecrets(selectedTool?.toolConfig);
+        selectedToolsInput.value.map(async (selectedTool: any, toolIndex: number) => {
           if (!selectedTool?.id || !selectedTool.config) return;
 
           try {
@@ -205,43 +174,131 @@ export const beforeUpdateAppFormat = async ({
               teamId,
               ...(tmbId ? { tmbId } : {})
             });
-            const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
-            const configInputs = Object.keys(selectedTool.config)
-              .map((key) => inputMap.get(key))
-              .filter((input): input is (typeof preview.inputs)[number] => !!input);
-
-            configInputs.forEach((input) => {
-              input.value = selectedTool.config[input.key];
+            agentToolPreviews.set(getAgentToolPreviewKey(node.nodeId, toolIndex), {
+              flowNodeType: preview.flowNodeType,
+              inputs: preview.inputs
             });
-            formatToolInputSecrets({ inputs: configInputs, flowNodeType: preview.flowNodeType });
-            configInputs.forEach((input) => {
+
+            const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
+            Object.keys(selectedTool.config).forEach((key) => {
+              const input = inputMap.get(key);
+              if (!input) return;
               if (
                 getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
-                input.value !== undefined &&
-                input.value !== null
+                selectedTool.config[key] !== undefined &&
+                selectedTool.config[key] !== null
               ) {
-                input.value = formatToolDatasetSelectValue(input.value);
+                selectedTool.config[key] = formatToolDatasetSelectValue(selectedTool.config[key]);
               }
-              selectedTool.config[input.key] = input.value;
             });
           } catch {
-            // 预览不可用时，只对可确认身份的系统工具清理临时值，不能猜测业务参数。
-            if (!isSystemOrCommercialToolId(selectedTool.id)) return;
-            formatToolInputSecrets({
-              flowNodeType: FlowNodeTypeEnum.tool,
-              inputs: [
-                {
-                  key: NodeInputKeyEnum.systemInputConfig,
-                  renderTypeList: [],
-                  value: selectedTool.config[NodeInputKeyEnum.systemInputConfig]
-                }
-              ]
-            });
+            // 预览不可用时交由 formatAppWorkflowSecretsForStorage 对系统工具执行降级清理。
           }
         })
       );
     })
   );
+
+  return agentToolPreviews;
+};
+
+/**
+ * 纯同步加密工作流节点与 chatConfig 中的静态凭据；可安全在事务体内重放。
+ */
+export const formatAppWorkflowSecretsForStorage = ({
+  nodes,
+  chatConfig,
+  agentToolPreviews
+}: {
+  nodes?: StoreNodeItemType[];
+  chatConfig?: AppChatConfigType;
+  agentToolPreviews?: ReadonlyMap<string, AgentToolPreviewFormatSchema>;
+}) => {
+  formatChatConfigSecrets(chatConfig);
+  if (!nodes) return;
+
+  nodes.forEach((node) => {
+    const mcpToolSet = node.toolConfig?.mcpToolSet;
+    if (
+      mcpToolSet &&
+      'url' in mcpToolSet &&
+      mcpToolSet.headerSecret !== null &&
+      mcpToolSet.headerSecret !== undefined
+    ) {
+      mcpToolSet.headerSecret = storeSecretValue(mcpToolSet.headerSecret);
+    }
+    const httpToolSet = node.toolConfig?.httpToolSet;
+    if (httpToolSet && !('toolId' in httpToolSet)) {
+      const headerSecret = StoreSecretValueTypeSchema.safeParse(httpToolSet.headerSecret);
+      if (headerSecret.success) {
+        Object.assign(httpToolSet, { headerSecret: storeSecretValue(headerSecret.data) });
+      }
+
+      const runtimeToolSet = HttpToolSetRuntimeConfigSchema.safeParse(httpToolSet);
+      if (runtimeToolSet.success) {
+        const toolList = runtimeToolSet.data.toolList.map((tool, index) => {
+          if (tool.headerSecret === undefined || tool.headerSecret === null) {
+            return httpToolSet.toolList[index];
+          }
+          return {
+            ...httpToolSet.toolList[index],
+            headerSecret: storeSecretValue(tool.headerSecret)
+          };
+        });
+        Object.assign(httpToolSet, { toolList });
+      }
+    }
+
+    node.inputs.forEach((input) => {
+      formatToolInputSecrets({ inputs: [input], flowNodeType: node.flowNodeType });
+    });
+
+    if (node.flowNodeType !== FlowNodeTypeEnum.agent) return;
+    const selectedToolsInput = node.inputs.find(
+      (input) => input.key === NodeInputKeyEnum.selectedTools
+    );
+    if (!selectedToolsInput || nodeInputIsReference(selectedToolsInput)) return;
+    if (!Array.isArray(selectedToolsInput.value)) return;
+
+    selectedToolsInput.value.forEach((selectedTool: any, toolIndex: number) => {
+      // 即使工具预览不可用，已确认的鉴权容器也不能保存明文。
+      formatToolConfigHeaderSecrets(selectedTool?.toolConfig);
+      if (!isPlainRecord(selectedTool?.config)) return;
+
+      const preview = selectedTool.id
+        ? agentToolPreviews?.get(getAgentToolPreviewKey(node.nodeId, toolIndex))
+        : undefined;
+      formatAgentSelectedToolConfigSecrets({
+        config: selectedTool.config,
+        flowNodeType: selectedTool.flowNodeType,
+        preview,
+        isSystemOrCommercialTool:
+          typeof selectedTool.id === 'string' && isSystemOrCommercialToolId(selectedTool.id)
+      });
+    });
+  });
+};
+
+/**
+ * 在更新应用前，对工作流节点数据进行格式化和安全处理。
+ * 主要职责：
+ * 1. 知识库：仅保存 datasetId，展示信息由应用详情接口实时补全。
+ * 2. Skill: 移除编辑态状态并保留展示快照（skillId, avatar, name, description）。
+ * 3. 密钥输入与 MCP/HTTP 工具集鉴权：使用服务级密钥加密。
+ */
+export const beforeUpdateAppFormat = async ({
+  nodes,
+  chatConfig,
+  teamId,
+  tmbId
+}: {
+  nodes?: StoreNodeItemType[];
+  chatConfig?: AppChatConfigType;
+  teamId?: string;
+  tmbId?: string;
+}) => {
+  const agentToolPreviews = await prepareAppWorkflowFormat({ nodes, teamId, tmbId });
+  formatAppWorkflowSecretsForStorage({ nodes, chatConfig, agentToolPreviews });
 };
 
 /* Get apps */

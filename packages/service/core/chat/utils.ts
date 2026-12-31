@@ -9,7 +9,14 @@ import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import {
+  hasConfiguredPasswordValue,
+  maskSecretValue,
+  normalizeDeclaredPasswordValue
+} from '@fastgpt/global/common/secret/utils';
+import { resolveClientSecretValue } from '../../common/secret/utils';
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
@@ -164,7 +171,9 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
             value:
               input.type === FlowNodeInputTypeEnum.fileSelect
                 ? await addPreviewUrlToValue(input.value)
-                : input.value
+                : input.type === FlowNodeInputTypeEnum.password
+                  ? maskSecretValue(normalizeDeclaredPasswordValue(input.value))
+                  : input.value
           }))
         )
       }
@@ -233,6 +242,12 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
               const renderTypeList = Array.isArray(input.renderTypeList)
                 ? input.renderTypeList
                 : undefined;
+              if (renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+                return {
+                  ...input,
+                  value: maskSecretValue(normalizeDeclaredPasswordValue(input.value))
+                };
+              }
               if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
                 return { ...input };
               }
@@ -265,6 +280,38 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   );
 };
 
+/** 将返回给客户端的变量字典中的密码变量脱敏为占位标记，禁止输出真实密文或明文。 */
+export const maskChatPasswordVariables = ({
+  variables,
+  variableConfig,
+  pluginInputs
+}: {
+  variables?: RuntimeVariableMap;
+  variableConfig?: VariableItemType[];
+  pluginInputs?: Pick<FlowNodeInputItemType, 'key' | 'renderTypeList'>[];
+}): RuntimeVariableMap | undefined => {
+  if (!variables || (!variableConfig?.length && !pluginInputs?.length)) return variables;
+
+  const passwordKeys = new Set<string>();
+  variableConfig?.forEach((item) => {
+    if (item.type === VariableInputEnum.password) passwordKeys.add(item.key);
+  });
+  pluginInputs?.forEach((input) => {
+    if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+      passwordKeys.add(input.key);
+    }
+  });
+  if (passwordKeys.size === 0) return variables;
+
+  const cloneVars: RuntimeVariableMap = { ...variables };
+  passwordKeys.forEach((key) => {
+    if (!Object.hasOwn(cloneVars, key)) return;
+    const rawValue = cloneVars[key];
+    cloneVars[key] = maskSecretValue(normalizeDeclaredPasswordValue(rawValue));
+  });
+  return cloneVars;
+};
+
 // Presign variables file urls
 export const presignVariablesFileUrls = async ({
   variables,
@@ -275,7 +322,13 @@ export const presignVariablesFileUrls = async ({
 }) => {
   if (!variables || !variableConfig) return variables;
 
-  const cloneVars: RuntimeVariableMap = { ...variables };
+  const maskedVars = maskChatPasswordVariables({
+    variables,
+    variableConfig
+  });
+  // 无密码变量时 maskChatPasswordVariables 会原样返回入参，这里确保顶层浅拷贝以防回写修改调用方对象。
+  const cloneVars: RuntimeVariableMap =
+    maskedVars && maskedVars !== variables ? maskedVars : { ...variables };
   const getPreviewUrl = createChatFilePreviewUrlGetter();
 
   await Promise.all(
@@ -306,4 +359,74 @@ export const presignVariablesFileUrls = async ({
   );
 
   return cloneVars;
+};
+
+/**
+ * 合并会话历史变量与本次请求变量：
+ * - 拒绝客户端在密码变量（含非内部变量的 `label` 别名）或密码插件入参中直接提交真实密文；
+ * - 收到密码占位标记时优先回填该会话库中保存的真实密文，首轮无会话记录时回退至已配置密码默认值，防止覆盖为空。
+ */
+export const mergeChatRequestVariables = ({
+  storedVariables,
+  incomingVariables,
+  variableConfig,
+  pluginInputs,
+  fallbackToDefault = true,
+  onUnresolvedMask = 'clear'
+}: {
+  storedVariables?: Record<string, any>;
+  incomingVariables?: Record<string, any>;
+  variableConfig?: VariableItemType[];
+  pluginInputs?: Pick<FlowNodeInputItemType, 'key' | 'renderTypeList' | 'defaultValue'>[];
+  fallbackToDefault?: boolean;
+  onUnresolvedMask?: 'clear' | 'throw';
+}): Record<string, any> => {
+  const passwordKeyToStoredKey = new Map<string, string>();
+  const defaultPasswordValueByKey = new Map<string, unknown>();
+  for (const item of variableConfig ?? []) {
+    if (item.type !== VariableInputEnum.password) continue;
+    passwordKeyToStoredKey.set(item.key, item.key);
+    if (hasConfiguredPasswordValue(item.defaultValue)) {
+      defaultPasswordValueByKey.set(item.key, item.defaultValue);
+    }
+  }
+  for (const input of pluginInputs ?? []) {
+    if (!input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) continue;
+    passwordKeyToStoredKey.set(input.key, input.key);
+    if (hasConfiguredPasswordValue(input.defaultValue)) {
+      defaultPasswordValueByKey.set(input.key, input.defaultValue);
+    }
+  }
+  // 与 WorkflowVariableState.getVariableInputValue 对齐：非内部密码变量的 label 别名同样会被解密消费，
+  // 必须与 canonical key 一起拦截原始密文并按 canonical storedVariables[item.key] 回填占位符。
+  for (const item of variableConfig ?? []) {
+    if (item.type !== VariableInputEnum.password) continue;
+    if (item.label && !passwordKeyToStoredKey.has(item.label)) {
+      passwordKeyToStoredKey.set(item.label, item.key);
+    }
+  }
+
+  const sanitizedIncoming: Record<string, any> = { ...(incomingVariables ?? {}) };
+  passwordKeyToStoredKey.forEach((storedKey, incomingKey) => {
+    if (!Object.hasOwn(sanitizedIncoming, incomingKey)) return;
+    const rawPreviousValue =
+      storedVariables && Object.hasOwn(storedVariables, storedKey)
+        ? storedVariables[storedKey]
+        : fallbackToDefault
+          ? defaultPasswordValueByKey.get(storedKey)
+          : undefined;
+    const { resolved } = resolveClientSecretValue({
+      value: sanitizedIncoming[incomingKey],
+      previousValue: normalizeDeclaredPasswordValue(rawPreviousValue),
+      onUnresolvedMask
+    });
+    sanitizedIncoming[incomingKey] = resolved;
+  });
+
+  if (!storedVariables) return sanitizedIncoming;
+
+  return {
+    ...storedVariables,
+    ...sanitizedIncoming
+  };
 };

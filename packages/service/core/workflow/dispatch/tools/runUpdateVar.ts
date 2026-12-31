@@ -194,7 +194,13 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
   }
 
   if (!runningAppInfo.isChildApp) {
-    workflowStreamResponse?.(workflowSseEvent.updateVariables(variableState.toStoreRecord()));
+    workflowStreamResponse?.(
+      workflowSseEvent.updateVariables(
+        variableState.toClientRecord
+          ? variableState.toClientRecord()
+          : variableState.toStoreRecord()
+      )
+    );
   }
 
   return {

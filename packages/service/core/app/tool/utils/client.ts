@@ -70,6 +70,7 @@ import {
   getRawPluginIdFromSystemToolId,
   normalizeTeamPluginStatus
 } from '../../../plugin/teamPluginPolicy';
+import { stripClientPreviewSecrets } from '../secretConfig';
 
 type AppToolType = WorkflowTemplateType & {
   type?: AppTypeEnum;
@@ -545,19 +546,22 @@ export async function getClientToolPreviewNode({
     };
   })();
 
+  // 面向客户端的工具预览不得携带任何凭据密文或内联鉴权头；运行时由服务端查库解析。
+  const sanitizedData = stripClientPreviewSecrets(data);
+
   const isMcpOrHttpTool =
     idSource === AppToolSourceEnum.mcp ||
     idSource === AppToolSourceEnum.http ||
-    !!data.toolConfig?.mcpTool ||
-    !!data.toolConfig?.httpTool ||
-    !!data.toolConfig?.mcpToolSet ||
-    !!data.toolConfig?.httpToolSet;
+    !!sanitizedData.toolConfig?.mcpTool ||
+    !!sanitizedData.toolConfig?.httpTool ||
+    !!sanitizedData.toolConfig?.mcpToolSet ||
+    !!sanitizedData.toolConfig?.httpToolSet;
 
   // 普通工作流和系统工具的自定义 IO 定义仍有效，不套用外部工具的裁剪契约。
-  if (!isMcpOrHttpTool) return data;
+  if (!isMcpOrHttpTool) return sanitizedData;
 
   return FlowNodeTemplateTypeSchema.parse({
-    ...data,
-    inputs: ToolReferenceNodeInputTypeSchema.array().parse(data.inputs)
+    ...sanitizedData,
+    inputs: ToolReferenceNodeInputTypeSchema.array().parse(sanitizedData.inputs)
   });
 }

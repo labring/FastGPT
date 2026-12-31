@@ -11,6 +11,7 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
+import { maskChatConfigSecretsForDetail } from '@fastgpt/service/core/app/tool/secretConfig';
 import { normalizeAppVersionWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import type { NextApiRequest } from 'next';
@@ -49,6 +50,7 @@ async function handler(req: NextApiRequest): Promise<GetAppVersionDetailResponse
   return GetAppVersionDetailResponseSchema.parse({
     ...result,
     ...normalizedWorkflow,
+    chatConfig: maskChatConfigSecretsForDetail(normalizedWorkflow.chatConfig),
     versionName: result?.versionName ?? formatTime2YMDHM(result?.time)
   });
 }

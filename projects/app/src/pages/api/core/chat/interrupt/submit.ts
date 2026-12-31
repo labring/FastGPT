@@ -35,6 +35,8 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { getWorkflowToolInputsFromStoreNodes } from '@fastgpt/global/core/app/tool/workflowTool/utils';
+import { mergeChatRequestVariables } from '@fastgpt/service/core/chat/utils';
 import { assertChatInterruptWriteAccess, isTestChatRecord } from '@fastgpt/service/core/chat/auth';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import {
@@ -481,12 +483,13 @@ async function handler(
       throw new UserError(CHAT_TEST_DRAFT_RESUME_REQUIRED_ERROR);
     }
 
-    if (chatDetail?.variables) {
-      variables = {
-        ...chatDetail.variables,
-        ...variables
-      };
-    }
+    const pluginInputs = isPlugin ? getWorkflowToolInputsFromStoreNodes(nodes) : undefined;
+    variables = mergeChatRequestVariables({
+      storedVariables: chatDetail?.variables,
+      incomingVariables: variables,
+      variableConfig: chatConfig?.variables,
+      pluginInputs
+    });
 
     const entryVariables = variables;
     const runtimeVariables = isPlugin ? {} : variables;

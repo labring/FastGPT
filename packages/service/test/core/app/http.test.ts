@@ -112,6 +112,28 @@ describe('runHTTPTool request routing', () => {
     }
   );
 
+  it('sends exact combined URL and idempotency header when baseUrl has a path prefix like /v1 and toolPath starts with /', async () => {
+    await runHTTPTool({
+      baseUrl: 'https://example.com/v1',
+      toolPath: '/items',
+      method: 'GET',
+      params: { q: 'hello' },
+      idempotencyKey: 'idem-prefix-1'
+    });
+
+    expect(axiosMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'GET',
+        url: 'https://example.com/v1/items',
+        params: { q: 'hello' },
+        headers: expect.objectContaining({
+          'X-FastGPT-Idempotency-Key': 'idem-prefix-1'
+        })
+      })
+    );
+    expect(axiosMock.mock.calls[0][0]).not.toHaveProperty('baseURL');
+  });
+
   it('preserves manual JSON templates and GET query inputs', async () => {
     await runHTTPTool({
       baseUrl: 'https://example.com',
@@ -745,7 +767,7 @@ describe('SSRF Vulnerability Fix Tests', () => {
       expect(result.data).toBeUndefined();
     });
 
-    it('passes undefined baseURL to axios when baseUrl is empty', async () => {
+    it('omits baseURL and sends full validated URL to axios when baseUrl is empty', async () => {
       getTestInstanceConfig().security.checkInternalIp = false;
       axiosMock.mockResolvedValueOnce({ data: { ok: true } });
 
@@ -759,10 +781,11 @@ describe('SSRF Vulnerability Fix Tests', () => {
       expect(result).toEqual({ data: { ok: true } });
       expect(axiosMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          baseURL: undefined,
           url: 'https://8.8.8.8/api/test'
         })
       );
+      expect(axiosMock.mock.calls[0][0]?.baseURL).toBeUndefined();
+      expect(axiosMock.mock.calls[0][0]).not.toHaveProperty('baseURL');
     });
   });
 });

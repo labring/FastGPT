@@ -18,6 +18,10 @@ import { NextAPI } from '@/service/middleware/entry';
 import { getRandomUserAvatar } from '@fastgpt/global/support/user/utils';
 import { presignVariablesFileUrls } from '@fastgpt/service/core/chat/utils';
 import {
+  stripChatConfigSecretsForPreview,
+  stripClientSecretInputs
+} from '@fastgpt/service/core/app/tool/secretConfig';
+import {
   InitOutLinkChatQuerySchema,
   InitOutLinkChatResponseSchema,
   type InitOutLinkChatResponseType
@@ -81,15 +85,20 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
     storeWelcomeText: chat?.welcomeText,
     isPublicFetch: false
   });
-  const pluginInputs =
+  const rawPluginInputs =
     chat?.pluginInputs ??
     nodes?.find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput)?.inputs ??
     [];
+  const pluginInputs = stripClientSecretInputs({
+    inputs: rawPluginInputs,
+    flowNodeType: FlowNodeTypeEnum.pluginInput
+  });
 
   const variables = await presignVariablesFileUrls({
     variables: chat?.variables,
     variableConfig: appChatConfig.variables
   });
+  const safeAppChatConfig = stripChatConfigSecretsForPreview(appChatConfig);
 
   const [branding, uploadLimits] = await Promise.all([
     getOutLinkBranding({
@@ -112,7 +121,7 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
     chatGenerateStatus,
     hasBeenRead: chat?.hasBeenRead,
     app: {
-      chatConfig: appChatConfig,
+      chatConfig: safeAppChatConfig,
       name: app.name,
       avatar: app.avatar ?? undefined,
       intro: app.intro ?? '',

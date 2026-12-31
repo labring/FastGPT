@@ -77,6 +77,7 @@ import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/cor
 
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import { hydrateClientWorkflowSecrets } from '@fastgpt/service/core/app/tool/secretConfig';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps<CreateAppBodyType>) {
@@ -120,6 +121,26 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     ? await injectRepo(UserRepoToken).findUsernameById({ id: tmb.userId })
     : null;
 
+  // 客户端新建边界先拒绝原始密文并清理无效脱敏占位；服务端内部 copy/transition 不经由此 HTTP 入口。
+  const clientWorkflow = AppFolderTypeList.includes(type)
+    ? undefined
+    : (() => {
+        const normalized = normalizeAppWorkflowForWrite(
+          {
+            nodes: nodes ?? [],
+            edges: edges ?? [],
+            chatConfig,
+            referenceSnapshots
+          },
+          type
+        );
+        hydrateClientWorkflowSecrets({
+          nodes: normalized.nodes,
+          chatConfig: normalized.chatConfig
+        });
+        return normalized;
+      })();
+
   // 创建app
   const appId = await onCreateApp({
     parentId,
@@ -127,10 +148,10 @@ async function handler(req: ApiRequestProps<CreateAppBodyType>) {
     avatar: avatar ?? undefined,
     intro: intro ?? undefined,
     type,
-    nodes,
-    edges,
-    chatConfig,
-    referenceSnapshots,
+    nodes: clientWorkflow ? clientWorkflow.nodes : nodes,
+    edges: clientWorkflow ? clientWorkflow.edges : edges,
+    chatConfig: clientWorkflow ? clientWorkflow.chatConfig : chatConfig,
+    referenceSnapshots: clientWorkflow ? clientWorkflow.referenceSnapshots : referenceSnapshots,
     teamId,
     tmbId,
     userAvatar: undefined,
@@ -208,7 +229,12 @@ const formatAppWorkflowForSave = async ({
     defaultModelIds: modelHandle.getDefaultModelIds(authorizedIds),
     modelReferencePolicy: 'fallback'
   });
-  await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId, tmbId });
+  await beforeUpdateAppFormat({
+    nodes: workflow.nodes,
+    chatConfig: workflow.chatConfig,
+    teamId,
+    tmbId
+  });
   await assertNodesTeamSecretAccess({
     nodes: workflow.nodes,
     previousNodes,

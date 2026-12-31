@@ -659,5 +659,10 @@
   "chat_agent_config_ready": "配置已生成",
   "chat_agent_config_apply": "应用配置",
   "chat_agent_config_applied": "配置应用成功",
-  "chat_agent_config_expired": "配置已过期"
+  "chat_agent_config_expired": "配置已过期",
+  "secret_source_version_reload_tip": "当前编辑版本已失效，请刷新页面重新加载后再保存",
+  "http_tool_secret_ambiguous_match": "存在多个匹配同一接口地址的已保存工具，请重新填写鉴权凭据",
+  "secret_target_url_changed": "目标地址已变更，请重新填写鉴权凭据后再继续",
+  "saved_secret_unavailable_reenter": "未找到对应的已保存凭据，请重新填写后再保存或重试",
+  "workflow_debug_secret_persist_failed": "保存调试凭据状态失败，无法继续下一步，请重新开始调试或重新填写凭据"
 }

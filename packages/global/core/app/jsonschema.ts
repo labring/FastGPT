@@ -25,6 +25,7 @@ import { cloneDeep, isEqual } from 'lodash-es';
 import { getToolInputManualRenderType } from './formEdit/utils';
 import { getSelectedInputRenderType } from '../../common/workflow/reference';
 import { PluginTextSchema } from '../plugin/type';
+import { isPlainRecord } from '../../common/system/utils';
 
 const JsonSchemaNodeInputMetadataKey = 'x-fastgpt-node-input' as const;
 const JsonSchemaNodeOutputMetadataKey = 'x-fastgpt-node-output' as const;
@@ -730,6 +731,26 @@ export const jsonSchema2NodeOutput = ({
   });
 };
 
+/** 从已解析的 OpenAPI 3 / Swagger 2 文档对象中同步提取首个 serverPath。 */
+export const getOpenApiServerPathFromDocument = (doc: unknown): string => {
+  if (!isPlainRecord(doc)) return '';
+  if (Array.isArray(doc.servers) && doc.servers.length > 0) {
+    const firstServer = doc.servers[0];
+    if (isPlainRecord(firstServer) && typeof firstServer.url === 'string') {
+      return firstServer.url.trim();
+    }
+    return '';
+  }
+  const host = typeof doc.host === 'string' ? doc.host.trim() : '';
+  const basePath = typeof doc.basePath === 'string' ? doc.basePath.trim() : '';
+  if (host || basePath) {
+    const scheme =
+      Array.isArray(doc.schemes) && typeof doc.schemes[0] === 'string' ? doc.schemes[0].trim() : '';
+    return `${scheme || 'https'}://${host}${basePath}`;
+  }
+  return '';
+};
+
 export const str2OpenApiSchema = async (yamlStr = ''): Promise<OpenApiJsonSchema> => {
   try {
     const data = parseOpenAPISchemaString(yamlStr);
@@ -740,18 +761,7 @@ export const str2OpenApiSchema = async (yamlStr = ''): Promise<OpenApiJsonSchema
       }
     })) as OpenAPIV3.Document;
 
-    const serverPath = (() => {
-      if (jsonSchema.servers && jsonSchema.servers.length > 0) {
-        return jsonSchema.servers[0].url || '';
-      }
-      if (data.host || data.basePath) {
-        const scheme = data.schemes && data.schemes.length > 0 ? data.schemes[0] : 'https';
-        const host = data.host || '';
-        const basePath = data.basePath || '';
-        return `${scheme}://${host}${basePath}`;
-      }
-      return '';
-    })();
+    const serverPath = getOpenApiServerPathFromDocument(jsonSchema);
 
     const pathData = Object.keys(jsonSchema.paths)
       // OpenAPI Paths Object 允许 x-* 扩展元数据，跳过以免误解析为接口路径或在值为 null 时触发异常。

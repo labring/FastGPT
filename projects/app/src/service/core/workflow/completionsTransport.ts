@@ -28,6 +28,8 @@ import { markProfileError } from '@fastgpt/service/common/profiling';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { extractCurrentTraceCarrier } from '@fastgpt/service/common/tracing/client';
 import { getChatItemResponseData } from '@fastgpt/service/core/chat/nodeResponseStorage';
+import { maskChatPasswordVariables } from '@fastgpt/service/core/chat/utils';
+import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { formatInterruptAnswersAsUserContent } from '@fastgpt/service/core/chat/interrupt/service';
 import type { PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
 import {
@@ -306,6 +308,7 @@ type RunAppChatCompletionsViaTransportParams = BuildAppChatWorkflowRunInputParam
   transport: WorkflowRunTransport;
   /** 可选由入口层同步创建的客户端断连追踪器（`/v1` 用于捕获前置异步期断连）。 */
   clientAbortTracker?: WorkflowClientAbortTracker;
+  variableConfig?: VariableItemType[];
   canReadModerationRecords: boolean;
   chatMessages: HistoricalChatItemType[];
   getStreamResponseContext: () => WorkflowStreamResponseContext | undefined;
@@ -334,6 +337,7 @@ export const runAppChatCompletionsViaTransport = async (
     res,
     transport,
     clientAbortTracker,
+    variableConfig,
     preparedRound,
     teamId,
     runningAppId,
@@ -425,6 +429,11 @@ export const runAppChatCompletionsViaTransport = async (
       includeLegacyType: apiVersion === 'v1'
     });
     await releaseGenerationLeaseOnce();
+    const clientNewVariables =
+      maskChatPasswordVariables({
+        variables: newVariables,
+        variableConfig
+      }) ?? newVariables;
 
     const visibleFinalError =
       isOutLink && finalError !== undefined && finalError !== null
@@ -432,7 +441,7 @@ export const runAppChatCompletionsViaTransport = async (
         : finalError;
 
     res.json({
-      ...(detail ? { responseData: feResponseData, newVariables } : {}),
+      ...(detail ? { responseData: feResponseData, newVariables: clientNewVariables } : {}),
       title: generatedTitle,
       error:
         typeof visibleFinalError === 'string'
