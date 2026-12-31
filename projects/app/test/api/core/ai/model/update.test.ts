@@ -136,6 +136,33 @@ describe('admin settings model create/update api', () => {
     clearTeamModelCatalogCache();
   });
 
+  it.each([{}, { maxToken: 8000 }])(
+    '重排模型 %j 只改别名时保留缺省与显式值，主动清空才取消限制',
+    async (config) => {
+      const stored = await insertSystemModel({
+        ...buildLlmDocument(),
+        type: ModelTypeEnum.rerank,
+        config
+      });
+      const detail = formatDbModelToRuntimeModel(stored, { fallbackProvider: true });
+      expect(detail.config).toEqual({ maxToken: 8000 });
+      const modelId = String(stored._id);
+      const modelData = { ...detail, name: 'Renamed' };
+      const update = async (config: typeof detail.config) => {
+        const response = await callApi({
+          handler: updateModelApi,
+          body: { modelId, modelData: { ...modelData, config } }
+        });
+        expect(response.code).toBe(200);
+        return findAIModelDocById(modelId);
+      };
+      const renamed = await update(detail.config);
+      expect(renamed?.name).toBe('Renamed');
+      expect(renamed?.config).toEqual(config);
+      expect((await update({}))?.config).toEqual({ unlimitedDocumentTokens: true });
+    }
+  );
+
   it('重排模型创建、设置单次限制和清空后，回读不会串用旧单条限制', async () => {
     const modelData = { ...buildLlmDocument(), type: ModelTypeEnum.rerank, config: {} };
     const created = await callApi({ handler: createModelApi, body: { modelData } });

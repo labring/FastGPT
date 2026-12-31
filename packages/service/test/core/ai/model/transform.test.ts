@@ -54,7 +54,7 @@ describe('formatDbModelToDocumentData', () => {
     (config) => {
       expect(() =>
         flatModelToDocumentData({ ...document, type: ModelTypeEnum.rerank, config })
-      ).toThrow();
+      ).toThrow(Object.keys(config)[0]);
     }
   );
 

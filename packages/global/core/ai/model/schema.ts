@@ -167,8 +167,11 @@ export type EmbeddingModelConfigType = z.infer<typeof EmbeddingModelConfigSchema
 
 export const RerankModelConfigSchema = z.object({
   maxToken: z.number().optional(),
-  // 只用于存储及 JSON 往返，区分旧记录缺省的 8000 和新版主动清空。运行时移除此标记。
-  unlimitedDocumentTokens: z.literal(true).optional(),
+  unlimitedDocumentTokens: z.literal(true).optional().meta({
+    description:
+      '三项限制均未设置时，true 表示主动取消单条限制。历史记录和导入 JSON 缺省时沿用 8000 Tokens。新建或清空时自动设为 true。',
+    example: true
+  }),
   batchSize: z.number().int().positive().optional().meta({
     description: '单次重排请求的最大片段数，按切分后的文档计数',
     example: 64

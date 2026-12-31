@@ -132,7 +132,10 @@ export const updateModel = async ({
         }))
       )
         throw new UserError(ModelErrEnum.alreadyExists);
-      const normalizedModelData = normalizeModelForStorage({ ...modelData, model: newModel });
+      const normalizedModelData = normalizeModelForStorage(
+        { ...modelData, model: newModel },
+        existing.config
+      );
       const persistedModelData =
         context.scope === ModelScopeEnum.team
           ? sanitizeTeamModelData(normalizedModelData)

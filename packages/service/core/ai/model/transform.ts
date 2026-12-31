@@ -8,6 +8,7 @@ import {
   ModelPricingSchema,
   STTModelPricingSchema,
   TTSModelPricingSchema,
+  RerankModelConfigSchema,
   type RerankModelConfigType,
   type AIModelDataType,
   type AIModelDocumentDataType
@@ -88,15 +89,34 @@ const normalizeLlmConfigForRead = (
   };
 };
 
-export const hasRerankLimit = ({ maxToken, batchSize, maxBatchToken }: RerankModelConfigType) =>
+const hasRerankLimit = ({ maxToken, batchSize, maxBatchToken }: RerankModelConfigType) =>
   maxToken !== undefined || batchSize !== undefined || maxBatchToken !== undefined;
 
-/** 旧记录缺省 maxToken 时实际限制为 8000。新记录显式留空时写入标记。JSON 导入保留原始配置，不经过表单默认值。 */
+const legacyRerankMaxToken = 8000;
+const usesLegacyRerankLimit = (config: RerankModelConfigType) =>
+  !config.unlimitedDocumentTokens && !hasRerankLimit(config);
+
+/** 仅运行时展开历史默认值，存储标记不参与上游请求。 */
+export const getRuntimeRerankConfig = (stored: RerankModelConfigType) => {
+  const { unlimitedDocumentTokens, ...config } = stored;
+  return usesLegacyRerankLimit(stored) ? { ...config, maxToken: legacyRerankMaxToken } : config;
+};
+
+/** 表单提交完整配置。根据事务中读取的原值区分历史默认值回显、显式填写和主动清空。 */
 export const normalizeModelForStorage = (
-  input: AIModelDocumentDataType
+  input: AIModelDocumentDataType,
+  previousConfig?: unknown
 ): AIModelDocumentDataType => {
   const model = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(input));
-  if (model.type !== ModelTypeEnum.rerank || hasRerankLimit(model.config)) return model;
+  if (model.type !== ModelTypeEnum.rerank) return model;
+  const { maxToken, ...rest } = model.config;
+  if (maxToken === legacyRerankMaxToken && !hasRerankLimit(rest)) {
+    const previous = RerankModelConfigSchema.safeParse(previousConfig);
+    if (previous.success && usesLegacyRerankLimit(previous.data)) {
+      return { ...model, config: rest };
+    }
+  }
+  if (hasRerankLimit(model.config)) return model;
   return { ...model, config: { ...model.config, unlimitedDocumentTokens: true } };
 };
 

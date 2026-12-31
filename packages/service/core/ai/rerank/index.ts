@@ -1,3 +1,4 @@
+import z from 'zod';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -18,19 +19,25 @@ const maxBatchDocuments = 10;
 const maxBatchBytes = 64 * 1024;
 const maxConcurrentBatches = 2;
 
-type PostReRankResponse = {
-  id: string;
-  results: {
-    index: number;
-    relevance_score: number;
-  }[];
-  meta?: {
-    tokens: {
-      input_tokens: number;
-      output_tokens: number;
-    };
-  };
-};
+// 分开校验排名和用量。无效用量不影响有效排名，排名异常时仍能结算上游已报告的用量。
+const RerankResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        index: z.int().nonnegative(),
+        relevance_score: z.number()
+      })
+    )
+    .nullable()
+    .catch(null),
+  meta: z
+    .object({
+      tokens: z.object({ input_tokens: z.int().nonnegative() })
+    })
+    .nullable()
+    .catch(null)
+});
+
 type ReRankCallResult = {
   results: { id: string; score?: number }[];
   inputTokens: number;
@@ -214,7 +221,7 @@ export async function reRankRecall({
       for (const key of limitKeys) defaults[key] = texts.length;
       onRequestStart?.();
       const { data } = await getModelRequestClient(model)
-        .post<PostReRankResponse>(
+        .post<unknown>(
           axiosConfig.url,
           {
             model: model.model,
@@ -233,22 +240,27 @@ export async function reRankRecall({
           throw normalizeRelayNoChannelError(error);
         });
 
+      const { results, meta } = RerankResponseSchema.parse(data);
       const usage =
-        data?.meta?.tokens?.input_tokens ??
-        (data?.results?.length
-          ? await countPromptTokens(texts.join('\n') + query, {
-              source: 'rerank_usage_fallback'
-            })
+        meta?.tokens.input_tokens ??
+        (results?.length
+          ? await countPromptTokens(texts.join('\n') + query, { source: 'rerank_usage_fallback' })
           : 0);
       inputTokens += usage;
-      if (!data?.results?.length) {
+      // 多批必须取回每个片段的分数。单批允许供应商按 Top N 返回子集。
+      if (!results || (batches.length > 1 && results.length !== batch.length)) {
+        throw new Error('Invalid rerank result');
+      }
+      if (!results.length) {
         logger.error('Rerank returned empty results');
         return { results: [], inputTokens };
       }
       throwIfAborted(signal);
-      for (const { index, relevance_score: score } of data.results) {
+      const seen = new Set<number>();
+      for (const { index, relevance_score: score } of results) {
         const doc = batch[index];
-        if (!doc || !Number.isFinite(score)) throw new Error('Invalid rerank result');
+        if (!doc || seen.has(index)) throw new Error('Invalid rerank result');
+        seen.add(index);
         scores.set(doc.id, Math.max(scores.get(doc.id) ?? -Infinity, score));
       }
     }

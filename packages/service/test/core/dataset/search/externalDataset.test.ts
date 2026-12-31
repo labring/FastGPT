@@ -652,14 +652,16 @@ describe('externalDataset search production orchestration', () => {
   });
 
   it.each([
-    ['routeFail', 'Vector route failed'],
-    ['cancelFailure', undefined],
-    ['pluginFail', 'Upstream timeout'],
-    ['rerankFail', 'Rerank service failed'],
-    ['laterBatchFail', 'Second batch failed'],
-    ['cancelAfterBatch', undefined],
-    ['success', undefined]
-  ] as const)('accounts for completed hybrid retrieval stages on %s', async (scenario, error) => {
+    ['routeFail', 'Vector route failed', 0],
+    ['cancelFailure', undefined, 0],
+    ['pluginFail', 'Upstream timeout', 0],
+    ['rerankFail', 'Rerank service failed', 0],
+    ['laterBatchFail', 'Second batch failed', 17],
+    ['emptyBatch', 'Invalid rerank result', 29],
+    ['invalidUsage', undefined, 17 + 'Other policy'.length + 'refund\nrefund policy'.length],
+    ['cancelAfterBatch', undefined, 17],
+    ['success', undefined, 29]
+  ] as const)('accounts for hybrid usage on %s', async (scenario, error, tokens) => {
     mocks.queryExtension.mockResolvedValueOnce({
       rawQuery: 'refund',
       extensionQueries: ['refund policy'],
@@ -737,6 +739,13 @@ describe('externalDataset search production orchestration', () => {
       });
       if (scenario === 'laterBatchFail') {
         mocks.postRerank.mockRejectedValueOnce(new Error('Second batch failed'));
+      } else if (scenario === 'invalidUsage' || scenario === 'emptyBatch') {
+        mocks.postRerank.mockResolvedValueOnce({
+          data: {
+            results: scenario === 'emptyBatch' ? [] : [{ index: 0, relevance_score: 0.8 }],
+            meta: { tokens: { input_tokens: scenario === 'invalidUsage' ? '12' : 12 } }
+          }
+        });
       }
     }
 
@@ -773,8 +782,6 @@ describe('externalDataset search production orchestration', () => {
     } else {
       await expect(search).resolves.toBeDefined();
     }
-    const partial = scenario === 'laterBatchFail' || scenario === 'cancelAfterBatch';
-    const tokens = scenario === 'success' ? 29 : partial ? 17 : 0;
     const reports = recordUsage.mock.calls.filter(
       ([stage]) => stage.reRankInputTokens !== undefined
     );

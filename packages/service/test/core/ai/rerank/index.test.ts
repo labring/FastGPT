@@ -188,6 +188,44 @@ describe('reRankRecall', () => {
     expect(defaultConfig.top_n).toBe(1);
   });
 
+  it.each([[], [0], [0, 0], [0, 2], [0, 0.5], [0, '1']].map((indices) => ({ indices })))(
+    '多批响应索引 $indices 不完整或无效时拒绝部分排名，保留已返回用量',
+    async ({ indices }) => {
+      const onPartialUsage = vi.fn();
+      mockAxiosPost
+        .mockResolvedValueOnce({
+          results: [1, 0].map((index) => ({ index, relevance_score: 1 })),
+          meta: { tokens: { input_tokens: 17 } }
+        })
+        .mockResolvedValueOnce({
+          results: indices.map((index) => ({ index, relevance_score: 0.5 })),
+          meta: { tokens: { input_tokens: 12 } }
+        });
+      await expect(
+        reRankRecall({
+          model: buildModel({ batchSize: 2, defaultConfig: { top_n: 1 } }),
+          query: 'q',
+          documents: ['a', 'b', 'c', 'd'].map((text) => ({ id: text, text })),
+          onPartialUsage
+        })
+      ).rejects.toThrow('Invalid rerank result');
+      expect(onPartialUsage).toHaveBeenCalledExactlyOnceWith(29);
+    }
+  );
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])('用量 %s 无效时按本批文本估算', async (usage) => {
+    mockAxiosPost.mockResolvedValueOnce({
+      results: [{ index: 0, relevance_score: 1 }],
+      meta: { tokens: { input_tokens: usage } }
+    });
+    const result = await reRankRecall({
+      model: mockModel,
+      query: 'q',
+      documents: [{ id: 'a', text: 'doc' }]
+    });
+    expect(result.inputTokens).toBe(4);
+  });
+
   it('后续批失败时停止请求，保留成功批用量，不返回部分排名', async () => {
     const onPartialUsage = vi.fn();
     mockAxiosPost
