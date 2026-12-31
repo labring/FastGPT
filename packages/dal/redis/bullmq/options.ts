@@ -1,6 +1,13 @@
 import type { JobsOptions, QueueOptions, WorkerOptions } from 'bullmq';
 
-/** Optional BullMQ queue key prefix (`BULLMQ_QUEUE_PREFIX`); undefined falls back to BullMQ's default `'bull'`. */
+/**
+ * 可选的 BullMQ 队列键前缀（`BULLMQ_QUEUE_PREFIX`）；未设置时回落 BullMQ 默认前缀 `bull`。
+ *
+ * 作用范围仅限 BullMQ 队列键（队列、任务与去重键）：
+ * - 只隔离 BullMQ 队列，不隔离普通运行态 Redis 键；缓存、工作流运行状态、租约等仍按 `fastgpt:` 物理前缀共享。
+ * - 因此共用同一 Redis 的环境仍需各自独立的 Redis DB 或实例，并同步隔离其余状态配置，不能只靠该前缀做完整环境隔离。
+ * - 切换前缀前需排空旧前缀下的等待、延迟与执行中任务，并让生产端与消费端同时切换，否则旧前缀任务不会被新 Worker 处理。
+ */
 export const getBullMQPrefix = (value = process.env.BULLMQ_QUEUE_PREFIX): string | undefined => {
   const trimmed = value?.trim();
   return trimmed || undefined;
