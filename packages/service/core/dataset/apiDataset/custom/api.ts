@@ -20,6 +20,7 @@ import { getS3RawTextSource } from '../../../../common/s3/sources/rawText';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ensureHttpProtocol } from '@fastgpt/global/common/string/url';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { logApiDatasetRequestError } from '../httpError';
 
 type ResponseDataType = {
   success: boolean;
@@ -60,7 +61,11 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     return data.data;
   };
   const responseError = (err: any) => {
-    logger.error('API dataset request failed', { error: err });
+    logApiDatasetRequestError({
+      logger,
+      message: 'API dataset request failed',
+      error: err
+    });
 
     if (!err) {
       return Promise.reject({ message: '未知错误' });

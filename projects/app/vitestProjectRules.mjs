@@ -21,6 +21,7 @@ export const APP_UNIT_TEST_INCLUDES = [
   'test/api/core/ai/sandbox/keepalive.test.ts',
   'test/api/core/ai/sandbox/upload.test.ts',
   'test/api/core/app/httpTools/getApiSchemaByUrl.test.ts',
+  'test/api/core/dataset/apiDataset/getCatalog.test.ts',
   'test/api/core/dataset/apiDataset/getPathNames.test.ts',
   'test/api/core/dataset/apiDataset/list.test.ts',
   'test/api/core/dataset/collection/create/apiCollection.test.ts',

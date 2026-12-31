@@ -1,4 +1,5 @@
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import { runApiDatasetHttpRequest } from '@fastgpt/service/core/dataset/apiDataset/httpError';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
@@ -27,9 +28,9 @@ async function handler(
     });
   }
 
-  const data = await (
-    await getApiDatasetRequest(apiDatasetServer)
-  ).listFiles({ parentId, searchKey: searchKey });
+  const data = await runApiDatasetHttpRequest(async () =>
+    (await getApiDatasetRequest(apiDatasetServer)).listFiles({ parentId, searchKey })
+  );
 
   const folders = data?.filter((item) => item.hasChild === true) ?? [];
 

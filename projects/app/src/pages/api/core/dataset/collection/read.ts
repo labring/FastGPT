@@ -13,6 +13,7 @@ import {
 import { authCollectionInChat } from '@/service/support/permission/auth/chat';
 import { getCollectionWithDataset } from '@fastgpt/service/core/dataset/controller';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import { runApiDatasetHttpRequest } from '@fastgpt/service/core/dataset/apiDataset/httpError';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
@@ -123,9 +124,12 @@ async function handler(req: ApiRequestProps): Promise<ReadCollectionSourceRespon
       return collection.rawLink;
     }
     if (collection.type === DatasetCollectionTypeEnum.apiFile && collection.apiFileId) {
-      return (await getApiDatasetRequest(collection.dataset?.apiDatasetServer)).getFilePreviewUrl({
-        apiFileId: collection.apiFileId
-      });
+      const apiFileId = collection.apiFileId;
+      return runApiDatasetHttpRequest(async () =>
+        (await getApiDatasetRequest(collection.dataset?.apiDatasetServer)).getFilePreviewUrl({
+          apiFileId
+        })
+      );
     }
     if (collection.type === DatasetCollectionTypeEnum.externalFile) {
       if (collection.externalFileId && collection.dataset?.externalReadUrl) {
