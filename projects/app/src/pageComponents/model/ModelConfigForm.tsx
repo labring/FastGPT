@@ -165,45 +165,32 @@ const Field = ({
   </GridItem>
 );
 
-/** 数字控件清空时可能返回空串，草稿测试和保存都应当作未配置。 */
-const RerankLimitField = ({
-  control,
-  name,
-  label,
-  tip,
-  min = 1
-}: {
-  control: Control<AIModelDocumentDataType>;
-  name: 'config.batchSize' | 'config.maxBatchToken' | 'config.maxToken';
-  label: string;
-  tip: string;
-  min?: number;
-}) => {
-  const { t } = useSafeTranslation();
-  const { field, fieldState } = useController({
-    control,
-    name,
-    // 回车提交时输入框可能尚未失焦，不能只依赖数字控件的范围修正。
-    rules: {
-      validate: (value) =>
-        value === undefined || Number.isNaN(value) || (Number.isSafeInteger(value) && value >= min)
-    }
-  });
-  return (
-    <Field label={label} tip={tip}>
-      <MyNumberInput
-        isInvalid={fieldState.invalid}
-        {...NumberInputStyles}
-        inputFieldProps={{ ...NumberInputStyles.inputFieldProps, name, 'aria-label': label }}
-        placeholder={t('common:Unlimited')}
-        value={Number.isFinite(field.value) ? field.value : ''}
-        onChange={(value) => field.onChange(Number.isFinite(value) ? value : NaN)}
-        min={min}
-        step={1}
-        precision={0}
-      />
-    </Field>
-  );
+const rerankLimits = [
+  {
+    key: 'batchSize',
+    min: 1,
+    label: 'config_model:rerank_batch_size',
+    tip: 'config_model:rerank_batch_size_tip'
+  },
+  {
+    key: 'maxBatchToken',
+    min: 1,
+    label: 'config_model:rerank_max_batch_token',
+    tip: 'config_model:rerank_max_batch_token_tip'
+  },
+  {
+    key: 'maxToken',
+    min: 1000,
+    label: 'config_model:rerank_max_token',
+    tip: 'config_model:rerank_max_token_tip'
+  }
+] as const;
+
+/** 输入框保留编辑原文。表单中只有空串表示清空，非空非法值必须阻止草稿测试和保存。 */
+const parseRerankLimit = (raw: unknown, min: number) => {
+  if (raw === '' || raw === undefined) return undefined;
+  const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min ? value : NaN;
 };
 
 const SwitchField = ({
@@ -469,7 +456,7 @@ const VoicesField = React.memo(function VoicesField({
   );
 });
 
-export type ModelConfigFormGetValues = () => AIModelDocumentDataType;
+export type ModelConfigFormGetValues = () => AIModelDocumentDataType | undefined;
 
 type ModelConfigFormProps = {
   modelData: AIModelDocumentDataType;
@@ -516,7 +503,9 @@ const ModelConfigForm = ({
     getValues,
     setValue,
     handleSubmit,
-    formState: { isDirty }
+    getFieldState,
+    trigger,
+    formState
   } = useForm<AIModelDocumentDataType>({
     defaultValues: (() => {
       if (initialModelData.type === ModelTypeEnum.stt)
@@ -551,21 +540,27 @@ const ModelConfigForm = ({
     })()
   });
 
+  const { isDirty } = formState;
+
   useEffect(() => {
     if (!getValuesRef) return;
     getValuesRef.current = () => {
       const draft = getValues();
       if (draft.type !== ModelTypeEnum.rerank) return draft;
       const config = { ...draft.config };
-      for (const key of ['maxToken', 'batchSize', 'maxBatchToken'] as const) {
-        if (Number.isNaN(config[key])) delete config[key];
+      for (const { key } of rerankLimits) {
+        if (Number.isNaN(config[key])) {
+          void trigger(`config.${key}`, { shouldFocus: true });
+          return;
+        }
+        if (config[key] === undefined) delete config[key];
       }
       return { ...draft, config };
     };
     return () => {
       getValuesRef.current = null;
     };
-  }, [getValues, getValuesRef]);
+  }, [getValues, getValuesRef, trigger]);
   const reasoningEnabled = useWatch({ control, name: 'config.reasoning' });
   const reasoningEffortEnabled = useWatch({ control, name: 'config.reasoningEffort' });
   const prevReasoningEffortRef = useRef<boolean | undefined>(reasoningEffortEnabled);
@@ -889,25 +884,24 @@ const ModelConfigForm = ({
       {isRerankModel && (
         <Section title={t('config_model:model.params_config_section')}>
           <Grid templateColumns={['1fr', 'repeat(2, minmax(0, 1fr))']} gap={4}>
-            <RerankLimitField
-              control={control}
-              name="config.batchSize"
-              label={t('config_model:rerank_batch_size')}
-              tip={t('config_model:rerank_batch_size_tip')}
-            />
-            <RerankLimitField
-              control={control}
-              name="config.maxBatchToken"
-              label={t('config_model:rerank_max_batch_token')}
-              tip={t('config_model:rerank_max_batch_token_tip')}
-            />
-            <RerankLimitField
-              control={control}
-              name="config.maxToken"
-              label={t('config_model:rerank_max_token')}
-              tip={t('config_model:rerank_max_token_tip')}
-              min={1000}
-            />
+            {rerankLimits.map(({ key, min, label, tip }) => {
+              const name = `config.${key}` as const;
+              return (
+                <Field key={key} label={t(label)} tip={t(tip)}>
+                  <Input
+                    {...InputStyles}
+                    inputMode="numeric"
+                    aria-label={t(label)}
+                    placeholder={t('common:Unlimited')}
+                    isInvalid={getFieldState(name, formState).invalid}
+                    {...register(name, {
+                      setValueAs: (raw: unknown) => parseRerankLimit(raw, min),
+                      validate: (value) => !Number.isNaN(value)
+                    })}
+                  />
+                </Field>
+              );
+            })}
           </Grid>
         </Section>
       )}

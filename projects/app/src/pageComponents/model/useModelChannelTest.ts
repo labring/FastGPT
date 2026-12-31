@@ -34,6 +34,8 @@ export const useModelChannelTest = ({
   const testModelChannel = async (channelId: number) => {
     if (!target || inFlight.current.has(channelId)) return;
     const draft = target.source === 'draft' ? target.getModelData() : undefined;
+    // 表单校验未通过时，字段已提示错误，不再误报缺少模型 ID。
+    if (target.source === 'draft' && !draft) return;
     const modelData = draft ? prepareDraftModelForTest(draft) : undefined;
     const model = target.source === 'installed' ? target.model : modelData?.model;
     if (!model) {
