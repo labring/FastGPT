@@ -5,6 +5,7 @@ import { AdminDatasetsPath } from './dataset';
 import { AdminLicensePath } from './license';
 import { AdminOpsAgentSandboxPath } from './ops/agentSandboxPath';
 import { AdminOpsPerformancePath } from './ops/performancePath';
+import { AdminOpsQueuePath } from './ops/queuePath';
 import { AdminAppRegistrationPath } from './support/appRegistration';
 import { AdminSystemPath } from './system';
 import { AdminModelStatusPath } from './system/model/statusPath';
@@ -21,6 +22,7 @@ export const AdminPath: NonNullable<OpenAPIPath> = {
   ...AdminLicensePath,
   ...AdminOpsAgentSandboxPath,
   ...AdminOpsPerformancePath,
+  ...AdminOpsQueuePath,
   ...AdminSystemPath,
   ...AdminModelStatusPath,
   ...AdminTeamsPath,

@@ -430,6 +430,65 @@ describe('usePagination', () => {
     expect(mocks.toast).toHaveBeenCalledTimes(toastCount);
   });
 
+  it('extracts readable message and preserves cause for non-Error API rejection objects', async () => {
+    const { api, requests } = createDeferredApi();
+    const onState = vi.fn<HarnessProps['onState']>();
+    const onError = vi.fn();
+    await renderHarness(root, { api, onState, onError });
+
+    const error500 = {
+      code: 500,
+      statusText: 'error',
+      message: 'stubbed failure: PR9403 events 500 banner check',
+      data: null
+    };
+    await act(async () => requests[0].reject(error500));
+    const state500 = onState.mock.lastCall?.[0];
+    expect(state500?.error).toBeInstanceOf(Error);
+    expect(state500?.error?.message).toBe('stubbed failure: PR9403 events 500 banner check');
+    expect(state500?.error?.cause).toBe(error500);
+    expect(onError).toHaveBeenLastCalledWith(error500, 1);
+    expect(mocks.toast).toHaveBeenLastCalledWith({
+      title: 'stubbed failure: PR9403 events 500 banner check',
+      status: 'error'
+    });
+
+    await act(async () => {
+      void state500?.getData(1);
+    });
+    const error501 = {
+      code: 501,
+      statusText: 'not_implemented',
+      message: 'OceanBase queue events not adapted yet',
+      data: null
+    };
+    await act(async () => requests[1].reject(error501));
+    const state501 = onState.mock.lastCall?.[0];
+    expect(state501?.error).toBeInstanceOf(Error);
+    expect(state501?.error?.message).toBe('OceanBase queue events not adapted yet');
+    expect(state501?.error?.cause).toBe(error501);
+    expect(mocks.toast).toHaveBeenLastCalledWith({
+      title: 'OceanBase queue events not adapted yet',
+      status: 'error'
+    });
+
+    await act(async () => {
+      void state501?.getData(1);
+    });
+    const emptyErr = {};
+    await act(async () => requests[2].reject(emptyErr));
+    const stateEmpty = onState.mock.lastCall?.[0];
+    expect(stateEmpty?.error?.message).toBe('common:core.chat.error.data_error');
+    expect(stateEmpty?.error?.cause).toBe(emptyErr);
+
+    await act(async () => {
+      void stateEmpty?.getData(1);
+    });
+    const nativeErr = new Error('network down');
+    await act(async () => requests[3].reject(nativeErr));
+    expect(onState.mock.lastCall?.[0]?.error).toBe(nativeErr);
+  });
+
   it('ignores an old success while the latest page is still loading', async () => {
     const { api, requests } = createDeferredApi();
     const onState = vi.fn<HarnessProps['onState']>();

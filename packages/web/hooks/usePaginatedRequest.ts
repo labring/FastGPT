@@ -120,11 +120,12 @@ export function usePaginatedRequest(showErrorToast = true) {
         (typeof reason === 'object' && reason && 'code' in reason && reason.code === 'ERR_CANCELED')
       )
         return;
-      setError(reason instanceof Error ? reason : new Error(String(reason)));
+      const errText = getErrText(reason, t('common:core.chat.error.data_error'));
+      setError(reason instanceof Error ? reason : new Error(String(errText), { cause: reason }));
       onError?.(reason);
       if (showErrorToast)
         toast({
-          title: getErrText(reason, t('common:core.chat.error.data_error')),
+          title: errText,
           status: 'error'
         });
     } finally {

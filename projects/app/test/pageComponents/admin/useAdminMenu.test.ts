@@ -55,8 +55,11 @@ describe('getAdminMenuList', () => {
       '系统配置'
     ]);
     const opsMenu = menus.find((item) => item.label === '运维管理');
-    expect(opsMenu?.value).toBe('/admin/ops/agent-sandbox');
-    expect(opsMenu?.children?.map((child) => child.value)).toEqual(['/admin/ops/agent-sandbox']);
+    expect(opsMenu?.value).toBe('/admin/ops/background-tasks');
+    expect(opsMenu?.children?.map((child) => child.value)).toEqual([
+      '/admin/ops/background-tasks',
+      '/admin/ops/agent-sandbox'
+    ]);
     const subserviceMenu = menus.find((item) => item.label === '子服务');
     expect(subserviceMenu?.value).toBe('/admin/subservice/code-sandbox');
     expect(subserviceMenu?.children?.map((child) => child.value)).toEqual([
@@ -135,6 +138,7 @@ describe('getAdminMenuList', () => {
     const opsMenu = menus.find((item) => item.label === '运维管理');
     expect(opsMenu?.children?.map((c) => c.value)).toEqual([
       '/admin/ops/performance',
+      '/admin/ops/background-tasks',
       '/admin/ops/agent-sandbox'
     ]);
 
@@ -208,6 +212,7 @@ describe('getAdminMenuList', () => {
     for (const route of ['/admin/plans', '/admin/pays', '/admin/invoice', '/admin/settings/pay']) {
       expect(routes).not.toContain(route);
     }
+    expect(routes).toContain('/admin/ops/background-tasks');
     expect(routes).toContain('/admin/ops/agent-sandbox');
     expect(routes).not.toContain('/admin/ops/performance');
     expect(menuLabels).not.toContain('数据面板');

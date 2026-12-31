@@ -302,7 +302,8 @@ describe('RedisBullMQRuntime', () => {
       const replacement = bullMQMocks.workers[1];
       expect(worker.listenerCount('closed')).toBe(0);
       expect(replacement.listenerCount('completed')).toBe(1);
-      expect(replacement.listenerCount('failed')).toBe(1);
+      // 1 lifecycle observer listener + 1 restored business listener
+      expect(replacement.listenerCount('failed')).toBe(2);
       expect(replacement.listenerCount('ready')).toBe(2);
 
       replacement.emit('completed', 'completed-job');
@@ -463,6 +464,71 @@ describe('RedisBullMQRuntime', () => {
       drainedCount: 0,
       timedOut: false
     });
+  });
+
+  it('forwards failed, stalled, worker error, unexpected close, and restart failure events to observer with fail-open isolation', async () => {
+    vi.useFakeTimers();
+    try {
+      const observer = {
+        onJobFailed: vi.fn(() => {
+          throw new Error('observer boom');
+        }),
+        onJobStalled: vi.fn(),
+        onWorkerError: vi.fn(),
+        onWorkerClosed: vi.fn(),
+        onWorkerRestartFailed: vi.fn()
+      };
+      const { runtime } = createBullMQRuntime({ observer });
+      runtime.getWorker('collectionUpdate', vi.fn());
+      const worker = bullMQMocks.workers[0]!;
+
+      const job = { id: 'job-1', name: 'updateCollection', data: { collectionId: 'c1' } };
+      const jobErr = new Error('mongo timeout');
+      // 同步抛错的 observer 不得破坏 worker 事件分发
+      expect(() => worker.emit('failed', job, jobErr)).not.toThrow();
+      expect(observer.onJobFailed).toHaveBeenCalledWith({
+        queueName: 'collectionUpdate',
+        job,
+        error: jobErr
+      });
+
+      worker.emit('stalled', 'job-2');
+      expect(observer.onJobStalled).toHaveBeenCalledWith({
+        queueName: 'collectionUpdate',
+        jobId: 'job-2'
+      });
+
+      const workerErr = new Error('redis reset');
+      worker.emit('error', workerErr);
+      expect(observer.onWorkerError).toHaveBeenCalledWith({
+        queueName: 'collectionUpdate',
+        error: workerErr
+      });
+
+      // 运行中意外断开触发 onWorkerClosed(willRestart: true) 以及重建失败的 onWorkerRestartFailed
+      bullMQMocks.workerConstructorFailures = 1;
+      worker.emit('closed');
+      await Promise.resolve();
+      expect(observer.onWorkerClosed).toHaveBeenCalledWith({
+        queueName: 'collectionUpdate',
+        willRestart: true
+      });
+      expect(observer.onWorkerRestartFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queueName: 'collectionUpdate'
+        })
+      );
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(bullMQMocks.workers).toHaveLength(2);
+
+      // 优雅停机关闭不触发意外断连告警
+      observer.onWorkerClosed.mockClear();
+      await runtime.close();
+      expect(observer.onWorkerClosed).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -375,6 +375,79 @@ describe('OutLinkRepository dual-engine live contract (MongoDB + OceanBase/SeekD
         await backend.teardown();
       }, 60_000);
 
+      it.skipIf(backend.dialect === 'oceanbase')(
+        'batches 501 outLink names across chunks in listNamesByShareIdsAndType, filters by channel type, guards empty input, and rejects foreign tx with DbConfigurationError',
+        async () => {
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
+          const appId = createEntityId();
+
+          const shareIds: string[] = [];
+          for (let start = 0; start < 501; start += 100) {
+            const count = Math.min(100, 501 - start);
+            const batch = await Promise.all(
+              Array.from({ length: count }, (_, offset) => {
+                const shareId = `wx-share-${start + offset}`;
+                return repo
+                  .create({
+                    data: {
+                      shareId,
+                      teamId,
+                      tmbId,
+                      appId,
+                      type: PublishChannelEnum.wechat,
+                      name: `微信渠道-${start + offset}`
+                    }
+                  })
+                  .then(() => shareId);
+              })
+            );
+            shareIds.push(...batch);
+          }
+
+          await repo.create({
+            data: {
+              shareId: 'wx-share-0',
+              teamId,
+              tmbId,
+              appId,
+              type: PublishChannelEnum.share,
+              name: '同名网页分享-应排除'
+            }
+          });
+
+          const rows = await repo.listNamesByShareIdsAndType!({
+            shareIds,
+            type: PublishChannelEnum.wechat,
+            useReadReplica: true
+          });
+          expect(rows).toHaveLength(501);
+          expect(new Set(rows.map((r) => r.shareId)).size).toBe(501);
+          expect(rows.some((r) => r.name === '同名网页分享-应排除')).toBe(false);
+          expect(Object.keys(rows[0]!).sort()).toEqual(['name', 'shareId']);
+
+          expect(
+            await repo.listNamesByShareIdsAndType!({
+              shareIds: [],
+              type: PublishChannelEnum.wechat
+            })
+          ).toEqual([]);
+
+          const foreignTx = createManagedDbSession({
+            dialect: backend.dialect === 'mongo' ? 'oceanbase' : 'mongo',
+            datasource: 'main',
+            nativeTx: {}
+          }).session;
+          await expect(
+            repo.listNamesByShareIdsAndType!({
+              shareIds: [],
+              type: PublishChannelEnum.wechat,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+        }
+      );
+
       it('supports CRUD, narrow projections, partial updates, playground upsert, usage increments, and tenant isolation', async () => {
         const teamId1 = createEntityId();
         const teamId2 = createEntityId();
@@ -4925,6 +4998,82 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
       const aggregatePlan = inspectMongoExplainResult(aggregateExplainRaw);
       expect(aggregatePlan.hasCollscan).toBe(false);
       expect(aggregatePlan.usesIndex('teamId_1_appId_1_type_1')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses narrow {shareId, name} projection, normalizes missing name to "", skips dirty numeric name, issues 0 queries on empty input, and uses shareId_-1', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [outLinkMongoCollection]
+    });
+    try {
+      const repo = injectRepo(OutLinkRepoToken);
+      const model = harness.getModel(outLinkMongoCollection);
+      const teamOid = new Types.ObjectId(createEntityId());
+      const tmbOid = new Types.ObjectId(createEntityId());
+      const appOid = new Types.ObjectId(createEntityId());
+
+      await model.collection.insertMany([
+        {
+          _id: new Types.ObjectId(),
+          shareId: 'wx-valid',
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          type: PublishChannelEnum.wechat,
+          name: '微信渠道-valid',
+          app: { secret: 'must-not-project' }
+        },
+        {
+          _id: new Types.ObjectId(),
+          shareId: 'wx-missing-name',
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          type: PublishChannelEnum.wechat
+        },
+        {
+          _id: new Types.ObjectId(),
+          shareId: 'wx-dirty-name',
+          teamId: teamOid,
+          tmbId: tmbOid,
+          appId: appOid,
+          type: PublishChannelEnum.wechat,
+          name: 12345
+        }
+      ]);
+
+      const rows = await repo.listNamesByShareIdsAndType!({
+        shareIds: ['wx-valid', 'wx-missing-name', 'wx-dirty-name'],
+        type: PublishChannelEnum.wechat,
+        useReadReplica: true
+      });
+      const byId = new Map(rows.map((r) => [r.shareId, r.name]));
+      expect(byId.size).toBe(2);
+      expect(byId.get('wx-valid')).toBe('微信渠道-valid');
+      expect(byId.get('wx-missing-name')).toBe('');
+      expect(byId.has('wx-dirty-name')).toBe(false);
+
+      const findSpy = vi.spyOn(model, 'find');
+      expect(
+        await repo.listNamesByShareIdsAndType!({ shareIds: [], type: PublishChannelEnum.wechat })
+      ).toEqual([]);
+      expect(findSpy).not.toHaveBeenCalled();
+      findSpy.mockRestore();
+
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.listNamesByShareIdsAndType!({
+            shareIds: ['wx-valid'],
+            type: PublishChannelEnum.wechat
+          })
+      });
+      expect(plan.projection).toEqual({ _id: 0, shareId: 1, name: 1 });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.usesIndex('shareId_-1')).toBe(true);
     } finally {
       await harness.close();
     }

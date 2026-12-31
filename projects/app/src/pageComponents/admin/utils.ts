@@ -48,6 +48,7 @@ export const isRouteVisible = (
   if (
     route === '/admin/license' ||
     route === '/admin/migration' ||
+    route === '/admin/ops/background-tasks' ||
     route === '/admin/ops/agent-sandbox'
   ) {
     return true;

@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import type { Model } from 'mongoose';
+import type { Model, PipelineStage } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_OPS_EVENT_KEYWORD_LENGTH,
@@ -13,8 +13,9 @@ import {
   GetAgentSandboxOpsEventsResponseSchema,
   GetAgentSandboxOpsOverviewResponseSchema
 } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import * as entityIdModule from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { getOceanBaseExecutor } from '@fastgpt/dal/db/oceanbase/base';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -27,6 +28,7 @@ import {
   createOceanBaseExplainCapture,
   createOceanBaseTestHarness,
   getMongoServerTime,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { OpsEventRepoToken } from '@fastgpt/dal/db/repos/opsEvent/repo';
@@ -46,6 +48,8 @@ import {
   type OpsEventsDatabase
 } from '../../../db/repos/opsEvent/oceanbase/table';
 import { getDbServerNow as getSharedDbServerNow } from './contractHelpers';
+
+const createEntityId = () => entityIdModule.createEntityId();
 
 const RETENTION_MS = OPS_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -534,7 +538,7 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
       };
 
       const seedSandbox = (
-        overrides: Partial<CreateOpsEventWriteInput> & {
+        overrides: Partial<Extract<CreateOpsEventWriteInput, { domain: 'sandbox' }>> & {
           message: string;
         }
       ) =>
@@ -1995,6 +1999,257 @@ describe('OpsEventRepository live contract (MongoDB + OceanBase)', () => {
           }
         }
       });
+
+      if (backend.dialect === 'oceanbase') {
+        it('keeps optional Type 2 queue methods undefined on OceanBase without altering sandbox contract', async () => {
+          expect(repo.createQueueEvent).toBeUndefined();
+          expect(repo.countRecentQueueEvents).toBeUndefined();
+          expect(repo.findQueueEventsPage).toBeUndefined();
+        });
+      }
+
+      it.skipIf(backend.dialect === 'oceanbase')(
+        'supports optional queue event methods (createQueueEvent, countRecentQueueEvents, findQueueEventsPage) with rolling-upgrade unknown enums, unique conflict classification, foreign tx guard, and strict isolation from sandbox',
+        async () => {
+          const dbNow = await getDbServerNow();
+          const since = new Date(dbNow.getTime() - 3600_000);
+          const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+
+          await seedSandbox({
+            createdAt: new Date(dbNow.getTime() - 20_000),
+            expireAt: futureExpireAt,
+            resourceId: 'collectionUpdate',
+            message: 'sandbox event sharing resourceId must remain isolated'
+          });
+
+          const evTransient = await repo.createQueueEvent!({
+            data: {
+              domain: 'queue',
+              createdAt: new Date(dbNow.getTime() - 10_000),
+              expireAt: futureExpireAt,
+              level: 'error',
+              operation: 'job_failed',
+              category: 'job_transient_failed',
+              resourceType: 'queue',
+              resourceId: 'collectionUpdate',
+              sourceType: 'collection',
+              sourceId: '68ad85a7463006c963799a05',
+              teamId: '68ad85a7463006c963799a01',
+              message: 'Collection update failed: mongo write timeout',
+              traceId: 'trace-queue-001',
+              detail: {
+                jobId: 'collection-update-68ad85a7463006c963799a05',
+                jobName: 'updateCollection',
+                attemptsMade: 3,
+                maxAttempts: 3,
+                removeOnFail: true,
+                durationMs: 420,
+                targetSummary: 'collectionId=68ad85a7463006c963799a05'
+              }
+            }
+          });
+          expect(evTransient.domain).toBe('queue');
+          expect(evTransient.detail).toEqual({
+            jobId: 'collection-update-68ad85a7463006c963799a05',
+            jobName: 'updateCollection',
+            attemptsMade: 3,
+            maxAttempts: 3,
+            removeOnFail: true,
+            durationMs: 420,
+            targetSummary: 'collectionId=68ad85a7463006c963799a05'
+          });
+
+          await repo.createQueueEvent!({
+            data: {
+              domain: 'queue',
+              createdAt: new Date(dbNow.getTime() - 5_000),
+              expireAt: futureExpireAt,
+              level: 'warn',
+              operation: 'worker_closed',
+              category: 'worker_disconnected',
+              resourceType: 'queue',
+              resourceId: 'wechatPoll',
+              message: 'BullMQ worker closed, attempting restart'
+            }
+          });
+
+          await insertRawEvent({
+            domain: 'queue',
+            createdAt: new Date(dbNow.getTime() - 1_000),
+            expireAt: futureExpireAt,
+            level: 'future_level',
+            operation: 'future_queue_op',
+            category: 'future_queue_cat',
+            resourceId: 'collectionUpdate',
+            message: 'rolling upgrade future queue event',
+            detail: { jobId: 'j-future', attemptsMade: -5, removeOnFail: 'bad' }
+          });
+
+          expect(await repo.countRecentQueueEvents!({ since })).toBe(3);
+          expect(await repo.countRecent({ domain: 'sandbox', since })).toBe(1);
+
+          const queuePage = await repo.findQueueEventsPage!({
+            since,
+            category: 'unknown',
+            offset: 0,
+            pageSize: 10
+          });
+          expect(queuePage.total).toBe(1);
+          expect(queuePage.list[0]).toMatchObject({
+            domain: 'queue',
+            level: 'unknown',
+            operation: 'unknown',
+            category: 'unknown',
+            detail: { jobId: 'j-future' }
+          });
+          expect(queuePage.summaryByCategory).toEqual([
+            { category: 'job_transient_failed', count: 1 },
+            { category: 'unknown', count: 1 },
+            { category: 'worker_disconnected', count: 1 }
+          ]);
+
+          // 唯一冲突归类对齐：sandbox 与 queue 同域重复主键均须抛出 DbUniqueConflictError 并保留原始 cause 与首条记录。
+          const dupSandboxId = entityIdModule.createEntityId();
+          const dupQueueId = entityIdModule.createEntityId();
+          const idSpy = vi.spyOn(entityIdModule, 'createEntityId');
+          try {
+            idSpy.mockReturnValue(dupSandboxId);
+            await seedSandbox({
+              createdAt: new Date(dbNow.getTime() - 2_000),
+              expireAt: futureExpireAt,
+              resourceId: 'sbx-dup',
+              message: 'first sandbox event'
+            });
+            const sandboxDupError = await seedSandbox({
+              createdAt: new Date(dbNow.getTime() - 2_000),
+              expireAt: futureExpireAt,
+              resourceId: 'sbx-dup',
+              message: 'second sandbox event'
+            }).catch((err: unknown) => err);
+            expect(sandboxDupError).toBeInstanceOf(DbUniqueConflictError);
+            expect((sandboxDupError as DbUniqueConflictError).table).toBe(OpsEventCollectionName);
+            expect((sandboxDupError as DbUniqueConflictError).cause).toBeDefined();
+
+            idSpy.mockReturnValue(dupQueueId);
+            await repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                createdAt: new Date(dbNow.getTime() - 2_000),
+                expireAt: futureExpireAt,
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'dupQueue',
+                message: 'first queue event'
+              }
+            });
+            const queueDupError = await repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                createdAt: new Date(dbNow.getTime() - 2_000),
+                expireAt: futureExpireAt,
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'dupQueue',
+                message: 'second queue event'
+              }
+            }).catch((err: unknown) => err);
+            expect(queueDupError).toBeInstanceOf(DbUniqueConflictError);
+            expect((queueDupError as DbUniqueConflictError).table).toBe(OpsEventCollectionName);
+            expect((queueDupError as DbUniqueConflictError).cause).toBeDefined();
+          } finally {
+            idSpy.mockRestore();
+          }
+
+          const dupSandboxRows = await repo.findPage({
+            domain: 'sandbox',
+            since,
+            resourceId: 'sbx-dup',
+            offset: 0,
+            pageSize: 10
+          });
+          expect(dupSandboxRows.list.map((item) => item.message)).toEqual(['first sandbox event']);
+          const dupQueueRows = await repo.findQueueEventsPage!({
+            since,
+            resourceId: 'dupQueue',
+            offset: 0,
+            pageSize: 10
+          });
+          expect(dupQueueRows.list.map((item) => item.message)).toEqual(['first queue event']);
+
+          // 外方言事务拒绝：全部 3 个保留的可选 queue 方法均抛 DbConfigurationError。
+          const foreignTx = createManagedDbSession({
+            dialect: 'oceanbase',
+            datasource: 'log',
+            nativeTx: {}
+          }).session;
+          await expect(
+            repo.createQueueEvent!({
+              data: {
+                domain: 'queue',
+                level: 'error',
+                operation: 'job_failed',
+                category: 'job_final_failed',
+                resourceType: 'queue',
+                resourceId: 'foreignTxQueue',
+                message: 'must reject foreign tx'
+              },
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.countRecentQueueEvents!({ since, tx: foreignTx })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.findQueueEventsPage!({
+              since,
+              offset: 0,
+              pageSize: 10,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          // 回归：传入多余 domain 字段的变量不得覆盖 findQueueEventsPage 的固定 queue 域（混域场景核对 total/list/summary）。
+          const sneakyQueueQuery = {
+            since,
+            offset: 0,
+            pageSize: 20,
+            domain: 'sandbox'
+          };
+          const guardedQueuePage = await repo.findQueueEventsPage!(sneakyQueueQuery);
+          expect(guardedQueuePage.total).toBe(4);
+          expect(guardedQueuePage.list).toHaveLength(4);
+          expect(guardedQueuePage.list.every((item) => item.domain === 'queue')).toBe(true);
+          expect(guardedQueuePage.summaryByCategory).toEqual([
+            { category: 'job_final_failed', count: 1 },
+            { category: 'job_transient_failed', count: 1 },
+            { category: 'unknown', count: 1 },
+            { category: 'worker_disconnected', count: 1 }
+          ]);
+
+          // 回归：DAL §3.1 首行解析会话优先级 — 非法域 + 外方言会话同时传入时，countRecent 与 findPage 均须先抛 DbConfigurationError 而非 ZodError。
+          const invalidDomain: 'sandbox' = JSON.parse('"queue"');
+          await expect(
+            repo.countRecent({
+              domain: invalidDomain,
+              since,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+          await expect(
+            repo.findPage({
+              domain: invalidDomain,
+              since,
+              offset: 0,
+              pageSize: 10,
+              tx: foreignTx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+        }
+      );
     });
   }
 });
@@ -2087,6 +2342,204 @@ describe('OpsEventRepository separate log datasource & MongoDB IXSCAN explain ve
         expect(captured.explain.hasSort).toBe(false);
         expect(captured.explain.usesIndex(indexName)).toBe(true);
       }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses exact fg_ops_evt_* indexes for domain=queue category page 1, page 2 (skip), and resource aggregation', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [],
+      logCollections: [opsEventMongoCollection],
+      logMode: 'separate'
+    });
+
+    try {
+      const logClient = harness.logClient!;
+      const logDb = logClient.connection.db!;
+      const repo = injectRepo(OpsEventRepoToken);
+      const dbNow = await getMongoServerTime(logClient);
+      const futureExpireAt = new Date(dbNow.getTime() + RETENTION_MS);
+
+      // 写入 55 条目标 queue 事件 + 其他队列/域干扰数据，验证第 1 页(50) 与第 2 页(5) 真实 query/skip 与真实 aggregate 管道计划。
+      for (let i = 0; i < 55; i += 1) {
+        await repo.createQueueEvent!({
+          data: {
+            domain: 'queue',
+            createdAt: new Date(dbNow.getTime() - i * 1_000),
+            expireAt: futureExpireAt,
+            level: 'error',
+            operation: 'job_failed',
+            category: 'job_final_failed',
+            resourceType: 'queue',
+            resourceId: i % 2 === 0 ? 'collectionUpdate' : 'datasetTraining',
+            message: `queue-final-fail-${i}`
+          }
+        });
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await repo.createQueueEvent!({
+          data: {
+            domain: 'queue',
+            createdAt: new Date(dbNow.getTime() - (60 + i) * 1_000),
+            expireAt: futureExpireAt,
+            level: 'error',
+            operation: 'worker_error',
+            category: 'worker_error',
+            resourceType: 'queue',
+            resourceId: i < 2 ? 'collectionUpdate' : 'wechatPoll',
+            message: `queue-worker-err-${i}`
+          }
+        });
+      }
+      await repo.create({
+        data: {
+          domain: 'sandbox',
+          createdAt: new Date(dbNow.getTime() - 1_000),
+          expireAt: futureExpireAt,
+          level: 'error',
+          operation: 'provision',
+          category: 'pod_ready_timeout',
+          resourceType: 'sandbox',
+          resourceId: 'collectionUpdate',
+          message: 'sandbox-noise'
+        }
+      });
+
+      const boundModel = harness.getModel(opsEventMongoCollection);
+      const since = new Date(dbNow.getTime() - 24 * 3600_000);
+
+      const runWithCapturedQueryAndPipeline = async <T>(fn: () => Promise<T>) => {
+        const capturedFinds: Array<ReturnType<typeof boundModel.find>> = [];
+        const capturedPipelines: PipelineStage[][] = [];
+
+        const origFind = boundModel.find.bind(boundModel);
+        const findSpy = vi
+          .spyOn(boundModel, 'find')
+          .mockImplementation((...args: Parameters<typeof boundModel.find>) => {
+            const query = origFind(...args);
+            const origLean = query.lean.bind(query);
+            vi.spyOn(query, 'lean').mockImplementation(
+              (...leanArgs: Parameters<typeof query.lean>) => {
+                capturedFinds.push(query.clone());
+                return origLean(...leanArgs);
+              }
+            );
+            return query;
+          });
+
+        const origAggregate = boundModel.aggregate.bind(boundModel);
+        const aggSpy = vi.spyOn(boundModel, 'aggregate').mockImplementation(((
+          pipeline?: PipelineStage[],
+          options?: unknown
+        ) => {
+          if (Array.isArray(pipeline)) {
+            capturedPipelines.push(pipeline);
+          }
+          return (
+            origAggregate as (
+              p?: PipelineStage[],
+              o?: unknown
+            ) => ReturnType<typeof boundModel.aggregate>
+          )(pipeline, options);
+        }) as typeof boundModel.aggregate);
+
+        try {
+          const result = await fn();
+          return { result, capturedFinds, capturedPipelines };
+        } finally {
+          findSpy.mockRestore();
+          aggSpy.mockRestore();
+        }
+      };
+
+      // 1. 分类过滤第 1 页（命中 fg_ops_evt_dom_cat_ct_id，真实 skip=0）
+      const p1 = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          category: 'job_final_failed',
+          offset: 0,
+          pageSize: 50
+        })
+      );
+      expect(p1.result.total).toBe(55);
+      expect(p1.result.list).toHaveLength(50);
+      expect(p1.result.summaryByCategory).toEqual([
+        { category: 'job_final_failed', count: 55 },
+        { category: 'worker_error', count: 4 }
+      ]);
+      expect(p1.capturedFinds).toHaveLength(1);
+      const p1RawExplain = (await p1.capturedFinds[0]!.explain('executionStats')) as {
+        executionStats?: { nReturned?: number; totalKeysExamined?: number };
+      };
+      const p1Inspected = inspectMongoExplainResult(p1RawExplain);
+      expect(p1Inspected.hasCollscan).toBe(false);
+      expect(p1Inspected.hasSort).toBe(false);
+      expect(p1Inspected.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p1RawExplain.executionStats?.nReturned).toBe(50);
+
+      // 2. 分类过滤第 2 页（直接解释真实 skip=50 Query，断言返回 5 条且扫描 55 键）
+      const p2 = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          category: 'job_final_failed',
+          offset: 50,
+          pageSize: 10
+        })
+      );
+      expect(p2.result.total).toBe(55);
+      expect(p2.result.list).toHaveLength(5);
+      const page1Ids = new Set(p1.result.list.map((item) => item._id));
+      for (const item of p2.result.list) {
+        expect(page1Ids.has(item._id)).toBe(false);
+      }
+      expect(p2.capturedFinds).toHaveLength(1);
+      expect(p2.capturedFinds[0]!.getOptions().skip).toBe(50);
+      const p2RawExplain = (await p2.capturedFinds[0]!.explain('executionStats')) as {
+        executionStats?: { nReturned?: number; totalKeysExamined?: number };
+      };
+      const p2Inspected = inspectMongoExplainResult(p2RawExplain);
+      expect(p2Inspected.hasCollscan).toBe(false);
+      expect(p2Inspected.hasSort).toBe(false);
+      expect(p2Inspected.usesIndex('fg_ops_evt_dom_cat_ct_id')).toBe(true);
+      expect(p2RawExplain.executionStats?.nReturned).toBe(5);
+      expect(p2RawExplain.executionStats?.totalKeysExamined).toBe(55);
+
+      // 3. 捕获仓储真实 aggregate 管道并用 inspectMongoExplainResult 检查胜出计划（不含手写 expireAt）
+      const resAgg = await runWithCapturedQueryAndPipeline(() =>
+        repo.findQueueEventsPage!({
+          since,
+          resourceId: 'collectionUpdate',
+          offset: 0,
+          pageSize: 10
+        })
+      );
+      expect(resAgg.capturedPipelines).toHaveLength(1);
+      const realPipeline = resAgg.capturedPipelines[0]!;
+      expect(JSON.stringify(realPipeline)).not.toContain('expireAt');
+      const aggExplain = await logDb.command({
+        explain: {
+          aggregate: OpsEventCollectionName,
+          pipeline: realPipeline,
+          cursor: {}
+        },
+        verbosity: 'executionStats'
+      });
+      const aggInspected = inspectMongoExplainResult(aggExplain);
+      expect(aggInspected.hasCollscan).toBe(false);
+      expect(aggInspected.hasSort).toBe(false);
+      expect(aggInspected.usesIndex('fg_ops_evt_dom_res_ct_id')).toBe(true);
+
+      // 4. 捕获并解释 countRecentQueueEvents 自身的 COUNT_SCAN 执行计划（命中 fg_ops_evt_dom_ct_id）
+      const countPlan = await captureAndExplainMongoQuery({
+        model: boundModel,
+        method: 'countDocuments',
+        run: async () => {
+          expect(await repo.countRecentQueueEvents!({ since })).toBe(59);
+        }
+      });
+      expect(countPlan.explain.hasCollscan).toBe(false);
+      expect(countPlan.explain.usesIndex('fg_ops_evt_dom_ct_id')).toBe(true);
     } finally {
       await harness.close();
     }
