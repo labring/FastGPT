@@ -151,6 +151,7 @@ export type DatasetImportTable = {
 export const countDatasetXlsxImportRows = async (source: FileSource): Promise<number> => {
   const { xlsxRows } = await readRawContentFromSource({
     source,
+    extension: 'xlsx',
     caller: 'dataset_import',
     sparseXlsxRows: true
   });
@@ -180,6 +181,7 @@ export const countDatasetXlsxImportRows = async (source: FileSource): Promise<nu
 export const readDatasetXlsxTable = async (source: FileSource): Promise<DatasetImportTable> => {
   const { xlsxRows } = await readRawContentFromSource({
     source,
+    extension: 'xlsx',
     caller: 'dataset_import',
     sparseXlsxRows: true
   });

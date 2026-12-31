@@ -215,6 +215,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     }));
 
     const result = await readRawContentFromSource({
+      extension: 'txt',
       source: {
         kind: 's3',
         sizeBytes: Buffer.byteLength(text),
@@ -240,6 +241,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     const buffer = Buffer.from(new ArrayBuffer(Buffer.byteLength(text)));
     buffer.write(text, 'utf8');
     const result = await readRawContentFromSource({
+      extension: 'txt',
       source: {
         kind: 's3',
         sizeBytes: buffer.length,
@@ -276,13 +278,14 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
       return {
         buffer: Buffer.from(text),
         metadata: {
-          filename: 'response-name.txt',
+          filename: 'response-name.bin',
           contentType: 'text/plain; charset=utf-8'
         }
       };
     });
 
     const result = await readRawContentFromSource({
+      extension: 'txt',
       source: {
         kind: 'externalHttp',
         maxSizeBytes: 1024,
@@ -296,7 +299,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     expect(result.rawText).toBe(text);
     expect(result.sourceMetadata).toEqual(
       expect.objectContaining({
-        filename: 'response-name.txt',
+        filename: 'response-name.bin',
         extension: 'txt',
         encoding: 'utf-8'
       })
@@ -414,6 +417,7 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     const metadata = { filename: 'backup.xlsx' };
     const restore = () =>
       readRawContentFromSource({
+        extension: 'xlsx',
         sparseXlsxRows: true,
         source: {
           kind: 'localFile',

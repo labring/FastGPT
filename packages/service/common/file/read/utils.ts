@@ -22,12 +22,7 @@ import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runti
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { FileSource, FileSourceMetadata } from './source';
-import {
-  materializeFileSource,
-  resolveFileSourceDeclaredExtension,
-  resolveFileSourceEncoding,
-  resolveFileSourceExtension
-} from './source';
+import { materializeFileSource, resolveFileSourceForParse } from './source';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
 
@@ -116,14 +111,20 @@ export const readFileContentBySource = async ({
   /** 置 true 时忽略 sangfor 外部解析路由（结构化导入等需要内置解析产物的链路使用）。 */
   forceSystemParse?: boolean;
   signal?: AbortSignal;
-}): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> =>
-  readFileContent({
+}): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> => {
+  throwIfAborted(signal);
+  // 进入 Worker 或外部增强解析之前先完成有限前置判型，确保下游始终收到明确非空后缀。
+  const { extension, source: resolvedSource } = await resolveFileSourceForParse({
+    source,
+    signal
+  });
+  return readFileContent({
     teamId,
     tmbId,
-    extension: resolveFileSourceDeclaredExtension(source.metadata),
-    source,
+    extension,
+    source: resolvedSource,
     caller,
-    encoding: source.metadata.encoding ?? '',
+    encoding: resolvedSource.metadata.encoding ?? '',
     customPdfParse,
     sangforFileParseConfig,
     usageId,
@@ -134,6 +135,7 @@ export const readFileContentBySource = async ({
     forceSystemParse,
     signal
   });
+};
 
 const readFileContent = async ({
   teamId,
@@ -183,23 +185,16 @@ const readFileContent = async ({
   let materializedPromise:
     | Promise<{
         buffer: Buffer;
-        extension: string;
-        encoding: string;
         metadata?: FileSourceMetadata;
       }>
     | undefined;
   const getMaterializedFile = () => {
     if (!materializedPromise) {
       materializedPromise = initialBuffer
-        ? Promise.resolve({ buffer: initialBuffer, extension, encoding: initialEncoding })
+        ? Promise.resolve({ buffer: initialBuffer })
         : materializeFileSource(source!, {
             signal: signal ?? new AbortController().signal
-          }).then((materialized) => ({
-            buffer: materialized.buffer,
-            extension: resolveFileSourceExtension(materialized),
-            encoding: resolveFileSourceEncoding(materialized),
-            metadata: materialized.metadata
-          }));
+          });
     }
     return materializedPromise;
   };
@@ -238,6 +233,7 @@ const readFileContent = async ({
     source
       ? readRawContentFromSource({
           source,
+          extension,
           caller,
           imageKeyOptions,
           signal,
@@ -275,17 +271,20 @@ const readFileContent = async ({
     const token = getSystemInstanceConfig().providers.documentParse.customPdf?.key;
     if (!url) return systemParse();
 
-    const { buffer, extension: materializedExtension, metadata } = await getMaterializedFile();
-    // 保留来源文件名主体并清理空白和 multipart 特殊字符；统一使用物化格式的小写后缀，兼容旧解析服务。
+    const { buffer, metadata } = await getMaterializedFile();
+    // 保留来源文件名主体并清理空白和 multipart 特殊字符；统一使用调度前确定的小写后缀，兼容旧解析服务。
     const filename = (() => {
       const originalFilename = metadata?.filename?.trim().replace(/[\\/"\r\n]/g, '_');
-      if (!originalFilename) return `file.${materializedExtension}`;
+      if (!originalFilename) return `file.${extension}`;
 
       const filenameExtension = path.extname(originalFilename);
-      const filenameWithoutExtension = filenameExtension
+      const stem = filenameExtension
         ? originalFilename.slice(0, -filenameExtension.length)
-        : originalFilename.replace(/\.$/, '');
-      return `${filenameWithoutExtension}.${materializedExtension}`;
+        : originalFilename.startsWith('.') && !originalFilename.slice(1).includes('.')
+          ? ''
+          : originalFilename;
+      const filenameWithoutExtension = stem.replace(/\.+$/, '');
+      return `${filenameWithoutExtension || 'file'}.${extension}`;
     })();
     const start = Date.now();
     logger.info('Start parsing file via external service', { extension, filename });
@@ -407,10 +406,10 @@ const readFileContent = async ({
   };
   // Sangfor service
   const parseDocumentFromSangfor = async (): Promise<ReadFileResponse> => {
-    const { buffer, extension: materializedExtension } = await getMaterializedFile();
+    const { buffer } = await getMaterializedFile();
     const { text, pages } = await parseFromSangfor({
       fileBuffer: buffer,
-      extension: materializedExtension,
+      extension,
       imageKeyOptions,
       sangforFileParseConfig
     });

@@ -1,5 +1,11 @@
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetSourceReadTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { axios, axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
+import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import * as workerFn from '@fastgpt/service/worker/function';
+import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
+import FormData from 'form-data';
+import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -215,6 +221,196 @@ describe('readFileRawTextByUrl', () => {
         source: expect.objectContaining({ maxSizeBytes: 999 })
       })
     );
+  });
+
+  it('外部 URL 带路径/查询有效后缀时 0 HEAD 锁定格式，不被 text/plain 或 .bin 重定向覆盖', async () => {
+    const headSpy = vi.spyOn(axios, 'head').mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 400, headers: {}, data: Readable.from([]) }
+    });
+    const getSpy = vi.spyOn(axios, 'get');
+    const postSpy = vi
+      .spyOn(axiosWithoutSSRF, 'post')
+      .mockResolvedValue({ data: { pages: 1, markdown: '# parsed' } });
+    const { readFileContentBySource: realRead } = await vi.importActual<
+      typeof import('@fastgpt/service/common/file/read/utils')
+    >('@fastgpt/service/common/file/read/utils');
+    const workerSpy = vi
+      .spyOn(workerFn, 'readRawContentFromSource')
+      .mockImplementation(async ({ source, extension }) => {
+        const mat = await source.materialize({ signal: new AbortController().signal });
+        if (extension === 'csv') {
+          return readCsvRawText({ buffer: mat.buffer, encoding: 'utf-8', extension });
+        }
+        return { rawText: extension, formatText: extension };
+      });
+    const docParse = getSystemInstanceConfig().providers.documentParse;
+    const prev = [docParse.provider, docParse.customPdf.url] as const;
+    const ctx = { teamId: 'team-a', tmbId: 'tmb-a' };
+    const counts = () => [headSpy.mock.calls.length, getSpy.mock.calls.length];
+    const getSrc = async (url: string) => {
+      await readFileRawTextByUrl({ ...ctx, url, relatedId: 'ext-1', datasetId: 'dataset-a' });
+      return mocks.readFileContentBySource.mock.calls.at(-1)?.[0].source;
+    };
+    const run = async (url: string) => {
+      workerSpy.mockClear();
+      const res = await realRead({ ...ctx, source: await getSrc(url) });
+      const workerExt = workerSpy.mock.calls[0]?.[0].extension;
+      return { ext: workerExt, rawText: res.rawText, counts: counts() };
+    };
+    const mockGet = ({
+      contentType,
+      body,
+      finalUrl,
+      contentDisposition
+    }: {
+      contentType: string;
+      body: Buffer;
+      finalUrl?: string;
+      contentDisposition?: string;
+    }) =>
+      getSpy.mockClear().mockResolvedValueOnce({
+        status: 200,
+        headers: {
+          'content-type': contentType,
+          ...(contentDisposition ? { 'content-disposition': contentDisposition } : {})
+        },
+        data: Readable.from([body]),
+        ...(finalUrl ? { config: { url: finalUrl } } : {})
+      });
+    try {
+      const redirBin = 'https://cdn.example.com/objects/b03d.bin';
+      const cases = (ext: 'csv' | 'pdf') => [
+        `https://example.com/blob?filename=report.${ext}`,
+        `https://example.com/download.php?filename=report.${ext}`,
+        `https://example.com/report.${ext}`,
+        `https://example.com/report.${ext}?filename=report.${ext}`
+      ];
+      for (const [url, finalUrl] of [
+        ['https://example.com/opaque?filename=report.csv', undefined] as const,
+        ...cases('csv').map((u) => [u, redirBin] as const)
+      ]) {
+        mockGet({
+          contentType: 'text/csv; charset=utf-8',
+          body: Buffer.from('q,a\nQ1,A1\n', 'utf8'),
+          finalUrl
+        });
+        const csv = await run(url);
+        expect([csv.counts, csv.ext, csv.rawText]).toEqual([
+          [0, 1],
+          'csv',
+          expect.stringContaining('| q | a |')
+        ]);
+      }
+      const pdfBuf = Buffer.from('%PDF-1.4\n1 0 obj\n', 'ascii');
+      mockGet({ contentType: 'text/plain', body: pdfBuf });
+      const pdf = await run('https://example.com/opaque?filename=report.pdf');
+      mockGet({
+        contentType: 'application/octet-stream',
+        body: Buffer.from('{}'),
+        finalUrl: redirBin
+      });
+      const json = await run('https://example.com/config.json');
+      mockGet({ contentType: 'text/csv', body: Buffer.from('q,a\n1,2\n'), finalUrl: redirBin });
+      const pseudo = await run('https://example.com/report.v1.2?filename=report.csv');
+      expect([
+        [pdf.counts, pdf.ext],
+        [json.counts, json.ext],
+        [pseudo.counts, pseudo.ext]
+      ]).toEqual([
+        [[0, 1], 'pdf'],
+        [[0, 1], 'json'],
+        [[0, 1], 'csv']
+      ]);
+      docParse.provider = 'customPdf';
+      docParse.customPdf.url = 'https://custom-pdf.test/parse';
+      const readCustomPdf = async (url: string) => {
+        postSpy.mockClear();
+        workerSpy.mockClear();
+        const res = await realRead({
+          ...ctx,
+          source: await getSrc(url),
+          customPdfParse: true,
+          onPdfParseUsage: vi.fn()
+        });
+        const form = postSpy.mock.calls[0]?.[1];
+        if (!(form instanceof FormData)) throw new Error('Expected FormData body');
+        return { res, multipart: form.getBuffer().toString() };
+      };
+      for (const url of [
+        ...cases('pdf'),
+        'https://cdn.example.com/objects/b03d.bin?filename=report.pdf',
+        'https://cdn.example.com/objects/raw.txt?filename=report.pdf'
+      ]) {
+        mockGet({ contentType: 'application/pdf', body: pdfBuf, finalUrl: redirBin });
+        const { res: custom, multipart } = await readCustomPdf(url);
+        expect([
+          counts(),
+          custom.rawText,
+          postSpy.mock.calls.length,
+          workerSpy.mock.calls.length
+        ]).toEqual([[0, 1], '# parsed', 1, 0]);
+        expect(multipart).toContain('filename="b03d.pdf"');
+        expect(multipart).toContain('Content-Type: application/pdf');
+      }
+      mockGet({
+        contentType: 'application/pdf',
+        body: pdfBuf,
+        contentDisposition: 'attachment; filename="renamed.docx"'
+      });
+      const renamedPdf = await readCustomPdf('https://example.com/report.pdf');
+      expect(renamedPdf.multipart).toContain('filename="renamed.pdf"');
+      expect(renamedPdf.multipart).toContain('Content-Type: application/pdf');
+      // 无后缀 /file/123 同响应含不透明 attachment.bin（CD 或 ?filename=）与具体 /objects/report.{json,csv,pdf} 时优先具体后缀、0 探测 GET。
+      const maskUrl = 'https://example.com/file/123';
+      for (const byCd of [true, false]) {
+        const mount = (ext: 'json' | 'csv' | 'pdf') => {
+          const url = `https://cdn.example.com/objects/report.${ext}${byCd ? '' : '?filename=attachment.bin'}`;
+          const headers = {
+            'content-type': 'application/octet-stream',
+            ...(byCd ? { 'content-disposition': 'attachment; filename="attachment.bin"' } : {})
+          };
+          const body = ext === 'pdf' ? pdfBuf : Buffer.from(ext === 'csv' ? 'q,a\nQ1,A1\n' : '{}');
+          const mk = (b?: Buffer) => async () => ({
+            status: 200,
+            headers,
+            data: Readable.from(b ? [b] : []),
+            config: { url }
+          });
+          headSpy.mockReset().mockImplementation(mk());
+          getSpy.mockReset().mockImplementation(mk(body));
+        };
+        mount('json');
+        postSpy.mockClear();
+        workerSpy.mockClear();
+        await expect(
+          realRead({ ...ctx, source: await getSrc(maskUrl), customPdfParse: true })
+        ).rejects.toThrow('Unable to determine a supported file extension');
+        expect([counts(), postSpy.mock.calls.length, workerSpy.mock.calls.length]).toEqual([
+          [1, 0],
+          0,
+          0
+        ]);
+        mount('csv');
+        const mCsv = await run(maskUrl);
+        expect([mCsv.counts, mCsv.ext, mCsv.rawText]).toEqual([
+          [1, 1],
+          'csv',
+          expect.stringContaining('| q | a |')
+        ]);
+        mount('pdf');
+        const { res: mPdf, multipart } = await readCustomPdf(maskUrl);
+        expect([counts(), mPdf.rawText, workerSpy.mock.calls.length]).toEqual([
+          [1, 1],
+          '# parsed',
+          0
+        ]);
+        expect(multipart).toContain('filename="report.pdf"');
+      }
+    } finally {
+      [docParse.provider, docParse.customPdf.url] = prev;
+      for (const s of [headSpy, getSpy, postSpy, workerSpy]) s.mockRestore();
+    }
   });
 });
 

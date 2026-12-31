@@ -3,6 +3,7 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
+import { createFastZipBuffer } from '@test/utils/fastZip';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { Readable } from 'node:stream';
@@ -18,6 +19,8 @@ import {
 const {
   mockReadRawContentFromBuffer,
   mockReadRawContentFromSource,
+  mockAxiosHead,
+  mockAxiosGet,
   mockAxiosPost,
   mockReadExternalFileBuffer,
   mockSomarkParsePDF,
@@ -55,6 +58,8 @@ const {
     rawText: 'source-content',
     formatText: 'source-content'
   }),
+  mockAxiosHead: vi.fn(),
+  mockAxiosGet: vi.fn(),
   mockAxiosPost: vi.fn(),
   mockReadExternalFileBuffer: vi.fn(),
   mockSomarkParsePDF: vi.fn().mockResolvedValue({
@@ -120,7 +125,8 @@ vi.mock('@fastgpt/service/worker/function', () => ({
 
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   axios: {
-    get: vi.fn(),
+    head: mockAxiosHead,
+    get: mockAxiosGet,
     post: mockAxiosPost
   },
   axiosWithoutSSRF: {
@@ -1038,24 +1044,27 @@ describe('readFileContentBySource', () => {
     expect(multipart).toContain('pdf-content');
   });
 
-  it.each([undefined, '', ' \t '])('来源缺少文件名时保留默认名称（%s）', async (filename) => {
-    Object.assign(getTestInstanceConfig().providers.documentParse.customPdf, {
-      url: 'http://custom-pdf-service.test/parse'
-    });
-    mockAxiosPost.mockResolvedValueOnce({ data: { pages: 1, markdown: 'parsed-content' } });
-    const buffer = Buffer.from('pdf-content');
-    const source = createS3FileSource({
-      sizeBytes: buffer.length,
-      metadata: { filename, extension: 'pdf' },
-      getStream: async () => Readable.from([buffer])
-    });
+  it.each([undefined, '', ' \t ', '.', '..', '.pdf', '.bin'])(
+    '来源缺少文件名或仅含纯点/裸后缀时回退默认名称（%s）',
+    async (filename) => {
+      Object.assign(getTestInstanceConfig().providers.documentParse.customPdf, {
+        url: 'http://custom-pdf-service.test/parse'
+      });
+      mockAxiosPost.mockResolvedValueOnce({ data: { pages: 1, markdown: 'parsed-content' } });
+      const buffer = Buffer.from('pdf-content');
+      const source = createS3FileSource({
+        sizeBytes: buffer.length,
+        metadata: { filename, extension: 'pdf' },
+        getStream: async () => Readable.from([buffer])
+      });
 
-    await readFileContentBySource({ teamId, tmbId, source, customPdfParse: true });
+      await readFileContentBySource({ teamId, tmbId, source, customPdfParse: true });
 
-    expect(mockAxiosPost.mock.calls[0][1].getBuffer().toString('utf-8')).toContain(
-      'Content-Disposition: form-data; name="file"; filename="file.pdf"'
-    );
-  });
+      expect(mockAxiosPost.mock.calls[0][1].getBuffer().toString('utf-8')).toContain(
+        'Content-Disposition: form-data; name="file"; filename="file.pdf"'
+      );
+    }
+  );
 
   it.each(['年度报表', '年度报表.'])('来源原名没有有效后缀时补全格式（%s）', async (filename) => {
     Object.assign(getTestInstanceConfig().providers.documentParse.customPdf, {
@@ -1156,9 +1165,12 @@ describe('readFileContentBySource', () => {
     }
   );
 
-  it.each(['file.xlsx', 'file.csv', 'unknown'])(
+  it.each([
+    ['file.xlsx', 'xlsx'],
+    ['file.csv', 'csv']
+  ])(
     'keeps unselected sources in the worker without materializing them (%s)',
-    async (filename) => {
+    async (filename, extension) => {
       mockEnv.DOCUMENT_PARSE_PROVIDER = 'sangfor';
       const source = {
         kind: 's3' as const,
@@ -1169,6 +1181,7 @@ describe('readFileContentBySource', () => {
       await readFileContentBySource({ teamId, tmbId, source, caller: 'chat' });
       expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
         caller: 'chat',
+        extension,
         source,
         imageKeyOptions: undefined
       });
@@ -1230,6 +1243,7 @@ describe('readFileContentBySource', () => {
     });
     expect(mockSangforParseDocument).not.toHaveBeenCalled();
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      extension: 'xlsx',
       source,
       imageKeyOptions: undefined
     });
@@ -1250,6 +1264,7 @@ describe('readFileContentBySource', () => {
     });
     expect(source.materialize).not.toHaveBeenCalled();
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      extension: 'txt',
       source,
       imageKeyOptions: undefined
     });
@@ -1266,6 +1281,7 @@ describe('readFileContentBySource', () => {
     await readFileContentBySource({ teamId, tmbId, source, getFormatText: false });
 
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
+      extension: 'csv',
       source,
       imageKeyOptions: undefined,
       getFormatText: false
@@ -1294,5 +1310,189 @@ describe('readFileContentBySource', () => {
     expect(source.materialize).toHaveBeenCalledTimes(1);
     expect(mockReadRawContentFromSource).not.toHaveBeenCalled();
     expect(mockSomarkParsePDF).toHaveBeenCalledWith(Buffer.from('pdf'));
+  });
+
+  it('维护者验收：HEAD 有效后缀/302 零探测 GET 直进增强；无后缀 PDF/download.php/S3 前置定型；未决包前置拦截', async () => {
+    getTestInstanceConfig().providers.documentParse.customPdf.url = 'http://custom-pdf.test/parse';
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n1 0 obj\n'), Buffer.alloc(16384, 0x20)]);
+    const oct = { 'content-type': 'application/octet-stream' };
+    const res = (h: Record<string, string>, o: { b?: Buffer; s?: number; u?: string } = {}) => ({
+      headers: h,
+      data: Readable.from([o.b ?? Buffer.alloc(0)]),
+      status: o.s ?? 200,
+      ...(o.u ? { config: { url: o.u } } : {})
+    });
+    const r206 = (b: Buffer, u?: string) =>
+      res(
+        { ...oct, 'content-range': `bytes 0-8191/${b.length}` },
+        { b: b.subarray(0, 8192), s: 206, u }
+      );
+    const stats = () =>
+      [
+        mockAxiosHead,
+        mockAxiosGet,
+        mockReadExternalFileBuffer,
+        mockAxiosPost,
+        mockReadRawContentFromSource
+      ].map((fn) => fn.mock.calls.length);
+    const httpSrc = (url: string, filename: string) =>
+      createExternalHttpFileSource({ url, maxSizeBytes: 1 << 20, metadata: { filename } });
+    const parse = (source: Parameters<typeof readFileContentBySource>[0]['source']) =>
+      readFileContentBySource({ teamId, tmbId, source, customPdfParse: true });
+
+    // 1. HEAD 带 report.pdf（CD/302）→ 0 GET；无后缀/download.php/伪后缀/302→b03d.bin → ≤8 KiB 探测；下载返回不同文件名(renamed.docx/b03d.bin)仍锁定 pdf 进增强（0 Worker）。
+    const cd = 'attachment; filename="report.pdf"';
+    const r302 = 'https://cdn.example.com/files/report.pdf';
+    const binUrl = 'https://cdn.example.com/objects/b03d.bin';
+    const renamedCd = 'attachment; filename="renamed.docx"';
+    const cdH = res({ ...oct, 'content-disposition': cd });
+    const r302H = res(oct, { u: r302 });
+    const binH = res(oct, { u: binUrl });
+    for (const [h, g, u, fn, m, want] of [
+      [cdH, undefined, 'https://e.com/o', 'manual', { contentDisposition: cd }, 'report.pdf'],
+      [r302H, undefined, 'https://e.com/o', 'manual', { finalUrl: r302 }, 'report.pdf'],
+      [
+        res(oct),
+        r206(pdf),
+        'https://e.com/no-ext',
+        'manual',
+        { contentDisposition: renamedCd },
+        'renamed.pdf'
+      ],
+      [res(oct), r206(pdf), 'https://e.com/download.php', 'download.php', {}, ''],
+      [res(oct), r206(pdf), 'https://e.com/1.%20需求', '1. 需求', {}, ''],
+      [binH, r206(pdf, binUrl), 'https://e.com/file/123', '123', { finalUrl: binUrl }, 'b03d.pdf']
+    ] as const) {
+      vi.clearAllMocks();
+      mockAxiosHead.mockResolvedValueOnce(h);
+      if (g) mockAxiosGet.mockResolvedValueOnce(g);
+      mockReadExternalFileBuffer.mockResolvedValueOnce({
+        buffer: pdf,
+        contentType: oct['content-type'],
+        ...m
+      });
+      mockAxiosPost.mockResolvedValueOnce({ data: { pages: 1, markdown: 'enhanced' } });
+      expect([(await parse(httpSrc(u, fn))).rawText, stats()]).toEqual([
+        'enhanced',
+        [1, g ? 1 : 0, 1, 1, 0]
+      ]);
+      if (want) {
+        const form = mockAxiosPost.mock.calls[0][1].getBuffer().toString();
+        expect([
+          form.includes(`filename="${want}"`),
+          form.includes('Content-Type: application/pdf')
+        ]).toEqual([true, true]);
+      }
+    }
+    // 2. 私有 S3 无后缀 PDF（customPdf 与 Sangfor 均 0 Worker，下载返回不同文件名仍锁定 pdf）与 DOCX/TXT/标准 XLSX（带具体后缀入 Worker）。
+    const s3Ranges: Array<{ start: number; end: number } | undefined> = [];
+    const s3Of = (buf: Buffer) =>
+      createS3FileSource({
+        sizeBytes: buf.length,
+        metadata: { filename: 'opaque', contentType: oct['content-type'] },
+        getStream: async (_s, r) => (
+          s3Ranges.push(r),
+          Readable.from([r ? buf.subarray(r.start, r.end + 1) : buf])
+        )
+      });
+    vi.clearAllMocks();
+    mockAxiosPost.mockResolvedValueOnce({ data: { pages: 1, markdown: 's3-pdf' } });
+    expect([(await parse(s3Of(pdf))).rawText, s3Ranges, stats().slice(3)]).toEqual([
+      's3-pdf',
+      [{ start: 0, end: 8191 }, undefined],
+      [1, 0]
+    ]);
+    vi.clearAllMocks();
+    Object.assign(mockEnv, { DOCUMENT_PARSE_PROVIDER: 'sangfor', SANGFOR_PARSE_EXTENSIONS: 'pdf' });
+    mockAxiosHead.mockResolvedValueOnce(res(oct));
+    mockAxiosGet.mockResolvedValueOnce(r206(pdf));
+    mockReadExternalFileBuffer.mockResolvedValueOnce({
+      buffer: pdf,
+      contentType: oct['content-type'],
+      contentDisposition: renamedCd
+    });
+    expect([
+      (await parse(httpSrc('https://e.com/no-ext', 'manual'))).rawText,
+      mockSangforParseDocument.mock.calls[0]?.[0]?.extension,
+      stats()[4]
+    ]).toEqual(['sangfor-parsed-text', 'pdf', 0]);
+    const zip = (es: [string, string | Buffer][]) =>
+      createFastZipBuffer(es.map(([p, content]) => ({ path: p, content, compression: 'STORE' })));
+    const pad = Buffer.alloc(12288, 0x61);
+    const xCt =
+      '<Types><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>';
+    const docx = zip([
+      ['[Content_Types].xml', '<T/>'],
+      ['word/document.xml', '<w/>']
+    ]);
+    const xlsx = zip([
+      ['[Content_Types].xml', xCt],
+      ['_rels/.rels', '<R/>'],
+      ['xl/workbook.xml', '<w/>'],
+      ['p/b', pad]
+    ]);
+    Object.assign(mockEnv, { DOCUMENT_PARSE_PROVIDER: '', SANGFOR_PARSE_EXTENSIONS: '' });
+    for (const [buf, ext] of [
+      [docx, 'docx'],
+      [Buffer.from('hello world '.repeat(1000)), 'txt'],
+      [xlsx, 'xlsx']
+    ] as const) {
+      vi.clearAllMocks();
+      await parse(s3Of(buf));
+      expect([mockReadRawContentFromSource.mock.calls[0][0].extension, stats().slice(3)]).toEqual([
+        ext,
+        [0, 1]
+      ]);
+    }
+    // 3. 截断大 ZIP / 随机二进制（含 302→b03d.bin）/ 无 probeExtension：前置拦截，0 整包 / 0 customPdf / 0 Sangfor / 0 Worker。
+    const bigZip = zip([
+      ['p/b', pad],
+      ['word/document.xml', '<w/>']
+    ]);
+    const unprobed = {
+      kind: 's3' as const,
+      sizeBytes: 10,
+      metadata: { filename: 'unknown' },
+      materialize: vi.fn()
+    };
+    const randBin = Buffer.from([0, 1, 2, 3, 255]);
+    const binRandG = res(oct, { b: randBin, u: binUrl });
+    for (const [h, g, src, sf] of [
+      [res(oct), r206(bigZip), httpSrc('https://e.com/z', 'z'), true],
+      [res(oct), res(oct, { b: randBin }), httpSrc('https://e.com/b', 'b'), false],
+      [res(oct, { u: binUrl }), binRandG, httpSrc('https://e.com/file/123', '123'), false],
+      [undefined, undefined, unprobed, false]
+    ] as const) {
+      vi.clearAllMocks();
+      Object.assign(
+        mockEnv,
+        sf
+          ? { DOCUMENT_PARSE_PROVIDER: 'sangfor', SANGFOR_PARSE_EXTENSIONS: 'pdf,docx' }
+          : { DOCUMENT_PARSE_PROVIDER: '', SANGFOR_PARSE_EXTENSIONS: '' }
+      );
+      if (h && g) {
+        mockAxiosHead.mockResolvedValueOnce(h);
+        mockAxiosGet.mockResolvedValueOnce(g);
+      }
+      await expect(parse(src)).rejects.toThrow('Unable to determine a supported file extension');
+      expect([...stats().slice(2), mockSangforParseDocument.mock.calls.length]).toEqual([
+        0, 0, 0, 0
+      ]);
+    }
+    // 4. UTF-16 LE BOM / <?xml / HEAD text/xml / 302→b03d.bin 纯文本前置定型 txt 显式入 Worker。
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('hello utf16', 'utf16le')]);
+    const binTxt = Buffer.from('plain text body\n', 'utf8');
+    for (const [headH, b, u] of [
+      [oct, utf16, undefined],
+      [oct, Buffer.from('<?xml version="1.0"?><r/>'), undefined],
+      [{ 'content-type': 'text/xml' }, undefined, undefined],
+      [oct, binTxt, binUrl]
+    ] as const) {
+      vi.clearAllMocks();
+      mockAxiosHead.mockResolvedValueOnce(res(headH, { u }));
+      if (b) mockAxiosGet.mockResolvedValueOnce(res(oct, { b, u }));
+      await parse(httpSrc(u ? 'https://e.com/file/123' : 'https://e.com/t', u ? '123' : 'note'));
+      expect(mockReadRawContentFromSource.mock.calls[0][0].extension).toBe('txt');
+    }
   });
 });

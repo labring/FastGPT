@@ -2,6 +2,10 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
+import { createFastZipBuffer } from '@test/utils/fastZip';
+import { createAnydocFixture } from '@fastgpt/service/test/worker/readFile/anydocFixtures';
+import * as workerFn from '@fastgpt/service/worker/function';
+import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
 import { prepareChatFiles, type ChatFileInput } from '@fastgpt/service/core/chat/file/service';
 import { Readable } from 'node:stream';
 import {
@@ -11,7 +15,7 @@ import {
 import { axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
 import {
   resolveFileSourceDeclaredExtension,
-  resolveFileSourceExtension
+  resolveFileSourceForParse
 } from '@fastgpt/service/common/file/read/source';
 import { readFileContentBySource } from '@fastgpt/service/common/file/read/utils';
 import { s3AccessLinkService } from '@fastgpt/service/common/s3/accessLink/accessLinkService';
@@ -1057,9 +1061,7 @@ describe('prepareWorkflowFileContext', () => {
       const { source } = await context.getSource(ref);
       const result = await source.materialize({ signal: new AbortController().signal });
       expect(result.metadata.filename).toBe(expectedFilename);
-      expect(resolveFileSourceExtension({ buffer: result.buffer, metadata: result.metadata })).toBe(
-        'pdf'
-      );
+      expect(resolveFileSourceDeclaredExtension(result.metadata)).toBe('pdf');
       expect(ref.name).toBe(displayName);
     }
   );
@@ -1096,9 +1098,7 @@ describe('prepareWorkflowFileContext', () => {
       expect(source.metadata.filename).toBe('download.pdf');
       const result = await source.materialize({ signal: new AbortController().signal });
       expect(result.metadata.filename).toBe('download.pdf');
-      expect(resolveFileSourceExtension({ buffer: result.buffer, metadata: result.metadata })).toBe(
-        'pdf'
-      );
+      expect(resolveFileSourceDeclaredExtension(result.metadata)).toBe('pdf');
       expect(axiosGetMock).toHaveBeenCalledTimes(2);
     }
   );
@@ -1318,7 +1318,7 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
       const { source } = await context.getSource(url);
       const materialized = await source.materialize({ signal: new AbortController().signal });
       expect(materialized.metadata.filename).toBe('test_file.txt');
-      expect(resolveFileSourceExtension(materialized)).toBe('txt');
+      expect(resolveFileSourceDeclaredExtension(materialized.metadata)).toBe('txt');
       expect(axiosHeadMock).toHaveBeenCalledTimes(1);
     }
   );
@@ -1338,8 +1338,9 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
     });
 
     const { source } = await fileContext.getSource(url);
-    const materialized = await source.materialize({ signal: new AbortController().signal });
-    expect(resolveFileSourceExtension(materialized)).toBe('txt');
+    const { extension, source: resolved } = await resolveFileSourceForParse({ source });
+    const materialized = await resolved.materialize({ signal: new AbortController().signal });
+    expect(extension).toBe('txt');
     expect(materialized.metadata.filename).toBe('file');
   });
 
@@ -1362,7 +1363,7 @@ describe('prepareWorkflowFileContext — 外链登记与派生', () => {
     expect(materialized.metadata.filename).toBe(
       'v2-quarterlyreport-2026-A1B2C3D4E5F6G7H8I9J0K1.pdf'
     );
-    expect(resolveFileSourceExtension(materialized)).toBe('pdf');
+    expect(resolveFileSourceDeclaredExtension(materialized.metadata)).toBe('pdf');
     expect(axiosHeadMock).not.toHaveBeenCalled();
   });
 
@@ -1920,5 +1921,248 @@ describe('prepareWorkflowFileContext & getSource — expired/missing chat S3 obj
 
     headSpy.mockRestore();
     downloadSpy.mockRestore();
+  });
+
+  it('两轮变量保存冷读回归与私有 S3 无后缀前置 Range 探测：均直接带 pdf 进增强解析且 0 Worker', async () => {
+    const savedConfig = global.systemInstanceConfig;
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+    Object.assign(getTestInstanceConfig().providers.documentParse.customPdf, {
+      url: 'http://custom-pdf.test/parse'
+    });
+    getTestInstanceConfig().providers.documentParse.provider = 'customPdf';
+    const postSpy = vi
+      .spyOn(axiosWithoutSSRF, 'post')
+      .mockResolvedValue({ data: { pages: 1, markdown: 'enhanced-pdf-ok' } });
+    const pdfBuf = Buffer.concat([Buffer.from('%PDF-1.7\n1 0 obj\n'), Buffer.alloc(16384, 0x20)]);
+    const oct = { 'content-type': 'application/octet-stream' };
+    const pdfUrl = 'https://cdn.example.com/opaque-manual';
+    const mountPdfUrl = (headHeaders: Record<string, string>) => {
+      axiosHeadMock
+        .mockReset()
+        .mockResolvedValue({ status: 200, headers: headHeaders, data: Readable.from([]) });
+      axiosGetMock.mockReset().mockImplementation(async (_u, cfg) => {
+        const ranged = Boolean(cfg?.headers?.Range);
+        return {
+          status: ranged ? 206 : 200,
+          headers: ranged ? { ...oct, 'content-range': `bytes 0-8191/${pdfBuf.length}` } : oct,
+          data: Readable.from([ranged ? pdfBuf.subarray(0, 8192) : pdfBuf])
+        };
+      });
+    };
+    const countGets = () => {
+      const probe = axiosGetMock.mock.calls.filter(([, c]) => Boolean(c?.headers?.Range)).length;
+      return [axiosHeadMock.mock.calls.length, probe, axiosGetMock.mock.calls.length - probe];
+    };
+    const readPdf = async (fc: WorkflowFileContext, target: string) => {
+      const { source } = await fc.getSource(target);
+      return readFileContentBySource({
+        teamId: 'team-1',
+        tmbId: 'tmb-1',
+        source,
+        customPdfParse: true
+      });
+    };
+
+    try {
+      const prepPdf = (type: ChatFileTypeEnum) =>
+        prepareWorkflowFileContext({
+          query: [{ file: { type, name: 'manual', url: pdfUrl } }],
+          histories: [],
+          scope,
+          maxFileAmount: 10,
+          maxBytesPerFile: 1 << 20
+        });
+      // Round 1（unknown）→ 登记探测 pdf，解析 0 额外探测直进 customPdf；
+      // Round 2a（冷缓存 document+manual）→ 前置 ≤8 KiB 探测直进 customPdf；
+      // Round 2b（HEAD 带 report.pdf）→ 0 探测 GET 直进 customPdf。
+      for (const [type, headH, expectedCounts] of [
+        [ChatFileTypeEnum.unknown, oct, [1, 1, 1]],
+        [ChatFileTypeEnum.document, oct, [1, 1, 1]],
+        [
+          ChatFileTypeEnum.document,
+          { ...oct, 'content-disposition': 'attachment; filename="report.pdf"' },
+          [1, 0, 1]
+        ]
+      ] as const) {
+        postSpy.mockClear();
+        mountPdfUrl(headH);
+        const { fileContext: fc } = await prepPdf(type);
+        expect((await readPdf(fc, pdfUrl)).rawText).toBe('enhanced-pdf-ok');
+        expect([countGets(), postSpy.mock.calls.length]).toEqual([expectedCounts, 1]);
+      }
+
+      // 3 级文件名优先级：显示名有效后缀 > URL 有效后缀 > 伪后缀/裸名（0 探测）。
+      axiosHeadMock.mockReset();
+      axiosGetMock.mockReset();
+      for (const [name, url, expected] of [
+        ['spec.pdf', 'https://cdn.example.com/other.docx', 'spec.pdf'],
+        ['1. 需求说明书', 'https://cdn.example.com/report.pdf', 'report.pdf'],
+        ['manual', 'https://cdn.example.com/report.docx?filename=manual', 'report.docx']
+      ]) {
+        const { fileContext: fc } = await prepareWorkflowFileContext({
+          query: [{ file: { type: ChatFileTypeEnum.document, name, url } }],
+          histories: [],
+          scope,
+          maxFileAmount: 5
+        });
+        expect((await fc.getSource(url)).source.metadata.filename).toBe(expected);
+      }
+      expect(axiosHeadMock).not.toHaveBeenCalled();
+
+      // 私有 S3 无后缀 PDF：getSource 透传 Range 0-8191 前置探测，直进 customPdf。
+      postSpy.mockClear();
+      const s3Key = 'chat/app/app-1/user-1/chat-1/opaque-s3';
+      const { fileContext: s3Ctx, query: s3Q } = await prepareWorkflowFileContext({
+        query: [{ file: { type: ChatFileTypeEnum.document, name: 'manual', key: s3Key, url: '' } }],
+        histories: [],
+        scope,
+        maxFileAmount: 10,
+        getPreviewUrl: async () => 'https://files.example.com/signed/opaque-s3'
+      });
+      const privateBucket = global.s3BucketMap[S3Buckets.private];
+      const metaSpy = vi.spyOn(privateBucket.client, 'getObjectMetadata').mockResolvedValueOnce({
+        bucket: S3Buckets.private,
+        key: s3Key,
+        contentLength: pdfBuf.length,
+        contentType: 'application/octet-stream',
+        metadata: {}
+      });
+      const dlSpy = vi
+        .spyOn(privateBucket.client, 'downloadObject')
+        .mockImplementation(async ({ range }) => ({
+          bucket: S3Buckets.private,
+          key: s3Key,
+          body: Readable.from([range ? pdfBuf.subarray(range.start, range.end + 1) : pdfBuf])
+        }));
+      try {
+        await expect(readPdf(s3Ctx, s3Q[0]!.file!.url)).resolves.toMatchObject({
+          rawText: 'enhanced-pdf-ok'
+        });
+        expect(dlSpy.mock.calls.map(([p]) => p.range)).toEqual([
+          { start: 0, end: 8191 },
+          undefined
+        ]);
+        expect(postSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        metaSpy.mockRestore();
+        dlSpy.mockRestore();
+      }
+
+      // 302→/objects/b03d.bin（含根路径）对称守卫：纯文本成功按 txt 解析；随机二进制/>8 KiB 截断 ZIP/OLE2 均前置拦截(0 fullGet/0 Worker)；显式 archive.bin 仍报不支持。
+      const binUrl = 'https://cdn.example.com/objects/b03d.bin';
+      const mountBinUrl = (buf: Buffer) => {
+        axiosHeadMock.mockReset().mockImplementation(async () => ({
+          status: 200,
+          headers: oct,
+          data: Readable.from([]),
+          config: { url: binUrl }
+        }));
+        axiosGetMock.mockReset().mockImplementation(async (_u, cfg) => {
+          const ranged = Boolean(cfg?.headers?.Range);
+          const partial = ranged && buf.length > 8192;
+          return {
+            status: partial ? 206 : 200,
+            headers: partial ? { ...oct, 'content-range': `bytes 0-8191/${buf.length}` } : oct,
+            data: Readable.from([ranged ? buf.subarray(0, 8192) : buf]),
+            config: { url: binUrl }
+          };
+        });
+      };
+      const readUnknown = async (url: string, name: string) => {
+        const { fileContext: fc } = await prepareWorkflowFileContext({
+          query: [{ file: { type: ChatFileTypeEnum.unknown, name, url } }],
+          histories: [],
+          scope,
+          maxFileAmount: 5
+        });
+        return readPdf(fc, url);
+      };
+      const workerSpy = vi
+        .spyOn(workerFn, 'readRawContentFromSource')
+        .mockImplementation(async ({ source, extension }) => {
+          const mat = await source.materialize({ signal: new AbortController().signal });
+          if (extension === 'csv')
+            return readCsvRawText({ buffer: mat.buffer, encoding: 'utf-8', extension: 'csv' });
+          if (extension !== 'txt') throw new Error(`Unsupported extension: ${extension}`);
+          const text = mat.buffer.toString('utf8');
+          return { rawText: text, formatText: text };
+        });
+      try {
+        const bigZip = createFastZipBuffer([
+          { path: 'p/b', content: Buffer.alloc(12288, 0x61), compression: 'STORE' },
+          { path: 'word/document.xml', content: '<w/>', compression: 'STORE' }
+        ]);
+        const oleDoc = (await createAnydocFixture('doc')).buffer;
+        const rejectPayloads = [Buffer.from([0, 1, 2, 3, 255]), bigZip, oleDoc];
+        for (const [targetUrl, name] of [
+          ['https://cdn.example.com/file/123', '123'],
+          ['https://cdn.example.com/', '']
+        ] as const) {
+          workerSpy.mockClear();
+          mountBinUrl(Buffer.from('plain text body\n', 'utf8'));
+          expect((await readUnknown(targetUrl, name)).rawText).toBe('plain text body\n');
+          expect([workerSpy.mock.calls.length, countGets()[2]]).toEqual([1, 1]);
+          for (const payload of rejectPayloads) {
+            workerSpy.mockClear();
+            mountBinUrl(payload);
+            await expect(readUnknown(targetUrl, name)).rejects.toThrow(
+              'Unable to determine a supported file extension'
+            );
+            expect([workerSpy.mock.calls.length, countGets()[2]]).toEqual([0, 0]);
+          }
+        }
+        workerSpy.mockClear();
+        mountBinUrl(Buffer.from('plain text body\n', 'utf8'));
+        await expect(
+          readUnknown('https://cdn.example.com/file/123', 'archive.bin')
+        ).rejects.toThrow('Unsupported extension: bin');
+
+        // 工作流入口：CD/query 含不透明 attachment.bin 与具体 /objects/report.{json,csv,pdf} 时优先具体后缀、0 探测 GET。
+        const readMask = () => readUnknown('https://cdn.example.com/file/123', '123');
+        for (const byCd of [true, false]) {
+          const mount = (ext: 'json' | 'csv' | 'pdf') => {
+            postSpy.mockClear();
+            workerSpy.mockClear();
+            const url = `https://cdn.example.com/objects/report.${ext}${byCd ? '' : '?filename=attachment.bin'}`;
+            const headers = byCd
+              ? { ...oct, 'content-disposition': 'attachment; filename="attachment.bin"' }
+              : oct;
+            const body =
+              ext === 'pdf' ? pdfBuf : Buffer.from(ext === 'csv' ? 'q,a\nQ1,A1\n' : '{}');
+            const mk = (b?: Buffer) => async () => ({
+              status: 200,
+              headers,
+              data: Readable.from(b ? [b] : []),
+              config: { url }
+            });
+            axiosHeadMock.mockReset().mockImplementation(mk());
+            axiosGetMock.mockReset().mockImplementation(mk(body));
+          };
+          mount('json');
+          await expect(readMask()).rejects.toThrow('Unsupported extension: json');
+          expect(countGets()[1]).toBe(0);
+          mount('csv');
+          const csvRes = await readMask();
+          expect([csvRes.rawText, countGets().slice(1), workerSpy.mock.calls.length]).toEqual([
+            expect.stringContaining('| q | a |'),
+            [0, 1],
+            1
+          ]);
+          mount('pdf');
+          const pdfRes = await readMask();
+          expect([
+            pdfRes.rawText,
+            countGets().slice(1),
+            postSpy.mock.calls.length,
+            workerSpy.mock.calls.length
+          ]).toEqual(['enhanced-pdf-ok', [0, 1], 1, 0]);
+        }
+      } finally {
+        workerSpy.mockRestore();
+      }
+    } finally {
+      postSpy.mockRestore();
+      global.systemInstanceConfig = savedConfig;
+    }
   });
 });

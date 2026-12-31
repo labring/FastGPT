@@ -85,6 +85,7 @@ describe('parseDatasetImportFile', () => {
     const result = await parseDatasetImportFile({ ...defaultParams, filename: 'template.xlsx' });
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
       caller: 'dataset_import',
+      extension: 'xlsx',
       source: defaultParams.source,
       sparseXlsxRows: true
     });
@@ -303,6 +304,7 @@ describe('validateDatasetImportFile', () => {
     ).resolves.toEqual({ chunkCount: 1 });
     expect(mockReadRawContentFromSource).toHaveBeenCalledWith({
       caller: 'dataset_import',
+      extension: 'xlsx',
       source: defaultParams.source,
       sparseXlsxRows: true
     });

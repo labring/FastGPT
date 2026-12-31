@@ -442,6 +442,7 @@ describe('worker/function', () => {
       }));
 
       await readRawContentFromSource({
+        extension: 'txt',
         signal: requestSignal,
         source: {
           kind: 's3',
@@ -475,7 +476,43 @@ describe('worker/function', () => {
       expect(Buffer.from(loaded.buffer).toString()).toBe('0123456789');
     });
 
-    it('无声明格式时按未知与 TXT 较高值预留，预算、硬限制和回收与 .txt 一致', async () => {
+    it('空或非法/多段后缀直接拒绝，0 入队、0 物化下载', async () => {
+      const materialize = vi.fn();
+      for (const extension of [
+        '',
+        '   ',
+        '.',
+        '..',
+        '..pdf',
+        '..doc',
+        '..markdown',
+        'a.b',
+        'a.pdf',
+        '../a.pdf',
+        'pdf/a.txt',
+        'a\\b.pdf',
+        'pdf?x=1.txt',
+        'pdf\0.txt',
+        'php',
+        '123'
+      ]) {
+        await expect(
+          readRawContentFromSource({
+            extension,
+            source: {
+              kind: 'externalHttp',
+              maxSizeBytes: 1024,
+              metadata: { filename: 'notes.txt', extension: 'txt' },
+              materialize
+            }
+          })
+        ).rejects.toThrow('Unable to determine a supported file extension');
+      }
+      expect(mockRun).not.toHaveBeenCalled();
+      expect(materialize).not.toHaveBeenCalled();
+    });
+
+    it('大体积已确认后缀 S3 任务连通池硬限制与 512 MiB Worker 回收阈值', async () => {
       const fileSizeBytes = 100 * 1024 * 1024;
       const constrainedMemoryBytes = 760 * 1024 * 1024;
       const constrainedMemorySpy = vi
@@ -486,51 +523,41 @@ describe('worker/function', () => {
         .mockReturnValue(constrainedMemoryBytes);
 
       try {
-        const inspect = async (metadata: { filename: string; contentType?: string }) => {
-          mockRun.mockResolvedValueOnce({ rawText: 'ok' });
-          await readRawContentFromSource({
-            source: {
-              kind: 's3',
-              sizeBytes: fileSizeBytes,
-              metadata,
-              materialize: vi.fn()
-            }
-          });
+        mockRun.mockResolvedValueOnce({ rawText: 'ok' });
+        await readRawContentFromSource({
+          extension: 'txt',
+          source: {
+            kind: 's3',
+            sizeBytes: fileSizeBytes,
+            metadata: { filename: 'notes.txt', contentType: 'text/plain' },
+            materialize: vi.fn()
+          }
+        });
 
-          const runArg = mockRun.mock.calls[mockRun.mock.calls.length - 1][0];
-          const poolCfg =
-            mockGetWorkerController.mock.calls[mockGetWorkerController.mock.calls.length - 1][0];
-          assert.isDefined(poolCfg.resourcePolicy);
-          assert.isDefined(poolCfg.shouldRecycleWorkerAfterTask);
-          const resourceBytes = poolCfg.resourcePolicy.getTaskResourceBytes(runArg);
-          const snapshot = poolCfg.resourcePolicy.getResourceSnapshot();
-          return {
-            initialResourceBytes: runArg.initialResourceBytes,
-            resourceBytes,
-            exceedsHardLimit: resourceBytes > snapshot.maximumTaskResourceBytes,
-            recyclesWorker: poolCfg.shouldRecycleWorkerAfterTask({
-              taskType: 'txt',
-              resourceBytes
-            })
-          };
-        };
-
+        const runArg = mockRun.mock.calls[mockRun.mock.calls.length - 1][0];
+        const poolCfg =
+          mockGetWorkerController.mock.calls[mockGetWorkerController.mock.calls.length - 1][0];
+        assert.isDefined(poolCfg.resourcePolicy);
+        assert.isDefined(poolCfg.shouldRecycleWorkerAfterTask);
         const expectedResourceBytes = 32 * 1024 * 1024 + fileSizeBytes * 5;
-        const declared = await inspect({ filename: 'notes.txt', contentType: 'text/plain' });
-        const octetStream = await inspect({
-          filename: 'notes',
-          contentType: 'application/octet-stream'
-        });
-        const noExtension = await inspect({ filename: 'notes' });
+        const resourceBytes = poolCfg.resourcePolicy.getTaskResourceBytes(runArg);
+        const snapshot = poolCfg.resourcePolicy.getResourceSnapshot();
 
-        expect(declared).toEqual({
-          initialResourceBytes: expectedResourceBytes,
-          resourceBytes: expectedResourceBytes,
-          exceedsHardLimit: true,
-          recyclesWorker: true
-        });
-        expect(octetStream).toEqual(declared);
-        expect(noExtension).toEqual(declared);
+        expect(runArg.initialResourceBytes).toBe(expectedResourceBytes);
+        expect(resourceBytes).toBe(expectedResourceBytes);
+        expect(resourceBytes).toBeGreaterThan(snapshot.maximumTaskResourceBytes);
+        expect(
+          poolCfg.shouldRecycleWorkerAfterTask({
+            taskType: 'txt',
+            resourceBytes: 512 * 1024 * 1024
+          })
+        ).toBe(true);
+        expect(
+          poolCfg.shouldRecycleWorkerAfterTask({
+            taskType: 'txt',
+            resourceBytes: 512 * 1024 * 1024 - 1
+          })
+        ).toBe(false);
       } finally {
         constrainedMemorySpy.mockRestore();
         availableMemorySpy.mockRestore();
@@ -542,6 +569,7 @@ describe('worker/function', () => {
       const signal = new AbortController().signal;
       const materialize = vi.fn();
       await readRawContentFromSource({
+        extension: 'xlsx',
         signal,
         sparseXlsxRows: true,
         source: {
@@ -558,6 +586,7 @@ describe('worker/function', () => {
     it('forwards getFormatText: false into the readFile worker payload', async () => {
       mockRun.mockResolvedValueOnce({ rawText: 'q,a\n1,2' });
       await readRawContentFromSource({
+        extension: 'csv',
         getFormatText: false,
         source: {
           kind: 's3',
@@ -573,42 +602,66 @@ describe('worker/function', () => {
       });
     });
 
-    it('未知 External 只按最大 base 启动，下载和最终格式只单调更新软预留', async () => {
-      mockRun.mockResolvedValueOnce({ rawText: 'ok' });
-      const materialize = vi.fn(async ({ onReadBytes }) => {
-        onReadBytes?.(4);
-        onReadBytes?.(10);
-        return {
-          buffer: Buffer.from('0123456789'),
-          metadata: { filename: 'response.xlsx', encoding: 'utf-8' }
-        };
-      });
+    it('External 按已确认后缀预留与按实际字节单调更新预算，且下载响应不同文件名不覆盖解析后缀', async () => {
+      for (const [rawExt, wantExt, baseBytes, expectedUpdates] of [
+        [
+          ' .CSV ',
+          'csv',
+          32 * 1024 * 1024,
+          [32 * 1024 * 1024 + 8, 32 * 1024 * 1024 + 20, 32 * 1024 * 1024 + 20]
+        ],
+        [
+          'xlsx',
+          'xlsx',
+          128 * 1024 * 1024,
+          [128 * 1024 * 1024 + 8, 128 * 1024 * 1024 + 20, 128 * 1024 * 1024 + 60]
+        ]
+      ] as const) {
+        mockRun.mockReset().mockResolvedValueOnce({ rawText: 'ok' });
+        const materialize = vi.fn(async ({ onReadBytes }) => {
+          onReadBytes?.(4);
+          onReadBytes?.(10);
+          return {
+            buffer: Buffer.from('0123456789'),
+            metadata: {
+              filename: 'other.docx',
+              extension: 'docx',
+              contentType: 'application/octet-stream; charset=gbk'
+            }
+          };
+        });
 
-      await readRawContentFromSource({
-        source: {
-          kind: 'externalHttp',
-          maxSizeBytes: 1024,
-          metadata: {},
-          materialize
-        }
-      });
+        await readRawContentFromSource({
+          extension: rawExt,
+          source: {
+            kind: 'externalHttp',
+            maxSizeBytes: 1024,
+            metadata: {},
+            materialize
+          }
+        });
 
-      const [runArg, , handlers] = mockRun.mock.calls[0];
-      expect(runArg).toMatchObject({
-        extension: '',
-        bufferSize: 0,
-        sourceKind: 'externalHttp',
-        initialResourceBytes: 128 * 1024 * 1024
-      });
+        expect(materialize).not.toHaveBeenCalled();
+        const [runArg, , handlers] = mockRun.mock.calls[0];
+        expect(runArg).toMatchObject({
+          extension: wantExt,
+          bufferSize: 0,
+          sourceKind: 'externalHttp',
+          initialResourceBytes: baseBytes
+        });
 
-      const updateResourceBytes = vi.fn();
-      const loaded = await handlers.loadFile({ updateResourceBytes }, new AbortController().signal);
-      expect(updateResourceBytes.mock.calls.map(([bytes]) => bytes)).toEqual([
-        128 * 1024 * 1024 + 8,
-        128 * 1024 * 1024 + 20,
-        128 * 1024 * 1024 + 60
-      ]);
-      expect(loaded.metadata.extension).toBe('xlsx');
+        const updateResourceBytes = vi.fn();
+        const loaded = await handlers.loadFile(
+          { updateResourceBytes },
+          new AbortController().signal
+        );
+        expect(updateResourceBytes.mock.calls.map(([bytes]) => bytes)).toEqual(expectedUpdates);
+        expect(loaded.metadata).toMatchObject({
+          filename: 'other.docx',
+          extension: wantExt,
+          encoding: 'gbk'
+        });
+      }
     });
 
     it('External 物化错误原样抛出，不返回 Buffer 给 worker', async () => {
@@ -616,6 +669,7 @@ describe('worker/function', () => {
       const sourceError = new Error('download failed');
 
       await readRawContentFromSource({
+        extension: 'txt',
         source: {
           kind: 'externalHttp',
           maxSizeBytes: 100,
@@ -635,6 +689,7 @@ describe('worker/function', () => {
       preAborted.abort(new Error('stopped before start'));
       await expect(
         readRawContentFromSource({
+          extension: 'txt',
           source: {
             kind: 'externalHttp',
             maxSizeBytes: 100,
@@ -650,6 +705,7 @@ describe('worker/function', () => {
       const callerController = new AbortController();
       let capturedSignal: AbortSignal | undefined;
       await readRawContentFromSource({
+        extension: 'txt',
         source: {
           kind: 'externalHttp',
           maxSizeBytes: 100,
@@ -679,6 +735,7 @@ describe('worker/function', () => {
       const callerController = new AbortController();
 
       const promise = readRawContentFromSource({
+        extension: 'pdf',
         source: {
           kind: 's3',
           sizeBytes: 10,

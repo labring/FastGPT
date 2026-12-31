@@ -255,8 +255,11 @@ export class S3DatasetSource extends S3PrivateBucket {
         contentType: metadata.contentType,
         extension: metadata.extension
       },
-      getStream: async (signal) => {
-        const stream = await this.getFileStream(fileId, { abortSignal: signal });
+      getStream: async (signal, range) => {
+        const stream = await this.getFileStream(fileId, {
+          abortSignal: signal,
+          ...(range ? { range } : {})
+        });
         if (!stream) throw new Error('S3 dataset file stream is empty');
         return stream;
       }

@@ -1,19 +1,29 @@
-import { documentFileExtensions } from '@fastgpt/global/common/file/constants';
 import { normalizeDocumentFileExtension } from '@fastgpt/global/common/file/utils';
 import { parseFilenameExtension } from '@fastgpt/global/common/string/tools';
-import {
-  detectFileEncoding,
-  parseContentDispositionFilename
-} from '@fastgpt/global/common/file/tools';
+import { detectFileEncoding } from '@fastgpt/global/common/file/tools';
+import type { StorageByteRange } from '@fastgpt-sdk/storage';
+import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { isSignedDownloadAliasFilename } from '../../s3/accessLink/url';
 import { readStreamToBuffer } from '../../s3/utils';
-import { DEFAULT_CONTENT_TYPE, normalizeMimeType, resolveMimeExtension } from '../../s3/utils/mime';
+import { normalizeMimeType, resolveMimeExtension } from '../../s3/utils/mime';
+import { probeHttpFileType } from '../infer/service';
 import { readExternalFileBuffer } from './external';
-import { isLikelyTextBuffer, detectUtf16Text } from './text';
-
-const documentExtensionSet = new Set(
-  documentFileExtensions.map((extension) => extension.replace(/^\./, '').toLowerCase())
-);
+import {
+  destroyStreamSafely,
+  extractValidFilenameFromUrl,
+  hasValidFileExtension,
+  isConcreteFileExtension,
+  isGenericBinaryMimeType,
+  isSupportedDocumentExtension,
+  isValidFileExtension,
+  MAX_FILE_PROBE_BYTES,
+  readBoundedStreamPrefix,
+  resolveRemoteResponseFilename,
+  resolveSniffedDocumentExtension,
+  sanitizeRemoteFilename
+} from './sniff';
+import { detectUtf16Text } from './text';
 
 export type FileSourceMetadata = {
   filename?: string;
@@ -33,10 +43,18 @@ export type MaterializeFileSourceOptions = {
   onReadBytes?: (readBytes: number) => void;
 };
 
+type FileSourceExtensionProbeResult = {
+  extension: string;
+  filename?: string;
+  contentType?: string;
+};
+
 type FileSourceBase = {
   metadata: FileSourceMetadata;
   /** 每次调用都重新打开来源，不能缓存已 transfer 的 Buffer。 */
   materialize: (options: MaterializeFileSourceOptions) => Promise<MaterializedFileSource>;
+  /** 可选：前置有限流式探测（≤8 KiB），仅在声明元数据无法确定格式时由解析入口调用，不提前下载整包。 */
+  probeExtension?: (options: { signal: AbortSignal }) => Promise<FileSourceExtensionProbeResult>;
 };
 
 type SizedFileSource = FileSourceBase & {
@@ -57,49 +75,22 @@ export type FileSource =
   | (SizedFileSource & { kind: 'localFile' })
   | ExternalHttpFileSource;
 
-/** 不读取文件内容，仅从来源声明元数据得到初始调度扩展名。 */
+const UNRESOLVED_EXTENSION_ERROR =
+  'Unable to determine a supported file extension from source metadata';
+
+/** 不读取文件内容，仅从来源声明元数据得到初始调度扩展名（排除动态脚本与伪后缀）。 */
 export const resolveFileSourceDeclaredExtension = (metadata: FileSourceMetadata) => {
   const explicitExtension = normalizeDocumentFileExtension(metadata.extension);
-  if (explicitExtension) return explicitExtension;
+  if (isValidFileExtension(explicitExtension)) return explicitExtension;
 
-  const filenameExtension = parseFilenameExtension(metadata.filename);
-  if (filenameExtension) return filenameExtension;
-
-  const normalizedContentType = normalizeMimeType(metadata.contentType, '');
-  const mimeExtension = resolveMimeExtension(normalizedContentType).replace(/^\./, '');
-  if (documentExtensionSet.has(mimeExtension)) return mimeExtension;
-  if (normalizedContentType.startsWith('text/')) return 'txt';
-  return '';
-};
-
-/**
- * 根据最终响应元数据和内容确定 readFile worker 使用的扩展名。
- *
- * 显式但不支持的扩展名会原样返回，由 worker 输出清晰的不支持错误；只有完全没有扩展名时才使用 MIME
- * 和轻量文本探测，二进制 octet-stream 不猜测 Office 等格式。
- */
-export const resolveFileSourceExtension = ({
-  metadata,
-  buffer
-}: {
-  metadata: FileSourceMetadata;
-  buffer: Buffer;
-}) => {
-  const declaredExtension = resolveFileSourceDeclaredExtension(metadata);
-  if (declaredExtension) return declaredExtension;
-
-  const normalizedContentType = normalizeMimeType(metadata.contentType, '');
-  const mimeExtension = resolveMimeExtension(normalizedContentType).replace(/^\./, '');
-  if (documentExtensionSet.has(mimeExtension)) return mimeExtension;
-  if (normalizedContentType.startsWith('text/')) return 'txt';
-
-  if (
-    (!normalizedContentType || normalizedContentType === DEFAULT_CONTENT_TYPE) &&
-    isLikelyTextBuffer(buffer)
-  ) {
-    return 'txt';
+  if (hasValidFileExtension({ filename: metadata.filename })) {
+    return parseFilenameExtension(metadata.filename);
   }
 
+  const normalizedContentType = normalizeMimeType(metadata.contentType, '');
+  const mimeExtension = resolveMimeExtension(normalizedContentType).replace(/^\./, '');
+  if (isSupportedDocumentExtension(mimeExtension)) return mimeExtension;
+  if (normalizedContentType.startsWith('text/')) return 'txt';
   return '';
 };
 
@@ -112,7 +103,6 @@ export const resolveFileSourceEncoding = ({
   buffer: Buffer;
 }) => {
   if (metadata.encoding) return metadata.encoding;
-
   const charset = /charset=([^;]+)/i.exec(metadata.contentType ?? '')?.[1]?.trim();
   if (charset) return charset;
 
@@ -121,7 +111,48 @@ export const resolveFileSourceEncoding = ({
   return detectUtf16Text(buffer)?.encoding || detectFileEncoding(buffer);
 };
 
-/** 创建已鉴权、已知可信大小的 S3 文件来源。 */
+/** 从 S3 对象流最多读取 8 KiB 前缀后立即销毁流并中止底层请求，绝不提前下载完整对象。 */
+const readS3StreamPrefix = async ({
+  getStream,
+  sizeBytes,
+  signal
+}: {
+  getStream: (signal: AbortSignal, range?: StorageByteRange) => Promise<Readable>;
+  sizeBytes?: number;
+  signal: AbortSignal;
+}) => {
+  if (sizeBytes === 0) return { buffer: Buffer.alloc(0), isTruncated: false };
+  signal.throwIfAborted();
+  const hasSafeSize =
+    typeof sizeBytes === 'number' && Number.isSafeInteger(sizeBytes) && sizeBytes > 0;
+  const rangeEnd = hasSafeSize
+    ? Math.min(sizeBytes, MAX_FILE_PROBE_BYTES) - 1
+    : MAX_FILE_PROBE_BYTES - 1;
+  const probeController = new AbortController();
+  let stream: Readable | undefined;
+  const onAbort = () => {
+    probeController.abort(signal.reason);
+    const abortError = new Error('File stream reading was aborted');
+    abortError.name = 'AbortError';
+    destroyStreamSafely(stream, abortError);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    stream = await getStream(probeController.signal, { start: 0, end: rangeEnd });
+    signal.throwIfAborted();
+    return await readBoundedStreamPrefix({
+      stream,
+      ...(hasSafeSize ? { totalBytes: sizeBytes } : {})
+    });
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    destroyStreamSafely(stream);
+    probeController.abort();
+  }
+};
+
+/** 创建已鉴权、已知可信大小的 S3 文件来源，支持前置 ≤8 KiB Range/截断流探测。 */
 export const createS3FileSource = ({
   sizeBytes,
   metadata,
@@ -129,27 +160,40 @@ export const createS3FileSource = ({
 }: {
   sizeBytes: number;
   metadata: FileSourceMetadata;
-  getStream: (signal: AbortSignal) => Promise<Readable>;
+  getStream: (signal: AbortSignal, range?: StorageByteRange) => Promise<Readable>;
 }): S3FileSource => {
-  const trustedSizeBytes = Math.max(0, sizeBytes);
-  const expectedSize = Number.isSafeInteger(trustedSizeBytes) ? trustedSizeBytes : undefined;
+  const hasSafeSize = Number.isSafeInteger(sizeBytes) && sizeBytes >= 0;
+  const trustedSizeBytes = hasSafeSize ? sizeBytes : 0;
+  const probeSizeBytes = hasSafeSize ? sizeBytes : undefined;
   return {
     kind: 's3',
     sizeBytes: trustedSizeBytes,
     metadata,
-    materialize: async ({ signal }) => {
-      const stream = await getStream(signal);
-      const buffer = await readStreamToBuffer({
-        stream,
+    probeExtension: async ({ signal }) => ({
+      extension: await resolveSniffedDocumentExtension(
+        await readS3StreamPrefix({ getStream, sizeBytes: probeSizeBytes, signal })
+      )
+    }),
+    materialize: async ({ signal }) => ({
+      buffer: await readStreamToBuffer({
+        stream: await getStream(signal),
         signal,
-        ...(expectedSize === undefined ? {} : { expectedSize })
-      });
-      return { buffer, metadata };
-    }
+        ...(hasSafeSize ? { expectedSize: sizeBytes } : {})
+      }),
+      metadata
+    })
   };
 };
 
-/** 创建经过 URL 出站策略校验、大小仍未知的外部 HTTP 文件来源。 */
+const getUrlQueryFilename = (rawUrl: string): string => {
+  try {
+    return sanitizeRemoteFilename(new URL(rawUrl).searchParams.get('filename') ?? '');
+  } catch {
+    return '';
+  }
+};
+
+/** 创建经过 URL 出站策略校验、大小仍未知的外部 HTTP 文件来源，支持前置 HEAD/≤8 KiB 探测。 */
 export const createExternalHttpFileSource = ({
   url,
   maxSizeBytes,
@@ -161,34 +205,149 @@ export const createExternalHttpFileSource = ({
   maxSizeBytes: number;
   metadata: FileSourceMetadata;
   timeoutMs?: number;
-  /** 已授权 File Ref 的 filename 优先于远端 Content-Disposition。 */
+  /** 已授权 File Ref 的有效后缀文件名优先于远端 Content-Disposition。 */
   trustMetadataFilename?: boolean;
-}): ExternalHttpFileSource => ({
-  kind: 'externalHttp',
-  maxSizeBytes: Math.max(0, maxSizeBytes),
-  metadata,
-  materialize: async ({ signal, onReadBytes }) => {
-    const response = await readExternalFileBuffer({
-      url,
-      maxSizeBytes,
-      timeoutMs,
-      signal,
-      onReadBytes
-    });
-    const filename =
-      (trustMetadataFilename ? metadata.filename : undefined) ||
-      parseContentDispositionFilename(response.contentDisposition ?? '') ||
-      metadata.filename;
-    return {
-      buffer: response.buffer,
-      metadata: {
-        ...metadata,
-        filename,
-        contentType: response.contentType ?? metadata.contentType
-      }
-    };
+}): ExternalHttpFileSource => {
+  const explicitExt = normalizeDocumentFileExtension(metadata.extension);
+  const validExplicitExt = isValidFileExtension(explicitExt) ? explicitExt : '';
+  const hasValidInitialExt = hasValidFileExtension({ url, filename: metadata.filename });
+  const dropInvalidExtName =
+    !trustMetadataFilename &&
+    metadata.filename &&
+    (isSignedDownloadAliasFilename({ url, filename: metadata.filename }) ||
+      (Boolean(path.extname(metadata.filename)) && !hasValidInitialExt));
+  const urlFilename =
+    !trustMetadataFilename && !validExplicitExt ? extractValidFilenameFromUrl(url) : undefined;
+  const urlExt = urlFilename ? parseFilenameExtension(urlFilename) : '';
+  const metadataExt = hasValidInitialExt ? parseFilenameExtension(metadata.filename) : '';
+  const urlFromQuery = Boolean(urlFilename && getUrlQueryFilename(url) === urlFilename);
+  const canApplyUrlExt =
+    Boolean(urlFilename && urlExt && urlExt !== metadataExt) &&
+    (!hasValidInitialExt
+      ? isConcreteFileExtension(urlFilename) ||
+        !resolveFileSourceDeclaredExtension({ contentType: metadata.contentType })
+      : isConcreteFileExtension(urlFilename) &&
+        (!isConcreteFileExtension(metadata.filename) || urlFromQuery));
+  const initialMetadata: FileSourceMetadata = { ...metadata };
+  if (metadata.extension && !validExplicitExt) delete initialMetadata.extension;
+  if (dropInvalidExtName) initialMetadata.filename = undefined;
+  if (canApplyUrlExt) initialMetadata.extension = urlExt;
+
+  return {
+    kind: 'externalHttp',
+    maxSizeBytes: Math.max(0, maxSizeBytes),
+    metadata: initialMetadata,
+    probeExtension: async ({ signal }) => {
+      const probed = await probeHttpFileType({ url, signal });
+      const rawExt = probed.extension.replace(/^\./, '').toLowerCase();
+      const probedFilename =
+        probed.filename && !isSignedDownloadAliasFilename({ url, filename: probed.filename })
+          ? probed.filename
+          : undefined;
+      return {
+        extension: isSupportedDocumentExtension(rawExt)
+          ? rawExt
+          : probed.isLikelyText
+            ? 'txt'
+            : rawExt,
+        ...(probedFilename ? { filename: probedFilename } : {}),
+        contentType: probed.contentType
+      };
+    },
+    materialize: async ({ signal, onReadBytes }) => {
+      const response = await readExternalFileBuffer({
+        url,
+        maxSizeBytes,
+        timeoutMs,
+        signal,
+        onReadBytes
+      });
+      const remote = resolveRemoteResponseFilename({
+        url,
+        finalUrl: response.finalUrl,
+        contentDisposition: response.contentDisposition
+      });
+      const filename =
+        (trustMetadataFilename ? initialMetadata.filename : undefined) ||
+        (remote.hasValidExtension ? remote.filename : undefined) ||
+        (hasValidInitialExt ? initialMetadata.filename : undefined) ||
+        remote.filename ||
+        initialMetadata.filename;
+      return {
+        buffer: response.buffer,
+        metadata: {
+          ...initialMetadata,
+          filename,
+          contentType: response.contentType ?? initialMetadata.contentType
+        }
+      };
+    }
+  };
+};
+
+/** 统一前置判型门禁：选解析器前确定具体非空后缀；无后缀通用二进制仅做 ≤8 KiB 有限探测，仍未决直接报错。 */
+export const resolveFileSourceForParse = async ({
+  source,
+  signal
+}: {
+  source: FileSource;
+  signal?: AbortSignal;
+}): Promise<{ extension: string; source: FileSource }> => {
+  const declaredExtension = resolveFileSourceDeclaredExtension(source.metadata);
+  if (declaredExtension) return { extension: declaredExtension, source };
+  if (!isGenericBinaryMimeType(source.metadata.contentType)) {
+    throw new Error(UNRESOLVED_EXTENSION_ERROR);
   }
-});
+
+  const probed = source.probeExtension
+    ? await source.probeExtension({ signal: signal ?? new AbortController().signal })
+    : undefined;
+
+  const probedExt = normalizeDocumentFileExtension(probed?.extension);
+  const mimeExt = resolveFileSourceDeclaredExtension({ contentType: probed?.contentType });
+  const resolvedExtension = isSupportedDocumentExtension(probedExt)
+    ? probedExt
+    : isSupportedDocumentExtension(mimeExt)
+      ? mimeExt
+      : '';
+  if (!resolvedExtension) throw new Error(UNRESOLVED_EXTENSION_ERROR);
+
+  const bareName =
+    source.metadata.filename &&
+    source.metadata.filename !== 'file' &&
+    !path.extname(source.metadata.filename)
+      ? source.metadata.filename
+      : undefined;
+  const resolvedFilename = bareName || probed?.filename || source.metadata.filename;
+  const resolvedSource: FileSource = {
+    ...source,
+    metadata: {
+      ...source.metadata,
+      ...(resolvedFilename ? { filename: resolvedFilename } : {}),
+      ...(probed?.contentType && !isGenericBinaryMimeType(probed.contentType)
+        ? { contentType: probed.contentType }
+        : {}),
+      extension: resolvedExtension
+    },
+    materialize: async (options) => {
+      const materialized = await source.materialize(options);
+      const filename =
+        (hasValidFileExtension({ filename: materialized.metadata.filename })
+          ? materialized.metadata.filename
+          : undefined) ||
+        resolvedFilename ||
+        materialized.metadata.filename;
+      return {
+        buffer: materialized.buffer,
+        metadata: {
+          ...materialized.metadata,
+          ...(filename ? { filename } : {})
+        }
+      };
+    }
+  };
+  return { extension: resolvedExtension, source: resolvedSource };
+};
 
 /** 供非 readFile 消费者显式物化来源；解析任务应通过 worker loadFile bridge 调用。 */
 export const materializeFileSource = (source: FileSource, options: MaterializeFileSourceOptions) =>

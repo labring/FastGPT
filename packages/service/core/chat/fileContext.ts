@@ -27,6 +27,7 @@ import { raceWithAbortSignal } from '../../common/system/abort';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { FileSource } from '../../common/file/read/source';
 import { createExternalHttpFileSource, createS3FileSource } from '../../common/file/read/source';
+import { hasValidFileExtension } from '../../common/file/read/sniff';
 
 import {
   prepareChatFiles,
@@ -465,10 +466,11 @@ export const getFileInfoFromUrl = async ({
           filename,
           contentType: shortDownloadAccess.responseContentType || metadata.contentType
         },
-        getStream: async (signal) => {
+        getStream: async (signal, range) => {
           const response = await bucket.client
             .downloadObject({
               key: shortDownloadAccess.objectKey,
+              ...(range ? { range } : {}),
               abortSignal: signal
             })
             .catch(rethrowChatFileReadError);
@@ -486,7 +488,10 @@ export const getFileInfoFromUrl = async ({
     source: createExternalHttpFileSource({
       url,
       maxSizeBytes: fileContext?.limits?.maxBytesPerFile ?? getFileMaxSize(),
-      trustMetadataFilename: Boolean(shortDownloadAccess?.filename),
+      trustMetadataFilename: Boolean(
+        shortDownloadAccess?.filename ||
+        (shortDownloadAccess?.objectKey && hasValidFileExtension({ url, filename }))
+      ),
       metadata: {
         filename,
         contentType: shortDownloadAccess?.responseContentType
