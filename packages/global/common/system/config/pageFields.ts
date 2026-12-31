@@ -241,6 +241,11 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
     'subservice.agentSandbox.opensandbox.volumeNamePrefix',
     'subservice.agentSandbox.opensandbox.apiKey',
     'subservice.agentSandbox.opensandbox.volumeManagerToken'
+  ],
+  '/admin/settings/tracing': [
+    'tracing.langfuse.secretKey',
+    'tracing.langfuse.publicKey',
+    'tracing.langfuse.baseUrl'
   ]
 };
 

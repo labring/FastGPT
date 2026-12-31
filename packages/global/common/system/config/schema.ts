@@ -12,6 +12,7 @@ import { SecurityConfigSchema } from './schemas/security';
 import { SiteConfigSchema } from './schemas/site';
 import { StorageConfigSchema } from './schemas/storage';
 import { SubserviceConfigBaseSchema, SubserviceConfigSchema } from './schemas/subservice';
+import { TracingConfigSchema } from './schemas/tracing';
 import { VectorConfigSchema } from './schemas/vector';
 import { deepMergeConfig } from './merge';
 import type { DeepPartial } from './type';
@@ -31,7 +32,8 @@ export const SYSTEM_INSTANCE_CONFIG_DOMAINS = [
   'storage',
   'vector',
   'providers',
-  'subservice'
+  'subservice',
+  'tracing'
 ] as const;
 
 export type SystemInstanceConfigDomainKey = (typeof SYSTEM_INSTANCE_CONFIG_DOMAINS)[number];
@@ -126,7 +128,8 @@ export const systemInstanceConfigDomainSchemaMap = {
   storage: StorageConfigSchema,
   vector: VectorConfigSchema,
   providers: ProvidersConfigSchema,
-  subservice: SubserviceConfigSchema
+  subservice: SubserviceConfigSchema,
+  tracing: TracingConfigSchema
 } as const;
 
 export type SystemInstanceConfigDomainMap = {
@@ -141,6 +144,7 @@ export type SystemInstanceConfigDomainMap = {
   vector: z.infer<typeof VectorConfigSchema>;
   providers: z.infer<typeof ProvidersConfigSchema>;
   subservice: z.infer<typeof SubserviceConfigSchema>;
+  tracing: z.infer<typeof TracingConfigSchema>;
 };
 
 /**
@@ -160,7 +164,8 @@ export const systemInstanceConfigDomainOverrideSchemaMap = {
   storage: makeDomainOverrideSchema(StorageConfigSchema),
   vector: makeDomainOverrideSchema(VectorConfigSchema),
   providers: makeDomainOverrideSchema(ProvidersConfigBaseSchema),
-  subservice: makeDomainOverrideSchema(SubserviceConfigBaseSchema)
+  subservice: makeDomainOverrideSchema(SubserviceConfigBaseSchema),
+  tracing: makeDomainOverrideSchema(TracingConfigSchema)
 } as const;
 
 const systemInstanceConfigDomainBaseSchemaMap = {
@@ -174,7 +179,8 @@ const systemInstanceConfigDomainBaseSchemaMap = {
   storage: StorageConfigSchema,
   vector: VectorConfigSchema,
   providers: ProvidersConfigBaseSchema,
-  subservice: SubserviceConfigBaseSchema
+  subservice: SubserviceConfigBaseSchema,
+  tracing: TracingConfigSchema
 } as const;
 
 /**
@@ -214,7 +220,8 @@ export const systemInstanceConfigDomainAdminOverrideSchemaMap = {
   storage: buildAdminOverrideSchema('storage'),
   vector: buildAdminOverrideSchema('vector'),
   providers: buildAdminOverrideSchema('providers'),
-  subservice: buildAdminOverrideSchema('subservice')
+  subservice: buildAdminOverrideSchema('subservice'),
+  tracing: buildAdminOverrideSchema('tracing')
 } as const;
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
@@ -435,6 +442,7 @@ export const SystemInstanceConfigSchema = z.strictObject({
   vector: VectorConfigSchema.prefault({}),
   providers: ProvidersConfigSchema.prefault({}),
   subservice: SubserviceConfigSchema.prefault({}),
+  tracing: TracingConfigSchema.prefault({}),
   proEnv: systemInstanceConfigScopeSchemaMap.proEnv.prefault({}),
   license: systemInstanceConfigScopeSchemaMap.license
     .extend({
@@ -539,6 +547,11 @@ export const resolveSystemInstanceConfig = (
     subservice: resolveDomainEffectiveConfig({
       domain: 'subservice',
       overrides: domainOverridesMap.subservice,
+      options
+    }),
+    tracing: resolveDomainEffectiveConfig({
+      domain: 'tracing',
+      overrides: domainOverridesMap.tracing,
       options
     }),
     proEnv: readScope('proEnv'),
