@@ -675,6 +675,68 @@ describe('dispatchDatasetSearch', () => {
     ]);
   });
 
+  it('keeps the upstream total tokens of the automatic tag filter extraction', async () => {
+    isProVersionMock.mockReturnValue(true);
+    loadWorkflowModelResourceMock.mockResolvedValue({
+      modelId: '68ad85a7463006c963799a02',
+      model: 'gpt-query',
+      name: 'gpt-query name',
+      type: 'llm',
+      config: {}
+    });
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '宁夏旅游' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
+      requestId: 'req-auto-total',
+      seconds: 0.4,
+      inputTokens: 5,
+      outputTokens: 2,
+      // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
+      calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    usagePushMock.mockClear();
+    await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
+
+    const pushedUsages = usagePushMock.mock.calls.flatMap(([usages]) => usages);
+    expect(pushedUsages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: '68ad85a7463006c963799a02',
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 12
+        })
+      ])
+    );
+  });
+
   it('adds query extension as a child node response of dataset search', async () => {
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [

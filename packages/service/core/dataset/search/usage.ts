@@ -185,15 +185,24 @@ export const createDatasetSearchUsageCollector = ({
         cacheReadTokens: collectionFilterUsage.cacheReadTokens,
         cacheCreationTokens: collectionFilterUsage.cacheCreationTokens
       });
-      usages.push({
-        totalPoints: collectionFilterUsage.usedUserOpenAIKey ? 0 : totalPoints,
+      const stage = {
         moduleName: i18nT('workflow:collection_filter_model'),
-        modelId: collectionFilterUsage.model.modelId,
-        inputTokens: collectionFilterUsage.inputTokens,
-        outputTokens: collectionFilterUsage.outputTokens,
-        cacheReadTokens: collectionFilterUsage.cacheReadTokens,
-        cacheCreationTokens: collectionFilterUsage.cacheCreationTokens
-      });
+        modelId: collectionFilterUsage.model.modelId
+      };
+      // 与检索阶段一致：按上游调用明细展开账单行，保留上游明确给出的总 token，
+      // 不再用输入输出重算总量（用户 Key 时积分仍为 0）。
+      usages.push(
+        ...modelCallCharges(
+          {
+            inputTokens: collectionFilterUsage.inputTokens,
+            outputTokens: collectionFilterUsage.outputTokens,
+            cacheReadTokens: collectionFilterUsage.cacheReadTokens,
+            cacheCreationTokens: collectionFilterUsage.cacheCreationTokens,
+            ...(collectionFilterUsage.calls?.length ? { calls: collectionFilterUsage.calls } : {})
+          },
+          collectionFilterUsage.usedUserOpenAIKey ? 0 : totalPoints
+        ).map((call) => ({ ...stage, ...call }))
+      );
     }
 
     return {

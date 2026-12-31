@@ -5,14 +5,16 @@ import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   DatasetTagFilterValueSchema,
-  type DatasetTagFilterRawValue,
   type DatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import { serializeDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { formatTagOptionKey } from '@fastgpt/global/core/dataset/search/tagFilter/uiUtils';
 import { tagFilterOperators } from '@fastgpt/global/core/dataset/constants';
+import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import { createLLMResponse } from '../llm/request/createLLMResponse';
 import { parseJsonArgs } from '../utils';
+import { countGptMessagesTokens } from '../../../common/string/tiktoken';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 
@@ -27,18 +29,38 @@ const metadataFilterSystemPrompt = `你是 FastGPT 知识库标签过滤条件�
 允许的 op 只有 $eq、$ne、$contains、$notContains、$startsWith、$endsWith、$gt、$gte、$lt、$lte、$empty、$notEmpty。
 值类型必须符合 tagType。不要生成 SQL、Mongo 查询、正则表达式或不存在的标签。`;
 
+/** 模型返回的单条条件行：标签名、标签类型与操作符缺一不可，其余字段按值处理。 */
+type MetadataFilterRawCondition = {
+  tag: string;
+  tagType: string;
+  op: string;
+  value?: unknown;
+};
+
+type MetadataFilterRawValue = {
+  logic: 'AND' | 'OR';
+  conditions: MetadataFilterRawCondition[];
+};
+
 const MetadataFilterResultSchema = {
-  parse(value: unknown): DatasetTagFilterRawValue | undefined {
+  parse(value: unknown): MetadataFilterRawValue | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     const input = value as Record<string, unknown>;
     if (input.logic !== 'AND' && input.logic !== 'OR') return;
     if (!Array.isArray(input.conditions)) return;
     return {
       logic: input.logic,
-      conditions: input.conditions.filter(
-        (item): item is DatasetTagFilterRawValue['conditions'][number] =>
-          Boolean(item) && typeof item === 'object' && !Array.isArray(item)
-      )
+      // 外部数据边界逐行校验：只有能定位到标签与操作符的条件行才进入归一化，
+      // 形如 { invalid: true } 的对象不构成条件，直接丢弃而不是当成空条件行。
+      conditions: input.conditions.flatMap((item): MetadataFilterRawCondition[] => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+        const condition = item as Record<string, unknown>;
+        const tag = typeof condition.tag === 'string' ? condition.tag : '';
+        const tagType = typeof condition.tagType === 'string' ? condition.tagType : '';
+        const op = typeof condition.op === 'string' ? condition.op : '';
+        if (!tag.trim() || !tagType.trim() || !op.trim()) return [];
+        return [{ tag, tagType, op, value: condition.value }];
+      })
     };
   }
 };
@@ -56,6 +78,11 @@ export type MetadataFilterExtractResult = {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
+  /**
+   * 上游返回的调用明细：上游明确给出的总 token 必须原样透传，
+   * 归集器按明细展开后不再用输入输出重算，避免账单总量被低估。
+   */
+  calls?: ModelCallUsage[];
   usedUserOpenAIKey: boolean;
 };
 
@@ -75,10 +102,15 @@ const TAG_CATALOG_CONTEXT_COST_PER_TAG = 20;
 /** 模型未声明 maxContext 时的兜底上下文预算。 */
 const DEFAULT_MODEL_MAX_CONTEXT = 8000;
 
+/** Prompt 中每个标签最多携带的枚举选项数量，避免大目录撑爆上下文。 */
+const MAX_METADATA_FILTER_OPTIONS = 50;
+
 /**
  * 按并发上限分批读取各知识库的标签定义，并按 (tag, tagType) 去重。
  * - 取消后立即停止派发后续批次；
  * - 单库标签数或目录总量超出预算时返回 exceeded，由调用方按无过滤策略降级。
+ * - 读取量在仓储端即被限制：单库最多读 MAX_TAGS_PER_DATASET + 1 条（多读一条判断超限），
+ *   单个标签最多读 MAX_METADATA_FILTER_OPTIONS 个选项。
  */
 const listTagDefinitions = async ({
   teamId,
@@ -95,26 +127,41 @@ const listTagDefinitions = async ({
   const unique = new Map<string, DatasetCollectionTagV2Record>();
   let exceeded = false;
 
+  // 能力检测：受限读取目前只有 Mongo 提供；缺失时降级为全量读取。
+  // 两条路径的结论一致——超限判定始终由本层按返回条数完成。
+  const readCatalog = (datasetId: string) =>
+    repo.listForCatalog
+      ? repo.listForCatalog({
+          teamId,
+          datasetId,
+          // 多读一条用于判断单库是否超限：读取量在仓储端即被截断。
+          limit: MAX_TAGS_PER_DATASET + 1,
+          maxOptions: MAX_METADATA_FILTER_OPTIONS
+        })
+      : repo.listByDataset({ teamId, datasetId });
+
   // 分批读取：限制同时在途的读取数量，避免多库全量读取压垮 DB。
   for (let index = 0; index < datasetIds.length; index += MAX_TAG_CATALOG_CONCURRENCY) {
     // 已取消时不再派发新的批次。
     if (signal?.aborted) break;
 
     const batch = datasetIds.slice(index, index + MAX_TAG_CATALOG_CONCURRENCY);
-    const batchDefinitions = await Promise.all(
-      batch.map((datasetId) => repo.listByDataset({ teamId, datasetId }))
-    );
+    const batchDefinitions = await Promise.all(batch.map((datasetId) => readCatalog(datasetId)));
 
     for (const definitions of batchDefinitions) {
       // 单库标签过多时不做静默截断，直接判定目录超预算。
       if (definitions.length > MAX_TAGS_PER_DATASET) {
         exceeded = true;
+        break;
       }
       for (const definition of definitions) {
         const key = formatTagOptionKey(definition.tag, definition.tagType);
         if (!unique.has(key)) unique.set(key, definition);
       }
     }
+
+    // 单库超限后立即停止后续批次：不再为已判定超预算的目录继续读取其它知识库。
+    if (exceeded) break;
 
     // 目录总量超预算时停止后续读取，直接降级。
     if (unique.size > maxTags) {
@@ -147,9 +194,6 @@ const allowedMetadataOps = new Set([
   '$empty',
   '$notEmpty'
 ]);
-
-/** Prompt 中每个标签最多携带的枚举选项数量，避免大目录撑爆上下文。 */
-const MAX_METADATA_FILTER_OPTIONS = 50;
 
 /** 每种 tagType 可用的操作符：执行器支持的集合与安全白名单（不含 $regex 等自由模式）的交集。 */
 const allowedOpsByTagType: Record<string, Set<string>> = Object.fromEntries(
@@ -219,16 +263,16 @@ const normalizeConditionValue = ({
 };
 
 const normalizeConditions = (
-  value: DatasetTagFilterRawValue,
+  value: MetadataFilterRawValue,
   definitions: DatasetCollectionTagV2Record[]
 ): DatasetTagFilterValue => {
   const definitionMap = new Map(
     definitions.map((item) => [formatTagOptionKey(item.tag, item.tagType), item])
   );
   const conditions = value.conditions.flatMap((condition) => {
-    const tag = typeof condition.tag === 'string' ? condition.tag.trim() : '';
-    const tagType = typeof condition.tagType === 'string' ? condition.tagType.trim() : '';
-    const op = typeof condition.op === 'string' ? condition.op : '';
+    const tag = condition.tag.trim();
+    const tagType = condition.tagType.trim();
+    const op = condition.op;
     const definition = definitionMap.get(formatTagOptionKey(tag, tagType));
     const allowedOps = definition ? allowedOpsByTagType[definition.tagType] : undefined;
     if (!definition || !allowedOps?.has(op)) return [];
@@ -288,6 +332,29 @@ export const extractMetadataFilter = async ({
     tagType,
     options: (options ?? []).slice(0, MAX_METADATA_FILTER_OPTIONS)
   }));
+  const messages: ChatCompletionMessageParam[] = [
+    { role: 'system', content: metadataFilterSystemPrompt },
+    {
+      role: 'user',
+      content: JSON.stringify({ query, fields })
+    }
+  ];
+
+  // 按实际序列化后的消息体量校验上下文预算：标签选项展开后可能远超模型上下文，
+  // 超限时直接降级为无过滤，不发起必然失败的模型请求。
+  const promptTokens = await countGptMessagesTokens({ source: 'metadata_filter', messages });
+  const maxContext = model.config?.maxContext || DEFAULT_MODEL_MAX_CONTEXT;
+  const reservedOutputTokens = model.config?.maxResponse || 0;
+  if (promptTokens + reservedOutputTokens > maxContext) {
+    logger.warn('Automatic tag filter skipped: prompt exceeds model context', {
+      teamId,
+      datasetCount: datasetIds.length,
+      promptTokens,
+      maxContext
+    });
+    return;
+  }
+
   const startedAt = Date.now();
   const lowestReasoningEffort = getLowestReasoningEffort(model);
   const { answerText, requestId, usage } = await createLLMResponse({
@@ -297,13 +364,7 @@ export const extractMetadataFilter = async ({
     body: {
       stream: true,
       model,
-      messages: [
-        { role: 'system', content: metadataFilterSystemPrompt },
-        {
-          role: 'user',
-          content: JSON.stringify({ query, fields })
-        }
-      ],
+      messages,
       ...(lowestReasoningEffort ? { reasoning_effort: lowestReasoningEffort } : {})
     }
   });
@@ -316,6 +377,8 @@ export const extractMetadataFilter = async ({
     outputTokens: usage.outputTokens,
     cacheReadTokens: usage.cacheReadTokens,
     cacheCreationTokens: usage.cacheCreationTokens,
+    // 上游调用明细原样透传：归集器据此保留上游明确给出的总 token。
+    ...(usage.calls?.length ? { calls: usage.calls } : {}),
     usedUserOpenAIKey: usage.usedUserOpenAIKey
   };
 

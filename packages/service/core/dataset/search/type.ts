@@ -126,6 +126,8 @@ export type DatasetSearchCollectionFilterUsage = {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
+  /** 上游调用明细：保留上游明确给出的总 token，避免按输入输出重算总量。 */
+  calls?: ModelCallUsage[];
   usedUserOpenAIKey?: boolean;
 };
 

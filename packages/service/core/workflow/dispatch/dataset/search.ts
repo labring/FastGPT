@@ -6,10 +6,8 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { stripExternalTargetFingerprint } from '../../../../common/response/externalQuote';
-import {
-  isActiveAutoDatasetTagFilterValue,
-  type DatasetTagFilterValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
@@ -265,6 +263,8 @@ export const dispatchDatasetSearch = async (
             outputTokens: extracted.outputTokens,
             cacheReadTokens: extracted.cacheReadTokens,
             cacheCreationTokens: extracted.cacheCreationTokens,
+            // 上游调用明细原样透传：归集器据此保留上游明确给出的总 token。
+            ...(extracted.calls?.length ? { calls: extracted.calls } : {}),
             usedUserOpenAIKey: extracted.usedUserOpenAIKey
           });
         }

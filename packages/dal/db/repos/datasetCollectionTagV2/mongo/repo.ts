@@ -32,6 +32,7 @@ import {
   type FindDatasetCollectionTagsV2ByNamesInput,
   type FindDatasetCollectionTagsV2ForFilterInput,
   type ListDatasetCollectionTagsV2ByDatasetInput,
+  type ListDatasetCollectionTagsV2ForCatalogInput,
   type UpdateDatasetCollectionTagV2Input
 } from '../repo.type';
 import {
@@ -174,6 +175,39 @@ export class MongoDatasetCollectionTagV2Repository
       )
       .sort({ _id: 1 })
       .lean();
+    return this.parseList(rows);
+  }
+
+  /**
+   * 按行数与选项规模限制读取标签目录：读取量在仓储端即被截断，
+   * 调用方按返回条数判定是否超限（上限 + 1 多读一条用于判断）。
+   */
+  async listForCatalog({
+    teamId,
+    datasetId,
+    limit,
+    maxOptions,
+    tx,
+    useReadReplica
+  }: ListDatasetCollectionTagsV2ForCatalogInput): Promise<DatasetCollectionTagV2Record[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (!teamOid || !datasetOid) return [];
+
+    const query = this.model
+      .find(
+        { teamId: teamOid, datasetId: datasetOid },
+        {
+          ...DATASET_COLLECTION_TAG_V2_PROJECTION,
+          // 选项规模在读投影层截断：大目录不必把全部选项读回内存。
+          options: { $slice: maxOptions }
+        },
+        readOpts
+      )
+      .sort({ _id: 1 })
+      .limit(limit);
+    const rows = await query.lean();
     return this.parseList(rows);
   }
 

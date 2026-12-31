@@ -4,13 +4,26 @@ import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/const
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { DatasetCollectionTagV2Record } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
 
-const { listByDatasetMock, createLLMResponseMock } = vi.hoisted(() => ({
+const {
+  listByDatasetMock,
+  listForCatalogMock,
+  createLLMResponseMock,
+  countGptMessagesTokensMock,
+  repoOptions
+} = vi.hoisted(() => ({
   listByDatasetMock: vi.fn(),
-  createLLMResponseMock: vi.fn()
+  listForCatalogMock: vi.fn(),
+  createLLMResponseMock: vi.fn(),
+  countGptMessagesTokensMock: vi.fn(async () => 100),
+  // 受限读取是可选能力：缺失时仓储只暴露全量读取方法。
+  repoOptions: { hasBoundedCatalogRead: true }
 }));
 
 vi.mock('@fastgpt/dal/db/container', () => ({
-  injectRepo: () => ({ listByDataset: listByDatasetMock })
+  injectRepo: () => ({
+    ...(repoOptions.hasBoundedCatalogRead ? { listForCatalog: listForCatalogMock } : {}),
+    listByDataset: listByDatasetMock
+  })
 }));
 vi.mock('@fastgpt/dal/db/repos/datasetCollectionTagV2/repo', () => ({
   DatasetCollectionTagV2RepoToken: Symbol('DatasetCollectionTagV2RepoToken')
@@ -19,6 +32,14 @@ vi.mock('@fastgpt/dal/db/repos/datasetCollectionTagV2/repo', () => ({
 vi.mock('@fastgpt/service/core/ai/llm/request/createLLMResponse', () => ({
   createLLMResponse: createLLMResponseMock
 }));
+// 上下文预算校验复用统一 token 计数入口：用例固定计数结果，避免依赖真实分词器。
+vi.mock('@fastgpt/service/common/string/tiktoken', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/string/tiktoken')>();
+  return {
+    ...actual,
+    countGptMessagesTokens: countGptMessagesTokensMock
+  };
+});
 
 import { extractMetadataFilter } from '../../../../core/ai/functions/metadataFilter';
 
@@ -75,6 +96,9 @@ const llmResponse = (answerText: string, overrides: Record<string, unknown> = {}
 describe('extractMetadataFilter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    repoOptions.hasBoundedCatalogRead = true;
+    // 默认走受限读取路径；底层行为与全量读取一致，便于断言读取参数。
+    listForCatalogMock.mockImplementation(async (input) => listByDatasetMock(input));
     listByDatasetMock.mockResolvedValue([]);
   });
 
@@ -388,6 +412,127 @@ describe('extractMetadataFilter', () => {
 
     expect(cancelled).toBeUndefined();
     expect(listByDatasetMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('passes the upstream call details through so the total tokens stay exact', async () => {
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    createLLMResponseMock.mockResolvedValue(
+      llmResponse(JSON.stringify({ logic: 'AND', conditions: [] }), {
+        usage: {
+          inputTokens: 5,
+          outputTokens: 2,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          usedUserOpenAIKey: false,
+          // 上游明确给出总 token：调用明细必须原样透传给归集器。
+          calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }]
+        }
+      })
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result?.calls).toEqual([{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }]);
+  });
+
+  it('reads the tag catalog with a row limit and stops the batch loop once a dataset exceeds it', async () => {
+    listByDatasetMock.mockImplementation(async ({ datasetId }: { datasetId: string }) =>
+      datasetId === 'dataset_1'
+        ? Array.from({ length: 101 }, (_, index) => tagRecord({ tag: '标签' + index }))
+        : []
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: Array.from({ length: 12 }, (_, index) => 'dataset_' + index),
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+    // 单库超限后不再派发后续批次：只读完第一批（并发上限 4）。
+    expect(listForCatalogMock).toHaveBeenCalledTimes(4);
+    // 读取量在仓储端即被限制：上限 + 1 多读一条用于判断超限。
+    expect(listForCatalogMock).toHaveBeenCalledWith({
+      teamId: 'team_1',
+      datasetId: 'dataset_1',
+      limit: 101,
+      maxOptions: 50
+    });
+  });
+
+  it('falls back to the full catalog read when the bounded read is unavailable', async () => {
+    // 受限读取是可选能力：仓储未实现时安全降级为全量读取，超限判定仍然生效。
+    repoOptions.hasBoundedCatalogRead = false;
+    listByDatasetMock.mockResolvedValue([
+      tagRecord({ tag: '产品线', options: ['A'] }),
+      ...Array.from({ length: 100 }, (_, index) => tagRecord({ tag: '标签' + index }))
+    ]);
+    createLLMResponseMock.mockResolvedValue(
+      llmResponse(JSON.stringify({ logic: 'AND', conditions: [] }))
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(listForCatalogMock).not.toHaveBeenCalled();
+    expect(listByDatasetMock).toHaveBeenCalledWith({ teamId: 'team_1', datasetId: 'dataset_1' });
+    // 单库标签数超限：降级为无过滤，不调用模型。
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the model call when the serialized prompt exceeds the model context', async () => {
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    // 实际序列化后的消息体量超过 maxContext（含预留输出空间）。
+    countGptMessagesTokensMock.mockResolvedValueOnce(5000);
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('drops condition rows without a resolvable tag or operator at the model response boundary', async () => {
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    createLLMResponseMock.mockResolvedValue(
+      llmResponse(
+        JSON.stringify({
+          logic: 'AND',
+          conditions: [
+            { tag: '产品线', tagType: 'string', op: '$eq', value: 'A' },
+            { invalid: true },
+            { tag: '产品线', op: '$eq', value: 'B' }
+          ]
+        })
+      )
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result?.value?.conditions).toEqual([
+      { tag: '产品线', tagType: 'string', op: '$eq', value: 'A' }
+    ]);
   });
 
   it('propagates model errors to callers so dispatch can fail open', async () => {

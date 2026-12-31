@@ -18,6 +18,7 @@ export const tokenCountSources = [
   'rerank_usage_fallback',
   'embedding_usage_fallback',
   'llm_usage_fallback',
+  'metadata_filter',
   'invoke_usage_fallback',
   'other'
 ] as const;

@@ -413,6 +413,66 @@ describe('dispatchAgentDatasetSearch', () => {
     ]);
   });
 
+  it('keeps the upstream total tokens of the automatic tag filter extraction', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-total',
+      seconds: 0.25,
+      inputTokens: 5,
+      outputTokens: 2,
+      // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
+      calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(result.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: '68ad85a7463006c963799a43',
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 12
+        })
+      ])
+    );
+  });
+
   it('charges zero points for the automatic tag filter extraction when the user key is used', async () => {
     isProVersionMock.mockReturnValue(true);
     countPromptTokensMock.mockResolvedValue(0);

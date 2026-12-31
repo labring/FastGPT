@@ -537,6 +537,57 @@ describe.each(
     await ctx.clearAll();
   });
 
+  // 受限目录读取是可选能力：当前仅 Mongo 实现，OceanBase 侧待适配。
+  describe.skipIf(backend.dialect !== 'mongo')('bounded catalog read', () => {
+    it('limits the returned rows and the option scale of each tag', async () => {
+      if (!repo.listForCatalog) throw new Error('listForCatalog is not implemented');
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+
+      await repo.createMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            tag: 'tag-0',
+            options: Array.from({ length: 6 }, (_, index) => `opt-${index}`)
+          },
+          {
+            teamId,
+            datasetId,
+            tag: 'tag-1',
+            tagType: DatasetCollectionTagTypeEnum.array,
+            options: ['a', 'b']
+          },
+          { teamId, datasetId, tag: 'tag-2' }
+        ]
+      });
+
+      // 行数上限：最多返回 limit 条，调用方按「上限 + 1」多读一条判断超限。
+      const limited = await repo.listForCatalog({
+        teamId,
+        datasetId,
+        limit: 2,
+        maxOptions: 3
+      });
+      expect(limited).toHaveLength(2);
+
+      // 选项规模上限：单个标签只返回前 maxOptions 个选项。
+      const sliced = await repo.listForCatalog({
+        teamId,
+        datasetId,
+        limit: 10,
+        maxOptions: 3
+      });
+      expect(sliced).toHaveLength(3);
+      expect(sliced.find((row) => row.tag === 'tag-0')?.options).toEqual([
+        'opt-0',
+        'opt-1',
+        'opt-2'
+      ]);
+    });
+  });
+
   it('creates, normalizes defaults, queries case-sensitively, updates, appends options safely, and deletes', async () => {
     const teamId = createEntityId();
     const otherTeamId = createEntityId();

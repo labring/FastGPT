@@ -128,6 +128,18 @@ export type ListDatasetCollectionTagsV2ByDatasetInput = {
   datasetId: string;
 } & DbReadOptions;
 
+/**
+ * 按规模限制读取标签目录（自动标签过滤构造目录专用）。
+ * `limit` 为最多返回的标签定义行数，`maxOptions` 为单个标签最多返回的选项数；
+ * 调用方需按「上限 + 1 多读一条」的方式传入，并自行按返回条数判定是否超限。
+ */
+export type ListDatasetCollectionTagsV2ForCatalogInput = {
+  teamId: string;
+  datasetId: string;
+  limit: number;
+  maxOptions: number;
+} & DbReadOptions;
+
 export type FindDatasetCollectionTagsV2ByNamesInput = {
   teamId: string;
   datasetId: string;
@@ -194,6 +206,15 @@ export type DatasetCollectionTagV2Repository = {
   /** 列出指定知识库下全部标签定义（按 `_id` 升序）。 */
   listByDataset: (
     input: ListDatasetCollectionTagsV2ByDatasetInput
+  ) => Promise<DatasetCollectionTagV2Record[]>;
+
+  /**
+   * 按行数与选项规模限制读取标签目录（自动标签过滤构造目录专用）。
+   * 可选方法：当前仅 Mongo 实现，调用方必须显式做能力检测，
+   * 缺失时安全降级为 `listByDataset` 全量读取并自行按返回条数判定超限。
+   */
+  listForCatalog?: (
+    input: ListDatasetCollectionTagsV2ForCatalogInput
   ) => Promise<DatasetCollectionTagV2Record[]>;
 
   /** 按标签名称集合批量查询标签定义。 */

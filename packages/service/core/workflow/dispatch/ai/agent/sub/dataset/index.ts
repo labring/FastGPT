@@ -9,11 +9,11 @@ import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
+import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   formatCollectionFilterMatchParam,
-  isActiveAutoDatasetTagFilterValue,
-  type DatasetTagFilterValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+  isActiveAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
@@ -359,6 +359,8 @@ export const dispatchAgentDatasetSearch = async ({
             outputTokens: extracted.outputTokens,
             cacheReadTokens: extracted.cacheReadTokens,
             cacheCreationTokens: extracted.cacheCreationTokens,
+            // 上游调用明细原样透传：归集器据此保留上游明确给出的总 token。
+            ...(extracted.calls?.length ? { calls: extracted.calls } : {}),
             usedUserOpenAIKey: extracted.usedUserOpenAIKey
           });
         }
