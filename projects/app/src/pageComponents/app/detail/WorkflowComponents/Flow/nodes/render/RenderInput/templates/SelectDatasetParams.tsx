@@ -17,6 +17,7 @@ import type {
 } from '@fastgpt/global/core/workflow/type/io';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
+import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 import { useWorkflowQuoteLimit } from '../../../../hooks/useWorkflowQuoteLimit';
 import type { RenderInputProps } from '../type';
 import { useReference } from './Reference';
@@ -39,6 +40,11 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
     nodeId,
     valueType: WorkflowIOValueTypeEnum.any
   });
+  // 与画布卡片同源判断过滤版本：旧版节点未升级时，弹窗不开放新模式入口。
+  const isLegacyTagFilter = useMemo(
+    () => datasetSearchUsesLegacyFilter(currentInputs),
+    [currentInputs]
+  );
   const { t } = useTranslation();
   const data = useMemo(() => {
     const getValue = (key: string) => currentInputs.find((input) => input.key === key)?.value;
@@ -123,6 +129,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
           hasMultiEmbeddingModels={hasMultiEmbeddingModels}
           hasExternalDataset={hasExternalDataset}
           showTagFilter={!!feConfigs?.isPlus}
+          isLegacyTagFilter={isLegacyTagFilter}
           canSwitchTagFilterMode
           autoTagFilterTip={t('workflow:tag_filter_auto_tip')}
           datasetIds={datasetIds}

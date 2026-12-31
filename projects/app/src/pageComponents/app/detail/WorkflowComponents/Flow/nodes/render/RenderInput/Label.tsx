@@ -73,17 +73,29 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
     value: undefined
   });
   const manualFilterKey = `${nodeId}:${input.key}`;
+  // 旧版节点升级前不开放新模式：自动过滤与变量引用都依赖新版结构化过滤值，
+  // 提前切换会清空原过滤条件，且版本仍是 legacy，自动抽取不会运行。
+  const legacyUnsupportedRenderTypes = useMemo(
+    () =>
+      isLegacyTagFilter
+        ? [FlowNodeInputTypeEnum.datasetTagFilterAuto, FlowNodeInputTypeEnum.reference]
+        : [],
+    [isLegacyTagFilter]
+  );
   const displayRenderTypeList = useMemo(
     () =>
       getToolInputDisplayRenderTypeList({
         input,
         showAgentGenerated: !!isTool
-      }),
-    [input, isTool]
+      }).filter((type) => !legacyUnsupportedRenderTypes.includes(type)),
+    [input, isTool, legacyUnsupportedRenderTypes]
   );
   const onChangeRenderType = useCallback(
     (e: string) => {
       const nextRenderType = e as FlowNodeInputTypeEnum;
+
+      // 旧版节点不接受新模式：保留原过滤值与版本，等升级动作同时更新版本与过滤值。
+      if (legacyUnsupportedRenderTypes.includes(nextRenderType)) return;
 
       const nextValue = (() => {
         if (isUserSelectOptions) {
@@ -219,6 +231,7 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
       isCollectionFilter,
       isLegacyTagFilter,
       isUserSelectOptions,
+      legacyUnsupportedRenderTypes,
       manualFilterKey,
       nodeId,
       nodeActions,

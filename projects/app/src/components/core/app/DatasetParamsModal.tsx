@@ -20,6 +20,7 @@ import {
 import {
   createEmptyTagFilterValue,
   getNextDatasetTagFilterValue,
+  isActiveAutoDatasetTagFilterValue,
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
 } from '@fastgpt/global/core/dataset/search/tagFilter';
@@ -107,6 +108,7 @@ const DatasetParamsModal = ({
   datasetSearchExtensionBg,
   collectionFilterMatch,
   showTagFilter = false,
+  isLegacyTagFilter = false,
   canSwitchTagFilterMode = false,
   autoTagFilterTip,
   datasetIds,
@@ -119,6 +121,7 @@ const DatasetParamsModal = ({
   onSuccess
 }: DatasetParamsModalFormType & {
   showTagFilter?: boolean;
+  isLegacyTagFilter?: boolean;
   canSwitchTagFilterMode?: boolean;
   autoTagFilterTip?: string;
   datasetIds?: string[];
@@ -134,6 +137,10 @@ const DatasetParamsModal = ({
   const { toast } = useToast();
   const [refresh, setRefresh] = useState(false);
   const [currentTabType, setCurrentTabType] = useState(SearchSettingTabEnum.searchMode);
+
+  // 旧版节点尚未升级：弹窗不开放新的过滤模式入口（含自动过滤），
+  // 也不提交 collectionFilterMatch，避免改写旧版过滤值。
+  const showTagFilterSection = showTagFilter && !isLegacyTagFilter;
 
   // 固定本次弹窗的初始值；values 接受完整业务类型，避免 DeepPartial 将 unknown 条件值收窄成对象。
   const [initialValues] = useState<DatasetParamsModalFormType>(() => ({
@@ -151,7 +158,7 @@ const DatasetParamsModal = ({
     datasetSearchExtensionModelId,
     datasetSearchExtensionModel,
     datasetSearchExtensionBg,
-    ...(showTagFilter ? { collectionFilterMatch } : {})
+    ...(showTagFilterSection ? { collectionFilterMatch } : {})
   }));
   const { register, setValue, getValues, handleSubmit, watch } =
     useForm<DatasetParamsModalFormType>({ values: initialValues });
@@ -171,7 +178,8 @@ const DatasetParamsModal = ({
   const rerankWeightWatch = watch('rerankWeight');
   const rerankCandidateNumWatch = watch('rerankCandidateNum');
   const collectionFilterMatchWatch = watch('collectionFilterMatch');
-  const isAutoTagFilter = isAutoDatasetTagFilterValue(collectionFilterMatchWatch);
+  // 关闭态（mode:auto 且 open:false）按关闭展示：选中项与自动提示都以「已开启的自动过滤」判定。
+  const isAutoTagFilter = isActiveAutoDatasetTagFilterValue(collectionFilterMatchWatch);
   const isTagFilterOpen = isDatasetTagFilterOpen(collectionFilterMatchWatch);
   const isTagFilterReference = canSwitchTagFilterMode && Array.isArray(collectionFilterMatchWatch);
   const manualTagFilterRef = useRef<DatasetParamsModalFormType['collectionFilterMatch']>(
@@ -509,7 +517,7 @@ const DatasetParamsModal = ({
                 </Box>
               </Box>
             )}
-            <Box display={['block', 'flex']} mt={[6, 10]} mb={showTagFilter ? 0 : 4}>
+            <Box display={['block', 'flex']} mt={[6, 10]} mb={showTagFilterSection ? 0 : 4}>
               <Flex flex={'0 0 120px'} alignItems={'center'} mb={[5, 0]}>
                 <FormLabel>{t('common:min_similarity')}</FormLabel>
                 <QuestionTip label={t('common:min_similarity_tip')} />
@@ -533,7 +541,7 @@ const DatasetParamsModal = ({
                 )}
               </Box>
             </Box>
-            {showTagFilter && (
+            {showTagFilterSection && (
               <Box mt={[6, 10]} mb={4}>
                 <Box display={['block', 'flex']} alignItems={'center'} minH={'28px'}>
                   <Flex flex={'0 0 120px'} alignItems={'center'} mb={[5, 0]}>
