@@ -1,8 +1,8 @@
 import { type ReactNode } from 'react';
-import { Box, Flex, useDisclosure } from '@chakra-ui/react';
+import { Box, Button, Flex, IconButton, useDisclosure } from '@chakra-ui/react';
 import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
 import Avatar from '@fastgpt/web/components/common/Avatar';
-import MyIconButton from '@fastgpt/web/components/common/Icon/button';
+import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { SideTabItemType } from './types';
@@ -17,6 +17,7 @@ const SIDE_TAB_AVATAR_SIZE = 24;
 const SIDE_TAB_CHILD_INDENT = 28;
 const SIDE_TAB_ACCORDION_BUTTON_SIZE = 24;
 const SIDE_TAB_ACCORDION_ICON_SIZE = 16;
+const FOCUS_RING = { boxShadow: 'inset 0 0 0 2px var(--chakra-colors-primary-500)' };
 
 const getSideTabLeftPadding = (index: number) => {
   const safeIndex = Math.min(index, SIDE_TAB_MAX_CHILD_DEPTH);
@@ -40,63 +41,77 @@ const NormalSideTabItem = ({
   const { t } = useSafeTranslation();
   const leftPad = getSideTabLeftPadding(index);
   const nodeName = t(sideBarItem.moduleName, sideBarItem.moduleNameArgs);
+  const itemKey = sideBarItem.key ?? sideBarItem.id;
 
   return (
     <Flex
       alignItems={'center'}
-      onClick={() => {
-        onChange(sideBarItem.id);
-      }}
-      background={value === sideBarItem.id ? 'myGray.100' : ''}
+      background={value === itemKey ? 'myGray.100' : ''}
       _hover={{ background: 'myGray.100' }}
-      py={'6px'}
-      pl={leftPad}
-      pr={'8px'}
       w={'100%'}
       minW={0}
-      cursor={'pointer'}
       borderRadius={'6px'}
       position={'relative'}
     >
-      <Avatar
-        src={
-          sideBarItem.moduleLogo ||
-          moduleTemplatesFlat.find((template) => sideBarItem.moduleType === template.flowNodeType)
-            ?.avatar
-        }
-        alt={''}
-        w={`${SIDE_TAB_AVATAR_SIZE}px`}
-        h={`${SIDE_TAB_AVATAR_SIZE}px`}
-        borderRadius={'4px'}
-      />
-      <Box ml={2} flex={'1 1 0'} minW={0}>
-        <MyTooltip label={nodeName} showOnlyWhenOverflow>
+      <Button
+        type={'button'}
+        variant={'unstyled'}
+        display={'flex'}
+        alignItems={'center'}
+        justifyContent={'flex-start'}
+        flex={'1 1 0'}
+        minW={0}
+        h={'auto'}
+        minH={0}
+        py={'6px'}
+        pl={leftPad}
+        pr={children ? 2 : '8px'}
+        borderRadius={'6px'}
+        textAlign={'left'}
+        _active={{ transform: 'none' }}
+        _focusVisible={FOCUS_RING}
+        onClick={() => onChange(itemKey)}
+      >
+        <Avatar
+          src={
+            sideBarItem.moduleLogo ||
+            moduleTemplatesFlat.find((template) => sideBarItem.moduleType === template.flowNodeType)
+              ?.avatar
+          }
+          alt={''}
+          w={`${SIDE_TAB_AVATAR_SIZE}px`}
+          h={`${SIDE_TAB_AVATAR_SIZE}px`}
+          borderRadius={'4px'}
+        />
+        <Box ml={2} flex={'1 1 0'} minW={0}>
+          <MyTooltip label={nodeName} showOnlyWhenOverflow>
+            <Box
+              fontSize={'12px'}
+              lineHeight={'16px'}
+              fontWeight={500}
+              color={sideBarItem.hasError ? 'red.500' : 'myGray.900'}
+              letterSpacing={'0.5px'}
+              overflow={'hidden'}
+              whiteSpace={'nowrap'}
+              textOverflow={'ellipsis'}
+            >
+              {nodeName}
+            </Box>
+          </MyTooltip>
           <Box
-            fontSize={'12px'}
+            fontSize={'11px'}
             lineHeight={'16px'}
             fontWeight={500}
-            color={sideBarItem.hasError ? 'red.500' : 'myGray.900'}
+            color={'myGray.500'}
             letterSpacing={'0.5px'}
             overflow={'hidden'}
             whiteSpace={'nowrap'}
             textOverflow={'ellipsis'}
           >
-            {nodeName}
+            {sideBarItem.runningTime !== undefined ? `${sideBarItem.runningTime}s` : '--'}
           </Box>
-        </MyTooltip>
-        <Box
-          fontSize={'11px'}
-          lineHeight={'16px'}
-          fontWeight={500}
-          color={'myGray.500'}
-          letterSpacing={'0.5px'}
-          overflow={'hidden'}
-          whiteSpace={'nowrap'}
-          textOverflow={'ellipsis'}
-        >
-          {`${sideBarItem.runningTime ?? ''}s`}
         </Box>
-      </Box>
+      </Button>
       {children && (
         <Flex
           h={`${SIDE_TAB_ACCORDION_BUTTON_SIZE}px`}
@@ -104,7 +119,7 @@ const NormalSideTabItem = ({
           flexShrink={0}
           alignItems={'center'}
           justifyContent={'center'}
-          ml={2}
+          mr={'8px'}
         >
           {children}
         </Flex>
@@ -124,9 +139,12 @@ const AccordionSideTabItem = ({
   value: string;
   index: number;
 }) => {
+  const { t } = useSafeTranslation();
   const { isOpen: isShowAccordion, onToggle: onToggleShowAccordion } = useDisclosure({
     defaultIsOpen: false
   });
+
+  const iconName = isShowAccordion ? 'core/chat/chevronUp' : 'core/chat/chevronDown';
 
   return (
     <>
@@ -137,18 +155,19 @@ const AccordionSideTabItem = ({
           onChange={onChange}
           sideBarItem={sideBarItem}
         >
-          <MyIconButton
-            icon={isShowAccordion ? 'core/chat/chevronUp' : 'core/chat/chevronDown'}
-            size={`${SIDE_TAB_ACCORDION_ICON_SIZE}px`}
-            w={`${SIDE_TAB_ACCORDION_BUTTON_SIZE}px`}
-            h={`${SIDE_TAB_ACCORDION_BUTTON_SIZE}px`}
-            p={0}
-            justifyContent={'center'}
-            hoverBg={'myGray.200'}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleShowAccordion();
-            }}
+          <IconButton
+            type={'button'}
+            variant={'ghost'}
+            size={'xs'}
+            aria-label={isShowAccordion ? t('common:Fold') : t('chat:response.click_to_expand')}
+            aria-expanded={isShowAccordion}
+            icon={<MyIcon name={iconName} boxSize={`${SIDE_TAB_ACCORDION_ICON_SIZE}px`} />}
+            boxSize={`${SIDE_TAB_ACCORDION_BUTTON_SIZE}px`}
+            minW={0}
+            color={'myGray.500'}
+            _hover={{ bg: 'myGray.200', color: 'primary.600' }}
+            _focusVisible={FOCUS_RING}
+            onClick={onToggleShowAccordion}
           />
         </NormalSideTabItem>
       </Flex>
@@ -157,7 +176,7 @@ const AccordionSideTabItem = ({
           {sideBarItem.children.map((item) => (
             <SideTabItem
               value={value}
-              key={item.id}
+              key={item.key ?? item.id}
               sideBarItem={item}
               onChange={onChange}
               index={index + 1}
@@ -211,7 +230,7 @@ export const WholeResponseSideTab = ({
     <Flex flexDirection={'column'} gap={1} w={isMobile ? 'auto' : '100%'}>
       {response.map((item) => (
         <Flex
-          key={item.id}
+          key={item.key ?? item.id}
           flexDirection={'column'}
           gap={1}
           bg={isMobile ? 'myGray.100' : ''}

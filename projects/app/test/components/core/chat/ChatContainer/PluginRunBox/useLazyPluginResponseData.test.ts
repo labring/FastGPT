@@ -8,7 +8,7 @@ import {
   ChatStatusEnum
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import type { ChatHistoryItemResSkeletonType } from '@fastgpt/global/core/chat/type';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
 import { PluginRunContext } from '@/components/core/chat/ChatContainer/PluginRunBox/context';
@@ -18,202 +18,149 @@ import {
 } from '@/components/core/chat/ChatContainer/PluginRunBox/hooks/useLazyPluginResponseData';
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 
-const mocks = vi.hoisted(() => ({
-  getChatResData: vi.fn()
-}));
+const mocks = vi.hoisted(() => ({ getChatResDataSkeleton: vi.fn(), getChatResDataNode: vi.fn() }));
+vi.mock('@/web/core/chat/record/api', () => mocks);
 
-vi.mock('@/web/core/chat/record/api', () => ({
-  getChatResData: mocks.getChatResData
-}));
-
-const STABLE_SOURCE_TARGET = {
-  sourceType: ChatSourceTypeEnum.app as const,
-  sourceId: '507f1f77bcf86cd799439011'
+type SkeletonNode = ChatHistoryItemResSkeletonType;
+const NodeType = FlowNodeTypeEnum;
+const sourceId = '507f1f77bcf86cd799439011';
+const makeNode = (id: string, extra?: Partial<SkeletonNode>): SkeletonNode => {
+  const base = { id, nodeId: id, moduleName: id, moduleType: NodeType.pluginOutput };
+  return { ...base, ...extra };
 };
+const makeOutputNode = (extra?: Partial<SkeletonNode>) => makeNode('out-1', extra);
+const aiBase = {
+  obj: ChatRoleEnum.AI,
+  value: [{ text: { content: 'ok' } }],
+  status: ChatStatusEnum.finish
+};
+const makeAiRecord = (dataId: string, responseData?: SkeletonNode[]): ChatSiteItemType => ({
+  dataId,
+  ...aiBase,
+  ...(responseData !== undefined ? { responseData } : {})
+});
+const createEl = React.createElement;
+const emptyList = async () => [];
+const noop = () => {};
 
-describe('useLazyPluginResponseData', () => {
-  let dom: JSDOM;
-  let root: Root;
-  let container: HTMLDivElement;
-
+describe('useLazyPluginResponseData (F6)', () => {
+  let dom: JSDOM, root: Root, latest: LazyPluginResponseDataState;
+  const { getChatResDataSkeleton: getSkeleton, getChatResDataNode: getNode } = mocks;
   beforeEach(() => {
     vi.clearAllMocks();
     dom = new JSDOM('<!doctype html><html><body></body></html>');
-    Object.assign(globalThis, {
-      window: dom.window,
-      document: dom.window.document,
-      IS_REACT_ACT_ENVIRONMENT: true
-    });
-    container = dom.window.document.createElement('div');
-    dom.window.document.body.appendChild(container);
-    root = createRoot(container);
+    const doc = dom.window.document;
+    const g = { window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true };
+    Object.assign(globalThis, g);
+    root = createRoot(doc.body.appendChild(doc.createElement('div')));
   });
-
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => root.unmount());
     dom.window.close();
   });
-
-  const makeAiRecord = (
-    dataId: string,
-    responseData?: ChatHistoryItemResType[]
-  ): ChatSiteItemType => ({
-    dataId,
-    obj: ChatRoleEnum.AI,
-    value: [{ text: { content: 'ok' } }],
-    status: ChatStatusEnum.finish,
-    ...(responseData !== undefined ? { responseData } : {})
-  });
-
-  const Probe = ({ onState }: { onState: (state: LazyPluginResponseDataState) => void }) => {
-    onState(useLazyPluginResponseData());
+  const Probe = ({ requirePluginOutput }: { requirePluginOutput?: boolean }) => {
+    latest = useLazyPluginResponseData({ requirePluginOutput });
     return null;
   };
-
-  const provide = <T>(
-    Provider: React.ComponentType<{ value: T; children: React.ReactNode }>,
-    opts: { value: T; child: React.ReactNode }
-  ) => {
-    const providerProps = { value: opts.value, children: opts.child };
-    return React.createElement(Provider, providerProps);
-  };
-
-  const renderHarness = async (props: {
-    chatId: string;
-    loadedChatId?: string;
-    isChatRecordsLoaded?: boolean;
-    isChatting?: boolean;
-    chatRecords: ChatSiteItemType[];
-    setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
-    onState: (state: LazyPluginResponseDataState) => void;
-  }) => {
-    const workflowValue = {
-      sourceTarget: STABLE_SOURCE_TARGET,
-      sourceKey: `app:${STABLE_SOURCE_TARGET.sourceId}`,
-      chatId: props.chatId,
-      fileUploadMode: 'runtime' as const,
-      fileUploading: false,
-      setFileUploadingCount: () => {}
+  const createRecordsState = (initial: ChatSiteItemType[]) => {
+    let records = initial;
+    const setChatRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>> = (action) => {
+      records = typeof action === 'function' ? action(records) : action;
     };
-    const recordValue = {
-      isLoadingRecords: false,
-      isInitialLoadingRecords: false,
-      chatRecords: props.chatRecords,
-      setChatRecords: props.setChatRecords,
-      refreshChatRecords: async () => [],
-      truncateChatRecords: async () => [],
-      isChatRecordsLoaded: props.isChatRecordsLoaded ?? true,
-      loadedChatId: props.loadedChatId,
-      totalRecordsCount: props.chatRecords.length,
-      scrollProps: {},
-      itemRefs: { current: new Map<string, HTMLElement | null>() }
-    };
-    const pluginValue = {
-      isChatting: props.isChatting ?? false,
-      onSubmit: async () => {},
-      instruction: ''
-    };
-
-    await act(async () => {
-      root.render(
-        provide(WorkflowRuntimeContext.Provider, {
-          value: workflowValue,
-          child: provide(ChatRecordContext.Provider, {
-            value: recordValue,
-            child: provide(PluginRunContext.Provider, {
-              value: pluginValue,
-              child: React.createElement(Probe, { onState: props.onState })
-            })
-          })
-        })
-      );
-    });
-  };
-
-  it('guards cross-chat mismatch, aborts on chat switch, and retries cleanly after 503 without caching empty responseData', async () => {
-    let latestState!: LazyPluginResponseDataState;
-    const setChatRecords = vi.fn<React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>>();
-    const record = makeAiRecord('ai-1');
-
-    // 1. Cross-chat guard: loadedChatId !== chatId must NOT fire getChatResData
-    await renderHarness({
-      chatId: 'chat-new',
-      loadedChatId: 'chat-old',
-      chatRecords: [record],
-      setChatRecords,
-      onState: (s) => {
-        latestState = s;
-      }
-    });
-    expect(mocks.getChatResData).not.toHaveBeenCalled();
-
-    // 2. Matching chatId fires getChatResData; 503 surfaces error without writing empty [] cache
-    mocks.getChatResData.mockRejectedValueOnce(new Error('503 unavailable'));
-    await renderHarness({
-      chatId: 'chat-new',
-      loadedChatId: 'chat-new',
-      chatRecords: [record],
-      setChatRecords,
-      onState: (s) => {
-        latestState = s;
-      }
-    });
-    expect(mocks.getChatResData).toHaveBeenCalledTimes(1);
-    expect(latestState.hasError).toBe(true);
-    expect(setChatRecords).not.toHaveBeenCalled();
-
-    // 3. Retry succeeds and updates matching AI record
-    const hydrated: ChatHistoryItemResType[] = [
-      {
-        id: 'out-1',
-        nodeId: 'out',
-        moduleName: 'Out',
-        moduleType: FlowNodeTypeEnum.pluginOutput,
-        pluginOutput: { v: 1 }
-      }
+    const [Wf, Rec, Plg] = [
+      WorkflowRuntimeContext.Provider,
+      ChatRecordContext.Provider,
+      PluginRunContext.Provider
     ];
-    mocks.getChatResData.mockResolvedValueOnce(hydrated);
-    await act(async () => {
-      latestState.retry();
-    });
-    expect(mocks.getChatResData).toHaveBeenCalledTimes(2);
-    expect(latestState.hasError).toBe(false);
-    expect(setChatRecords).toHaveBeenCalledTimes(1);
-    const updater = setChatRecords.mock.calls[0][0];
-    expect(typeof updater).toBe('function');
-    if (typeof updater === 'function') {
-      expect(updater([record])[0].responseData).toEqual(hydrated);
-    }
+    const srcTarget = { sourceType: ChatSourceTypeEnum.app, sourceId };
+    type WfVal = React.ComponentProps<typeof Wf>['value'];
+    const wfA = { sourceTarget: srcTarget, sourceKey: `app:${sourceId}`, fileUploading: false };
+    const wfBase: Omit<WfVal, 'chatId'> = {
+      ...wfA,
+      setFileUploadingCount: noop,
+      fileUploadMode: 'runtime'
+    };
+    const rA = { isLoadingRecords: false, isInitialLoadingRecords: false };
+    const rB = { isChatRecordsLoaded: true, refreshChatRecords: emptyList };
+    const rC = { truncateChatRecords: emptyList, setChatRecords, scrollProps: {} };
+    const rBase = { ...rA, ...rB, ...rC, itemRefs: { current: new Map() } };
+    const pluginVal = { isChatting: false, onSubmit: async () => {}, instruction: '' };
+    type Opts = { requirePluginOutput?: boolean; loadedChatId?: string };
+    const render = (chatId: string, opts?: Opts) => {
+      const loadedChatId = opts && 'loadedChatId' in opts ? opts.loadedChatId : chatId;
+      const wfVal: WfVal = { ...wfBase, chatId };
+      const rDyn = { chatRecords: records, loadedChatId, totalRecordsCount: records.length };
+      const probe = createEl(Probe, { requirePluginOutput: opts?.requirePluginOutput ?? true });
+      const inner = createEl(Plg, { value: pluginVal, children: probe });
+      const mid = createEl(Rec, { value: { ...rBase, ...rDyn }, children: inner });
+      return act(async () => root.render(createEl(Wf, { value: wfVal, children: mid })));
+    };
+    const go = (chatId: string, next: ChatSiteItemType[]) => ((records = next), render(chatId));
+    return { get: () => records, set: (n: ChatSiteItemType[]) => (records = n), render, go };
+  };
 
-    // 4. Switching chat aborts in-flight request via AbortController
+  it('guards cross-chat mismatch, retries 503, hydrates Output with hydratePluginOutput, and aborts on switch', async () => {
+    const state = createRecordsState([makeAiRecord('ai-1')]);
+    await state.render('chat-new', { loadedChatId: 'chat-old' });
+    expect(getSkeleton).not.toHaveBeenCalled();
+    getSkeleton.mockRejectedValueOnce(new Error('503 unavailable'));
+    await state.render('chat-new');
+    const expected = { chatId: 'chat-new', dataId: 'ai-1', hydratePluginOutput: true };
+    expect(getSkeleton).toHaveBeenCalledWith(expect.objectContaining(expected), expect.any(Object));
+    expect([latest.hasError, state.get()[0].responseData]).toEqual([true, undefined]);
+    const bigHttp = makeNode('big-http', { moduleType: NodeType.httpRequest468, offloaded: true });
+    const hydratedOut = [bigHttp, makeOutputNode({ pluginOutput: { v: 1 } })];
+    getSkeleton.mockResolvedValueOnce(hydratedOut);
+    await act(async () => latest.retry());
+    expect([latest.hasError, state.get()[0].responseData]).toEqual([false, hydratedOut]);
+    for (const requirePluginOutput of [true, false, true])
+      await state.render('chat-new', { requirePluginOutput });
+    expect([getSkeleton.mock.calls.length, getNode.mock.calls.length]).toEqual([2, 0]);
     let capturedSignal: AbortSignal | undefined;
-    mocks.getChatResData.mockImplementationOnce(
-      (_params: unknown, config?: { cancelToken?: AbortController }) => {
-        capturedSignal = config?.cancelToken?.signal;
-        return new Promise(() => {});
-      }
-    );
-    await renderHarness({
-      chatId: 'chat-a',
-      loadedChatId: 'chat-a',
-      chatRecords: [makeAiRecord('ai-a')],
-      setChatRecords,
-      onState: (s) => {
-        latestState = s;
-      }
+    getSkeleton.mockImplementationOnce((_: unknown, cfg?: { cancelToken?: AbortController }) => {
+      capturedSignal = cfg?.cancelToken?.signal;
+      return new Promise(() => {});
     });
+    state.set([makeAiRecord('ai-a')]);
+    await state.render('chat-a', { requirePluginOutput: false });
     expect(capturedSignal?.aborted).toBe(false);
-    await renderHarness({
-      chatId: 'chat-b',
-      loadedChatId: undefined,
-      chatRecords: [makeAiRecord('ai-a')],
-      setChatRecords,
-      onState: (s) => {
-        latestState = s;
-      }
-    });
+    await state.render('chat-b', { loadedChatId: undefined, requirePluginOutput: false });
     expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('Detail -> Output hydrates offloaded pluginOutput via getChatResDataNode, retries 503 & preserves pending switch-back', async () => {
+    const state = createRecordsState([makeAiRecord('ai-detail')]);
+    const big1 = makeNode('big-1', { moduleType: NodeType.code, offloaded: true });
+    const outLoc = makeOutputNode({ offloaded: true, nodeLocator: 'loc-out.sig' });
+    getSkeleton.mockResolvedValueOnce([big1, outLoc]);
+    await state.render('chat-d', { requirePluginOutput: false });
+    const withoutHydrate = expect.not.objectContaining({ hydratePluginOutput: true });
+    expect(getSkeleton).toHaveBeenCalledWith(withoutHydrate, expect.any(Object));
+    expect(state.get()[0].responseData?.[1]?.offloaded).toBe(true);
+    getNode.mockRejectedValueOnce(new Error('503'));
+    await state.render('chat-d');
+    const np = { chatId: 'chat-d', dataId: 'ai-detail', nodeResponseId: 'out-1' };
+    const npExp = expect.objectContaining({ ...np, locator: 'loc-out.sig' });
+    expect(getNode).toHaveBeenCalledWith(npExp, expect.any(Object));
+    expect([latest.hasError, state.get()[0].responseData?.[1]?.offloaded]).toEqual([true, true]);
+    getNode.mockResolvedValueOnce([makeOutputNode({ pluginOutput: { answer: 42 } })]);
+    await act(async () => latest.retry());
+    const rd = state.get()[0].responseData;
+    const got = [latest.hasError, rd?.[0]?.offloaded, rd?.[1]?.pluginOutput];
+    expect(got).toEqual([false, true, { answer: 42 }]);
+    expect(rd?.[1]?.offloaded ?? rd?.[1]?.nodeLocator).toBeUndefined();
+    // P1-4: switch away after error then switch back to pending fetch stays isLoading=true without stale error.
+    const outSkeleton = [makeOutputNode({ offloaded: true })];
+    getNode.mockRejectedValueOnce(new Error('503'));
+    await state.go('chat-1', [makeAiRecord('ai-1', outSkeleton)]);
+    expect(latest).toMatchObject({ isLoading: false, hasError: true });
+    await state.go('chat-2', [makeAiRecord('ai-2', [])]);
+    let resolvePending!: (val: SkeletonNode[]) => void;
+    getNode.mockImplementationOnce(() => new Promise((resolve) => (resolvePending = resolve)));
+    await state.go('chat-1', [makeAiRecord('ai-1', outSkeleton)]);
+    expect(latest).toMatchObject({ isLoading: true, hasError: false });
+    await act(async () => resolvePending([makeOutputNode({ pluginOutput: { ok: 1 } })]));
+    await state.render('chat-1');
+    expect(latest).toMatchObject({ isLoading: false, hasError: false });
   });
 });

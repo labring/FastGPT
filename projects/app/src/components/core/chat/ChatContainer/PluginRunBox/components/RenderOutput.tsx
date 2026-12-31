@@ -33,7 +33,7 @@ const RenderOutput = () => {
     isLoading: isLoadingResData,
     hasError: isLoadResDataError,
     retry: retryLoadResData
-  } = useLazyPluginResponseData();
+  } = useLazyPluginResponseData({ requirePluginOutput: true });
 
   const pluginOutputs = useMemo(() => {
     const pluginOutputs = aiRecord?.responseData?.find(

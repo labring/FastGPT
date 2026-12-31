@@ -5,6 +5,7 @@ export type SideTabItemType = {
   runningTime?: number;
   moduleType: string;
   id: string;
+  key?: string;
   hasError?: boolean;
   children: SideTabItemType[];
 };

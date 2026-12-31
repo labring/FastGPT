@@ -148,7 +148,11 @@ import {
 } from '@/web/admin/system/inform/api';
 import { getInforms, getUnreadCount } from '@/web/support/user/inform/api';
 import { getAccountCancellationStatus } from '@/web/support/user/account/cancellation/api';
-import { getChatRecords, getChatResData } from '@/web/core/chat/record/api';
+import {
+  getChatRecords,
+  getChatResDataNode,
+  getChatResDataSkeleton
+} from '@/web/core/chat/record/api';
 import { handleEventSourceData } from '@/web/common/api/fetch';
 import { postWorkflowDebug } from '@/web/core/workflow/api';
 import { failDebugStep } from '@/web/core/workflow/editor/debug/workflowDebugOverlay';
@@ -443,7 +447,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
     });
     const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
     expect(usages.list[0]?.source).toBe(UNKNOWN_ENUM_VALUE);
-    expect(usages.list[0]?.sourceMember.status).toBe('waiting');
+    expect(usages.list[0]?.sourceMember?.status).toBe('waiting');
     expect(usages.context?.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     mocks.post.mockResolvedValueOnce({
@@ -1634,7 +1638,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
   });
 
   it('normalizes unknown chat response, workflow debug, and workflow builder version enums at client read boundaries', async () => {
-    // 1. getChatResData：递归归一化根响应与嵌套子响应中的未知枚举，拒绝 null/非数组外层与畸形条目。
+    // 1. getChatResDataSkeleton & getChatResDataNode：递归归一化根响应与嵌套子响应中的未知枚举，拒绝 null/非数组外层与畸形条目。
     mocks.get.mockResolvedValueOnce([
       {
         id: 'root-1',
@@ -1671,7 +1675,7 @@ describe('frontend HTTP read boundary enum normalization', () => {
         ]
       }
     ]);
-    const resData = await getChatResData({
+    const resData = await getChatResDataSkeleton({
       appId: '68ad85a7463006c963799a05',
       chatId: 'c1',
       dataId: 'd1'
@@ -1705,11 +1709,16 @@ describe('frontend HTTP read boundary enum normalization', () => {
 
     mocks.get.mockResolvedValueOnce(null);
     await expect(
-      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+      getChatResDataSkeleton({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
     ).rejects.toThrow(TypeError);
     mocks.get.mockResolvedValueOnce(['not-an-object']);
     await expect(
-      getChatResData({ appId: '68ad85a7463006c963799a05', chatId: 'c1', dataId: 'd1' })
+      getChatResDataNode({
+        appId: '68ad85a7463006c963799a05',
+        chatId: 'c1',
+        dataId: 'd1',
+        nodeResponseId: 'root-1'
+      })
     ).rejects.toThrow(TypeError);
 
     // 2. getChatRecords：同步归一化 AI 记录中携带的 responseData 节点响应枚举。

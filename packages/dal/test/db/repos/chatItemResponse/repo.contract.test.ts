@@ -3137,6 +3137,94 @@ describe('ChatItemResponseRepository contract suite', () => {
         );
       });
 
+      (backend.dialect === 'mongo' ? it : it.skip)(
+        'supports targeted _id reads with tenant isolation, tx rollback, 501-row chunking & fail-closed guards',
+        async () => {
+          const repo = injectRepo(ChatItemResponseRepoToken);
+          expect(repo.listTargetedByChatItemDataId).toBeDefined();
+          const listTargeted = repo.listTargetedByChatItemDataId!.bind(repo);
+          const [teamId, otherTeamId, appId, skillId] = Array.from({ length: 4 }, createEntityId);
+          const key = { chatId: 'chat-tgt-1', chatItemDataId: 'ai-tgt-1' };
+          const h = (s: string) => `6770a000${s}`;
+          const [r1, r2] = [h('1000000001000001'), h('1000000001000002')];
+          const [rO, rS] = [h('1000000001000009'), h('2000000001000001')];
+          const Src = ChatSourceTypeEnum;
+          const appS = { teamId, sourceType: Src.app, sourceId: appId, ...key };
+          const skS = { teamId, sourceType: Src.skillEdit, sourceId: skillId, ...key };
+          const nd = (id: string) => makeNodeResponse({ id });
+          const row = (_id: string, id: string) => ({ _id, ...appS, data: nd(id) });
+          type Args = Parameters<typeof listTargeted>[0];
+          const tq = (r: string, c: number) => ({
+            rowIds: [r],
+            expectedLatestRowId: r,
+            expectedRowCount: c
+          });
+          const baseQ = { ...appS, ...tq(r2, 2) };
+          const q = (ov?: Partial<Args>) => listTargeted({ ...baseQ, ...ov });
+          const stale = async (ov?: Partial<Args>) =>
+            expect(await q(ov)).toEqual({ status: 'stale' });
+          const ids = (res: Awaited<ReturnType<typeof q>>) =>
+            res.status === 'ok' ? res.rows.map((r) => r._id) : [];
+          const otherRow = { _id: rO, ...appS, teamId: otherTeamId, data: nd('other') };
+          const skRow = { _id: rS, ...skS, data: nd('skill-1') };
+          await repo.createMany({ items: [row(r1, 'n1'), row(r2, 'n2'), otherRow, skRow] });
+          // Tenant isolation (M-DAL-TEAM): same source/chat/item under otherTeamId is invisible.
+          const up = { teamId: teamId.toUpperCase(), rowIds: [r2, r1] };
+          expect(ids(await q({ ...up, expectedLatestRowId: r2.toUpperCase() }))).toEqual([r1, r2]);
+          await stale({ teamId: otherTeamId });
+          await stale({ rowIds: [rO] });
+          await stale(tq(rO, 3));
+          const oRes = await q({ teamId: otherTeamId, ...tq(rO, 1) });
+          const sRes = await q({ ...skS, ...tq(rS, 1) });
+          expect([ids(oRes), ids(sRes)]).toEqual([[rO], [rS]]);
+          // Fail-closed (M-DAL-1): bad tx MUST throw BEFORE invalid-input early returns.
+          const mk = (dialect: 'mongo' | 'oceanbase', datasource: 'main' | 'log') =>
+            createManagedDbSession({ dialect, datasource, nativeTx: {} });
+          const badSess = [mk('mongo', 'main'), mk('oceanbase', 'main'), mk('mongo', 'log')];
+          badSess[0].dispose();
+          const b1: Array<Partial<Args>> = [{ teamId: 'bad' }, { sourceId: 'bad' }, { chatId: '' }];
+          const b2: Array<Partial<Args>> = [
+            { rowIds: [] },
+            { expectedLatestRowId: 'bad' },
+            { rowIds: [r1, r2], expectedRowCount: 1 }
+          ];
+          const badIn = [...b1, ...b2];
+          try {
+            for (const m of badSess)
+              for (const x of [{}, ...badIn])
+                await expect(q({ ...x, tx: m.session })).rejects.toThrow(DbConfigurationError);
+          } finally {
+            badSess.slice(1).forEach((m) => m.dispose());
+          }
+          for (const input of badIn) await stale(input);
+          // Active tx isolation & rollback without error swallowing (M-DAL-TX).
+          const [txR, rollbackError] = [h('ff00000001000009'), new Error('intentional rollback')];
+          const txQ = tq(txR, 3);
+          await expect(
+            runInTransaction(async (tx) => {
+              await repo.createMany({ items: [row(txR, 'tx-node')], tx });
+              expect(ids(await q({ ...txQ, tx }))).toEqual([txR]);
+              throw rollbackError;
+            })
+          ).rejects.toBe(rollbackError);
+          await stale(txQ);
+          // 501-row reverse-order chunking contract (500 + 1 chunks, M-DAL-CHUNK).
+          const pad = (i: number) => h(`5010000000${String(i + 1).padStart(6, '0')}`);
+          const ids501 = Array.from({ length: 501 }, (_, i) => pad(i));
+          const s501 = { ...appS, chatItemDataId: 'ai-tgt-501' };
+          const items501 = ids501.map((_id, i) => ({ _id, ...s501, data: nd(`c-${i}`) }));
+          await repo.createMany({ items: items501 });
+          const q501 = { ...s501, rowIds: [...ids501].reverse(), expectedRowCount: 501 };
+          expect(ids(await listTargeted({ ...q501, expectedLatestRowId: ids501[500] }))).toEqual(
+            ids501
+          );
+          // M-VER-1: missing rowId or appended row returns stale.
+          await stale({ rowIds: [createEntityId()] });
+          await repo.createMany({ items: [row(h('0100000001000004'), 'n4')] });
+          await stale();
+        }
+      );
+
       if (backend.dialect === 'mongo') {
         it('persists offloadKey and enforces active-tx lightweight deleteBySourceWithOffloadKeys', async () => {
           const repo = injectRepo(ChatItemResponseRepoToken);
@@ -3434,6 +3522,63 @@ describe('ChatItemResponseRepository contract suite', () => {
           expect(isDbDocumentTooLargeError({ code: 10334 })).toBe(true);
           expect(isDbDocumentTooLargeError(new Error('BSONObjectTooLarge'))).toBe(true);
           expect(isDbDocumentTooLargeError(new Error('connection reset'))).toBe(false);
+        });
+
+        it('verifies Mongo index-filtered version guard, legacy sourceType compat & targeted _id EXPLAIN', async () => {
+          const repo = injectRepo(ChatItemResponseRepoToken);
+          const listTargeted = repo.listTargetedByChatItemDataId!.bind(repo);
+          const [teamId, appId, skillId] = Array.from({ length: 3 }, createEntityId);
+          const key = { chatId: 'chat-exp-1', chatItemDataId: 'ai-exp-1' };
+          type Doc = ChatItemResponseMongoDoc;
+          const model = getDbRuntime('mongo').bindMongoModel<Doc, import('mongoose').Model<Doc>>(
+            chatItemResponseMongoCollection
+          );
+          const [oid, h] = [(id: string) => new Types.ObjectId(id), (s: string) => `6770b000${s}`];
+          const [r1, r2] = [h('1000000001000001'), h('1000000001000002')];
+          const [r3, rS] = [h('ff00000001000003'), h('2000000001000001')];
+          const Src = ChatSourceTypeEnum;
+          const appS = { teamId, sourceType: Src.app, sourceId: appId, ...key };
+          const skS = { teamId, sourceType: Src.skillEdit, sourceId: skillId, ...key };
+          const nd = (id: string) => makeNodeResponse({ id });
+          const seed = [
+            { _id: r1, ...appS, data: nd('n1') },
+            { _id: r2, ...appS, data: nd('n2') },
+            { _id: rS, ...skS, data: nd('skill-1') }
+          ];
+          await repo.createMany({ items: seed });
+          const legData = makeNodeResponse({ id: 'n3', textOutput: 'legacy-no-sourceType' });
+          const legMeta = { _id: oid(r3), teamId: oid(teamId), appId: oid(appId), ...key };
+          await model.collection.insertOne({ ...legMeta, data: legData });
+          const appQ = { ...appS, rowIds: [r3, r2], expectedLatestRowId: r3, expectedRowCount: 3 };
+          const skQ = { ...skS, rowIds: [rS], expectedLatestRowId: rS, expectedRowCount: 1 };
+          type M = 'findOne' | 'countDocuments' | 'find';
+          const exp = (method: M, run: () => Promise<unknown>) =>
+            captureAndExplainMongoQuery({ model, method, run });
+          const check = (res: Awaited<ReturnType<typeof exp>>, allowed: string[]) => {
+            expect(res.filter.teamId).toEqual(oid(teamId));
+            expect([res.explain.hasCollscan, res.explain.hasSort]).toEqual([false, false]);
+            expect(allowed.some((name) => res.explain.usesIndex(name))).toBe(true);
+          };
+          const [runApp, runSk] = [() => listTargeted(appQ), () => listTargeted(skQ)];
+          const appLat = await exp('findOne', async () => {
+            const res = await runApp();
+            expect(res.status === 'ok' ? res.rows.map((r) => r._id) : []).toEqual([r2, r3]);
+          });
+          const appCnt = await exp('countDocuments', runApp);
+          const appGet = await exp('find', () => listTargeted({ ...appQ, rowIds: [r2] }));
+          const [skLat, skCnt] = [await exp('findOne', runSk), await exp('countDocuments', runSk)];
+          const appIdx = 'appId_1_chatId_1_chatItemDataId_1__id_1';
+          const skIdx = 'sourceType_1_appId_1_chatId_1_chatItemDataId_1__id_1';
+          for (const r of [appLat, appCnt]) check(r, [appIdx]);
+          for (const r of [skLat, skCnt]) check(r, [skIdx]);
+          expect(Array.isArray(appCnt.filter.$or)).toBe(true);
+          check(appGet, ['_id_', appIdx]);
+          expect(appGet.explain.explain.executionStats?.totalDocsExamined).toBe(1);
+          // Delete + append preserves count but changes latestRowId -> stale (M-VER-1).
+          await model.collection.deleteOne({ _id: oid(r3) });
+          const app5 = { _id: h('ff00000002000005'), ...appS, data: nd('n5') };
+          await repo.createMany({ items: [app5] });
+          expect(await runApp()).toEqual({ status: 'stale' });
         });
       }
 

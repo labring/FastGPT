@@ -4,6 +4,10 @@ import { DevApiTagsMap, SystemOpenApiTagMap } from '../../../tag';
 import {
   GetResDataQueryRawSchema,
   GetResDataResponseSchema,
+  GetResDataSkeletonQueryRawSchema,
+  GetResDataSkeletonResponseSchema,
+  GetResDataNodeQueryRawSchema,
+  GetResDataNodeResponseSchema,
   DeleteChatRecordBodyRawSchema,
   GetQuoteBodyRawSchema,
   GetQuoteResponseSchema,
@@ -24,6 +28,25 @@ import {
   GetSubAgentItemsResponseSchema
 } from './api';
 import { GetDatasetDataMediaTimelineResponseSchema } from '../../dataset/data/api';
+
+const lazyResDataOp = (
+  query: Parameters<typeof createChatTargetQueryParameters>[0],
+  spec: {
+    summary: string;
+    description: string;
+    schema: typeof GetResDataSkeletonResponseSchema | typeof GetResDataNodeResponseSchema;
+  }
+) => ({
+  get: {
+    summary: spec.summary,
+    description: spec.description,
+    tags: [DevApiTagsMap.chatRecord],
+    parameters: createChatTargetQueryParameters(query),
+    responses: {
+      200: { description: spec.summary, content: { 'application/json': { schema: spec.schema } } }
+    }
+  }
+});
 
 export const ChatRecordPath: OpenAPIPath = {
   '/core/chat/record/getPaginationRecords': {
@@ -106,6 +129,16 @@ export const ChatRecordPath: OpenAPIPath = {
       }
     }
   },
+  '/core/chat/record/getResDataSkeleton': lazyResDataOp(GetResDataSkeletonQueryRawSchema, {
+    summary: '获取对话响应轻量骨架树',
+    description: '0-S3 读取 AI 回复的工作流节点骨架树；可选同程仅水合顶层 pluginOutput 节点',
+    schema: GetResDataSkeletonResponseSchema
+  }),
+  '/core/chat/record/getResDataNode': lazyResDataOp(GetResDataNodeQueryRawSchema, {
+    summary: '按需水合单个逻辑节点响应详情',
+    description: '按逻辑节点身份 (nodeResponseId, parentId?) 仅回读对应有效 S3 对象并返回详情',
+    schema: GetResDataNodeResponseSchema
+  }),
 
   '/core/chat/record/getQuote': {
     post: {

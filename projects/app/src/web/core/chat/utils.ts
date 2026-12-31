@@ -322,7 +322,7 @@ export const normalizeOptionalChatGenerateStatusField = <
 
 /**
  * 递归归一化工作流节点响应中的跨版本枚举字段（读边界无原地修改）：
- * 供 `getChatResData`、`getChatRecords`、`postWorkflowDebug` 与 SSE `flowNodeResponse` 共用，
+ * 供 `getChatResDataSkeleton`、`getChatResDataNode`、`getChatRecords`、`postWorkflowDebug` 与 SSE `flowNodeResponse` 共用，
  * 避免新服务端新增节点类型、检索模式、计划状态或预览角色导致旧前端展示异常或崩溃。
  */
 export const normalizeChatHistoryItemRes = <T>(item: T): T => {

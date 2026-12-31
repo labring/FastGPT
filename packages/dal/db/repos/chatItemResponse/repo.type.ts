@@ -594,6 +594,21 @@ export type ChatItemResponseRepository = {
     }
   ) => Promise<{ deletedCount: number; keys: string[] }>;
 
+  /**
+   * 在校验租户 `teamId` 与消息当前有效版本 `(expectedLatestRowId, expectedRowCount)` 一致的前提下，仅按 `_id` 点查目标行并按 `_id` 升序返回；
+   * 若版本已变更、存在并发删行、租户不匹配或入参不合法，返回 `{ status: 'stale' }` 由上层安全回退全量读取。
+   */
+  listTargetedByChatItemDataId?: (
+    params: ChatItemResponseSourceScope & {
+      teamId: string;
+      chatId: string;
+      chatItemDataId: string;
+      rowIds: readonly string[];
+      expectedLatestRowId: string;
+      expectedRowCount: number;
+    } & DbReadOptions
+  ) => Promise<{ status: 'ok'; rows: ChatItemResponseItemDTO[] } | { status: 'stale' }>;
+
   /** 在外链 `resetChat` 事务内将历史节点响应记录原子改绑至新的 `chatId`。 */
   rebindChatId: (
     params: ChatItemResponseSourceScope & {

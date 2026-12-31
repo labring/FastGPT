@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/core/app/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { type AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
-import { type ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { type ChatHistoryItemResSkeletonType } from '@fastgpt/global/core/chat/type';
 import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   defaultAppSelectFileConfig,
@@ -21,7 +21,7 @@ import {
   defaultWhisperConfig
 } from '@fastgpt/global/core/app/constants';
 import { createContext, useContextSelector } from 'use-context-selector';
-import { getChatResData } from '@/web/core/chat/record/api';
+import { getChatResDataSkeleton } from '@/web/core/chat/record/api';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import type { ChatTypeEnum } from './constants';
@@ -84,7 +84,11 @@ type useChatStoreType = Omit<ChatProviderProps, 'sourceTarget' | 'chatId' | 'out
   setAudioPlayingChatId: React.Dispatch<React.SetStateAction<string | undefined>>;
   isChatting: boolean;
   chatInputGuide: ChatInputGuideConfigType;
-  getHistoryResponseData: ({ dataId }: { dataId: string }) => Promise<ChatHistoryItemResType[]>;
+  getHistoryResponseData: ({
+    dataId
+  }: {
+    dataId: string;
+  }) => Promise<ChatHistoryItemResSkeletonType[]>;
   subAgentStreamStore: SubAgentStreamStore;
   fileSelectConfig: AppFileSelectConfigType;
 };
@@ -273,7 +277,7 @@ const Provider = ({
         return aimItem.responseData || [];
       }
 
-      const resData = await getChatResData({
+      const resData = await getChatResDataSkeleton({
         ...resolvedChatAuthTarget,
         chatId: chatId,
         dataId
