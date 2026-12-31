@@ -4,8 +4,13 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { ServerConfigError, UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import {
+  WorkflowServiceUnavailableError,
+  WorkflowTransportError
+} from '@fastgpt/service/core/workflow/transport/errors';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
@@ -23,7 +28,13 @@ import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle
 import { validateEvaluationFile } from '@fastgpt/service/core/app/evaluation/utils';
 
 const tracingMocks = vi.hoisted(() => ({
-  setSpanError: vi.fn()
+  setSpanError: vi.fn(),
+  setAttribute: vi.fn()
+}));
+
+const httpErrorLoggerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  error: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/tracing', async (importOriginal) => {
@@ -33,14 +44,63 @@ vi.mock('@fastgpt/service/common/tracing', async (importOriginal) => {
     setSpanError: (...args: Parameters<typeof actual.setSpanError>) => {
       tracingMocks.setSpanError(...args);
       return actual.setSpanError(...args);
-    }
+    },
+    withActiveSpan: (
+      options: Parameters<typeof actual.withActiveSpan>[0],
+      callback: Parameters<typeof actual.withActiveSpan>[1]
+    ) =>
+      actual.withActiveSpan(options, (span) => {
+        const originalSetAttribute = span.setAttribute.bind(span);
+        const trackedSpan = new Proxy(span, {
+          get(target, prop, receiver) {
+            if (prop === 'setAttribute') {
+              return (...attrArgs: Parameters<typeof span.setAttribute>) => {
+                tracingMocks.setAttribute(...attrArgs);
+                return originalSetAttribute(...attrArgs);
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+        return callback(trackedSpan);
+      })
   };
 });
 
 // 必须运行真实入口和 JSON 响应，才能验证 end/finish/close 之间的边界。
 vi.unmock('@fastgpt/service/common/http/entry');
 vi.unmock('@fastgpt/service/common/response');
-vi.unmock('@fastgpt/service/common/logger');
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: (...args: Parameters<typeof actual.getLogger>) => {
+      const realLogger = actual.getLogger(...args);
+      if (args[0] === actual.LogCategories.HTTP.ERROR) {
+        return new Proxy(realLogger, {
+          get(target, prop, receiver) {
+            if (prop === 'info') {
+              return (...infoArgs: unknown[]) => {
+                httpErrorLoggerMocks.info(...infoArgs);
+                return target.info(...(infoArgs as Parameters<typeof target.info>));
+              };
+            }
+            if (prop === 'error') {
+              return (...errorArgs: unknown[]) => {
+                httpErrorLoggerMocks.error(...errorArgs);
+                return target.error(...(errorArgs as Parameters<typeof target.error>));
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+      }
+      return realLogger;
+    }
+  };
+});
 
 import { createApiEntry, redactRequestUrl } from '@fastgpt/service/common/http/entry';
 import { isProfiling, profileStage } from '@fastgpt/service/common/profiling';
@@ -513,6 +573,10 @@ describe('createApiEntry response lifecycle', () => {
   });
 
   it('destroys a partial response instead of appending a JSON error', async () => {
+    tracingMocks.setSpanError.mockClear();
+    tracingMocks.setAttribute.mockClear();
+    httpErrorLoggerMocks.info.mockClear();
+    httpErrorLoggerMocks.error.mockClear();
     const { req, res } = createHttpObjects();
 
     await createApiEntry({ requestI18n })(async () => {
@@ -522,11 +586,267 @@ describe('createApiEntry response lifecycle', () => {
 
     expect(res.destroyed).toBe(true);
     expect(res.json).not.toHaveBeenCalled();
+    expect(tracingMocks.setSpanError).toHaveBeenCalledTimes(1);
+    expect(tracingMocks.setAttribute).toHaveBeenCalledWith('http.response.status_code', 200);
+    expect(httpErrorLoggerMocks.error).toHaveBeenCalledWith(
+      'API response stream failed',
+      expect.objectContaining({
+        url: '/api/test',
+        statusCode: 500,
+        error: expect.any(Error)
+      })
+    );
+    expect(httpErrorLoggerMocks.info).not.toHaveBeenCalled();
+  });
+
+  it('destroys a partial response and logs info without span error for expected 4xx after headers sent', async () => {
+    tracingMocks.setSpanError.mockClear();
+    tracingMocks.setAttribute.mockClear();
+    httpErrorLoggerMocks.info.mockClear();
+    httpErrorLoggerMocks.error.mockClear();
+    const { req, res } = createHttpObjects();
+
+    await createApiEntry({ requestI18n })(async () => {
+      res.write('partial');
+      throw DatasetErrEnum.unExist;
+    })(req, res);
+
+    expect(res.headersSent).toBe(true);
+    expect(res.destroyed).toBe(true);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(tracingMocks.setSpanError).not.toHaveBeenCalled();
+    expect(tracingMocks.setAttribute).toHaveBeenCalledWith('http.response.status_code', 200);
+    expect(httpErrorLoggerMocks.error).not.toHaveBeenCalled();
+    expect(httpErrorLoggerMocks.info).toHaveBeenCalledWith(
+      'API response stream failed',
+      expect.objectContaining({
+        url: '/api/test',
+        statusCode: 404,
+        error: DatasetErrEnum.unExist
+      })
+    );
+  });
+
+  it.each([
+    {
+      name: 'DatasetErrEnum.unExist (404)',
+      throwError: () => {
+        throw DatasetErrEnum.unExist;
+      },
+      expectedStatus: 404
+    },
+    {
+      name: 'UserConfigError (400)',
+      throwError: () => {
+        throw new UserConfigError('Invalid API key');
+      },
+      expectedStatus: 400
+    },
+    {
+      name: 'unregistered UserError (400)',
+      throwError: () => {
+        throw new UserError('链接超出使用限制');
+      },
+      expectedStatus: 400
+    },
+    {
+      name: 'ApiHttpError 409',
+      throwError: () => {
+        throw new ApiHttpError(409, 'Revision conflict');
+      },
+      expectedStatus: 409
+    },
+    {
+      name: 'API input ZodError (400)',
+      throwError: (req: NodeApiRequest) => {
+        parseApiInput({ req, bodySchema: z.object({ value: z.string() }) });
+      },
+      expectedStatus: 400
+    },
+    {
+      name: 'WorkflowTransportError 404',
+      throwError: () => {
+        throw new WorkflowTransportError({
+          code: 501002,
+          httpStatus: 404,
+          statusText: DatasetErrEnum.unExist,
+          message: 'Dataset not found'
+        });
+      },
+      expectedStatus: 404
+    }
+  ])(
+    'logs info and skips span error when client disconnects before headers and throws $name',
+    async ({ throwError, expectedStatus }) => {
+      tracingMocks.setSpanError.mockClear();
+      tracingMocks.setAttribute.mockClear();
+      httpErrorLoggerMocks.info.mockClear();
+      httpErrorLoggerMocks.error.mockClear();
+      const { req, res } = createHttpObjects();
+
+      await createApiEntry({ requestI18n })(async () => {
+        res.destroy();
+        throwError(req);
+      })(req, res);
+
+      expect(res.headersSent).toBe(false);
+      expect(res.json).not.toHaveBeenCalled();
+      expect(tracingMocks.setSpanError).not.toHaveBeenCalled();
+      expect(tracingMocks.setAttribute).toHaveBeenCalledWith(
+        'http.response.status_code',
+        expectedStatus
+      );
+      expect(httpErrorLoggerMocks.error).not.toHaveBeenCalled();
+      expect(httpErrorLoggerMocks.info).toHaveBeenCalledWith(
+        'API request failed after connection closed',
+        expect.objectContaining({
+          url: '/api/test',
+          statusCode: expectedStatus
+        })
+      );
+    }
+  );
+
+  it.each([
+    {
+      name: 'ServerConfigError wrapping 404 enum (500)',
+      throwError: () => {
+        throw new ServerConfigError(ModelErrEnum.unExist, 'Model is disabled');
+      },
+      expectedStatus: 500
+    },
+    {
+      name: 'DatasetErrEnum.externalChunkNotConfigured (503)',
+      throwError: () => {
+        throw DatasetErrEnum.externalChunkNotConfigured;
+      },
+      expectedStatus: 503
+    },
+    {
+      name: 'ApiHttpError 503',
+      throwError: () => {
+        throw new ApiHttpError(503, 'Storage unavailable');
+      },
+      expectedStatus: 503
+    },
+    {
+      name: 'internal ZodError (500)',
+      throwError: () => {
+        z.string().parse(undefined);
+      },
+      expectedStatus: 500
+    },
+    {
+      name: 'WorkflowServiceUnavailableError (503)',
+      throwError: () => {
+        throw new WorkflowServiceUnavailableError({
+          reason: 'queue_timeout',
+          message: 'Queue timeout'
+        });
+      },
+      expectedStatus: 503
+    },
+    {
+      name: 'WorkflowTransportError 502',
+      throwError: () => {
+        throw new WorkflowTransportError({
+          code: 502,
+          httpStatus: 502,
+          statusText: 'error',
+          message: 'Bad gateway'
+        });
+      },
+      expectedStatus: 502
+    },
+    {
+      name: 'unexpected Error (500)',
+      throwError: () => {
+        throw new Error('Unexpected DB failure');
+      },
+      expectedStatus: 500
+    }
+  ])(
+    'keeps error log and span error when client disconnects before headers and throws $name',
+    async ({ throwError, expectedStatus }) => {
+      tracingMocks.setSpanError.mockClear();
+      tracingMocks.setAttribute.mockClear();
+      httpErrorLoggerMocks.info.mockClear();
+      httpErrorLoggerMocks.error.mockClear();
+      const { req, res } = createHttpObjects();
+
+      await createApiEntry({ requestI18n })(async () => {
+        res.destroy();
+        throwError();
+      })(req, res);
+
+      expect(res.headersSent).toBe(false);
+      expect(res.json).not.toHaveBeenCalled();
+      expect(tracingMocks.setSpanError).toHaveBeenCalledTimes(1);
+      expect(tracingMocks.setAttribute).toHaveBeenCalledWith(
+        'http.response.status_code',
+        expectedStatus
+      );
+      expect(httpErrorLoggerMocks.info).not.toHaveBeenCalled();
+      expect(httpErrorLoggerMocks.error).toHaveBeenCalledWith(
+        'API request failed after connection closed',
+        expect.objectContaining({
+          url: '/api/test',
+          statusCode: expectedStatus
+        })
+      );
+    }
+  );
+
+  it('sanitizes AxiosError credentials when logging after connection closed', async () => {
+    tracingMocks.setSpanError.mockClear();
+    httpErrorLoggerMocks.error.mockClear();
+    const { req, res } = createHttpObjects();
+    const secret = 'Bearer top-secret-axios-token';
+    const axiosError = new AxiosError(
+      'Request failed with status code 502',
+      'ERR_BAD_RESPONSE',
+      {
+        url: 'https://upstream.example/private',
+        headers: new AxiosHeaders({ Authorization: secret })
+      },
+      undefined,
+      {
+        status: 502,
+        statusText: 'Bad Gateway',
+        headers: {},
+        config: { headers: new AxiosHeaders({ Authorization: secret }) },
+        data: { secret }
+      }
+    );
+
+    await createApiEntry({ requestI18n })(async () => {
+      res.destroy();
+      throw axiosError;
+    })(req, res);
+
+    expect(tracingMocks.setSpanError).toHaveBeenCalledTimes(1);
+    expect(httpErrorLoggerMocks.error).toHaveBeenCalledWith(
+      'API request failed after connection closed',
+      expect.objectContaining({
+        url: '/api/test',
+        statusCode: 500,
+        error: expect.objectContaining({
+          name: 'HttpRequestError',
+          code: 'ERR_BAD_RESPONSE',
+          status: 502
+        })
+      })
+    );
+    expect(JSON.stringify(httpErrorLoggerMocks.error.mock.calls)).not.toContain(secret);
   });
 
   it.each(['ended', 'destroyed'] as const)(
     'does not append an error to an already %s response',
     async (state) => {
+      tracingMocks.setSpanError.mockClear();
+      tracingMocks.setAttribute.mockClear();
+      httpErrorLoggerMocks.info.mockClear();
+      httpErrorLoggerMocks.error.mockClear();
       const { req, res } = createHttpObjects();
 
       await createApiEntry({ requestI18n })(async () => {
@@ -536,6 +856,17 @@ describe('createApiEntry response lifecycle', () => {
       })(req, res);
 
       expect(res.json).not.toHaveBeenCalled();
+      expect(tracingMocks.setSpanError).toHaveBeenCalledTimes(1);
+      expect(tracingMocks.setAttribute).toHaveBeenCalledWith(
+        'http.response.status_code',
+        state === 'ended' ? 200 : 500
+      );
+      expect(httpErrorLoggerMocks.error).toHaveBeenCalledWith(
+        state === 'ended'
+          ? 'API response stream failed'
+          : 'API request failed after connection closed',
+        expect.objectContaining({ url: '/api/test', statusCode: 500 })
+      );
     }
   );
 });

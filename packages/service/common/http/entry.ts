@@ -1,5 +1,12 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import {
+  getRegisteredErrorResponseEntry,
+  isExpectedBusinessError,
+  isServerConfigError,
+  isUserConfigError
+} from '@fastgpt/global/common/error/utils';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
+import { isAxiosError } from 'axios';
 import { jsonRes } from '../response';
 import type { NodeApiRequest, NodeApiResponse } from '../../types/http';
 import { getLogger, LogCategories, withContext } from '../logger';
@@ -13,6 +20,11 @@ import { withHttpRequestProfile } from './requestProfile';
 import { markProfileError } from '../profiling';
 import { isApiHttpError } from './apiError';
 import type { ApiI18n } from '../i18n/request';
+import { getSafeHttpErrorLog } from '../api/httpError';
+import {
+  isWorkflowServiceUnavailableError,
+  isWorkflowTransportError
+} from '../../core/workflow/transport/errors';
 
 export type ApiHandler<
   T = any,
@@ -67,6 +79,74 @@ function getRequestRoute(url: string) {
     .split('/')
     .map((segment) => normalizeRouteSegment(segment))
     .join('/');
+}
+
+/**
+ * 对响应已开始或连接已关闭时捕获的异常做轻量分级，复用于日志级别、Span 错误标记与未发头时的状态码属性。
+ *
+ * 判定优先级与正常 `createApiEntry` + `processError` 路径保持一致：
+ * 1. `ApiHttpError`：按声明的 `statusCode` 判定（4xx 为预期客户端错误，5xx 为服务端错误）；
+ * 2. 显式 API 入参 `ApiRequestInputParseError`：400（预期）；普通内部 `ZodError`：500（非预期）；
+ * 3. `WorkflowServiceUnavailableError`：503（非预期）；`WorkflowTransportError`：按 `httpStatus` 判定；
+ * 4. `ServerConfigError`：500（非预期，必须先于 `UserError` 与 `ERROR_RESPONSE`）；
+ * 5. `UserConfigError`：400（预期，优先于其包装的 `ERROR_RESPONSE`）；
+ * 6. 已登记 `ERROR_RESPONSE`（含 `ChatGeneratingConflictError`、字符串码、`new UserError(code)` 等）：按 `httpStatus` 判定；
+ * 7. 其余命中 `isExpectedBusinessError(error)` 的未登记 `UserError`：归为预期 400；
+ * 8. 其他未知异常：500（非预期）。
+ */
+function classifyClosedResponseError(error: unknown): {
+  statusCode: number;
+  isExpectedClientError: boolean;
+} {
+  if (isApiHttpError(error)) {
+    return {
+      statusCode: error.statusCode,
+      isExpectedClientError: error.statusCode >= 400 && error.statusCode < 500
+    };
+  }
+
+  if (getZodParseErrorInputSource(error)) {
+    return { statusCode: 400, isExpectedClientError: true };
+  }
+  if (error instanceof ZodError) {
+    return { statusCode: 500, isExpectedClientError: false };
+  }
+
+  if (isWorkflowServiceUnavailableError(error)) {
+    return { statusCode: error.httpStatus, isExpectedClientError: false };
+  }
+  if (isWorkflowTransportError(error)) {
+    const statusCode =
+      typeof error.httpStatus === 'number' && error.httpStatus >= 400 && error.httpStatus <= 599
+        ? error.httpStatus
+        : 500;
+    return {
+      statusCode,
+      isExpectedClientError: statusCode >= 400 && statusCode < 500
+    };
+  }
+
+  if (isServerConfigError(error)) {
+    return { statusCode: 500, isExpectedClientError: false };
+  }
+  if (isUserConfigError(error)) {
+    return { statusCode: 400, isExpectedClientError: true };
+  }
+
+  const registeredEntry = getRegisteredErrorResponseEntry(error);
+  if (registeredEntry !== undefined) {
+    const statusCode = registeredEntry.httpStatus;
+    return {
+      statusCode,
+      isExpectedClientError: statusCode >= 400 && statusCode < 500
+    };
+  }
+
+  if (isExpectedBusinessError(error)) {
+    return { statusCode: 400, isExpectedClientError: true };
+  }
+
+  return { statusCode: 500, isExpectedClientError: false };
 }
 
 /** 将声明为敏感信息的 query 参数值替换后再用于日志和错误上下文。 */
@@ -208,14 +288,32 @@ export const createApiEntry = <
                 span.setAttribute('http.response.status_code', res.statusCode);
               } catch (error) {
                 markProfileError(error);
-                // 响应一旦开始就不能改成 JSON 错误；保留已发送内容并结束失效连接。
+                // 响应一旦开始或连接已关闭就不能改成 JSON 错误；保留已发送内容并结束失效连接。
                 if (res.headersSent || isResponseClosed()) {
-                  span.setAttribute('http.response.status_code', res.statusCode);
-                  setSpanError({ span, error });
-                  getLogger(LogCategories.HTTP.ERROR).error('API response stream failed', {
+                  const { statusCode, isExpectedClientError } = classifyClosedResponseError(error);
+                  // 已发响应头时保留已写出的真实状态码；未发头前断连时写入映射后的错误状态码，避免落为默认 200。
+                  span.setAttribute(
+                    'http.response.status_code',
+                    res.headersSent ? res.statusCode : statusCode
+                  );
+
+                  const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+                  const logMessage = res.headersSent
+                    ? 'API response stream failed'
+                    : 'API request failed after connection closed';
+                  const logPayload = {
                     url: logUrl,
-                    error
-                  });
+                    statusCode,
+                    error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+                  };
+
+                  if (isExpectedClientError) {
+                    httpErrorLogger.info(logMessage, logPayload);
+                  } else {
+                    setSpanError({ span, error });
+                    httpErrorLogger.error(logMessage, logPayload);
+                  }
+
                   if (!isResponseClosed()) res.destroy();
                   return;
                 }
