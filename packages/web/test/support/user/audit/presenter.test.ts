@@ -1158,4 +1158,24 @@ describe('audit presenter summary', () => {
     expect(cleared).toContain('account_team:audit_detail_tool_secret_share_cleared');
     expect(rotated).toContain('account_team:audit_detail_tool_secret_rotated');
   });
+
+  it('registers and formats INSTALL_TEAM_PLUGIN audit events', () => {
+    expect(auditLogMap[AuditEventEnum.INSTALL_TEAM_PLUGIN].typeLabel).toBe(
+      'account_team:install_team_plugin'
+    );
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        metadata: { pluginId: 'weather', version: '1.0.1' },
+        t
+      })
+    ).toBe('weather · 1.0.1');
+    expect(
+      formatAuditSummary({
+        event: AuditEventEnum.INSTALL_TEAM_PLUGIN,
+        metadata: {},
+        t
+      })
+    ).toBe('-');
+  });
 });

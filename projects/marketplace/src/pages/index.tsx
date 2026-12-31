@@ -12,6 +12,7 @@ import ToolTagFilterBox, {
   type MarketplaceSourceFilterValue
 } from '@fastgpt/web/components/core/plugin/tool/TagFilterBox';
 import ToolDetailDrawer from '@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer';
+import BatchActionBar from '@fastgpt/web/components/common/BatchActionBar';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
@@ -21,6 +22,7 @@ import {
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
+  buildBatchDownloadUrls,
   getDownloadURL,
   getMarketplaceToolDetail,
   getMarketplaceToolVersions,
@@ -132,7 +134,10 @@ const ToolkitMarketplaceContent = ({
       : null
   );
   const [showCompactSearch, setShowCompactSearch] = useState(false);
+  const [isBatchMode, setIsBatchMode] = useState(false);
+  const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
   const heroSectionRef = useRef<HTMLDivElement>(null);
+  const heroTabContainerRef = useRef<HTMLDivElement>(null);
   const detailQueryRef = useRef<MarketplaceDetailQuery | null>(
     queryPluginId
       ? {
@@ -284,6 +289,96 @@ const ToolkitMarketplaceContent = ({
 
   const selectedTagKey = selectedTagIds.join(',');
   const selectedSourceKey = selectedSource ?? 'all';
+  const [prevBatchState, setPrevBatchState] = useState({
+    activeTab,
+    searchText,
+    selectedTagKey,
+    selectedSourceKey,
+    isBatchMode
+  });
+
+  // 渲染阶段同步清理：离开批量模式或筛选条件变化时立即清空已选项。
+  if (
+    prevBatchState.activeTab !== activeTab ||
+    prevBatchState.searchText !== searchText ||
+    prevBatchState.selectedTagKey !== selectedTagKey ||
+    prevBatchState.selectedSourceKey !== selectedSourceKey ||
+    prevBatchState.isBatchMode !== isBatchMode
+  ) {
+    setPrevBatchState({
+      activeTab,
+      searchText,
+      selectedTagKey,
+      selectedSourceKey,
+      isBatchMode
+    });
+    if (selectedToolIds.length > 0) {
+      setSelectedToolIds([]);
+    }
+  }
+
+  const handleToggleBatchMode = useCallback(() => {
+    setIsBatchMode((prev) => {
+      if (prev) {
+        setSelectedToolIds([]);
+      }
+      return !prev;
+    });
+  }, []);
+
+  const displayToolIds = useMemo(() => displayTools.map((tool) => tool.id), [displayTools]);
+  const selectedToolIdSet = useMemo(() => new Set(selectedToolIds), [selectedToolIds]);
+  const selectedDisplayToolIds = useMemo(
+    () => displayToolIds.filter((id) => selectedToolIdSet.has(id)),
+    [displayToolIds, selectedToolIdSet]
+  );
+  const isAllSelected =
+    displayToolIds.length > 0 && selectedDisplayToolIds.length === displayToolIds.length;
+  const isIndeterminate = selectedDisplayToolIds.length > 0 && !isAllSelected;
+
+  const onToggleSelectTool = useCallback((toolId: string) => {
+    setSelectedToolIds((prev) =>
+      prev.includes(toolId) ? prev.filter((id) => id !== toolId) : [...prev, toolId]
+    );
+  }, []);
+
+  const onSelectAllTools = useCallback(
+    (checked: boolean) => {
+      setSelectedToolIds(checked ? displayToolIds : []);
+    },
+    [displayToolIds]
+  );
+
+  const handleBatchDownload = useCallback(() => {
+    if (selectedDisplayToolIds.length === 0) return;
+
+    const urls = buildBatchDownloadUrls({
+      toolIds: selectedDisplayToolIds,
+      type: activeTab
+    });
+
+    urls.forEach((url, index) => {
+      const triggerDownload = () => {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'fastgpt-plugins.zip';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      };
+
+      if (index === 0) {
+        triggerDownload();
+      } else {
+        window.setTimeout(triggerDownload, index * 120);
+      }
+    });
+
+    setSelectedToolIds([]);
+    setIsBatchMode(false);
+  }, [activeTab, selectedDisplayToolIds]);
+
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { gridRef, renderVirtualGridItems } = useVirtualGridView({
     list: displayTools,
@@ -384,10 +479,14 @@ const ToolkitMarketplaceContent = ({
           variant="marketplace"
           onInstall={() => onDownload({ toolId: tool.id, version: tool.version, type: tool.type })}
           onClickCard={() => handleSelectTool(tool)}
+          isBatchMode={isBatchMode}
+          isSelected={selectedToolIdSet.has(tool.id)}
+          canSelect={true}
+          onToggleSelect={() => onToggleSelectTool(tool.id)}
         />
       </Box>
     ),
-    [handleSelectTool, onDownload]
+    [handleSelectTool, isBatchMode, onDownload, onToggleSelectTool, selectedToolIdSet]
   );
 
   // 使用 IntersectionObserver 监听英雄区域是否在视窗中
@@ -415,6 +514,23 @@ const ToolkitMarketplaceContent = ({
       observer.disconnect();
     };
   }, [isSearchExpanded, inputValue]);
+
+  // 窄屏从吸顶栏切页签并回顶后，仅在首屏页签组内部横滚至当前激活项，不改变页面纵向位置。
+  useEffect(() => {
+    if (showCompactSearch) return;
+    const container = heroTabContainerRef.current;
+    if (!container) return;
+    const activeButton = container.querySelector<HTMLButtonElement>('[data-active="true"]');
+    if (!activeButton) return;
+
+    const btnLeft = activeButton.offsetLeft;
+    const btnRight = btnLeft + activeButton.offsetWidth;
+    if (btnLeft < container.scrollLeft) {
+      container.scrollLeft = btnLeft;
+    } else if (btnRight > container.scrollLeft + container.clientWidth) {
+      container.scrollLeft = btnRight - container.clientWidth;
+    }
+  }, [activeTab, showCompactSearch]);
 
   return (
     <>
@@ -453,21 +569,31 @@ const ToolkitMarketplaceContent = ({
 
           <Box
             zIndex={100}
-            h={showCompactSearch ? '90px' : '0'}
+            h={showCompactSearch ? ['auto', '90px'] : '0'}
             overflow={'hidden'}
             position={'absolute'}
             bg={'white'}
             right={0}
             left={0}
             roundedTop={'md'}
-            px={8}
+            px={[4, 8]}
+            pb={showCompactSearch ? [3, 0] : 0}
+            borderBottom={showCompactSearch ? ['1px solid', 'none'] : 'none'}
+            borderColor={'myGray.150'}
           >
             <Box
               opacity={showCompactSearch ? 1 : 0}
               transition={'opacity 0.1s ease-out'}
               pointerEvents={showCompactSearch ? 'auto' : 'none'}
             >
-              <Flex mt={2} pt={4} alignItems={'center'}>
+              <Flex
+                mt={[0, 2]}
+                pt={[3, 4]}
+                alignItems={'center'}
+                flexWrap={['wrap', 'nowrap']}
+                rowGap={2}
+                columnGap={[2, 0]}
+              >
                 <Flex
                   p={'2px'}
                   bg={'myGray.100'}
@@ -475,14 +601,18 @@ const ToolkitMarketplaceContent = ({
                   border={'1px solid'}
                   borderColor={'myGray.200'}
                   alignItems={'center'}
-                  mr={3}
-                  flexShrink={0}
+                  mr={[0, 3]}
+                  maxW={'full'}
+                  minW={0}
+                  overflowX={'auto'}
+                  flexShrink={[1, 0]}
                   userSelect={'none'}
                 >
                   <Button
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
@@ -498,6 +628,7 @@ const ToolkitMarketplaceContent = ({
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
@@ -513,6 +644,7 @@ const ToolkitMarketplaceContent = ({
                     size={'xs'}
                     h={'26px'}
                     px={3}
+                    flexShrink={0}
                     borderRadius={'4px'}
                     fontSize={'12px'}
                     fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
@@ -528,8 +660,8 @@ const ToolkitMarketplaceContent = ({
                 <Flex
                   alignItems={'center'}
                   transition={'all 0.3s'}
-                  w={isSearchExpanded ? '320px' : 'auto'}
-                  mr={4}
+                  w={isSearchExpanded ? ['full', '320px'] : 'auto'}
+                  mr={[0, 4]}
                   flexShrink={0}
                 >
                   {isSearchExpanded ? (
@@ -605,7 +737,7 @@ const ToolkitMarketplaceContent = ({
                     </Flex>
                   )}
                 </Flex>
-                <Box overflow={'auto'} mr={6}>
+                <Box flex={['1 1 160px', 1]} minW={0} overflow={'auto'} mr={[0, 3]}>
                   {activeTab === 'tool' ? (
                     <ToolTagFilterBox
                       tags={toolTags}
@@ -645,6 +777,26 @@ const ToolkitMarketplaceContent = ({
                     </Flex>
                   )}
                 </Box>
+                <Button
+                  size={'sm'}
+                  ml={['auto', 0]}
+                  flexShrink={0}
+                  variant={'grayBase'}
+                  px={'14px'}
+                  iconSpacing={'6px'}
+                  {...(isBatchMode && {
+                    color: 'primary.600',
+                    bg: 'primary.50',
+                    _hover: {
+                      color: 'primary.600',
+                      bg: 'primary.100'
+                    }
+                  })}
+                  leftIcon={<MyIcon name={'common/checkSquareBroken'} w={'16px'} h={'16px'} />}
+                  onClick={handleToggleBatchMode}
+                >
+                  {t('marketplace:batch_download')}
+                </Button>
               </Flex>
             </Box>
           </Box>
@@ -656,7 +808,7 @@ const ToolkitMarketplaceContent = ({
           flex={1}
           minHeight={0}
           height="auto"
-          pb={10}
+          pb={isBatchMode ? 20 : 10}
         >
           <VStack ref={heroSectionRef} w={'full'} gap={8} px={8} pt={4} pb={8} mt={8}>
             <Box
@@ -692,6 +844,8 @@ const ToolkitMarketplaceContent = ({
               {t('marketplace:toolkit_marketplace_title')}
             </Box>
             <Flex
+              ref={heroTabContainerRef}
+              position={'relative'}
               p={'3px'}
               bg={'myGray.100'}
               borderRadius={'8px'}
@@ -699,14 +853,18 @@ const ToolkitMarketplaceContent = ({
               borderColor={'myGray.200'}
               alignItems={'center'}
               gap={1}
+              maxW={'full'}
+              overflowX={'auto'}
               userSelect={'none'}
             >
               <Button
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'tool' ? 'true' : undefined}
                 fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
                 bg={activeTab === 'tool' ? 'white' : 'transparent'}
                 color={activeTab === 'tool' ? 'myGray.900' : 'myGray.600'}
@@ -720,8 +878,10 @@ const ToolkitMarketplaceContent = ({
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'moderation' ? 'true' : undefined}
                 fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
                 bg={activeTab === 'moderation' ? 'white' : 'transparent'}
                 color={activeTab === 'moderation' ? 'myGray.900' : 'myGray.600'}
@@ -735,8 +895,10 @@ const ToolkitMarketplaceContent = ({
                 size={'sm'}
                 h={'28px'}
                 px={4}
+                flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'externalDataset' ? 'true' : undefined}
                 fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
                 bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
                 color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
@@ -783,10 +945,12 @@ const ToolkitMarketplaceContent = ({
               mt={2}
               mb={4}
               alignItems={'center'}
+              flexWrap={'wrap'}
+              gap={3}
               opacity={showCompactSearch ? 0 : 1}
               pointerEvents={showCompactSearch ? 'none' : 'auto'}
             >
-              <Box flex={'1'} overflow={'auto'}>
+              <Box flex={'1 1 280px'} minW={0} overflow={'auto'}>
                 {activeTab === 'tool' ? (
                   <ToolTagFilterBox
                     tags={toolTags}
@@ -826,6 +990,26 @@ const ToolkitMarketplaceContent = ({
                   </Flex>
                 )}
               </Box>
+              <Button
+                size={'sm'}
+                ml={'auto'}
+                flexShrink={0}
+                variant={'grayBase'}
+                px={'14px'}
+                iconSpacing={'6px'}
+                {...(isBatchMode && {
+                  color: 'primary.600',
+                  bg: 'primary.50',
+                  _hover: {
+                    color: 'primary.600',
+                    bg: 'primary.100'
+                  }
+                })}
+                leftIcon={<MyIcon name={'common/checkSquareBroken'} w={'16px'} h={'16px'} />}
+                onClick={handleToggleBatchMode}
+              >
+                {t('marketplace:batch_download')}
+              </Button>
             </Flex>
             {displayTools.length > 0 ? (
               <Grid
@@ -841,6 +1025,24 @@ const ToolkitMarketplaceContent = ({
             )}
           </Box>
         </ScrollList>
+        {isBatchMode && (
+          <BatchActionBar
+            isAllSelected={isAllSelected}
+            isIndeterminate={isIndeterminate}
+            selectedCount={selectedDisplayToolIds.length}
+            onSelectAll={onSelectAllTools}
+            actions={
+              <Button
+                size={'sm'}
+                variant={'primary'}
+                isDisabled={selectedDisplayToolIds.length === 0}
+                onClick={handleBatchDownload}
+              >
+                {t('marketplace:batch_download')}
+              </Button>
+            }
+          />
+        )}
       </MyBox>
 
       {!!selectedTool && (

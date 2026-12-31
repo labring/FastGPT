@@ -8,7 +8,8 @@ import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import {
   InstallPluginFromUrlBodySchema,
-  type InstallPluginFromUrlBodyType
+  type InstallPluginFromUrlBodyType,
+  type InstallPluginFromUrlInstalledItemType
 } from '@fastgpt/global/openapi/core/plugin/admin/api';
 import type { PluginInstallResultType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -36,7 +37,7 @@ async function handler(
   const result = await pluginClient.installPlugins(downloadUrls);
   // The new server returns exact successful package identities, including partial successes.
   const rawResult = result as PluginInstallResultType & {
-    installed?: Array<{ pluginId: string }>;
+    installed?: InstallPluginFromUrlInstalledItemType[];
   };
   const installed = rawResult.installed ?? [];
   const failed = result.failed ?? [];

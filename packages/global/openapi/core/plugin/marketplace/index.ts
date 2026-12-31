@@ -1,5 +1,7 @@
 import { type OpenAPIPath } from '../../../type';
 import {
+  BatchDownloadMarketplaceToolsBodySchema,
+  BatchDownloadMarketplaceToolsQuerySchema,
   GetMarketplaceDownloadUrlQuerySchema,
   GetMarketplaceDownloadUrlResponseSchema,
   GetMarketplaceDownloadUrlsBodySchema,
@@ -97,6 +99,59 @@ export const MarketplacePath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: GetMarketplaceDownloadUrlsResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/marketplace/api/tool/batchDownload/{filename}': {
+    get: {
+      summary: '批量流式打包下载工具 (.zip)',
+      description: '将指定工具 ID 列表的 .pkg 包按无压缩方式流式打包为单个 .zip 文件',
+      tags: [DevApiTagsMap.pluginMarketplace],
+      requestParams: {
+        path: BatchDownloadMarketplaceToolsQuerySchema.pick({ filename: true }),
+        query: BatchDownloadMarketplaceToolsQuerySchema.pick({ toolIds: true, type: true })
+      },
+      responses: {
+        200: {
+          description: '返回无压缩流式 .zip 插件合集包',
+          content: {
+            'application/zip': {
+              schema: {
+                type: 'string',
+                format: 'binary'
+              }
+            }
+          }
+        }
+      }
+    },
+    post: {
+      summary: '批量流式打包下载工具 (.zip)',
+      description: '通过请求体指定工具 ID 列表，将 .pkg 包按无压缩方式流式打包为单个 .zip 文件',
+      tags: [DevApiTagsMap.pluginMarketplace],
+      requestParams: {
+        path: BatchDownloadMarketplaceToolsQuerySchema.pick({ filename: true })
+      },
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: BatchDownloadMarketplaceToolsBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '返回无压缩流式 .zip 插件合集包',
+          content: {
+            'application/zip': {
+              schema: {
+                type: 'string',
+                format: 'binary'
+              }
             }
           }
         }

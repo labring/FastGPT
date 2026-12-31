@@ -1,10 +1,9 @@
-import { Box, Button, Flex, HStack } from '@chakra-ui/react';
+import { Box, Button, Checkbox, Flex, HStack } from '@chakra-ui/react';
 import Avatar from '../../../common/Avatar';
 import MyBox from '../../../common/MyBox';
 import MyTooltip from '../../../common/MyTooltip';
 import React, { useMemo, useRef, useState, useEffect } from 'react';
 import { useTranslation } from 'next-i18next';
-import MyIcon from '../../../common/Icon';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
 import type { PluginTextType } from '@fastgpt/global/core/plugin/type';
@@ -58,7 +57,12 @@ const ToolCard = ({
   showActionButton = true,
   showDeleteButton = false,
   showRegistrySourceBadge = true,
-  variant = 'default'
+  variant = 'default',
+  isBatchMode = false,
+  isSelected = false,
+  canSelect = true,
+  disabledSelectTip,
+  onToggleSelect
 }: {
   item: ToolCardItemType;
   systemTitle?: string;
@@ -73,6 +77,11 @@ const ToolCard = ({
   showDeleteButton?: boolean;
   showRegistrySourceBadge?: boolean;
   variant?: 'default' | 'marketplace';
+  isBatchMode?: boolean;
+  isSelected?: boolean;
+  canSelect?: boolean;
+  disabledSelectTip?: string;
+  onToggleSelect?: () => void;
 }) => {
   const { t, i18n } = useTranslation();
   const tagsContainerRef = useRef<HTMLDivElement>(null);
@@ -92,13 +101,15 @@ const ToolCard = ({
   const shouldShowRegistrySourceBadge =
     showRegistrySourceBadge && mode === 'team' && !!item.registrySource;
   const showMarketplaceUninstallButton =
-    isMarketplaceVariant && mode === 'admin' && item.installed && !showActionButton;
+    isMarketplaceVariant && mode === 'admin' && item.installed && !showActionButton && !!onDelete;
   const showTeamDeleteButton =
     showDeleteButton &&
     mode === 'team' &&
     isTeamPluginSource(item.source) &&
     item.teamInstallStatus === 'installed' &&
     !!onDelete;
+  const showSelected = isBatchMode && isSelected && canSelect;
+  const displayName = selectPluginText(item.name, i18n.language) || item.id;
   const authorText = `by ${item.author || systemTitle || 'FastGPT'}`;
 
   useEffect(() => {
@@ -187,48 +198,79 @@ const ToolCard = ({
             minH: '178px',
             maxH: '178px',
             border: '1px solid',
-            borderColor: '#DFE2EA'
+            borderColor: showSelected ? 'primary.600 !important' : '#DFE2EA'
           }
         : {
             pt: 5,
             pb: 3,
             px: 5,
-            border: 'base'
+            border: 'base',
+            ...(showSelected ? { borderColor: 'primary.600 !important' } : {})
           })}
-      bg={'white'}
+      bg={showSelected ? 'primary.50' : 'white'}
       borderRadius={'10px'}
       display={'flex'}
       flexDirection={'column'}
-      cursor={onClickCard ? 'pointer' : 'default'}
+      cursor={
+        isBatchMode ? (canSelect ? 'pointer' : 'not-allowed') : onClickCard ? 'pointer' : 'default'
+      }
       position={'relative'}
-      onClick={() => {
-        if (isInstallingOrDeleting || isUpdating) return;
-        onClickCard?.();
-      }}
-      _hover={{
-        boxShadow: '0 4px 4px 0 rgba(19, 51, 107, 0.05), 0 0 1px 0 rgba(19, 51, 107, 0.08);',
-        ...(showActionButton || showMarketplaceUninstallButton || showTeamDeleteButton
+      onClick={
+        isBatchMode
+          ? undefined
+          : () => {
+              if (isInstallingOrDeleting || isUpdating) return;
+              onClickCard?.();
+            }
+      }
+      sx={
+        isBatchMode && canSelect
           ? {
-              '& .install-button': {
-                display: 'flex'
+              '&:has(input:focus-visible)': {
+                outline: '2px solid',
+                outlineColor: 'primary.600',
+                outlineOffset: '2px'
               }
             }
-          : {}),
-        '& .update-button': {
-          display: 'flex'
-        },
-        // Only hide author info when there are multiple buttons
-        ...(item.update && mode === 'admin'
+          : undefined
+      }
+      _hover={
+        isBatchMode
           ? {
-              '& .author-info': {
+              borderColor: canSelect
+                ? showSelected
+                  ? 'primary.600'
+                  : 'primary.300'
+                : isMarketplaceVariant
+                  ? '#DFE2EA'
+                  : 'myGray.200',
+              boxShadow: canSelect ? '1.5' : undefined
+            }
+          : {
+              boxShadow: '0 4px 4px 0 rgba(19, 51, 107, 0.05), 0 0 1px 0 rgba(19, 51, 107, 0.08);',
+              ...(showActionButton || showMarketplaceUninstallButton || showTeamDeleteButton
+                ? {
+                    '& .install-button': {
+                      display: 'flex'
+                    }
+                  }
+                : {}),
+              '& .update-button': {
+                display: 'flex'
+              },
+              // Only hide author info when there are multiple buttons
+              ...(item.update && mode === 'admin'
+                ? {
+                    '& .author-info': {
+                      display: 'none'
+                    }
+                  }
+                : {}),
+              '& .download-count': {
                 display: 'none'
               }
             }
-          : {}),
-        '& .download-count': {
-          display: 'none'
-        }
-      }}
+      }
     >
       <HStack
         minW={0}
@@ -252,7 +294,7 @@ const ToolCard = ({
             flex={'0 1 auto'}
             className={'textEllipsis'}
           >
-            {selectPluginText(item.name, i18n.language)}
+            {displayName}
           </Box>
           {shouldShowRegistrySourceBadge && item.registrySource === 'system' && <SystemToolTag />}
         </Flex>
@@ -314,6 +356,40 @@ const ToolCard = ({
           >
             {statusLabel.label}
           </Flex>
+        )}
+        {isBatchMode && (
+          <Box flexShrink={0}>
+            {canSelect ? (
+              <Checkbox
+                position={'static'}
+                size={'sm'}
+                aria-label={displayName}
+                isChecked={isSelected}
+                onChange={() => onToggleSelect?.()}
+                sx={{
+                  '&::after': {
+                    content: '""',
+                    position: 'absolute',
+                    inset: 0,
+                    cursor: 'pointer',
+                    zIndex: 1
+                  }
+                }}
+              />
+            ) : (
+              <MyTooltip label={disabledSelectTip || ''}>
+                <Box as={'span'} display={'inline-flex'} cursor={'not-allowed'}>
+                  <Checkbox
+                    size={'sm'}
+                    aria-label={displayName}
+                    isChecked={isSelected}
+                    isDisabled
+                    pointerEvents={'none'}
+                  />
+                </Box>
+              </MyTooltip>
+            )}
+          </Box>
         )}
       </HStack>
       <Box

@@ -187,7 +187,9 @@ export enum AuditEventEnum {
   // Tool Secret
   CREATE_TOOL_SECRET = 'CREATE_TOOL_SECRET',
   UPDATE_TOOL_SECRET = 'UPDATE_TOOL_SECRET',
-  DELETE_TOOL_SECRET = 'DELETE_TOOL_SECRET'
+  DELETE_TOOL_SECRET = 'DELETE_TOOL_SECRET',
+  // Team Plugin
+  INSTALL_TEAM_PLUGIN = 'INSTALL_TEAM_PLUGIN'
 }
 
 export type ModelCreateAuditParams = {
@@ -593,6 +595,10 @@ export type AuditEventParamsType = {
     secretName: string;
     pluginId: string;
     source: string;
+  };
+  [AuditEventEnum.INSTALL_TEAM_PLUGIN]: {
+    pluginId: string;
+    version?: string;
   };
 };
 

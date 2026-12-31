@@ -628,6 +628,7 @@
   "create_tool_secret": "Create Tool Secret",
   "update_tool_secret": "Update Tool Secret",
   "delete_tool_secret": "Delete Tool Secret",
+  "install_team_plugin": "Install Team Plugin",
   "audit_detail_tool_secret_rotated": "Credentials rotated",
   "audit_detail_tool_secret_share_cleared": "Sharing cleared",
   "create_model_channel": "Add Channel",

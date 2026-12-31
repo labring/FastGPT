@@ -19,12 +19,13 @@ import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { useDebounceFn, useSet } from 'ahooks';
+import { useDebounceFn } from 'ahooks';
 import ToolCard, { type ToolCardItemType } from '@fastgpt/web/components/core/plugin/tool/ToolCard';
 import ToolTagFilterBox, {
   type MarketplaceSourceFilterValue
 } from '@fastgpt/web/components/core/plugin/tool/TagFilterBox';
 import ToolDetailDrawer from '@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer';
+import BatchActionBar from '@fastgpt/web/components/common/BatchActionBar';
 import BatchUpdateDrawer from '@fastgpt/web/components/core/plugin/tool/BatchUpdateDrawer';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -37,7 +38,6 @@ import {
 import {
   getMarketPlaceToolTags,
   getMarketplaceDownloadURL,
-  getMarketplaceDownloadURLs,
   getMarketplaceToolDetail,
   getMarketplaceTools,
   getMarketplaceToolVersions
@@ -58,15 +58,24 @@ import {
   type MarketplaceSourceFilterType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
+  buildMarketplaceBatchDownloadUrls,
   buildMarketplaceDisplayTools,
-  getBatchUpdateFailures,
+  buildTeamPluginInstallBatches,
+  createMarketplaceTabRecord,
+  executeAdminBatchPluginInstall,
+  executeTeamBatchPluginInstall,
+  hasMarketplaceToolUpdate,
+  mergeInstalledPluginsByTab,
+  reconcileUnknownBatchTools,
+  updateMarketplaceInstalledPluginStatus,
   getInstallErrorReason,
   getInstallFailureMessage,
-  hasMarketplaceToolUpdate,
-  parseTeamInstallFailure,
-  summarizeBatchUpdateResult,
-  updateMarketplaceInstalledPluginStatus
+  type BatchInstallExecutionResult
 } from '@/web/core/plugin/marketplace/utils';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import { getAdminSystemTools, putAdminUpdateSystemTool } from '@/web/core/plugin/admin/tool/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
@@ -79,11 +88,17 @@ import { isTeamPluginSource, splitCombineToolId } from '@fastgpt/global/core/app
 import { PluginStatusEnum, type PluginStatusType } from '@fastgpt/global/core/plugin/type';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { ToastHandledError } from '@fastgpt/global/common/error/utils';
+import { ToastHandledError, getErrText } from '@fastgpt/global/common/error/utils';
 
 type QueryValue = string | string[] | undefined;
 type QueryRecord = Record<string, QueryValue>;
-export type MarketplaceTab = 'tool' | 'moderation' | 'externalDataset';
+type ActiveMarketplaceOperation = {
+  kind: 'install' | 'update' | 'uninstall';
+  tab: MarketplaceTab;
+  toolIds: ReadonlySet<string>;
+  source: 'single' | 'list' | 'drawer';
+};
+export type MarketplaceTab = MarketplacePluginType;
 const TOOL_GRID_TEMPLATE_COLUMNS =
   'repeat(auto-fill, minmax(min(max(300px, calc((100% - 6.25rem) / 6)), 100%), 1fr))';
 
@@ -197,9 +212,46 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const { activeTab, searchText, tagIds, sourceFilter, updateParams } = useSearchParams();
 
   const [selectedTool, setSelectedTool] = useState<ToolCardItemType | null>(null);
-  const [installingOrDeletingToolIds, installingOrDeletingToolIdsDispatch] = useSet<string>();
-  const [updatingToolIds, updatingToolIdsDispatch] = useSet<string>();
-  const operatingPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const [activeOperation, setActiveOperation] = useState<ActiveMarketplaceOperation | null>(null);
+  const activeOperationRef = useRef<ActiveMarketplaceOperation | null>(null);
+
+  const isOperating = Boolean(activeOperation);
+  const isBatchListOperating = activeOperation?.source === 'list';
+  const isBatchUpdateOperating = activeOperation?.source === 'drawer';
+
+  const startOperation = useCallback((operation: ActiveMarketplaceOperation) => {
+    if (activeOperationRef.current) return false;
+    activeOperationRef.current = operation;
+    setActiveOperation(operation);
+    return true;
+  }, []);
+
+  const endOperation = useCallback(() => {
+    activeOperationRef.current = null;
+    setActiveOperation(null);
+  }, []);
+
+  const installingOrDeletingToolIds = useMemo(() => {
+    if (
+      !activeOperation ||
+      activeOperation.tab !== activeTab ||
+      activeOperation.kind === 'update'
+    ) {
+      return new Set<string>();
+    }
+    return activeOperation.toolIds;
+  }, [activeOperation, activeTab]);
+  const updatingToolIds = useMemo(() => {
+    if (
+      !activeOperation ||
+      activeOperation.tab !== activeTab ||
+      activeOperation.kind !== 'update'
+    ) {
+      return new Set<string>();
+    }
+    return activeOperation.toolIds;
+  }, [activeOperation, activeTab]);
+
   const { openConfirm: openUninstallConfirm, ConfirmModal: UninstallConfirmModal } = useConfirm({
     type: 'delete'
   });
@@ -208,6 +260,67 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
 
   // Type filter
   const [installedFilter, setInstalledFilter] = useState<boolean>(false);
+
+  // Batch selection state
+  const [isBatchMode, setIsBatchMode] = useState(false);
+  const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
+  const selectedToolIdsRef = useRef<string[]>([]);
+  const [selectionEpoch, setSelectionEpoch] = useState(0);
+  const selectionEpochRef = useRef(0);
+  useEffect(() => {
+    selectedToolIdsRef.current = selectedToolIds;
+  }, [selectedToolIds]);
+  useEffect(() => {
+    selectionEpochRef.current = selectionEpoch;
+  }, [selectionEpoch]);
+  const updateSelectedToolIds = useCallback((updater: (prev: string[]) => string[]) => {
+    const next = updater(selectedToolIdsRef.current);
+    selectedToolIdsRef.current = next;
+    setSelectedToolIds(next);
+    return next;
+  }, []);
+  const tagIdsKey = tagIds.join(',');
+  const [prevBatchState, setPrevBatchState] = useState({
+    activeTab,
+    searchText,
+    tagIdsKey,
+    sourceFilter,
+    installedFilter,
+    isBatchMode
+  });
+
+  // 渲染阶段同步清理：离开批量模式或筛选条件变化时立即清空已选项并递增代际，
+  // 即使筛选往返切回原值也不会让旧提交响应恢复历史勾选。
+  if (
+    prevBatchState.activeTab !== activeTab ||
+    prevBatchState.searchText !== searchText ||
+    prevBatchState.tagIdsKey !== tagIdsKey ||
+    prevBatchState.sourceFilter !== sourceFilter ||
+    prevBatchState.installedFilter !== installedFilter ||
+    prevBatchState.isBatchMode !== isBatchMode
+  ) {
+    setPrevBatchState({
+      activeTab,
+      searchText,
+      tagIdsKey,
+      sourceFilter,
+      installedFilter,
+      isBatchMode
+    });
+    setSelectionEpoch((prev) => prev + 1);
+    if (selectedToolIds.length > 0) {
+      setSelectedToolIds([]);
+    }
+  }
+
+  const handleToggleBatchMode = useCallback(() => {
+    setIsBatchMode((prev) => {
+      if (prev) {
+        updateSelectedToolIds(() => []);
+      }
+      return !prev;
+    });
+  }, [updateSelectedToolIds]);
 
   // Input value for controlled component
   const [inputValue, setInputValue] = useState(searchText);
@@ -276,78 +389,31 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
     }
   });
 
-  const {
-    data: systemInstalledPlugins,
-    mutate: mutateInstalledPlugins,
-    runAsync: refreshInstalledPlugins
-  } = useRequest(
-    async () => {
-      if (mode === 'team') {
-        const tools = await getTeamSystemPluginList({ source: 'all' });
-        const allSystemPluginTools = tools.flatMap((tool) => {
-          const id = getSystemToolRawPluginId(tool.id);
-          if (!id) return [];
-          const teamTool = tool as typeof tool & {
-            source?: string;
-            teamInstallStatus?: string;
-          };
-          if (!isTeamPluginSource(teamTool.source) || teamTool.teamInstallStatus !== 'installed') {
-            return [];
-          }
-
-          return [
-            {
-              id,
-              type: 'tool' as MarketplaceTab,
-              systemToolId: tool.id,
-              source: tool.source,
-              enabled: false,
-              referencedDatasetCount: 0,
-              status: tool.status,
-              version: teamTool.installedVersion ?? tool.version,
-              etag: teamTool.installedEtag ?? tool.etag,
-              name: tool.name,
-              description: tool.intro,
-              icon: tool.avatar,
-              author: tool.author,
-              tags: tool.tags
-            }
-          ];
-        });
-        const list = allSystemPluginTools.filter(
-          (tool) => tool.status !== PluginStatusEnum.Offline
-        );
-
-        return {
-          ids: new Set(list.map((item) => item.id)),
-          map: new Map(list.map((item) => [item.id, item])),
-          allMap: new Map(allSystemPluginTools.map((item) => [item.id, item])),
-          list
-        };
-      }
-
-      // mode === 'admin'
-      const [tools, moderationList, externalDatasetList] = await Promise.all([
-        getAdminSystemTools({}),
-        getAdminModerationPluginList({ includeDeleted: true }).catch(() => []),
-        getAdminExternalDatasetPluginList().catch(() => [])
-      ]);
-
+  const fetchInstalledPluginsData = useCallback(async () => {
+    if (mode === 'team') {
+      const tools = await getTeamSystemPluginList({ source: 'all' });
       const allSystemPluginTools = tools.flatMap((tool) => {
         const id = getSystemToolRawPluginId(tool.id);
         if (!id) return [];
+        const teamTool = tool as typeof tool & {
+          source?: string;
+          teamInstallStatus?: string;
+        };
+        if (!isTeamPluginSource(teamTool.source) || teamTool.teamInstallStatus !== 'installed') {
+          return [];
+        }
 
         return [
           {
             id,
             type: 'tool' as MarketplaceTab,
             systemToolId: tool.id,
-            source: undefined as string | undefined,
+            source: tool.source,
             enabled: false,
             referencedDatasetCount: 0,
             status: tool.status,
-            version: tool.version,
-            etag: tool.etag,
+            version: teamTool.installedVersion ?? tool.version,
+            etag: teamTool.installedEtag ?? tool.etag,
             name: tool.name,
             description: tool.intro,
             icon: tool.avatar,
@@ -356,58 +422,340 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           }
         ];
       });
-
-      const moderationInstalledTools = moderationList.map((item) => ({
-        id: item.pluginId,
-        type: 'moderation' as MarketplaceTab,
-        systemToolId: item.pluginId,
-        source: item.source,
-        enabled: Boolean(item.enabled),
-        referencedDatasetCount: 0,
-        status: item.deleted ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
-        version: item.version || '',
-        etag: item.etag || '',
-        name: { en: item.name, 'zh-CN': item.name },
-        description: item.description ? { en: item.description, 'zh-CN': item.description } : '',
-        icon: item.icon || '',
-        author: item.author || '',
-        tags: []
-      }));
-
-      const externalDatasetInstalledTools = externalDatasetList.map((item) => ({
-        id: item.pluginId,
-        type: 'externalDataset' as MarketplaceTab,
-        systemToolId: item.pluginId,
-        source: undefined as string | undefined,
-        enabled: item.installationStatus !== 'disabled',
-        referencedDatasetCount: item.referencedDatasetCount ?? 0,
-        status:
-          item.installationStatus === 'disabled'
-            ? PluginStatusEnum.Offline
-            : PluginStatusEnum.Normal,
-        version: item.version || '',
-        etag: item.etag || '',
-        name: item.name,
-        description: item.description ?? '',
-        icon: item.avatar || '',
-        author: '',
-        tags: []
-      }));
-
-      allSystemPluginTools.push(...moderationInstalledTools, ...externalDatasetInstalledTools);
       const list = allSystemPluginTools.filter((tool) => tool.status !== PluginStatusEnum.Offline);
 
       return {
         ids: new Set(list.map((item) => item.id)),
         map: new Map(list.map((item) => [item.id, item])),
         allMap: new Map(allSystemPluginTools.map((item) => [item.id, item])),
-        list
+        list,
+        tabErrors: createMarketplaceTabRecord(false),
+        tabErrorReasons: createMarketplaceTabRecord<unknown>(undefined),
+        tabErrorReason: undefined as unknown
       };
-    },
-    {
-      manual: false
     }
+
+    // mode === 'admin'：分别保留 tool、moderation、externalDataset 的读取成败，禁止把单类清单失败静默转为成功空数组。
+    const [toolsResult, moderationResult, externalDatasetResult] = await Promise.allSettled([
+      getAdminSystemTools({}),
+      getAdminModerationPluginList({ includeDeleted: true }),
+      getAdminExternalDatasetPluginList()
+    ]);
+    const toolFailed = toolsResult.status === 'rejected';
+    const moderationFailed = moderationResult.status === 'rejected';
+    const externalDatasetFailed = externalDatasetResult.status === 'rejected';
+
+    if (toolFailed && moderationFailed && externalDatasetFailed) {
+      throw toolsResult.reason;
+    }
+
+    const tools = toolsResult.status === 'fulfilled' ? toolsResult.value : [];
+    const moderationList = moderationResult.status === 'fulfilled' ? moderationResult.value : [];
+    const externalDatasetList =
+      externalDatasetResult.status === 'fulfilled' ? externalDatasetResult.value : [];
+
+    const allSystemPluginTools = tools.flatMap((tool) => {
+      const id = getSystemToolRawPluginId(tool.id);
+      if (!id) return [];
+
+      return [
+        {
+          id,
+          type: 'tool' as MarketplaceTab,
+          systemToolId: tool.id,
+          source: undefined as string | undefined,
+          enabled: false,
+          referencedDatasetCount: 0,
+          status: tool.status,
+          version: tool.version,
+          etag: tool.etag,
+          name: tool.name,
+          description: tool.intro,
+          icon: tool.avatar,
+          author: tool.author,
+          tags: tool.tags
+        }
+      ];
+    });
+
+    const moderationInstalledTools = moderationList.map((item) => ({
+      id: item.pluginId,
+      type: 'moderation' as MarketplaceTab,
+      systemToolId: item.pluginId,
+      source: item.source,
+      enabled: Boolean(item.enabled),
+      referencedDatasetCount: 0,
+      status: item.deleted ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
+      version: item.version || '',
+      etag: item.etag || '',
+      name: { en: item.name, 'zh-CN': item.name },
+      description: item.description ? { en: item.description, 'zh-CN': item.description } : '',
+      icon: item.icon || '',
+      author: item.author || '',
+      tags: []
+    }));
+
+    const externalDatasetInstalledTools = externalDatasetList.map((item) => ({
+      id: item.pluginId,
+      type: 'externalDataset' as MarketplaceTab,
+      systemToolId: item.pluginId,
+      source: undefined as string | undefined,
+      enabled: item.installationStatus !== 'disabled',
+      referencedDatasetCount: item.referencedDatasetCount ?? 0,
+      status:
+        item.installationStatus === 'disabled' ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
+      version: item.version || '',
+      etag: item.etag || '',
+      name: item.name,
+      description: item.description ?? '',
+      icon: item.avatar || '',
+      author: '',
+      tags: []
+    }));
+
+    allSystemPluginTools.push(...moderationInstalledTools, ...externalDatasetInstalledTools);
+    const list = allSystemPluginTools.filter((tool) => tool.status !== PluginStatusEnum.Offline);
+
+    const tabErrorReasons: Record<MarketplaceTab, unknown> = {
+      tool: toolFailed ? toolsResult.reason : undefined,
+      moderation: moderationFailed ? moderationResult.reason : undefined,
+      externalDataset: externalDatasetFailed ? externalDatasetResult.reason : undefined
+    };
+
+    return {
+      ids: new Set(list.map((item) => item.id)),
+      map: new Map(list.map((item) => [item.id, item])),
+      allMap: new Map(allSystemPluginTools.map((item) => [item.id, item])),
+      list,
+      tabErrors: {
+        tool: toolFailed,
+        moderation: moderationFailed,
+        externalDataset: externalDatasetFailed
+      } as Record<MarketplaceTab, boolean>,
+      tabErrorReasons,
+      tabErrorReason:
+        tabErrorReasons.tool ?? tabErrorReasons.moderation ?? tabErrorReasons.externalDataset
+    };
+  }, [mode]);
+
+  type InstalledPluginsData = Awaited<ReturnType<typeof fetchInstalledPluginsData>>;
+  const [systemInstalledPlugins, setSystemInstalledPlugins] = useState<
+    InstalledPluginsData | undefined
+  >(undefined);
+  const systemInstalledPluginsRef = useRef<InstalledPluginsData | undefined>(undefined);
+  const [loadedInstalledTabs, setLoadedInstalledTabs] = useState<Record<MarketplaceTab, boolean>>(
+    () => createMarketplaceTabRecord(false)
   );
+  const loadedInstalledTabsRef = useRef<Record<MarketplaceTab, boolean>>(
+    createMarketplaceTabRecord(false)
+  );
+  const [installedTabErrors, setInstalledTabErrors] = useState<Record<MarketplaceTab, boolean>>(
+    () => createMarketplaceTabRecord(false)
+  );
+  const installedTabErrorsRef = useRef<Record<MarketplaceTab, boolean>>(
+    createMarketplaceTabRecord(false)
+  );
+  const [unverifiedUnknownTabs, setUnverifiedUnknownTabs] = useState<
+    Record<MarketplaceTab, boolean>
+  >(() => createMarketplaceTabRecord(false));
+  const unverifiedUnknownTabsRef = useRef<Record<MarketplaceTab, boolean>>(
+    createMarketplaceTabRecord(false)
+  );
+  const [loadingInstalledPlugins, setLoadingInstalledPlugins] = useState(false);
+  const installedLoadSeqRef = useRef(0);
+  const activeTabRef = useRef<MarketplaceTab>(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+  const notifiedTabErrorRef = useRef<Set<MarketplaceTab>>(new Set());
+
+  const loadInstalledPlugins = useCallback(
+    async ({
+      showErrorToast = false,
+      isManual = false
+    }: { showErrorToast?: boolean; isManual?: boolean } = {}) => {
+      const seq = ++installedLoadSeqRef.current;
+      setLoadingInstalledPlugins(true);
+      try {
+        const data = await fetchInstalledPluginsData();
+        if (seq !== installedLoadSeqRef.current) {
+          return {
+            ok: true as const,
+            isLatest: false as const,
+            data: undefined
+          };
+        }
+
+        const merged = mergeInstalledPluginsByTab({
+          previous: systemInstalledPluginsRef.current,
+          incoming: data
+        });
+        const nextLoaded = createMarketplaceTabRecord(false);
+        const nextUnknown = { ...unverifiedUnknownTabsRef.current };
+        MARKETPLACE_PLUGIN_TYPES.forEach((tab) => {
+          nextLoaded[tab] = loadedInstalledTabsRef.current[tab] || !merged.tabErrors[tab];
+          if (isManual && !merged.tabErrors[tab]) {
+            nextUnknown[tab] = false;
+          }
+        });
+        systemInstalledPluginsRef.current = merged;
+        loadedInstalledTabsRef.current = nextLoaded;
+        installedTabErrorsRef.current = merged.tabErrors;
+        unverifiedUnknownTabsRef.current = nextUnknown;
+
+        setSystemInstalledPlugins(merged);
+        setLoadedInstalledTabs(nextLoaded);
+        setInstalledTabErrors(merged.tabErrors);
+        setUnverifiedUnknownTabs(nextUnknown);
+
+        MARKETPLACE_PLUGIN_TYPES.forEach((tab) => {
+          if (!merged.tabErrors[tab]) {
+            notifiedTabErrorRef.current.delete(tab);
+          }
+        });
+
+        const currentTab = activeTabRef.current;
+        if (showErrorToast && merged.tabErrors[currentTab]) {
+          notifiedTabErrorRef.current.add(currentTab);
+          toast({
+            title: getErrText(
+              merged.tabErrorReasons?.[currentTab] ?? merged.tabErrorReason,
+              t('common:load_failed')
+            ),
+            status: 'error'
+          });
+        }
+
+        return {
+          ok: true as const,
+          isLatest: true as const,
+          data: merged
+        };
+      } catch (error) {
+        if (seq !== installedLoadSeqRef.current) {
+          return {
+            ok: false as const,
+            isLatest: false as const,
+            data: undefined
+          };
+        }
+
+        const nextErrors = createMarketplaceTabRecord(true);
+        installedTabErrorsRef.current = nextErrors;
+        setInstalledTabErrors(nextErrors);
+        if (showErrorToast) {
+          toast({
+            title: getErrText(error, t('common:load_failed')),
+            status: 'error'
+          });
+        }
+        return {
+          ok: false as const,
+          isLatest: true as const,
+          data: undefined
+        };
+      } finally {
+        if (seq === installedLoadSeqRef.current) {
+          setLoadingInstalledPlugins(false);
+        }
+      }
+    },
+    [fetchInstalledPluginsData, t, toast]
+  );
+
+  const loadInstalledPluginsRef = useRef(loadInstalledPlugins);
+  useEffect(() => {
+    loadInstalledPluginsRef.current = loadInstalledPlugins;
+  }, [loadInstalledPlugins]);
+
+  useEffect(() => {
+    void loadInstalledPluginsRef.current({ showErrorToast: true });
+  }, [mode]);
+
+  const mutateInstalledPlugins = useCallback(
+    (updater: (current: InstalledPluginsData | undefined) => InstalledPluginsData | undefined) => {
+      setSystemInstalledPlugins((current) => {
+        const next = updater(current);
+        systemInstalledPluginsRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const isActiveTabLoaded = loadedInstalledTabs[activeTab];
+  const isActiveTabError = installedTabErrors[activeTab];
+  const isActiveTabUnknown = unverifiedUnknownTabs[activeTab];
+  const canWriteActiveTab =
+    isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown && !isOperating;
+
+  const canWriteTabNow = useCallback(
+    (tab: MarketplaceTab) =>
+      !activeOperationRef.current &&
+      loadedInstalledTabsRef.current[tab] &&
+      !installedTabErrorsRef.current[tab] &&
+      !unverifiedUnknownTabsRef.current[tab],
+    []
+  );
+
+  const completeSinglePluginWrite = useCallback(
+    async ({
+      tab,
+      needsRefresh,
+      kind
+    }: {
+      tab: MarketplaceTab;
+      needsRefresh: boolean;
+      kind: 'install' | 'update' | 'uninstall';
+    }) => {
+      const successTitle =
+        kind === 'update'
+          ? t('common:update_success')
+          : kind === 'uninstall'
+            ? t('app:custom_plugin_uninstall_success')
+            : t('common:Success');
+
+      if (!needsRefresh) {
+        toast({
+          title: successTitle,
+          status: 'success'
+        });
+        return;
+      }
+
+      const refreshRes = await loadInstalledPlugins({ showErrorToast: false });
+      const tabRefreshed = refreshRes.isLatest && refreshRes.ok && !refreshRes.data?.tabErrors[tab];
+      if (!refreshRes.isLatest) {
+        return;
+      }
+      toast({
+        title: tabRefreshed ? successTitle : t('app:toolkit_batch_refresh_failed'),
+        status: tabRefreshed ? 'success' : 'warning'
+      });
+    },
+    [loadInstalledPlugins, t, toast]
+  );
+
+  // 切换到首载部分失败的 tab 时提醒一次；写后刷新失败由对应操作自己提示，避免重复弹窗。
+  useEffect(() => {
+    if (
+      loadedInstalledTabs[activeTab] ||
+      !installedTabErrors[activeTab] ||
+      !systemInstalledPlugins ||
+      notifiedTabErrorRef.current.has(activeTab)
+    ) {
+      return;
+    }
+    notifiedTabErrorRef.current.add(activeTab);
+    toast({
+      title: getErrText(
+        systemInstalledPlugins.tabErrorReasons?.[activeTab] ??
+          systemInstalledPlugins.tabErrorReason,
+        t('common:load_failed')
+      ),
+      status: 'error'
+    });
+  }, [activeTab, installedTabErrors, loadedInstalledTabs, systemInstalledPlugins, t, toast]);
 
   const { data: allTags = [] } = useRequest(getMarketPlaceToolTags, {
     manual: false
@@ -486,269 +834,323 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   );
 
   // Controler
-  const { runAsync: handleInstallTool } = useRequest(
+  const handleInstallTool = useCallback(
     async (tool: ToolCardItemType, version?: string) => {
-      const existingPromise = operatingPromisesRef.current.get(tool.id);
-      if (existingPromise) {
-        await existingPromise;
+      const targetType = tool.type ?? activeTabRef.current;
+      if (tool.installed || !canWriteTabNow(targetType)) {
+        return;
+      }
+      if (
+        !startOperation({
+          kind: 'install',
+          tab: targetType,
+          toolIds: new Set([tool.id]),
+          source: 'single'
+        })
+      ) {
         return;
       }
 
-      const offlineTool = systemInstalledPlugins?.allMap.get(tool.id);
+      const cachedOffline = systemInstalledPluginsRef.current?.allMap.get(tool.id);
+      const offlineTool = cachedOffline?.type === targetType ? cachedOffline : undefined;
       const shouldReinstallOfflineTool = offlineTool?.status === PluginStatusEnum.Offline;
       const updateSystemToolStatus = async (systemToolId: string, status: PluginStatusType) => {
         await putAdminUpdateSystemTool({
           id: systemToolId,
           status
         });
-        mutateInstalledPlugins((current) =>
-          updateMarketplaceInstalledPluginStatus({
+        mutateInstalledPlugins((current) => {
+          const updated = updateMarketplaceInstalledPluginStatus({
             data: current,
             pluginId: tool.id,
             status
-          })
-        );
+          });
+          return updated && current ? { ...current, ...updated } : current;
+        });
       };
 
-      const operationPromise = (async () => {
-        installingOrDeletingToolIdsDispatch.add(tool.id);
-
-        try {
-          if (mode === 'team') {
-            const downloadUrl = await getMarketplaceDownloadURL({
-              toolId: tool.id,
-              version,
-              type: tool.type
-            });
-            if (!downloadUrl) {
-              return Promise.reject(t('common:Error'));
-            }
-            await installPluginByDownloadUrl({
-              tool,
-              downloadUrl,
-              version,
-              fallbackError: t('common:Error')
-            });
-          } else if (activeTab === 'moderation' && shouldReinstallOfflineTool) {
-            try {
-              await postAdminRestoreModerationPlugin({ pluginId: tool.id });
-            } catch (err) {
-              if (err instanceof ToastHandledError) {
-                throw err;
-              }
-              const downloadUrl = await getMarketplaceDownloadURL({
-                toolId: tool.id,
-                version,
-                type: tool.type || 'moderation'
-              });
-              if (!downloadUrl) throw err;
-
-              await installPluginByDownloadUrl({
-                tool,
-                downloadUrl,
-                version,
-                fallbackError: t('common:Error')
-              });
-            }
-          } else if (activeTab === 'externalDataset' && shouldReinstallOfflineTool) {
-            try {
-              await postAdminRestoreExternalDatasetPlugin({ pluginId: tool.id });
-            } catch (err) {
-              if (err instanceof ToastHandledError) {
-                throw err;
-              }
-              const downloadUrl = await getMarketplaceDownloadURL({
-                toolId: tool.id,
-                version,
-                type: tool.type || 'externalDataset'
-              });
-              if (!downloadUrl) throw err;
-
-              await installPluginByDownloadUrl({
-                tool,
-                downloadUrl,
-                version,
-                fallbackError: t('common:Error')
-              });
-            }
-          } else if (shouldReinstallOfflineTool && offlineTool) {
-            await updateSystemToolStatus(offlineTool.systemToolId, PluginStatusEnum.Normal);
-          } else {
-            const downloadUrl = await getMarketplaceDownloadURL({
-              toolId: tool.id,
-              version,
-              type: tool.type
-            });
-            if (!downloadUrl) {
-              return Promise.reject(t('common:Error'));
-            }
-
-            await installPluginByDownloadUrl({
-              tool,
-              downloadUrl,
-              version,
-              fallbackError: t('common:Error')
-            });
-          }
-
-          if (selectedTool?.id === tool.id && shouldReinstallOfflineTool) {
-            setSelectedTool(null);
-          } else if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
-          }
-          if (
-            mode === 'team' ||
-            activeTab === 'moderation' ||
-            activeTab === 'externalDataset' ||
-            !shouldReinstallOfflineTool
-          ) {
-            await refreshInstalledPlugins();
-          }
-          toast({
-            title: t('common:Success'),
-            status: 'success'
-          });
-        } finally {
-          installingOrDeletingToolIdsDispatch.remove(tool.id);
-          operatingPromisesRef.current.delete(tool.id);
-        }
-      })();
-      operatingPromisesRef.current.set(tool.id, operationPromise);
-
-      await operationPromise;
-    },
-    {
-      manual: true
-    }
-  );
-
-  const handleUpdateTool = useCallback(
-    async (tool: ToolCardItemType, version?: string) => {
-      const existingPromise = operatingPromisesRef.current.get(tool.id);
-      if (existingPromise) {
-        await existingPromise;
-        return;
-      }
-
-      const operationPromise = (async () => {
-        updatingToolIdsDispatch.add(tool.id);
-
-        try {
-          // Get download URL
+      try {
+        if (mode === 'team') {
           const downloadUrl = await getMarketplaceDownloadURL({
             toolId: tool.id,
             version,
             type: tool.type
           });
           if (!downloadUrl) {
-            return Promise.reject(t('app:toolkit_update_failed'));
+            throw new Error(t('common:Error'));
           }
-
-          // Call install interface for update
           await installPluginByDownloadUrl({
             tool,
             downloadUrl,
             version,
-            fallbackError: t('app:toolkit_update_failed')
+            fallbackError: t('common:Error')
           });
+        } else if (targetType === 'moderation' && shouldReinstallOfflineTool) {
+          try {
+            await postAdminRestoreModerationPlugin({ pluginId: tool.id });
+          } catch (err) {
+            if (err instanceof ToastHandledError) {
+              throw err;
+            }
+            const downloadUrl = await getMarketplaceDownloadURL({
+              toolId: tool.id,
+              version,
+              type: tool.type || 'moderation'
+            });
+            if (!downloadUrl) throw err;
 
-          // If the currently selected tool is the tool to be updated, update its status
-          if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
+            await installPluginByDownloadUrl({
+              tool,
+              downloadUrl,
+              version,
+              fallbackError: t('common:Error')
+            });
           }
-          await refreshInstalledPlugins();
-        } finally {
-          updatingToolIdsDispatch.remove(tool.id);
-          operatingPromisesRef.current.delete(tool.id);
+        } else if (targetType === 'externalDataset' && shouldReinstallOfflineTool) {
+          try {
+            await postAdminRestoreExternalDatasetPlugin({ pluginId: tool.id });
+          } catch (err) {
+            if (err instanceof ToastHandledError) {
+              throw err;
+            }
+            const downloadUrl = await getMarketplaceDownloadURL({
+              toolId: tool.id,
+              version,
+              type: tool.type || 'externalDataset'
+            });
+            if (!downloadUrl) throw err;
+
+            await installPluginByDownloadUrl({
+              tool,
+              downloadUrl,
+              version,
+              fallbackError: t('common:Error')
+            });
+          }
+        } else if (shouldReinstallOfflineTool && offlineTool) {
+          await updateSystemToolStatus(offlineTool.systemToolId, PluginStatusEnum.Normal);
+        } else {
+          const downloadUrl = await getMarketplaceDownloadURL({
+            toolId: tool.id,
+            version,
+            type: tool.type
+          });
+          if (!downloadUrl) {
+            throw new Error(t('common:Error'));
+          }
+
+          await installPluginByDownloadUrl({
+            tool,
+            downloadUrl,
+            version,
+            fallbackError: t('common:Error')
+          });
         }
-      })();
 
-      operatingPromisesRef.current.set(tool.id, operationPromise);
-      await operationPromise;
+        setSelectedTool((prev) => {
+          if (!prev || prev.id !== tool.id) return prev;
+          return shouldReinstallOfflineTool ? null : { ...prev, installed: true, update: false };
+        });
+        await completeSinglePluginWrite({
+          tab: targetType,
+          needsRefresh:
+            mode === 'team' ||
+            targetType === 'moderation' ||
+            targetType === 'externalDataset' ||
+            !shouldReinstallOfflineTool,
+          kind: 'install'
+        });
+      } catch (error) {
+        if (!(error instanceof ToastHandledError)) {
+          toast({
+            title: getErrText(error, t('common:Error')),
+            status: 'error'
+          });
+        }
+      } finally {
+        endOperation();
+      }
     },
-    [installPluginByDownloadUrl, updatingToolIdsDispatch, selectedTool, refreshInstalledPlugins, t]
+    [
+      canWriteTabNow,
+      completeSinglePluginWrite,
+      endOperation,
+      installPluginByDownloadUrl,
+      mode,
+      mutateInstalledPlugins,
+      startOperation,
+      t,
+      toast
+    ]
   );
 
-  const { runAsync: handleSingleUpdateTool } = useRequest(
-    (tool: ToolCardItemType, version?: string) => handleUpdateTool(tool, version),
-    {
-      manual: true,
-      successToast: t('common:update_success')
-    }
-  );
-
-  const { runAsync: handleUninstallTool } = useRequest(
-    async (tool: ToolCardItemType) => {
-      const existingPromise = operatingPromisesRef.current.get(tool.id);
-      if (existingPromise) {
-        await existingPromise;
+  const handleUpdateTool = useCallback(
+    async (tool: ToolCardItemType, version?: string) => {
+      const targetType = tool.type ?? activeTabRef.current;
+      if (!tool.installed || !tool.update || !canWriteTabNow(targetType)) {
+        return;
+      }
+      if (
+        !startOperation({
+          kind: 'update',
+          tab: targetType,
+          toolIds: new Set([tool.id]),
+          source: 'single'
+        })
+      ) {
         return;
       }
 
-      const targetType = tool.type ?? activeTab;
-      const installedTool =
-        systemInstalledPlugins?.list.find(
-          (item) => item.id === tool.id && item.type === targetType
-        ) ?? systemInstalledPlugins?.map.get(tool.id);
+      try {
+        // Get download URL
+        const downloadUrl = await getMarketplaceDownloadURL({
+          toolId: tool.id,
+          version,
+          type: tool.type
+        });
+        if (!downloadUrl) {
+          return Promise.reject(t('app:toolkit_update_failed'));
+        }
+
+        // Call install interface for update
+        await installPluginByDownloadUrl({
+          tool,
+          downloadUrl,
+          version,
+          fallbackError: t('app:toolkit_update_failed')
+        });
+
+        // If the currently selected tool is the tool to be updated, update its status
+        setSelectedTool((prev) =>
+          prev && prev.id === tool.id ? { ...prev, installed: true, update: false } : prev
+        );
+        await completeSinglePluginWrite({
+          tab: targetType,
+          needsRefresh: true,
+          kind: 'update'
+        });
+      } finally {
+        endOperation();
+      }
+    },
+    [
+      canWriteTabNow,
+      completeSinglePluginWrite,
+      endOperation,
+      installPluginByDownloadUrl,
+      startOperation,
+      t
+    ]
+  );
+
+  const handleSingleUpdateTool = useCallback(
+    async (tool: ToolCardItemType, version?: string) => {
+      try {
+        await handleUpdateTool(tool, version);
+      } catch (error) {
+        if (!(error instanceof ToastHandledError)) {
+          toast({
+            title: getErrText(error, t('app:toolkit_update_failed')),
+            status: 'error'
+          });
+        }
+      }
+    },
+    [handleUpdateTool, t, toast]
+  );
+
+  const handleUninstallTool = useCallback(
+    async (tool: ToolCardItemType) => {
+      const targetType = tool.type ?? activeTabRef.current;
+      if (!tool.installed || !canWriteTabNow(targetType)) {
+        return;
+      }
+
+      const installedTool = systemInstalledPluginsRef.current?.list.find(
+        (item) => item.id === tool.id && item.type === targetType
+      );
       const systemToolId = tool.associatedPluginId || installedTool?.systemToolId;
       if (!systemToolId) return;
 
-      const operationPromise = (async () => {
-        installingOrDeletingToolIdsDispatch.add(tool.id);
+      if (
+        !startOperation({
+          kind: 'uninstall',
+          tab: targetType,
+          toolIds: new Set([tool.id]),
+          source: 'single'
+        })
+      ) {
+        return;
+      }
 
-        try {
-          if (activeTab === 'moderation') {
-            await postAdminDeleteModerationPlugin({
+      try {
+        if (targetType === 'moderation') {
+          await postAdminDeleteModerationPlugin({
+            pluginId: tool.id,
+            ...(installedTool?.source ? { source: installedTool.source } : {})
+          });
+        } else if (targetType === 'externalDataset') {
+          await postAdminDisableExternalDatasetPlugin({
+            pluginId: tool.id
+          });
+        } else if (mode === 'team') {
+          await deleteTeamPlugin({
+            pluginId: systemToolId
+          });
+        } else {
+          await putAdminUpdateSystemTool({
+            id: systemToolId,
+            status: PluginStatusEnum.Offline
+          });
+          mutateInstalledPlugins((current) => {
+            const updated = updateMarketplaceInstalledPluginStatus({
+              data: current,
               pluginId: tool.id,
-              ...(installedTool?.source ? { source: installedTool.source } : {})
-            });
-          } else if (activeTab === 'externalDataset') {
-            await postAdminDisableExternalDatasetPlugin({
-              pluginId: tool.id
-            });
-          } else if (mode === 'team') {
-            await deleteTeamPlugin({
-              pluginId: systemToolId
-            });
-          } else {
-            await putAdminUpdateSystemTool({
-              id: systemToolId,
               status: PluginStatusEnum.Offline
             });
-            mutateInstalledPlugins((current) =>
-              updateMarketplaceInstalledPluginStatus({
-                data: current,
-                pluginId: tool.id,
-                status: PluginStatusEnum.Offline
-              })
-            );
-          }
-
-          if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: false, update: false } : null));
-          }
-          if (mode === 'team' || activeTab === 'moderation' || activeTab === 'externalDataset') {
-            await refreshInstalledPlugins();
-          }
-        } finally {
-          installingOrDeletingToolIdsDispatch.remove(tool.id);
-          operatingPromisesRef.current.delete(tool.id);
+            return updated && current ? { ...current, ...updated } : current;
+          });
         }
-      })();
 
-      operatingPromisesRef.current.set(tool.id, operationPromise);
-      await operationPromise;
+        setSelectedTool((prev) =>
+          prev && prev.id === tool.id ? { ...prev, installed: false, update: false } : prev
+        );
+        await completeSinglePluginWrite({
+          tab: targetType,
+          needsRefresh:
+            mode === 'team' || targetType === 'moderation' || targetType === 'externalDataset',
+          kind: 'uninstall'
+        });
+      } catch (error) {
+        if (!(error instanceof ToastHandledError)) {
+          toast({
+            title: getErrText(error, t('common:Error')),
+            status: 'error'
+          });
+        }
+      } finally {
+        endOperation();
+      }
     },
-    {
-      manual: true,
-      successToast: t('app:custom_plugin_uninstall_success')
-    }
+    [
+      canWriteTabNow,
+      completeSinglePluginWrite,
+      endOperation,
+      mode,
+      mutateInstalledPlugins,
+      startOperation,
+      t,
+      toast
+    ]
   );
 
   const openMarketplaceUninstallConfirm = useCallback(
     (tool: ToolCardItemType) => {
-      const toolName = selectPluginText(tool.name, i18n.language) || tool.id;
       const targetType = tool.type ?? activeTab;
+      if (!tool.installed || !canWriteTabNow(targetType)) {
+        return;
+      }
+      const toolName = selectPluginText(tool.name, i18n.language) || tool.id;
       const installedTool = systemInstalledPlugins?.list.find(
         (item) => item.id === tool.id && item.type === targetType
       );
@@ -790,6 +1192,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
     },
     [
       activeTab,
+      canWriteTabNow,
       handleUninstallTool,
       i18n.language,
       openUninstallConfirm,
@@ -878,107 +1281,348 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         };
       });
 
-    return updatableList;
-  }, [systemInstalledPlugins, marketplaceVersions, i18n.language, activeTab]);
+    return isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown ? updatableList : [];
+  }, [
+    systemInstalledPlugins,
+    marketplaceVersions,
+    i18n.language,
+    activeTab,
+    isActiveTabLoaded,
+    isActiveTabError,
+    isActiveTabUnknown
+  ]);
 
-  const { runAsync: handleBatchUpdate, loading: isBatchUpdating } = useRequest(
-    async (toolIds: string[]) => {
-      if (toolIds.length === 0) return [];
-
-      // 1. Batch get download URLs
-      const downloadUrls = await getMarketplaceDownloadURLs(toolIds, activeTab);
-      if (
-        downloadUrls.length !== toolIds.length ||
-        downloadUrls.some((url) => typeof url !== 'string' || !url)
-      ) {
-        return Promise.reject(t('app:toolkit_update_failed'));
-      }
-
-      const updatableToolMap = new Map(updatableTools.map((tool) => [tool.id, tool]));
-      const selectedTools = toolIds
-        .map((id) => updatableToolMap.get(id))
-        .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool));
-
-      // 2. Batch install (update)
-      let failures: ReturnType<typeof getBatchUpdateFailures> = [];
+  const executeBatchInstallOrUpdate = useCallback(
+    async ({
+      tab,
+      toolIds,
+      tools: targetTools,
+      fallbackError
+    }: {
+      tab: MarketplaceTab;
+      toolIds: string[];
+      tools: ToolCardItemType[];
+      fallbackError: string;
+    }): Promise<BatchInstallExecutionResult> => {
       if (mode === 'team') {
-        try {
-          const installResult = await installTeamPluginWithUrl({
-            downloadUrls,
-            plugins: selectedTools.map((tool) => ({
-              pluginId: tool.id,
-              version: tool.version || '',
-              etag: tool.etag || '',
-              marketplaceToolId: tool.id
-            }))
-          });
-          failures = installResult?.failed
-            ? getBatchUpdateFailures({
-                toolIds,
-                downloadUrls,
-                installResult,
-                language: i18n.language
-              })
-            : [];
-        } catch (error) {
-          if (error instanceof ToastHandledError) {
-            throw error;
-          }
-          const failed = parseTeamInstallFailure(error);
-          if (!failed) throw error;
-          failures = getBatchUpdateFailures({
-            toolIds,
-            downloadUrls,
-            installResult: { failed },
-            language: i18n.language
-          });
-        }
-      } else {
-        const installResult = await intallPluginWithUrl({ downloadUrls });
-        failures = getBatchUpdateFailures({
+        const batches = buildTeamPluginInstallBatches({
+          marketplaceUrl,
           toolIds,
-          downloadUrls,
-          installResult,
-          language: i18n.language
+          tools: targetTools,
+          type: tab
+        });
+        if (batches.length === 0) {
+          return Promise.reject(fallbackError);
+        }
+        return executeTeamBatchPluginInstall({
+          batches,
+          installBatch: installTeamPluginWithUrl,
+          language: i18n.language,
+          fallbackError
         });
       }
 
-      const summary = summarizeBatchUpdateResult({
-        totalCount: toolIds.length,
-        failures
+      const downloadUrls = buildMarketplaceBatchDownloadUrls({
+        marketplaceUrl,
+        toolIds,
+        type: tab
+      });
+      if (downloadUrls.length === 0) {
+        return Promise.reject(fallbackError);
+      }
+
+      return executeAdminBatchPluginInstall({
+        downloadUrls,
+        toolIds,
+        installAdmin: intallPluginWithUrl,
+        language: i18n.language,
+        fallbackError
+      });
+    },
+    [i18n.language, marketplaceUrl, mode]
+  );
+
+  const runAndFinalizeBatchInstall = useCallback(
+    async ({
+      tab,
+      toolIds,
+      tools: targetTools,
+      fallbackError,
+      successToastTitle
+    }: {
+      tab: MarketplaceTab;
+      toolIds: string[];
+      tools: ToolCardItemType[];
+      fallbackError: string;
+      successToastTitle: string;
+    }) => {
+      const execution = await executeBatchInstallOrUpdate({
+        tab,
+        toolIds,
+        tools: targetTools,
+        fallbackError
       });
 
-      // 3. Refresh installed plugins list when any item succeeded
-      if (summary.status !== 'error') {
-        await refreshInstalledPlugins();
+      const refreshResult = execution.needsRefresh
+        ? await loadInstalledPlugins({ showErrorToast: false })
+        : { ok: true as const, isLatest: true as const, data: undefined };
+      const tabRefreshed =
+        !execution.needsRefresh ||
+        (refreshResult.isLatest && refreshResult.ok && !refreshResult.data?.tabErrors[tab]);
+
+      // 仅对回执未知项做正向版本+ETag 核对；证据不足时标记当前页签待确认并禁止直接重发。
+      const { confirmedCount: unknownConfirmedCount, unresolvedUnknownIds } =
+        reconcileUnknownBatchTools({
+          targetTools,
+          tab,
+          unknownToolIds: execution.unknownToolIds,
+          refreshedList: tabRefreshed ? systemInstalledPluginsRef.current?.list : undefined
+        });
+
+      const hasUnresolvedUnknown = unresolvedUnknownIds.length > 0;
+      if (hasUnresolvedUnknown) {
+        const nextUnknown = {
+          ...unverifiedUnknownTabsRef.current,
+          [tab]: true
+        };
+        unverifiedUnknownTabsRef.current = nextUnknown;
+        setUnverifiedUnknownTabs(nextUnknown);
       }
 
-      // 4. Show toast and close drawer only on full success
-      if (summary.status === 'success') {
-        setShowBatchUpdateDrawer(false);
+      const allFailures = [
+        ...execution.failed,
+        ...execution.unexecutedToolIds.map((toolId) => ({
+          toolId,
+          reason: t('app:toolkit_batch_unexecuted')
+        }))
+      ];
+      const firstReason = allFailures[0]?.reason ?? execution.errorReason;
+
+      if (hasUnresolvedUnknown) {
         toast({
-          title: t('common:update_success'),
+          title: t('app:toolkit_batch_status_unknown'),
+          description: execution.errorReason,
+          status: 'warning'
+        });
+      } else if (!tabRefreshed) {
+        toast({
+          title: t('app:toolkit_batch_refresh_failed'),
+          description: allFailures.length > 0 ? firstReason : undefined,
+          status: 'warning'
+        });
+      } else if (allFailures.length === 0) {
+        toast({
+          title: successToastTitle,
           status: 'success'
         });
-      } else if (summary.status === 'partial') {
+      } else if (execution.confirmedSuccessCount + unknownConfirmedCount > 0) {
         toast({
           title: t('common:batch_partial_failed'),
-          description: summary.firstReason,
+          description: firstReason,
           status: 'warning'
         });
       } else {
         toast({
-          title: summary.firstReason || t('app:toolkit_update_failed'),
+          title: firstReason || fallbackError,
           status: 'error'
         });
       }
 
-      return failures;
+      return { tabRefreshed, allFailures, hasUnresolvedUnknown };
     },
-    {
-      manual: true
-    }
+    [executeBatchInstallOrUpdate, loadInstalledPlugins, t, toast]
   );
+
+  const selectedToolIdSet = useMemo(() => new Set(selectedToolIds), [selectedToolIds]);
+  const selectableTools = useMemo(
+    () =>
+      isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown
+        ? displayTools.filter((tool) => !tool.installed || Boolean(tool.update))
+        : [],
+    [displayTools, isActiveTabError, isActiveTabLoaded, isActiveTabUnknown]
+  );
+  const selectableToolIds = useMemo(
+    () => selectableTools.map((tool) => tool.id),
+    [selectableTools]
+  );
+  const selectableToolIdSet = useMemo(() => new Set(selectableToolIds), [selectableToolIds]);
+  const selectedTools = useMemo(
+    () => selectableTools.filter((tool) => selectedToolIdSet.has(tool.id)),
+    [selectableTools, selectedToolIdSet]
+  );
+  const installableSelectedTools = useMemo(
+    () => selectedTools.filter((tool) => !tool.installed),
+    [selectedTools]
+  );
+  const updatableSelectedTools = useMemo(
+    () => selectedTools.filter((tool) => tool.installed && Boolean(tool.update)),
+    [selectedTools]
+  );
+  const batchOperableSelectedTools = useMemo(
+    () => [...installableSelectedTools, ...updatableSelectedTools],
+    [installableSelectedTools, updatableSelectedTools]
+  );
+  const isAllSelected = useMemo(
+    () =>
+      selectableToolIds.length > 0 && selectableToolIds.every((id) => selectedToolIdSet.has(id)),
+    [selectableToolIds, selectedToolIdSet]
+  );
+  const isIndeterminate = batchOperableSelectedTools.length > 0 && !isAllSelected;
+  const batchOperationLabel = useMemo(() => {
+    if (installableSelectedTools.length > 0 && updatableSelectedTools.length > 0) {
+      return t('app:toolkit_batch_install_update');
+    }
+    if (updatableSelectedTools.length > 0) {
+      return t('app:toolkit_batch_update');
+    }
+    return t('app:toolkit_batch_install');
+  }, [installableSelectedTools.length, t, updatableSelectedTools.length]);
+
+  const onToggleSelectTool = useCallback(
+    (toolId: string) => {
+      if (!canWriteActiveTab || !selectableToolIdSet.has(toolId)) return;
+      updateSelectedToolIds((prev) =>
+        prev.includes(toolId) ? prev.filter((id) => id !== toolId) : [...prev, toolId]
+      );
+    },
+    [canWriteActiveTab, selectableToolIdSet, updateSelectedToolIds]
+  );
+
+  const onSelectAllTools = useCallback(
+    (checked: boolean) => {
+      if (!canWriteActiveTab) return;
+      updateSelectedToolIds(() => (checked ? [...selectableToolIds] : []));
+    },
+    [canWriteActiveTab, selectableToolIds, updateSelectedToolIds]
+  );
+
+  const handleBatchInstallOrUpdate = useCallback(async () => {
+    const currentTab = activeTabRef.current;
+    if (batchOperableSelectedTools.length === 0 || !canWriteTabNow(currentTab)) return;
+
+    const submitEpoch = selectionEpochRef.current;
+    const targetTools = batchOperableSelectedTools;
+    const toolIds = targetTools.map((tool) => tool.id);
+    const hasInstallTarget = targetTools.some((tool) => !tool.installed);
+    const hasUpdateTarget = targetTools.some((tool) => Boolean(tool.installed && tool.update));
+    const fallbackError =
+      hasUpdateTarget && !hasInstallTarget ? t('app:toolkit_update_failed') : t('common:Error');
+
+    if (
+      !startOperation({
+        kind: hasUpdateTarget && !hasInstallTarget ? 'update' : 'install',
+        tab: currentTab,
+        toolIds: new Set(toolIds),
+        source: 'list'
+      })
+    ) {
+      return;
+    }
+
+    try {
+      const { tabRefreshed, allFailures, hasUnresolvedUnknown } = await runAndFinalizeBatchInstall({
+        tab: currentTab,
+        toolIds,
+        tools: targetTools,
+        fallbackError,
+        successToastTitle: t('common:Success')
+      });
+      const failedIds = allFailures.map((item) => item.toolId);
+      const failedIdSet = new Set(failedIds);
+
+      if (tabRefreshed && !hasUnresolvedUnknown) {
+        setSelectedTool((prev) =>
+          prev && toolIds.includes(prev.id) && !failedIdSet.has(prev.id)
+            ? { ...prev, installed: true, update: false }
+            : prev
+        );
+      }
+
+      if (selectionEpochRef.current === submitEpoch) {
+        if (!tabRefreshed || hasUnresolvedUnknown) {
+          updateSelectedToolIds(() => []);
+        } else if (failedIds.length === 0) {
+          updateSelectedToolIds(() => []);
+          setIsBatchMode(false);
+        } else {
+          updateSelectedToolIds(() => failedIds);
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof ToastHandledError)) {
+        toast({
+          title: getErrText(error, fallbackError),
+          status: 'error'
+        });
+      }
+    } finally {
+      endOperation();
+    }
+  }, [
+    batchOperableSelectedTools,
+    canWriteTabNow,
+    endOperation,
+    runAndFinalizeBatchInstall,
+    startOperation,
+    t,
+    toast,
+    updateSelectedToolIds
+  ]);
+
+  const handleBatchUpdate = useCallback(
+    async (requestedToolIds: string[]) => {
+      const currentTab = activeTabRef.current;
+      if (!canWriteTabNow(currentTab)) {
+        return { failures: [], allSucceeded: false };
+      }
+      const requestedSet = new Set(requestedToolIds);
+      const targetTools = updatableTools.filter((tool) => requestedSet.has(tool.id));
+      if (targetTools.length === 0) {
+        return { failures: [], allSucceeded: false };
+      }
+
+      const targetToolIds = targetTools.map((tool) => tool.id);
+      if (
+        !startOperation({
+          kind: 'update',
+          tab: currentTab,
+          toolIds: new Set(targetToolIds),
+          source: 'drawer'
+        })
+      ) {
+        return { failures: [], allSucceeded: false };
+      }
+
+      try {
+        const { tabRefreshed, allFailures, hasUnresolvedUnknown } =
+          await runAndFinalizeBatchInstall({
+            tab: currentTab,
+            toolIds: targetToolIds,
+            tools: targetTools,
+            fallbackError: t('app:toolkit_update_failed'),
+            successToastTitle: t('common:update_success')
+          });
+
+        return {
+          failures: allFailures,
+          allSucceeded: allFailures.length === 0 && tabRefreshed && !hasUnresolvedUnknown
+        };
+      } finally {
+        endOperation();
+      }
+    },
+    [canWriteTabNow, endOperation, runAndFinalizeBatchInstall, startOperation, t, updatableTools]
+  );
+
+  const activeSelectedTool = useMemo(() => {
+    if (!selectedTool) return null;
+    const targetType = selectedTool.type ?? activeTab;
+    return (
+      displayTools.find(
+        (tool) => tool.id === selectedTool.id && (tool.type ?? activeTab) === targetType
+      ) ?? selectedTool
+    );
+  }, [activeTab, displayTools, selectedTool]);
 
   if (toolsError && !loadingTools) {
     return (
@@ -1070,21 +1714,32 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           )}
 
           <Box
-            h={showCompactSearch ? '90px' : '0'}
+            h={showCompactSearch ? ['auto', '90px'] : '0'}
             overflow={'hidden'}
             position={'absolute'}
             bg={'white'}
             right={0}
             left={0}
             roundedTop={'md'}
-            px={8}
+            px={[4, 8]}
+            pb={showCompactSearch ? [3, 0] : 0}
+            borderBottom={showCompactSearch ? ['1px solid', 'none'] : 'none'}
+            borderColor={'myGray.150'}
           >
             <Box
               opacity={showCompactSearch ? 1 : 0}
               transition={'opacity 0.15s ease-out'}
               pointerEvents={showCompactSearch ? 'auto' : 'none'}
             >
-              <Flex mt={2} pt={4} alignItems={'center'}>
+              <Flex
+                mt={[0, 2]}
+                pt={[3, 4]}
+                pr={[10, 0]}
+                alignItems={'center'}
+                flexWrap={['wrap', 'nowrap']}
+                rowGap={2}
+                columnGap={[2, 0]}
+              >
                 {mode === 'admin' && (
                   <Flex
                     p={'2px'}
@@ -1093,14 +1748,18 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     border={'1px solid'}
                     borderColor={'myGray.200'}
                     alignItems={'center'}
-                    mr={3}
-                    flexShrink={0}
+                    mr={[0, 3]}
+                    maxW={'full'}
+                    minW={0}
+                    overflowX={'auto'}
+                    flexShrink={[1, 0]}
                     userSelect={'none'}
                   >
                     <Button
                       size={'xs'}
                       h={'26px'}
                       px={3}
+                      flexShrink={0}
                       borderRadius={'4px'}
                       fontSize={'12px'}
                       fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
@@ -1116,6 +1775,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       size={'xs'}
                       h={'26px'}
                       px={3}
+                      flexShrink={0}
                       borderRadius={'4px'}
                       fontSize={'12px'}
                       fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
@@ -1131,6 +1791,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       size={'xs'}
                       h={'26px'}
                       px={3}
+                      flexShrink={0}
                       borderRadius={'4px'}
                       fontSize={'12px'}
                       fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
@@ -1147,8 +1808,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 <Flex
                   alignItems={'center'}
                   transition={'all 0.3s'}
-                  w={isSearchExpanded ? '320px' : 'auto'}
-                  mr={4}
+                  w={isSearchExpanded ? ['full', '320px'] : 'auto'}
+                  mr={[0, 4]}
                   flexShrink={0}
                 >
                   {isSearchExpanded ? (
@@ -1208,7 +1869,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     </Flex>
                   )}
                 </Flex>
-                <Box overflow={'auto'} mr={6} mb={-1}>
+                <Box flex={['1 1 160px', 1]} minW={0} overflow={'auto'} mr={[0, 3]} mb={[0, -1]}>
                   {activeTab === 'tool' ? (
                     <ToolTagFilterBox
                       tags={allTags}
@@ -1249,12 +1910,33 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     </Flex>
                   )}
                 </Box>
+                <Button
+                  size={'sm'}
+                  mr={[0, 10]}
+                  ml={['auto', 0]}
+                  flexShrink={0}
+                  variant={'grayBase'}
+                  px={'14px'}
+                  iconSpacing={'6px'}
+                  {...(isBatchMode && {
+                    color: 'primary.600',
+                    bg: 'primary.50',
+                    _hover: {
+                      color: 'primary.600',
+                      bg: 'primary.100'
+                    }
+                  })}
+                  leftIcon={<MyIcon name={'common/checkSquareBroken'} w={'16px'} h={'16px'} />}
+                  onClick={handleToggleBatchMode}
+                >
+                  {t('app:toolkit_batch_install')}
+                </Button>
               </Flex>
             </Box>
           </Box>
         </Box>
 
-        <ScrollList {...scrollProps} flex={1} pb={3}>
+        <ScrollList {...scrollProps} flex={1} pb={isBatchMode ? 20 : 3}>
           <VStack ref={heroSectionRef} w={'full'} gap={8} px={8} pt={4} pb={8} mt={8}>
             <Box
               position={'relative'}
@@ -1298,12 +1980,15 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 borderColor={'myGray.200'}
                 alignItems={'center'}
                 gap={1}
+                maxW={'full'}
+                overflowX={'auto'}
                 userSelect={'none'}
               >
                 <Button
                   size={'sm'}
                   h={'28px'}
                   px={4}
+                  flexShrink={0}
                   borderRadius={'6px'}
                   fontSize={'13px'}
                   fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
@@ -1319,6 +2004,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   size={'sm'}
                   h={'28px'}
                   px={4}
+                  flexShrink={0}
                   borderRadius={'6px'}
                   fontSize={'13px'}
                   fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
@@ -1334,6 +2020,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   size={'sm'}
                   h={'28px'}
                   px={4}
+                  flexShrink={0}
                   borderRadius={'6px'}
                   fontSize={'13px'}
                   fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
@@ -1383,12 +2070,14 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               mt={2}
               mb={4}
               alignItems={'center'}
+              flexWrap={'wrap'}
+              gap={3}
               opacity={showCompactSearch ? 0 : 1}
               transition={'opacity 0.15s ease-out'}
               pointerEvents={showCompactSearch ? 'none' : 'auto'}
               userSelect={'none'}
             >
-              <Box flex={'1'} overflow={'auto'} mb={-1}>
+              <Box flex={'1 1 280px'} minW={0} overflow={'auto'} mb={-1}>
                 {activeTab === 'tool' ? (
                   <ToolTagFilterBox
                     tags={allTags}
@@ -1429,19 +2118,73 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   </Flex>
                 )}
               </Box>
-              <Checkbox
-                size={'sm'}
-                isChecked={installedFilter}
-                onChange={(event) => setInstalledFilter(event.target.checked)}
-                whiteSpace={'nowrap'}
-                fontSize={'12px'}
-                lineHeight={'16px'}
-                fontWeight={'medium'}
-                letterSpacing={'0.5px'}
-              >
-                {t('marketplace:toolkit_uninstalled_only')}
-              </Checkbox>
+              <Flex alignItems={'center'} gap={3} flexShrink={0} ml={'auto'}>
+                <Checkbox
+                  size={'sm'}
+                  isChecked={installedFilter}
+                  onChange={(event) => {
+                    setInstalledFilter(event.target.checked);
+                  }}
+                  whiteSpace={'nowrap'}
+                  fontSize={'12px'}
+                  lineHeight={'16px'}
+                  fontWeight={'medium'}
+                  letterSpacing={'0.5px'}
+                >
+                  {t('marketplace:toolkit_uninstalled_only')}
+                </Checkbox>
+                <Button
+                  size={'sm'}
+                  variant={'grayBase'}
+                  px={'14px'}
+                  iconSpacing={'6px'}
+                  {...(isBatchMode && {
+                    color: 'primary.600',
+                    bg: 'primary.50',
+                    _hover: {
+                      color: 'primary.600',
+                      bg: 'primary.100'
+                    }
+                  })}
+                  leftIcon={<MyIcon name={'common/checkSquareBroken'} w={'16px'} h={'16px'} />}
+                  onClick={handleToggleBatchMode}
+                >
+                  {t('app:toolkit_batch_install')}
+                </Button>
+              </Flex>
             </Flex>
+            {!loadingInstalledPlugins && (isActiveTabUnknown || isActiveTabError) && (
+              <Flex
+                mb={4}
+                px={4}
+                py={2.5}
+                borderRadius={'md'}
+                bg={isActiveTabUnknown ? 'orange.50' : 'red.50'}
+                border={'1px solid'}
+                borderColor={isActiveTabUnknown ? 'orange.200' : 'red.200'}
+                alignItems={'center'}
+                justifyContent={'space-between'}
+                gap={3}
+              >
+                <Text fontSize={'sm'} color={isActiveTabUnknown ? 'orange.700' : 'red.600'}>
+                  {isActiveTabUnknown
+                    ? t('app:toolkit_batch_status_unknown')
+                    : isActiveTabLoaded
+                      ? t('app:toolkit_batch_refresh_failed')
+                      : t('common:load_failed')}
+                </Text>
+                <Button
+                  size={'xs'}
+                  variant={'whiteBase'}
+                  isLoading={loadingInstalledPlugins}
+                  onClick={() =>
+                    void loadInstalledPlugins({ showErrorToast: true, isManual: true })
+                  }
+                >
+                  {t('common:refresh')}
+                </Button>
+              </Flex>
+            )}
             {displayTools.length > 0 ? (
               <Grid
                 gridTemplateColumns={TOOL_GRID_TEMPLATE_COLUMNS}
@@ -1449,6 +2192,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 alignItems={'stretch'}
               >
                 {displayTools.map((tool) => {
+                  const canSelect = selectableToolIdSet.has(tool.id);
                   return (
                     <ToolCard
                       key={tool.id}
@@ -1457,14 +2201,35 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       variant="marketplace"
                       isInstallingOrDeleting={installingOrDeletingToolIds.has(tool.id)}
                       isUpdating={updatingToolIds.has(tool.id)}
-                      onInstall={() => handleInstallTool(tool)}
-                      onDelete={() => {
-                        openMarketplaceUninstallConfirm(tool);
-                        return Promise.resolve();
-                      }}
-                      onUpdate={() => handleSingleUpdateTool(tool)}
+                      onInstall={
+                        canWriteActiveTab && !tool.installed
+                          ? () => handleInstallTool(tool)
+                          : undefined
+                      }
+                      onDelete={
+                        canWriteActiveTab && tool.installed
+                          ? () => {
+                              openMarketplaceUninstallConfirm(tool);
+                              return Promise.resolve();
+                            }
+                          : undefined
+                      }
+                      onUpdate={
+                        canWriteActiveTab && tool.installed && tool.update
+                          ? () => handleSingleUpdateTool(tool)
+                          : undefined
+                      }
                       onClickCard={() => setSelectedTool(tool)}
-                      showActionButton={!tool.installed}
+                      showActionButton={!tool.installed && canWriteActiveTab}
+                      isBatchMode={isBatchMode}
+                      isSelected={selectedToolIdSet.has(tool.id)}
+                      canSelect={canSelect && !isOperating}
+                      disabledSelectTip={
+                        tool.installed && !tool.update
+                          ? t('marketplace:toolkit_already_installed_tip')
+                          : undefined
+                      }
+                      onToggleSelect={() => onToggleSelectTool(tool.id)}
                     />
                   );
                 })}
@@ -1474,28 +2239,60 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             )}
           </Box>
         </ScrollList>
+        {isBatchMode && (
+          <BatchActionBar
+            isAllSelected={isAllSelected}
+            isIndeterminate={isIndeterminate}
+            selectedCount={batchOperableSelectedTools.length}
+            isSelectAllDisabled={!canWriteActiveTab || selectableToolIds.length === 0}
+            onSelectAll={onSelectAllTools}
+            actions={
+              <Button
+                size={'sm'}
+                variant={'primary'}
+                isLoading={isBatchListOperating}
+                isDisabled={batchOperableSelectedTools.length === 0 || isOperating}
+                onClick={() => void handleBatchInstallOrUpdate()}
+              >
+                {batchOperationLabel}
+              </Button>
+            }
+          />
+        )}
       </MyBox>
 
-      {!!selectedTool && (
+      {!!activeSelectedTool && (
         <ToolDetailDrawer
           onClose={() => setSelectedTool(null)}
-          selectedTool={selectedTool}
+          selectedTool={activeSelectedTool}
           showPoint={false}
-          onToggleInstall={(_, version) => handleInstallTool(selectedTool, version)}
-          onDelete={() => {
-            openMarketplaceUninstallConfirm(selectedTool);
-            return Promise.resolve();
-          }}
-          onUpdate={(version) => handleSingleUpdateTool(selectedTool, version)}
-          isUpdating={updatingToolIds.has(selectedTool.id)}
-          isLoading={installingOrDeletingToolIds.has(selectedTool.id)}
+          onToggleInstall={
+            canWriteActiveTab && !activeSelectedTool.installed
+              ? (_, version) => handleInstallTool(activeSelectedTool, version)
+              : undefined
+          }
+          onDelete={
+            canWriteActiveTab && activeSelectedTool.installed
+              ? () => {
+                  openMarketplaceUninstallConfirm(activeSelectedTool);
+                  return Promise.resolve();
+                }
+              : undefined
+          }
+          onUpdate={
+            canWriteActiveTab && activeSelectedTool.installed && activeSelectedTool.update
+              ? (version) => handleSingleUpdateTool(activeSelectedTool, version)
+              : undefined
+          }
+          isUpdating={updatingToolIds.has(activeSelectedTool.id)}
+          isLoading={installingOrDeletingToolIds.has(activeSelectedTool.id)}
           mode="admin"
-          showActionButton={!selectedTool.installed}
+          showActionButton={canWriteActiveTab && !activeSelectedTool.installed}
           onFetchDetail={async (toolId: string, version?: string) =>
-            await getMarketplaceToolDetail({ toolId, version, type: selectedTool.type })
+            await getMarketplaceToolDetail({ toolId, version, type: activeSelectedTool.type })
           }
           onFetchVersions={(toolId?: string) =>
-            getMarketplaceToolVersions(toolId, selectedTool.type)
+            getMarketplaceToolVersions(toolId, activeSelectedTool.type)
           }
         />
       )}
@@ -1508,9 +2305,20 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           onBatchUpdate={handleBatchUpdate}
           onUpdate={handleUpdateTool}
           onDelete={openMarketplaceUninstallConfirm}
-          isBatchUpdating={isBatchUpdating}
-          singleUpdatingToolIds={updatingToolIds}
-          deletingToolIds={installingOrDeletingToolIds}
+          isBatchUpdating={isBatchUpdateOperating}
+          isOperating={isOperating}
+          refreshAlertText={
+            isActiveTabUnknown
+              ? t('app:toolkit_batch_status_unknown')
+              : isActiveTabError
+                ? isActiveTabLoaded
+                  ? t('app:toolkit_batch_refresh_failed')
+                  : t('common:load_failed')
+                : undefined
+          }
+          onRefresh={() => void loadInstalledPlugins({ showErrorToast: true, isManual: true })}
+          isRefreshing={loadingInstalledPlugins}
+          canDeleteTool={(tool) => canWriteActiveTab && Boolean(tool.installed)}
           onFetchDetail={async (toolId: string, version?: string) => {
             const current = updatableTools.find((t) => t.id === toolId);
             return await getMarketplaceToolDetail({ toolId, version, type: current?.type });

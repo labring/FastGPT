@@ -24,6 +24,7 @@
     "@fastgpt-sdk/storage": "workspace:*",
     "@fastgpt/service": "workspace:*",
     "@fastgpt/web": "workspace:*",
+    "archiver": "^8.0.0",
     "axios": "catalog:",
     "i18next": "catalog:",
     "mongoose": "catalog:",
@@ -36,6 +37,7 @@
   },
   "devDependencies": {
     "@svgr/webpack": "catalog:",
+    "@types/archiver": "^8.0.0",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

@@ -1,19 +1,38 @@
-import { getErrText, getErrorMessage } from '@fastgpt/global/common/error/utils';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import {
+  ToastHandledError,
+  UserError,
+  getErrText,
+  getErrorMessage
+} from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
+import {
+  buildMarketplaceBatchDownloadChunks,
+  DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP,
+  DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+} from '@fastgpt/global/core/plugin/marketplace/utils';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import {
   PluginStatusEnum,
   type PluginStatusType,
   type SystemPluginToolTagType
 } from '@fastgpt/global/core/plugin/type';
 import { formatPluginInstallFailureReasons } from '@fastgpt/global/core/plugin/utils';
-import type { MarketplaceToolListItemType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import type {
-  PluginInstallFailureType,
-  PluginInstallResultType
-} from '@fastgpt/global/sdk/fastgpt-plugin';
+  InstallPluginFromUrlBodyType,
+  InstallPluginFromUrlResponseType
+} from '@fastgpt/global/openapi/core/plugin/admin/api';
+import type {
+  InstallTeamPluginFromUrlBodyType,
+  InstallTeamPluginFromUrlResponseType
+} from '@fastgpt/global/openapi/core/plugin/team/pkg/api';
+import type { MarketplaceToolListItemType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import type { PluginInstallFailureType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type { ToolCardItemType } from '@fastgpt/web/components/core/plugin/tool/ToolCard';
 
 export type BatchUpdateFailure = {
@@ -160,7 +179,83 @@ export type MarketplaceInstalledPlugins<T extends MarketplaceInstalledPluginItem
   list: T[];
 };
 
-/** 更新管理员市场页的本地安装缓存，避免软卸载/恢复后重新请求 plugin 列表。 */
+export type MarketplaceInstalledPluginsWithTabErrors<
+  T extends MarketplaceInstalledPluginItem & { type: MarketplacePluginType }
+> = MarketplaceInstalledPlugins<T> & {
+  tabErrors: Record<MarketplacePluginType, boolean>;
+  tabErrorReasons?: Record<MarketplacePluginType, unknown>;
+  tabErrorReason: unknown;
+};
+
+/** 构造覆盖全部市场插件类型的记录对象，避免新增插件类型时遗漏分支。 */
+export const createMarketplaceTabRecord = <T>(value: T): Record<MarketplacePluginType, T> => ({
+  tool: value,
+  moderation: value,
+  externalDataset: value
+});
+
+const collectInstalledItemsByTab = <
+  T extends MarketplaceInstalledPluginItem & { type: MarketplacePluginType }
+>(
+  data: MarketplaceInstalledPlugins<T> | undefined,
+  tab: MarketplacePluginType
+): T[] => {
+  if (!data) return [];
+
+  const result: T[] = [];
+  const seen = new Set<string>();
+  const appendIfMatching = (item: T) => {
+    if (item.type !== tab) return;
+    const key = `${item.type}:${item.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(item);
+  };
+
+  data.allMap.forEach(appendIfMatching);
+  data.list.forEach(appendIfMatching);
+  return result;
+};
+
+/**
+ * 按共享 `MARKETPLACE_PLUGIN_TYPES` 合并已安装清单：
+ * - 读取成功的服务类型用最新结果替换；
+ * - 读取失败的服务类型保留最近一次可靠清单（无可靠首载时为空），同时保留最新的 `tabErrors` 与 `tabErrorReasons`。
+ */
+export const mergeInstalledPluginsByTab = <
+  T extends MarketplaceInstalledPluginItem & { type: MarketplacePluginType }
+>({
+  previous,
+  incoming
+}: {
+  previous?: MarketplaceInstalledPlugins<T>;
+  incoming: MarketplaceInstalledPluginsWithTabErrors<T>;
+}): MarketplaceInstalledPluginsWithTabErrors<T> & {
+  tabErrorReasons: Record<MarketplacePluginType, unknown>;
+} => {
+  const mergedAll = MARKETPLACE_PLUGIN_TYPES.flatMap((tab) =>
+    collectInstalledItemsByTab(incoming.tabErrors[tab] ? previous : incoming, tab)
+  );
+  const allMap = new Map(mergedAll.map((item) => [item.id, item]));
+  const list = mergedAll.filter((item) => item.status !== PluginStatusEnum.Offline);
+
+  return {
+    ids: new Set(list.map((item) => item.id)),
+    map: new Map(list.map((item) => [item.id, item])),
+    allMap,
+    list,
+    tabErrors: { ...incoming.tabErrors },
+    tabErrorReasons: {
+      ...(incoming.tabErrorReasons ?? createMarketplaceTabRecord<unknown>(undefined))
+    },
+    tabErrorReason: incoming.tabErrorReason
+  };
+};
+
+/**
+ * 更新前端缓存的已安装插件状态。
+ * 软卸载后保留 `allMap` 记录，重新安装时才能继续走原地恢复路径。
+ */
 export const updateMarketplaceInstalledPluginStatus = <T extends MarketplaceInstalledPluginItem>({
   data,
   pluginId,
@@ -170,13 +265,12 @@ export const updateMarketplaceInstalledPluginStatus = <T extends MarketplaceInst
   pluginId: string;
   status: PluginStatusType;
 }) => {
-  if (!data) return data;
+  const existing = data?.allMap.get(pluginId) ?? data?.map.get(pluginId);
+  if (!data || !existing) return undefined;
 
-  const plugin = data.allMap.get(pluginId);
-  if (!plugin) return data;
-
+  const updatedItem = { ...existing, status };
   const allMap = new Map(data.allMap);
-  allMap.set(pluginId, { ...plugin, status });
+  allMap.set(pluginId, updatedItem);
   const list = Array.from(allMap.values()).filter(
     (item) => item.status !== PluginStatusEnum.Offline
   );
@@ -190,8 +284,179 @@ export const updateMarketplaceInstalledPluginStatus = <T extends MarketplaceInst
 };
 
 /**
- * 将 plugin-server 按下载地址返回的失败项映射回 marketplace toolId。
- * 下载地址与 toolId 按请求数组下标一一对应，未出现在 failed 中的项目视为更新成功。
+ * 构建插件市场无压缩流式 `.zip` 批量下载 URL 列表。
+ * 当工具数量或 URL 长度超过阈值时自动拆分为多个 `.zip` 分片，兼容 `fastgpt-plugin` 的 `.zip` 扩展名检测与 HTTP GET 限制。
+ */
+export const buildMarketplaceBatchDownloadUrls = ({
+  marketplaceUrl,
+  toolIds,
+  type,
+  filename = 'fastgpt-plugins.zip',
+  maxToolsPerZip = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP,
+  maxUrlLength = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+}: {
+  marketplaceUrl: string;
+  toolIds: readonly string[];
+  type?: MarketplacePluginType;
+  filename?: string;
+  maxToolsPerZip?: number;
+  maxUrlLength?: number;
+}): string[] => {
+  if (!marketplaceUrl.trim()) return [];
+
+  return buildMarketplaceBatchDownloadChunks({
+    baseUrl: marketplaceUrl,
+    toolIds,
+    type,
+    filename,
+    maxToolsPerZip,
+    maxUrlLength
+  }).map((chunk) => chunk.url);
+};
+
+export type TeamPluginInstallBatch = InstallTeamPluginFromUrlBodyType & {
+  toolIds: string[];
+};
+
+export type BatchInstallExecutionResult = {
+  failed: BatchUpdateFailure[];
+  unknownToolIds: string[];
+  unexecutedToolIds: string[];
+  confirmedSuccessCount: number;
+  needsRefresh: boolean;
+  errorReason?: string;
+};
+
+/**
+ * 依据权威业务信号区分明确拒绝与回执未知异常（普通 5xx、超时、断连等）。
+ */
+export const isDefinitePluginInstallRejection = (error: unknown): boolean => {
+  if (parseTeamInstallFailure(error)) return true;
+  if (error instanceof UserError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+
+  if (
+    'errorType' in error &&
+    (error.errorType === 'UserError' || error.errorType === 'UserConfigError')
+  ) {
+    return true;
+  }
+  if (
+    'statusText' in error &&
+    typeof error.statusText === 'string' &&
+    Object.hasOwn(ERROR_RESPONSE, error.statusText)
+  ) {
+    return true;
+  }
+  if (
+    'code' in error &&
+    typeof error.code === 'number' &&
+    error.code >= 400 &&
+    error.code < 500 &&
+    error.code !== 408 &&
+    error.code !== 429
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * 按类型、ID、目标版本与目标 ETag 正向核对回执未知的插件是否已落库。
+ * 目标提供 ETag 时，回读缺失/为空/不匹配均保持未确认，禁止从「无可用更新」推断成功。
+ */
+export const reconcileUnknownBatchTools = ({
+  targetTools,
+  tab,
+  unknownToolIds,
+  refreshedList
+}: {
+  targetTools: readonly ToolCardItemType[];
+  tab: MarketplacePluginType;
+  unknownToolIds: readonly string[];
+  refreshedList?: readonly MarketplaceDisplayInstalledPlugin[];
+}): { confirmedCount: number; unresolvedUnknownIds: string[] } => {
+  if (unknownToolIds.length === 0) {
+    return { confirmedCount: 0, unresolvedUnknownIds: [] };
+  }
+  if (!refreshedList) {
+    return { confirmedCount: 0, unresolvedUnknownIds: [...unknownToolIds] };
+  }
+
+  const targetMap = new Map(targetTools.map((tool) => [tool.id, tool]));
+  let confirmedCount = 0;
+  const unresolvedUnknownIds: string[] = [];
+
+  for (const toolId of unknownToolIds) {
+    const target = targetMap.get(toolId);
+    const targetType = target?.type ?? tab;
+    const installed = refreshedList.find((item) => item.id === toolId && item.type === targetType);
+    const versionMatches = !target?.version || installed?.version === target.version;
+    const etagMatches = !target?.etag || installed?.etag === target.etag;
+
+    if (installed && versionMatches && etagMatches) {
+      confirmedCount += 1;
+    } else {
+      unresolvedUnknownIds.push(toolId);
+    }
+  }
+
+  return { confirmedCount, unresolvedUnknownIds };
+};
+
+/**
+ * 将团队批量安装目标按共享 `.zip` 分片同步切分为多个受限于接口上限（<= 100 项）的请求批次。
+ */
+export const buildTeamPluginInstallBatches = ({
+  marketplaceUrl,
+  toolIds,
+  tools,
+  type,
+  filename = 'fastgpt-plugins.zip',
+  maxToolsPerZip = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_TOOLS_PER_ZIP,
+  maxUrlLength = DEFAULT_MARKETPLACE_BATCH_DOWNLOAD_URL_LENGTH
+}: {
+  marketplaceUrl: string;
+  toolIds: readonly string[];
+  tools: readonly ToolCardItemType[];
+  type?: MarketplacePluginType;
+  filename?: string;
+  maxToolsPerZip?: number;
+  maxUrlLength?: number;
+}): TeamPluginInstallBatch[] => {
+  if (!marketplaceUrl.trim()) return [];
+
+  const toolMap = new Map(tools.map((tool) => [tool.id, tool]));
+  return buildMarketplaceBatchDownloadChunks({
+    baseUrl: marketplaceUrl,
+    toolIds,
+    type,
+    filename,
+    maxToolsPerZip,
+    maxUrlLength
+  }).map((chunk) => ({
+    toolIds: chunk.toolIds,
+    downloadUrls: [chunk.url],
+    plugins: chunk.toolIds.map((id) => {
+      const tool = toolMap.get(id);
+      return {
+        pluginId: id,
+        version: tool?.version || '',
+        etag: tool?.etag || '',
+        marketplaceToolId: id,
+        marketplaceSource: tool?.source
+      };
+    })
+  }));
+};
+
+const normalizePluginIdForCompare = (id: string) => id.replace(/^systemTool-/, '');
+
+/**
+ * 将安装接口返回的 `installed` / `failed` 映射为按 `toolId` 归类的失败列表：
+ * - 优先使用新版 `fastgpt-plugin` 返回的 `installed` 列表差集判定 `.zip` 合集包部分失败；
+ * - 兼容旧版无 `installed` 列表且 URL 与 toolId 等长时按下标匹配 `failed`；
+ * - 旧版 `.zip` 合集包无 `installed` 列表且存在 `failed` 时，将本批全部工具标记为失败。
  */
 export const getBatchUpdateFailures = ({
   toolIds,
@@ -201,24 +466,50 @@ export const getBatchUpdateFailures = ({
 }: {
   toolIds: string[];
   downloadUrls: string[];
-  installResult: PluginInstallResultType;
+  installResult: InstallPluginFromUrlResponseType;
   language: string;
 }): BatchUpdateFailure[] => {
-  const failureByUrl = new Map<string, PluginInstallFailureType>(
-    installResult.failed?.map((failure) => [failure.url, failure]) ?? []
-  );
+  const failed = installResult.failed ?? [];
+  const fallbackReason =
+    formatPluginInstallFailureReasons({ failed, lang: language }) ||
+    (failed[0]?.reason ? parseI18nString(failed[0].reason, language) : '');
 
-  return toolIds.flatMap((toolId, index) => {
-    const failure = failureByUrl.get(downloadUrls[index]);
-    if (!failure) return [];
+  if (Array.isArray(installResult.installed)) {
+    const installedIdSet = new Set(
+      installResult.installed.map((item) => normalizePluginIdForCompare(item.pluginId))
+    );
+    return toolIds.flatMap((toolId) => {
+      if (installedIdSet.has(normalizePluginIdForCompare(toolId))) return [];
+      return [{ toolId, reason: fallbackReason }];
+    });
+  }
 
-    return [
-      {
-        toolId,
-        reason: parseI18nString(failure.reason, language)
-      }
-    ];
-  });
+  if (downloadUrls.length === toolIds.length) {
+    const failureByUrl = new Map<string, PluginInstallFailureType>(
+      failed.map((failure) => [failure.url, failure])
+    );
+
+    return toolIds.flatMap((toolId, index) => {
+      const failure = failureByUrl.get(downloadUrls[index]);
+      if (!failure) return [];
+
+      return [
+        {
+          toolId,
+          reason: parseI18nString(failure.reason, language)
+        }
+      ];
+    });
+  }
+
+  if (failed.length > 0) {
+    return toolIds.map((toolId) => ({
+      toolId,
+      reason: fallbackReason
+    }));
+  }
+
+  return [];
 };
 
 const isPluginInstallFailureItem = (value: unknown): value is PluginInstallFailureType =>
@@ -266,7 +557,7 @@ export const getInstallFailureMessage = ({
   language,
   fallback
 }: {
-  installResult?: PluginInstallResultType;
+  installResult?: InstallPluginFromUrlResponseType;
   language: string;
   fallback: string;
 }): string | undefined => {
@@ -300,11 +591,193 @@ export const getInstallErrorReason = ({
   return getErrText(error, { def: fallback, lang: language as localeType }) || fallback;
 };
 
-export type BatchUpdateSummary = {
-  status: 'success' | 'partial' | 'error';
-  successCount: number;
-  failedCount: number;
-  firstReason?: string;
+/**
+ * 执行管理员 `.zip` 批量安装/更新请求，统一归一化成功数量、失败列表与是否需要回读清单。
+ */
+export const executeAdminBatchPluginInstall = async ({
+  downloadUrls,
+  toolIds,
+  installAdmin,
+  language,
+  fallbackError
+}: {
+  downloadUrls: string[];
+  toolIds: string[];
+  installAdmin: (
+    payload: InstallPluginFromUrlBodyType
+  ) => Promise<InstallPluginFromUrlResponseType>;
+  language: string;
+  fallbackError: string;
+}): Promise<BatchInstallExecutionResult> => {
+  try {
+    const installResult = await installAdmin({ downloadUrls });
+    const failures = getBatchUpdateFailures({
+      toolIds,
+      downloadUrls,
+      installResult,
+      language
+    });
+    const confirmedSuccessCount = Math.max(0, toolIds.length - failures.length);
+    return {
+      failed: failures,
+      unknownToolIds: [],
+      unexecutedToolIds: [],
+      confirmedSuccessCount,
+      needsRefresh: confirmedSuccessCount > 0,
+      errorReason: failures[0]?.reason
+    };
+  } catch (error) {
+    if (error instanceof ToastHandledError) {
+      throw error;
+    }
+    const reason = getInstallErrorReason({ error, language, fallback: fallbackError });
+    const parsedFailed = parseTeamInstallFailure(error);
+    if (parsedFailed) {
+      const failures = getBatchUpdateFailures({
+        toolIds,
+        downloadUrls,
+        installResult: { failed: parsedFailed },
+        language
+      });
+      const confirmedSuccessCount = Math.max(0, toolIds.length - failures.length);
+      return {
+        failed: failures,
+        unknownToolIds: [],
+        unexecutedToolIds: [],
+        confirmedSuccessCount,
+        needsRefresh: confirmedSuccessCount > 0,
+        errorReason: reason
+      };
+    }
+
+    if (isDefinitePluginInstallRejection(error)) {
+      return {
+        failed: toolIds.map((toolId) => ({ toolId, reason })),
+        unknownToolIds: [],
+        unexecutedToolIds: [],
+        confirmedSuccessCount: 0,
+        needsRefresh: false,
+        errorReason: reason
+      };
+    }
+
+    return {
+      failed: [],
+      unknownToolIds: [...toolIds],
+      unexecutedToolIds: [],
+      confirmedSuccessCount: 0,
+      needsRefresh: true,
+      errorReason: reason
+    };
+  }
+};
+
+/**
+ * 顺序执行团队 `.zip` 批量安装分片：
+ * - 分片返回部分失败明细时记录失败并继续下一分片；
+ * - 明确拒绝中止剩余分片并记录 `failed` + `unexecutedToolIds`；
+ * - 回执未知异常（普通 5xx、断连、超时）中止剩余分片并记入 `unknownToolIds`，触发刷新正向核对。
+ */
+export const executeTeamBatchPluginInstall = async ({
+  batches,
+  installBatch,
+  language,
+  fallbackError
+}: {
+  batches: readonly TeamPluginInstallBatch[];
+  installBatch: (
+    payload: InstallTeamPluginFromUrlBodyType
+  ) => Promise<InstallTeamPluginFromUrlResponseType>;
+  language: string;
+  fallbackError: string;
+}): Promise<BatchInstallExecutionResult> => {
+  const failed: BatchUpdateFailure[] = [];
+  const unknownToolIds: string[] = [];
+  const unexecutedToolIds: string[] = [];
+  let confirmedSuccessCount = 0;
+  let needsRefresh = false;
+  let errorReason: string | undefined;
+
+  for (let index = 0; index < batches.length; index += 1) {
+    const batch = batches[index];
+    try {
+      const installResult = await installBatch({
+        downloadUrls: batch.downloadUrls,
+        plugins: batch.plugins
+      });
+      const batchFailures =
+        installResult && 'failed' in installResult && installResult.failed?.length
+          ? getBatchUpdateFailures({
+              toolIds: batch.toolIds,
+              downloadUrls: batch.downloadUrls,
+              installResult,
+              language
+            })
+          : [];
+      const batchSuccessCount = Math.max(0, batch.toolIds.length - batchFailures.length);
+      failed.push(...batchFailures);
+      confirmedSuccessCount += batchSuccessCount;
+      if (batchSuccessCount > 0) {
+        needsRefresh = true;
+      }
+      if (!errorReason && batchFailures[0]?.reason) {
+        errorReason = batchFailures[0].reason;
+      }
+    } catch (error) {
+      const reason = getInstallErrorReason({ error, language, fallback: fallbackError });
+      const parsedFailed = parseTeamInstallFailure(error);
+
+      if (parsedFailed) {
+        const batchFailures = getBatchUpdateFailures({
+          toolIds: batch.toolIds,
+          downloadUrls: batch.downloadUrls,
+          installResult: { failed: parsedFailed },
+          language
+        });
+        const batchSuccessCount = Math.max(0, batch.toolIds.length - batchFailures.length);
+        failed.push(...batchFailures);
+        confirmedSuccessCount += batchSuccessCount;
+        if (batchSuccessCount > 0) {
+          needsRefresh = true;
+        }
+        errorReason = errorReason ?? reason;
+        continue;
+      }
+
+      if (
+        error instanceof ToastHandledError &&
+        batches.length === 1 &&
+        confirmedSuccessCount === 0
+      ) {
+        throw error;
+      }
+
+      const remainingToolIds = batches.slice(index + 1).flatMap((item) => item.toolIds);
+      if (isDefinitePluginInstallRejection(error)) {
+        for (const toolId of batch.toolIds) {
+          failed.push({ toolId, reason });
+        }
+        unexecutedToolIds.push(...remainingToolIds);
+        errorReason = reason;
+        break;
+      }
+
+      unknownToolIds.push(...batch.toolIds);
+      unexecutedToolIds.push(...remainingToolIds);
+      needsRefresh = true;
+      errorReason = reason;
+      break;
+    }
+  }
+
+  return {
+    failed,
+    unknownToolIds,
+    unexecutedToolIds,
+    confirmedSuccessCount,
+    needsRefresh,
+    errorReason
+  };
 };
 
 export type MarketplaceDisplayInstalledPlugin = {
@@ -349,10 +822,9 @@ export const buildMarketplaceDisplayTools = ({
       }
 
       const toolId = tool.toolId || tool.pluginId;
-      const installedTool =
-        systemInstalledPlugins?.list.find(
-          (item) => item.id === toolId && item.type === tool.type
-        ) ?? systemInstalledPlugins?.map.get(toolId);
+      const installedTool = tool.type
+        ? systemInstalledPlugins?.list.find((item) => item.id === toolId && item.type === tool.type)
+        : systemInstalledPlugins?.map.get(toolId);
       const isInstalled = !!installedTool;
       const update = installedTool
         ? hasMarketplaceToolUpdate({
@@ -386,32 +858,4 @@ export const buildMarketplaceDisplayTools = ({
       ];
     })
     .filter((tool) => (!installedFilter ? true : !tool.installed));
-};
-
-/** 汇总批量更新结果，区分全成功、部分成功和全部失败以决定后续 Toast 与抽屉状态。 */
-export const summarizeBatchUpdateResult = ({
-  totalCount,
-  failures
-}: {
-  totalCount: number;
-  failures: BatchUpdateFailure[];
-}): BatchUpdateSummary => {
-  if (failures.length === 0) {
-    return {
-      status: 'success',
-      successCount: totalCount,
-      failedCount: 0,
-      firstReason: undefined
-    };
-  }
-
-  const failedCount = failures.length;
-  const successCount = Math.max(0, totalCount - failedCount);
-
-  return {
-    status: successCount > 0 ? 'partial' : 'error',
-    successCount,
-    failedCount,
-    firstReason: failures[0]?.reason
-  };
 };

@@ -1,4 +1,5 @@
 import z from 'zod';
+import { MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS } from '../../../../../core/plugin/marketplace/utils';
 import {
   InstallPluginFromUrlResponseSchema,
   UploadPkgPluginResponseSchema,
@@ -71,26 +72,46 @@ export type ConfirmTeamUploadPkgPluginBodyType = z.infer<
  * Tags: ['团队插件管理', 'Write']
  * ============================================================================ */
 
+/**
+ * 判断下载地址是否指向 .zip 插件合集包（与 fastgpt-plugin 的识别规则保持一致）。
+ */
+export const isZipDownloadUrl = (url: string): boolean => {
+  try {
+    const fileName = new URL(url).pathname.split('/').filter(Boolean).pop() ?? '';
+    return fileName.toLowerCase().endsWith('.zip');
+  } catch {
+    return false;
+  }
+};
+
 export const InstallTeamPluginFromUrlBodySchema = z
   .object({
     downloadUrls: z
       .array(z.string().min(1))
       .min(1)
+      .max(MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS)
       .meta({
         example: ['https://marketplace.fastgpt.io/plugin/weather.pkg'],
-        description: 'Marketplace 插件下载 URL 列表'
+        description:
+          'Marketplace 插件下载 URL 列表（支持单个或多个 .pkg / .zip 合集包 URL，单次最多 100 项；超过 100 项需由调用方分批提交）'
       }),
     plugins: z
       .array(TeamInstallPluginMetaSchema)
       .min(1)
+      .max(MAX_BATCH_DOWNLOAD_MARKETPLACE_TOOLS)
       .meta({
         example: [{ pluginId: 'weather', version: '1.0.0', etag: 'sha256:xxx' }],
-        description: '与下载 URL 对应的插件元信息，用于写入团队账本'
+        description:
+          '待安装插件元信息，用于写入团队账本（单次最多 100 项；旧版等长 .pkg 请求超过 100 项需分批提交）'
       })
   })
-  .refine((data) => data.downloadUrls.length === data.plugins.length, {
-    message: 'downloadUrls length must match plugins length'
-  });
+  .refine(
+    (data) =>
+      data.downloadUrls.length === data.plugins.length || data.downloadUrls.every(isZipDownloadUrl),
+    {
+      message: 'downloadUrls length must match plugins length unless all URLs are .zip bundles'
+    }
+  );
 export type InstallTeamPluginFromUrlBodyType = z.infer<typeof InstallTeamPluginFromUrlBodySchema>;
 
 export const TeamPkgEmptyResponseSchema = TeamPluginEmptyResponseSchema;
@@ -99,8 +120,9 @@ export type TeamPkgEmptyResponseType = z.infer<typeof TeamPkgEmptyResponseSchema
 export const InstallTeamPluginFromUrlResponseSchema = z
   .union([
     TeamPkgEmptyResponseSchema,
-    InstallPluginFromUrlResponseSchema.pick({ failed: true }).meta({
+    InstallPluginFromUrlResponseSchema.pick({ installed: true, failed: true }).meta({
       example: {
+        installed: [{ pluginId: 'weather', version: '1.0.0', etag: 'sha256:xxx' }],
         failed: [
           {
             url: 'https://marketplace.fastgpt.io/plugin/search.pkg',
@@ -108,11 +130,11 @@ export const InstallTeamPluginFromUrlResponseSchema = z
           }
         ]
       },
-      description: '批量安装部分成功时返回的失败明细；全量失败时接口直接抛出 HTTP 500 业务异常'
+      description: '批量安装部分成功时返回的成功/失败明细；全量失败时接口直接抛出 HTTP 500 业务异常'
     })
   ])
   .meta({
-    description: '从 URL 安装团队插件响应（全量成功返回空数据，部分成功返回 failed 明细）'
+    description: '从 URL 安装团队插件响应（全量成功返回空数据，部分成功返回 installed/failed 明细）'
   });
 export type InstallTeamPluginFromUrlResponseType = z.infer<
   typeof InstallTeamPluginFromUrlResponseSchema

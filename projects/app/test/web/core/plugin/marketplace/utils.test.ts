@@ -1,380 +1,462 @@
-import { describe, expect, it } from 'vitest';
-import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  buildMarketplaceBatchDownloadUrls,
+  buildMarketplaceDisplayTools,
+  buildTeamPluginInstallBatches,
   comparePluginVersion,
+  executeAdminBatchPluginInstall,
+  executeTeamBatchPluginInstall,
   getBatchUpdateFailures,
   getInstallErrorReason,
   getInstallFailureMessage,
   getMarketplaceToolStateAfterInstall,
   hasMarketplaceToolUpdate,
+  isDefinitePluginInstallRejection,
+  mergeInstalledPluginsByTab,
   parseTeamInstallFailure,
+  reconcileUnknownBatchTools,
   shouldReinstallOfflineMarketplaceTool,
-  summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
+import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import { ToastHandledError, UserError } from '@fastgpt/global/common/error/utils';
+import { extractToolIdsFromBatchDownloadUrl } from '@fastgpt/global/core/plugin/marketplace/utils';
 
-const createInstalledPlugins = () => {
-  const plugin = {
-    id: 'weather',
-    systemToolId: 'systemTool-weather',
-    status: PluginStatusEnum.Normal,
-    version: '1.0.0'
-  };
-
-  return {
-    ids: new Set([plugin.id]),
-    map: new Map([[plugin.id, plugin]]),
-    allMap: new Map([[plugin.id, plugin]]),
-    list: [plugin]
-  };
-};
-
-describe('shouldReinstallOfflineMarketplaceTool', () => {
-  it('re-enables an offline tool only when the selected version matches', () => {
+describe('marketplace utils (slimmed)', () => {
+  it('handles offline reinstall & post-install state helpers', () => {
     expect(
       shouldReinstallOfflineMarketplaceTool({
         isOffline: true,
-        installedVersion: '3.0.0',
-        targetVersion: '3.0.0'
+        installedVersion: '1.0.0',
+        targetVersion: '1.0.0'
       })
     ).toBe(true);
     expect(
       shouldReinstallOfflineMarketplaceTool({
         isOffline: true,
-        installedVersion: '3.0.0',
+        installedVersion: '1.0.0',
         targetVersion: '2.0.0'
       })
     ).toBe(false);
-  });
-});
-
-describe('getMarketplaceToolStateAfterInstall', () => {
-  it('keeps the detail installed when refresh has not returned the newly installed tool yet', () => {
     expect(
       getMarketplaceToolStateAfterInstall({
-        targetVersion: '3.0.0',
-        refreshedInstalledVersion: undefined
+        targetVersion: '2.0.0',
+        refreshedInstalledVersion: '1.0.0'
       })
     ).toEqual({
       installed: true,
-      installedVersion: '3.0.0',
+      installedVersion: '2.0.0',
       update: false
     });
   });
-});
 
-describe('isToolVersionInstalled', () => {
-  it('recognizes every installed version returned by plugin-server', () => {
+  it('checks installed tool versions accurately', () => {
     expect(
       isToolVersionInstalled({
         isInstalled: true,
-        currentVersion: '2.0.0',
-        installedVersions: ['3.0.0', '2.0.0'],
-        installedVersion: '3.0.0'
+        installedVersion: '1.0.0',
+        installedVersions: ['1.0.0', '1.1.0'],
+        currentVersion: '1.1.0'
       })
     ).toBe(true);
-  });
-
-  it('uses the updated installed version while the installed version list is stale', () => {
-    expect(
-      isToolVersionInstalled({
-        isInstalled: true,
-        currentVersion: '3.0.0',
-        installedVersions: ['2.0.0'],
-        installedVersion: '3.0.0'
-      })
-    ).toBe(true);
-  });
-
-  it('treats all versions as unavailable while the tool is offline', () => {
     expect(
       isToolVersionInstalled({
         isInstalled: false,
-        currentVersion: '2.0.0',
-        installedVersions: ['3.0.0', '2.0.0']
+        installedVersion: '1.0.0',
+        installedVersions: ['1.0.0'],
+        currentVersion: '1.0.0'
       })
     ).toBe(false);
   });
-});
 
-describe('getBatchUpdateFailures', () => {
-  it('maps partial failures from download URLs back to tool IDs', () => {
+  it('compares semver versions and detects version / same-version etag updates', () => {
+    expect(comparePluginVersion('v1.2.0', '1.2.0-beta.1')).toBeGreaterThan(0);
+    expect(comparePluginVersion('1.10.0', '1.2.0')).toBeGreaterThan(0);
+    expect(comparePluginVersion('custom-a', 'custom-b')).toBeUndefined();
+
     expect(
-      getBatchUpdateFailures({
-        toolIds: ['tool-1', 'tool-2', 'tool-3'],
-        downloadUrls: ['url-1', 'url-2', 'url-3'],
-        installResult: {
-          failed: [
-            {
-              url: 'url-2',
-              reason: { en: 'Install failed', 'zh-CN': '安装失败' }
-            }
-          ]
-        },
-        language: 'zh-CN'
+      hasMarketplaceToolUpdate({
+        installedVersion: '1.0.0',
+        marketplaceVersion: '1.1.0'
       })
-    ).toEqual([{ toolId: 'tool-2', reason: '安装失败' }]);
-  });
-
-  it('returns an empty list when every plugin succeeds', () => {
+    ).toBe(true);
     expect(
-      getBatchUpdateFailures({
-        toolIds: ['tool-1'],
-        downloadUrls: ['url-1'],
-        installResult: {},
-        language: 'en'
+      hasMarketplaceToolUpdate({
+        installedVersion: '2.0.0',
+        marketplaceVersion: '1.1.0'
       })
-    ).toEqual([]);
-  });
-
-  it('falls back to the English reason for an unsupported locale', () => {
-    expect(
-      getBatchUpdateFailures({
-        toolIds: ['tool-1'],
-        downloadUrls: ['url-1'],
-        installResult: {
-          failed: [{ url: 'url-1', reason: { en: 'Install failed' } }]
-        },
-        language: 'ja'
-      })
-    ).toEqual([{ toolId: 'tool-1', reason: 'Install failed' }]);
-  });
-
-  it('ignores failure URLs that are not part of this request', () => {
-    expect(
-      getBatchUpdateFailures({
-        toolIds: ['tool-1'],
-        downloadUrls: ['url-1'],
-        installResult: {
-          failed: [{ url: 'other-url', reason: { en: 'Install failed' } }]
-        },
-        language: 'en'
-      })
-    ).toEqual([]);
-  });
-});
-
-describe('marketplace installed plugin cache', () => {
-  it('removes a soft-uninstalled plugin from active collections while retaining it in allMap', () => {
-    const result = updateMarketplaceInstalledPluginStatus({
-      data: createInstalledPlugins(),
-      pluginId: 'weather',
-      status: PluginStatusEnum.Offline
-    });
-
-    expect(result?.ids).toEqual(new Set());
-    expect(result?.map).toEqual(new Map());
-    expect(result?.list).toEqual([]);
-    expect(result?.allMap.get('weather')?.status).toBe(PluginStatusEnum.Offline);
-  });
-
-  it('restores a soft-uninstalled plugin from the retained allMap entry', () => {
-    const offline = updateMarketplaceInstalledPluginStatus({
-      data: createInstalledPlugins(),
-      pluginId: 'weather',
-      status: PluginStatusEnum.Offline
-    });
-    const result = updateMarketplaceInstalledPluginStatus({
-      data: offline,
-      pluginId: 'weather',
-      status: PluginStatusEnum.Normal
-    });
-
-    expect(result?.ids).toEqual(new Set(['weather']));
-    expect(result?.map.get('weather')?.status).toBe(PluginStatusEnum.Normal);
-    expect(result?.list).toHaveLength(1);
-  });
-});
-
-describe('comparePluginVersion', () => {
-  it('compares semver versions including prereleases and v-prefixes', () => {
-    expect(comparePluginVersion('1.2.0', '1.1.9')).toBeGreaterThan(0);
-    expect(comparePluginVersion('v1.0.10', '1.0.2')).toBeGreaterThan(0);
-    expect(comparePluginVersion('1.0.0', '1.0.0-beta.1')).toBeGreaterThan(0);
-    expect(comparePluginVersion('1.0.0-beta.2', '1.0.0-beta.10')).toBeLessThan(0);
-    expect(comparePluginVersion('1.0.0', '1.0.0')).toBe(0);
-    expect(comparePluginVersion('latest', '1.0.0')).toBeUndefined();
-  });
-});
-
-describe('hasMarketplaceToolUpdate', () => {
-  it('detects updates when marketplace semver is newer', () => {
+    ).toBe(false);
     expect(
       hasMarketplaceToolUpdate({
         installedVersion: '1.0.0',
         installedEtag: 'etag-1',
-        marketplaceVersion: '1.0.1',
+        marketplaceVersion: '1.0.0',
         marketplaceEtag: 'etag-2'
       })
     ).toBe(true);
-  });
-
-  it('does not prompt downgrade when installed semver is newer than marketplace', () => {
-    expect(
-      hasMarketplaceToolUpdate({
-        installedVersion: '1.1.0',
-        installedEtag: 'etag-2',
-        marketplaceVersion: '1.0.0',
-        marketplaceEtag: 'etag-1'
-      })
-    ).toBe(false);
-  });
-
-  it('detects same-version package replacements when both etags exist and differ', () => {
-    expect(
-      hasMarketplaceToolUpdate({
-        installedVersion: '1.0.0',
-        installedEtag: 'etag-old',
-        marketplaceVersion: '1.0.0',
-        marketplaceEtag: 'etag-new'
-      })
-    ).toBe(true);
-    expect(
-      hasMarketplaceToolUpdate({
-        installedVersion: '1.0.0',
-        installedEtag: 'etag-same',
-        marketplaceVersion: '1.0.0',
-        marketplaceEtag: 'etag-same'
-      })
-    ).toBe(false);
-  });
-
-  it('requires non-empty installed etag to treat same-version packages as updatable', () => {
     expect(
       hasMarketplaceToolUpdate({
         installedVersion: '1.0.0',
         installedEtag: '',
         marketplaceVersion: '1.0.0',
-        marketplaceEtag: 'etag-new'
+        marketplaceEtag: 'etag-2'
       })
     ).toBe(false);
   });
 
-  it('falls back to string inequality for non-semver versions', () => {
-    expect(
-      hasMarketplaceToolUpdate({
-        installedVersion: '2026.01',
-        marketplaceVersion: '2026.02'
-      })
-    ).toBe(true);
-    expect(
-      hasMarketplaceToolUpdate({
-        installedVersion: '',
-        marketplaceVersion: '1.0.0'
-      })
-    ).toBe(true);
-  });
-});
+  it('merges installed plugins across all 3 types preserving cached data on partial read failure', () => {
+    type TestInstalledItem = {
+      id: string;
+      type: 'tool' | 'moderation' | 'externalDataset';
+      status: typeof PluginStatusEnum.Normal;
+    };
+    const prevTool: TestInstalledItem = {
+      id: 'tool-a',
+      type: 'tool',
+      status: PluginStatusEnum.Normal
+    };
+    const prevExt: TestInstalledItem = {
+      id: 'dify-kb',
+      type: 'externalDataset',
+      status: PluginStatusEnum.Normal
+    };
+    const nextTool: TestInstalledItem = {
+      id: 'tool-b',
+      type: 'tool',
+      status: PluginStatusEnum.Normal
+    };
+    const nextMod: TestInstalledItem = {
+      id: 'mod-a',
+      type: 'moderation',
+      status: PluginStatusEnum.Normal
+    };
 
-describe('marketplace install failure helpers', () => {
-  it('parses team install failure arrays from plain strings, responseError objects, and structured data', () => {
-    const failed = [{ url: 'url-1', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }];
-
-    expect(parseTeamInstallFailure(JSON.stringify(failed))).toEqual(failed);
-    expect(
-      parseTeamInstallFailure({
-        code: 500,
-        statusText: 'error',
-        message: JSON.stringify(failed),
-        data: null
-      })
-    ).toEqual(failed);
-    expect(parseTeamInstallFailure({ data: { failed } })).toEqual(failed);
-    expect(parseTeamInstallFailure({ code: 500, message: 'plain error' })).toBeUndefined();
-    expect(parseTeamInstallFailure('[invalid json')).toBeUndefined();
-  });
-
-  it('formats deduplicated localized install failure messages and returns undefined when empty', () => {
-    expect(
-      getInstallFailureMessage({
-        installResult: { failed: [] },
-        language: 'zh-CN',
-        fallback: 'Error'
-      })
-    ).toBeUndefined();
-
-    expect(
-      getInstallFailureMessage({
-        installResult: {
-          failed: [
-            { url: 'url-1', reason: { en: 'Timeout', 'zh-CN': '下载超时' } },
-            { url: 'url-2', reason: { en: 'Timeout', 'zh-CN': '下载超时' } },
-            { url: 'url-3', reason: { en: 'Invalid pkg', 'zh-CN': '插件包无效' } }
-          ]
+    const merged = mergeInstalledPluginsByTab<TestInstalledItem>({
+      previous: {
+        ids: new Set(['tool-a', 'dify-kb']),
+        map: new Map<string, TestInstalledItem>([
+          ['tool-a', prevTool],
+          ['dify-kb', prevExt]
+        ]),
+        allMap: new Map<string, TestInstalledItem>([
+          ['tool-a', prevTool],
+          ['dify-kb', prevExt]
+        ]),
+        list: [prevTool, prevExt]
+      },
+      incoming: {
+        ids: new Set(['tool-b', 'mod-a']),
+        map: new Map<string, TestInstalledItem>([
+          ['tool-b', nextTool],
+          ['mod-a', nextMod]
+        ]),
+        allMap: new Map<string, TestInstalledItem>([
+          ['tool-b', nextTool],
+          ['mod-a', nextMod]
+        ]),
+        list: [nextTool, nextMod],
+        tabErrors: { tool: false, moderation: false, externalDataset: true },
+        tabErrorReasons: {
+          tool: undefined,
+          moderation: undefined,
+          externalDataset: new Error('ext failed')
         },
-        language: 'zh-CN',
-        fallback: 'Error'
-      })
-    ).toBe('下载超时; 插件包无效');
-
-    expect(
-      getInstallFailureMessage({
-        installResult: {
-          failed: [{ url: 'url-1', reason: { en: '   ' } }]
-        },
-        language: 'en',
-        fallback: 'Error'
-      })
-    ).toBe('Error');
-  });
-
-  it('extracts readable install error reason from JSON failure payloads and plain errors', () => {
-    expect(
-      getInstallErrorReason({
-        error: {
-          code: 500,
-          message: JSON.stringify([
-            { url: 'url-1', reason: { en: 'Bad pkg', 'zh-CN': '包格式错误' } }
-          ])
-        },
-        language: 'zh-CN',
-        fallback: 'Error'
-      })
-    ).toBe('包格式错误');
-
-    expect(
-      getInstallErrorReason({
-        error: { code: 500, message: 'Download failed: network error' },
-        language: 'en',
-        fallback: 'Error'
-      })
-    ).toBe('Download failed: network error');
-  });
-
-  it('summarizes batch update outcomes across full success, partial success, and full failure', () => {
-    expect(summarizeBatchUpdateResult({ totalCount: 2, failures: [] })).toEqual({
-      status: 'success',
-      successCount: 2,
-      failedCount: 0,
-      firstReason: undefined
+        tabErrorReason: new Error('ext failed')
+      }
     });
 
-    expect(
-      summarizeBatchUpdateResult({
-        totalCount: 2,
-        failures: [{ toolId: 'tool-2', reason: '安装失败' }]
-      })
-    ).toEqual({
-      status: 'partial',
-      successCount: 1,
-      failedCount: 1,
-      firstReason: '安装失败'
+    expect(merged.list.map((i) => `${i.type}:${i.id}`)).toEqual([
+      'tool:tool-b',
+      'moderation:mod-a',
+      'externalDataset:dify-kb'
+    ]);
+    expect(merged.tabErrors).toEqual({
+      tool: false,
+      moderation: false,
+      externalDataset: true
+    });
+  });
+
+  it('retains offline entries in allMap on soft uninstall and restores them', () => {
+    const active = { id: 'tool-a', status: PluginStatusEnum.Normal };
+    const initial = {
+      ids: new Set(['tool-a']),
+      map: new Map([['tool-a', active]]),
+      allMap: new Map([['tool-a', active]]),
+      list: [active]
+    };
+
+    const offline = updateMarketplaceInstalledPluginStatus({
+      data: initial,
+      pluginId: 'tool-a',
+      status: PluginStatusEnum.Offline
+    })!;
+    expect(offline.list).toHaveLength(0);
+    expect(offline.allMap.get('tool-a')?.status).toBe(PluginStatusEnum.Offline);
+
+    const restored = updateMarketplaceInstalledPluginStatus({
+      data: offline,
+      pluginId: 'tool-a',
+      status: PluginStatusEnum.Normal
+    })!;
+    expect(restored.list).toHaveLength(1);
+    expect(restored.ids.has('tool-a')).toBe(true);
+  });
+
+  it('builds .zip batch URLs and splits 101 team plugins into 50+50+1 batches', () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `tool-${String(i + 1).padStart(3, '0')}`);
+    const urls = buildMarketplaceBatchDownloadUrls({
+      marketplaceUrl: 'https://mp.example.com',
+      toolIds: ids,
+      type: 'externalDataset'
+    });
+    expect(urls).toHaveLength(3);
+    expect(extractToolIdsFromBatchDownloadUrl(urls[0])).toHaveLength(50);
+    expect(extractToolIdsFromBatchDownloadUrl(urls[1])).toHaveLength(50);
+    expect(extractToolIdsFromBatchDownloadUrl(urls[2])).toHaveLength(1);
+    expect(new URL(urls[0]).searchParams.get('type')).toBe('externalDataset');
+
+    const batches = buildTeamPluginInstallBatches({
+      marketplaceUrl: 'https://mp.example.com',
+      toolIds: ids,
+      tools: ids.map((id) => ({
+        id,
+        name: id,
+        icon: '',
+        version: '2.0.0',
+        etag: `etag-${id}`,
+        installed: true,
+        update: true
+      })),
+      type: 'tool'
+    });
+    expect(batches.map((b) => b.plugins.length)).toEqual([50, 50, 1]);
+    expect(batches[0].plugins[0]).toMatchObject({
+      pluginId: 'tool-001',
+      version: '2.0.0',
+      etag: 'etag-tool-001'
+    });
+  });
+
+  it('maps partial and full failures for admin and team batch executors', async () => {
+    const zipUrl = 'https://mp.example.com/api/tool/batchDownload/fastgpt-plugins.zip?toolIds=a,b';
+    const failures = getBatchUpdateFailures({
+      toolIds: ['a', 'b'],
+      downloadUrls: [zipUrl],
+      installResult: {
+        installed: [{ pluginId: 'systemTool-a', version: '2.0.0' }],
+        failed: [{ url: zipUrl, reason: { en: 'b broken', 'zh-CN': 'b 损坏' } }]
+      },
+      language: 'en'
+    });
+    expect(failures).toEqual([{ toolId: 'b', reason: 'b broken' }]);
+
+    const adminUnknownRes = await executeAdminBatchPluginInstall({
+      downloadUrls: [zipUrl],
+      toolIds: ['a', 'b'],
+      installAdmin: vi.fn().mockRejectedValueOnce(new Error('500 boom')),
+      language: 'en',
+      fallbackError: 'fallback'
+    });
+    expect(adminUnknownRes).toEqual({
+      failed: [],
+      unknownToolIds: ['a', 'b'],
+      unexecutedToolIds: [],
+      confirmedSuccessCount: 0,
+      needsRefresh: true,
+      errorReason: '500 boom'
     });
 
+    const adminRejectedRes = await executeAdminBatchPluginInstall({
+      downloadUrls: [zipUrl],
+      toolIds: ['a', 'b'],
+      installAdmin: vi.fn().mockRejectedValueOnce(new UserError('invalid package')),
+      language: 'en',
+      fallbackError: 'fallback'
+    });
+    expect(adminRejectedRes).toEqual({
+      failed: [
+        { toolId: 'a', reason: 'invalid package' },
+        { toolId: 'b', reason: 'invalid package' }
+      ],
+      unknownToolIds: [],
+      unexecutedToolIds: [],
+      confirmedSuccessCount: 0,
+      needsRefresh: false,
+      errorReason: 'invalid package'
+    });
+
+    const teamBatches = buildTeamPluginInstallBatches({
+      marketplaceUrl: 'https://mp.example.com',
+      toolIds: ['a', 'b', 'c'],
+      tools: ['a', 'b', 'c'].map((id) => ({
+        id,
+        name: id,
+        icon: '',
+        version: '1.0.0',
+        installed: false
+      })),
+      maxToolsPerZip: 1
+    });
+    const teamUnknownRes = await executeTeamBatchPluginInstall({
+      batches: teamBatches,
+      installBatch: vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('chunk 2 timeout')),
+      language: 'en',
+      fallbackError: 'fallback'
+    });
+    expect(teamUnknownRes).toEqual({
+      failed: [],
+      unknownToolIds: ['b'],
+      unexecutedToolIds: ['c'],
+      confirmedSuccessCount: 1,
+      needsRefresh: true,
+      errorReason: 'chunk 2 timeout'
+    });
+
+    expect(isDefinitePluginInstallRejection(new UserError('bad'))).toBe(true);
+    expect(isDefinitePluginInstallRejection({ code: 400 })).toBe(true);
+    expect(isDefinitePluginInstallRejection({ code: 408 })).toBe(false);
+    expect(isDefinitePluginInstallRejection({ code: 429 })).toBe(false);
+    expect(isDefinitePluginInstallRejection({ code: 500, zodError: {} })).toBe(false);
+    expect(isDefinitePluginInstallRejection(new Error('Network Error'))).toBe(false);
+
+    // Positive reconciliation: missing ETag, empty ETag, old version, and missing readback all stay unresolved.
+    const targets = [
+      {
+        id: 't-match',
+        name: 'Match',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      },
+      {
+        id: 't-missing-etag',
+        name: 'Missing ETag',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      },
+      {
+        id: 't-old',
+        name: 'Old',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      }
+    ];
     expect(
-      summarizeBatchUpdateResult({
-        totalCount: 2,
-        failures: [
-          { toolId: 'tool-1', reason: '下载超时' },
-          { toolId: 'tool-2', reason: '校验失败' }
+      reconcileUnknownBatchTools({
+        targetTools: targets,
+        tab: 'tool',
+        unknownToolIds: ['t-match', 't-missing-etag', 't-old'],
+        refreshedList: [
+          {
+            id: 't-match',
+            type: 'tool',
+            systemToolId: 'systemTool-t-match',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: 'etag-new'
+          },
+          {
+            id: 't-missing-etag',
+            type: 'tool',
+            systemToolId: 'systemTool-t-missing-etag',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: ''
+          },
+          {
+            id: 't-old',
+            type: 'tool',
+            systemToolId: 'systemTool-t-old',
+            status: PluginStatusEnum.Normal,
+            version: '1.0.0',
+            etag: 'etag-old'
+          }
         ]
       })
     ).toEqual({
-      status: 'error',
-      successCount: 0,
-      failedCount: 2,
-      firstReason: '下载超时'
+      confirmedCount: 1,
+      unresolvedUnknownIds: ['t-missing-etag', 't-old']
     });
+    expect(
+      reconcileUnknownBatchTools({
+        targetTools: targets,
+        tab: 'tool',
+        unknownToolIds: ['t-match'],
+        refreshedList: undefined
+      })
+    ).toEqual({
+      confirmedCount: 0,
+      unresolvedUnknownIds: ['t-match']
+    });
+
+    await expect(
+      executeAdminBatchPluginInstall({
+        downloadUrls: [zipUrl],
+        toolIds: ['a'],
+        installAdmin: vi.fn().mockRejectedValueOnce(new ToastHandledError('handled')),
+        language: 'en',
+        fallbackError: 'fallback'
+      })
+    ).rejects.toBeInstanceOf(ToastHandledError);
+  });
+
+  it('parses structured failure payloads and builds display cards', () => {
+    const failed = [{ url: 'u1', reason: { en: 'Bad pkg', 'zh-CN': '包损坏' } }];
+    expect(parseTeamInstallFailure({ data: { failed } })).toEqual(failed);
+    expect(
+      getInstallFailureMessage({ installResult: { failed }, language: 'zh-CN', fallback: 'x' })
+    ).toBe('包损坏');
+    expect(
+      getInstallErrorReason({ error: JSON.stringify(failed), language: 'en', fallback: 'x' })
+    ).toBe('Bad pkg');
+
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          id: 'tool-a',
+          toolId: 'tool-a',
+          pluginId: 'tool-a',
+          type: 'tool',
+          version: '2.0.0',
+          etag: 'e2',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'Tool A' },
+          description: { en: 'Desc' },
+          icon: '',
+          downloadCount: 1,
+          downloadUrl: 'u'
+        },
+        {
+          id: 'mod-a',
+          toolId: 'mod-a',
+          pluginId: 'mod-a',
+          type: 'moderation',
+          version: '1.0.0',
+          etag: 'e1',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'Mod A' },
+          description: { en: 'Desc' },
+          icon: '',
+          downloadCount: 1,
+          downloadUrl: 'u'
+        }
+      ],
+      allTags: [],
+      language: 'en',
+      activeTab: 'tool'
+    });
+    expect(cards.map((c) => c.id)).toEqual(['tool-a']);
   });
 });

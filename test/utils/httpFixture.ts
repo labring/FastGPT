@@ -99,6 +99,36 @@ export const createStreamingNextHttpContext = (
 
   return {
     ...ctx,
+    getRawResponseBuffer: () => Buffer.concat(sink.chunks),
     getRawResponseText: () => Buffer.concat(sink.chunks).toString('utf8')
   };
+};
+
+/**
+ * 从原始 HTTP 响应字节中提取响应体，兼容 `Transfer-Encoding: chunked` 解码，供二进制流式路由单测校验。
+ */
+export const extractHttpBodyBuffer = (raw: Buffer): Buffer => {
+  const headerEndIndex = raw.indexOf('\r\n\r\n');
+  if (headerEndIndex === -1) return raw;
+
+  const headerText = raw.subarray(0, headerEndIndex).toString('latin1');
+  const body = raw.subarray(headerEndIndex + 4);
+  if (!/transfer-encoding:\s*chunked/i.test(headerText)) {
+    return body;
+  }
+
+  const parts: Buffer[] = [];
+  let offset = 0;
+  while (offset < body.length) {
+    const lineEnd = body.indexOf('\r\n', offset);
+    if (lineEnd === -1) break;
+    const sizeText = body.subarray(offset, lineEnd).toString('ascii').split(';')[0].trim();
+    const chunkSize = Number.parseInt(sizeText, 16);
+    if (!Number.isFinite(chunkSize) || chunkSize <= 0) break;
+    offset = lineEnd + 2;
+    parts.push(body.subarray(offset, offset + chunkSize));
+    offset += chunkSize + 2;
+  }
+
+  return Buffer.concat(parts);
 };

@@ -771,5 +771,9 @@ export const auditLogMap = {
   [AuditEventEnum.DELETE_TOOL_SECRET]: {
     typeLabel: i18nT('account_team:delete_tool_secret'),
     params: {} as AuditEventParamsType[AuditEventEnum.DELETE_TOOL_SECRET]
+  },
+  [AuditEventEnum.INSTALL_TEAM_PLUGIN]: {
+    typeLabel: i18nT('account_team:install_team_plugin'),
+    params: {} as AuditEventParamsType[AuditEventEnum.INSTALL_TEAM_PLUGIN]
   }
 } as const;

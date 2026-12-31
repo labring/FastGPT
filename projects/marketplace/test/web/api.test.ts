@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildBatchDownloadUrls,
   getDownloadURL,
   getMarketplaceToolDetail,
   getMarketplaceToolVersions,
@@ -190,5 +191,46 @@ describe('marketplace web api', () => {
     await expect(getToolTags()).resolves.toEqual(tags);
 
     expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', { method: 'GET' });
+  });
+
+  it('builds deduplicated, encoded, and chunked .zip batch download URLs with optional type and filename', () => {
+    expect(
+      buildBatchDownloadUrls({
+        toolIds: ['tool-a', ' tool-b ', 'tool-a'],
+        type: 'tool'
+      })
+    ).toEqual(['api/tool/batchDownload/fastgpt-plugins.zip?toolIds=tool-a%2Ctool-b&type=tool']);
+
+    expect(
+      buildBatchDownloadUrls({
+        toolIds: ['mod-a'],
+        filename: 'mods.zip'
+      })
+    ).toEqual(['api/tool/batchDownload/mods.zip?toolIds=mod-a']);
+
+    expect(
+      buildBatchDownloadUrls({
+        toolIds: ['dify-kb'],
+        type: 'externalDataset'
+      })
+    ).toEqual(['api/tool/batchDownload/fastgpt-plugins.zip?toolIds=dify-kb&type=externalDataset']);
+
+    expect(
+      buildBatchDownloadUrls({
+        toolIds: ['tool-alpha', 'tool-beta', 'tool-gamma'],
+        type: 'tool',
+        maxUrlLength: 85
+      })
+    ).toEqual([
+      'api/tool/batchDownload/fastgpt-plugins.zip?toolIds=tool-alpha%2Ctool-beta&type=tool',
+      'api/tool/batchDownload/fastgpt-plugins.zip?toolIds=tool-gamma&type=tool'
+    ]);
+
+    const manyIds = Array.from({ length: 101 }, (_, index) => `t${index}`);
+    const manyUrls = buildBatchDownloadUrls({
+      toolIds: manyIds,
+      maxUrlLength: 10000
+    });
+    expect(manyUrls).toHaveLength(3);
   });
 });

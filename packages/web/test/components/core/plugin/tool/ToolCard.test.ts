@@ -193,4 +193,84 @@ describe('ToolCard', () => {
     expect(window.getComputedStyle(footerEl).height).toBe('30px');
     expect(window.getComputedStyle(authorEl!).whiteSpace).toBe('nowrap');
   });
+
+  it('renders an accessible labelled checkbox in batch mode without double-toggling and disables unselectable cards', async () => {
+    const onToggleSelect = vi.fn();
+    const onClickCard = vi.fn();
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(
+            Grid,
+            { gridTemplateColumns: 'repeat(2, 1fr)' },
+            React.createElement(ToolCard, {
+              item: createTeamToolItem({ id: 'tool-selectable', name: 'Selectable Tool' }),
+              mode: 'admin',
+              variant: 'marketplace',
+              isBatchMode: true,
+              isSelected: false,
+              canSelect: true,
+              onToggleSelect,
+              onClickCard
+            }),
+            React.createElement(ToolCard, {
+              item: createTeamToolItem({ id: 'tool-disabled', name: 'Disabled Tool' }),
+              mode: 'admin',
+              variant: 'marketplace',
+              isBatchMode: true,
+              isSelected: true,
+              canSelect: false,
+              disabledSelectTip: 'Already installed',
+              onToggleSelect,
+              onClickCard
+            })
+          )
+        )
+      );
+    });
+
+    const checkboxes = Array.from(
+      container.querySelectorAll('input[type="checkbox"]')
+    ) as HTMLInputElement[];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0].getAttribute('aria-label')).toBe('Selectable Tool');
+    expect(checkboxes[0].disabled).toBe(false);
+    expect(checkboxes[1].getAttribute('aria-label')).toBe('Disabled Tool');
+    expect(checkboxes[1].disabled).toBe(true);
+    expect(checkboxes[1].checked).toBe(true);
+
+    await act(async () => {
+      checkboxes[0].click();
+    });
+    expect(onToggleSelect).toHaveBeenCalledTimes(1);
+    expect(onClickCard).not.toHaveBeenCalled();
+
+    await act(async () => {
+      checkboxes[1].click();
+    });
+    expect(onToggleSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the marketplace uninstall button when onDelete is unavailable', async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(ToolCard, {
+            item: createTeamToolItem({ source: 'official', installed: true }),
+            mode: 'admin',
+            variant: 'marketplace',
+            showActionButton: false,
+            onDelete: undefined
+          })
+        )
+      );
+    });
+
+    expect(container.querySelector('.install-button')).toBeNull();
+  });
 });
