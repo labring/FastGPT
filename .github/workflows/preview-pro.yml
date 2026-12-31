@@ -2,30 +2,33 @@ name: Preview Pro Images
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, labeled, closed]
     branches: ['*']
-    paths:
-      - 'pro'
-      - 'pro/**'
-      - 'packages/**'
-      - 'sdk/**'
-      - 'cli/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'tsconfig.json'
-      - '.npmrc'
-      - 'turbo.json'
-      - '.gitmodules'
-      - '.github/workflows/preview-pro.yml'
+    # 即使新提交撤回了最后一个 Pro 相关变更，也要能取消旧构建。路径筛选统一由 Inspect PR files 执行。
+  issue_comment:
+    types: [created]
 
 concurrency:
   group: >-
-    preview-pro-${{
-      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
-      github.event.pull_request.number || github.run_id
+    ${{
+      (github.event_name == 'pull_request_target' &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) &&
+        (github.event.action == 'synchronize' ||
+         (github.event.action == 'closed' && github.event.pull_request.merged) ||
+         (github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         ((github.event.action == 'opened' || github.event.action == 'reopened') &&
+          contains(github.event.pull_request.labels.*.name, 'qa:wait'))) &&
+        format('preview-pro-{0}', github.event.pull_request.number)) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
+        github.event.comment.user.type != 'Bot' &&
+        github.event.comment.body == '/preview' &&
+        format('preview-pro-{0}', github.event.issue.number)) ||
+      format('preview-pro-noop-{0}', github.run_id)
     }}
-  cancel-in-progress: true
+  # 更新提交和合入都要取消旧任务，是否开始新构建由 detect_changes 独立判断。
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:
   contents: read
@@ -33,32 +36,160 @@ permissions:
 jobs:
   detect_changes:
     if: >-
-      github.event.action != 'closed' &&
-      contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association)
+      (github.event_name == 'pull_request_target' &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) &&
+        ((github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         (github.event.action != 'closed' && github.event.action != 'labeled' &&
+          contains(github.event.pull_request.labels.*.name, 'qa:wait')))) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
+        github.event.comment.user.type != 'Bot' &&
+        github.event.comment.body == '/preview')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
+      issues: read
     outputs:
       should_build: ${{ steps.preview_matrix.outputs.should_build }}
       matrix: ${{ steps.preview_matrix.outputs.matrix }}
+      pr_number: ${{ steps.source.outputs.pr_number }}
+      head_sha: ${{ steps.source.outputs.head_sha }}
+      head_repo_full_name: ${{ steps.source.outputs.head_repo_full_name }}
+      head_repo_id: ${{ steps.source.outputs.head_repo_id }}
 
     steps:
-      - name: Inspect PR files
-        id: pr_files
+      - &verify-source
+        name: Verify source and resolve Pro gitlink
+        id: source
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
-            const pr = context.payload.pull_request;
+            const strict = process.env.STRICT_VERIFY === 'true';
+            const trustedAssociations = new Set(['MEMBER', 'COLLABORATOR', 'OWNER']);
+            const trustedRoles = new Set(['admin', 'maintain', 'write', 'triage']);
+            const trustedPermissions = new Set(['admin', 'maintain', 'write']);
+            const failOrSkip = (message) => {
+              core.setOutput('eligible', 'false');
+              if (strict) throw new Error(message);
+              core.info(message);
+            };
+            const hasElevatedRole = async (username) => {
+              if (!username) return false;
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
+                return trustedRoles.has(data.role_name) || trustedPermissions.has(data.permission);
+              } catch (error) {
+                core.warning(`Unable to resolve repository permission for ${username}: ${error.message}`);
+                return false;
+              }
+            };
+
+            let current;
+            const exemptActors = new Set();
+
+            if (context.eventName === 'pull_request_target') {
+              const pr = context.payload.pull_request;
+              const expectedHeadSha = process.env.EXPECTED_HEAD_SHA || pr.head.sha;
+              const expectedHeadRepoId = process.env.EXPECTED_HEAD_REPO_ID || String(pr.head.repo?.id || '');
+              const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              current = data;
+              if (current.state !== 'open' || current.head.sha !== expectedHeadSha || !current.head.repo ||
+                  String(current.head.repo.id) !== expectedHeadRepoId ||
+                  !trustedAssociations.has(current.author_association)) {
+                return failOrSkip('PR is no longer eligible for Pro CI.');
+              }
+              if (!strict) {
+                const hasQaWait = (current.labels || []).some((label) => label.name === 'qa:wait');
+                if (!hasQaWait) {
+                  return failOrSkip('PR does not have qa:wait label; skipping Pro preview.');
+                }
+              }
+              exemptActors.add(current.user.login);
+            } else if (context.eventName === 'issue_comment') {
+              const issue = context.payload.issue;
+              const comment = context.payload.comment;
+              if (!issue?.pull_request || !comment?.id) {
+                return failOrSkip('Comment is not on a pull request.');
+              }
+              const { data: liveComment } = await github.rest.issues.getComment({
+                ...context.repo,
+                comment_id: comment.id
+              });
+              if (!liveComment.issue_url?.endsWith(`/issues/${issue.number}`) ||
+                  liveComment.body?.toLowerCase() !== '/preview' ||
+                  liveComment.user?.type === 'Bot' ||
+                  !trustedAssociations.has(liveComment.author_association)) {
+                return failOrSkip('Comment is not an authorized /preview command.');
+              }
+              const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: issue.number });
+              current = data;
+              if (current.state !== 'open' || !current.head.repo ||
+                  !trustedAssociations.has(current.author_association)) {
+                return failOrSkip('PR is not eligible for Pro CI.');
+              }
+              if (process.env.EXPECTED_HEAD_SHA &&
+                  (current.head.sha !== process.env.EXPECTED_HEAD_SHA ||
+                   String(current.head.repo.id) !== process.env.EXPECTED_HEAD_REPO_ID)) {
+                return failOrSkip('PR head changed before Pro preview build.');
+              }
+              exemptActors.add(current.user.login);
+              exemptActors.add(liveComment.user.login);
+            } else {
+              return failOrSkip(`Unsupported event ${context.eventName}.`);
+            }
+
+            // 授权绑定当前 PR 提交。其他人代推、打标或重跑时，额外确认其拥有主仓协作者角色。
+            for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+              if (!username || exemptActors.has(username)) continue;
+              if (!await hasElevatedRole(username)) {
+                return failOrSkip('Pro CI requires a trusted actor.');
+              }
+            }
+
+            const { data } = await github.rest.git.getTree({
+              ...context.repo,
+              tree_sha: current.head.sha
+            });
+            const entry = data.tree.find(({ path }) => path === 'pro');
+            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
+              throw new Error('Expected a Pro gitlink at the selected commit.');
+            }
+
+            core.setOutput('eligible', 'true');
+            core.setOutput('pr_number', String(current.number));
+            core.setOutput('base_sha', current.base.sha);
+            core.setOutput('head_sha', current.head.sha);
+            core.setOutput('head_repo_full_name', current.head.repo.full_name);
+            core.setOutput('head_repo_id', String(current.head.repo.id));
+            core.setOutput('changed_files', Number.isInteger(current.changed_files) ? String(current.changed_files) : '');
+            core.setOutput('head_pro_sha', entry.sha);
+
+      - name: Inspect PR files
+        id: pr_files
+        if: steps.source.outputs.eligible == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          PR_NUMBER: ${{ steps.source.outputs.pr_number }}
+          BASE_SHA: ${{ steps.source.outputs.base_sha }}
+          CHANGED_FILES_COUNT: ${{ steps.source.outputs.changed_files }}
+        with:
+          script: |
+            const pullNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const baseSha = process.env.BASE_SHA;
+            const declaredChangedFiles = process.env.CHANGED_FILES_COUNT
+              ? Number.parseInt(process.env.CHANGED_FILES_COUNT, 10)
+              : Number.NaN;
             const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              pull_number: pr.number,
+              pull_number: pullNumber,
               per_page: 100
             });
             // 列表截断时检查实际的 Pro gitlink，并保守构建依赖主仓的镜像。
-            const incomplete = Number.isInteger(pr.changed_files)
-              ? changedFiles.length !== pr.changed_files
+            const incomplete = Number.isInteger(declaredChangedFiles)
+              ? changedFiles.length !== declaredChangedFiles
               : changedFiles.length >= 3000;
             const fileNames = changedFiles.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
             const hasPath = (paths) => incomplete || fileNames.some((fileName) =>
@@ -91,7 +222,7 @@ jobs:
             // 常规 diff 使用 PR 合并基线的指针，缺少 patch 时沿用目标分支快照兜底。
             let baseProSha = proEntry?.patch?.match(/^-Subproject commit ([0-9a-f]{40})$/m)?.[1] || '';
             if (hasProChange && !baseProSha) {
-              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: pr.base.sha });
+              const { data } = await github.rest.git.getTree({ ...context.repo, tree_sha: baseSha });
               const entry = data.tree.find(({ path }) => path === 'pro');
               if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
                 throw new Error('Expected a Pro gitlink at the base commit.');
@@ -104,41 +235,8 @@ jobs:
             core.setOutput('has_pro_change', hasProChange ? 'true' : 'false');
             core.setOutput('base_pro_sha', baseProSha);
 
-      - &verify-source
-        name: Verify source and resolve Pro gitlink
-        id: source
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
-        with:
-          script: |
-            const pr = context.payload.pull_request;
-            if (context.eventName === 'pull_request_target') {
-              // 授权绑定当前 PR 提交。其他人代推或重跑时，额外确认其拥有主仓协作权限。
-              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
-              if (current.state !== 'open' || current.head.sha !== pr.head.sha || !current.head.repo ||
-                  current.head.repo.id !== pr.head.repo?.id ||
-                  !['MEMBER', 'COLLABORATOR', 'OWNER'].includes(current.author_association)) {
-                throw new Error('PR is no longer eligible for Pro CI.');
-              }
-              for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
-                if (username === current.user.login) continue;
-                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username });
-                if (!['admin', 'maintain', 'write', 'read'].includes(data.permission)) {
-                  throw new Error('Pro CI requires a trusted actor.');
-                }
-              }
-            }
-            const { data } = await github.rest.git.getTree({
-              ...context.repo,
-              tree_sha: pr?.head.sha || context.sha
-            });
-            const entry = data.tree.find(({ path }) => path === 'pro');
-            if (entry?.mode !== '160000' || entry.type !== 'commit' || !/^[0-9a-f]{40}$/.test(entry.sha)) {
-              throw new Error('Expected a Pro gitlink at the selected commit.');
-            }
-            core.setOutput('head_pro_sha', entry.sha);
-
       - name: Diff pro submodule changes
-        if: steps.pr_files.outputs.has_pro_change == 'true'
+        if: steps.source.outputs.eligible == 'true' && steps.pr_files.outputs.has_pro_change == 'true'
         env:
           GH_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
           BASE_PRO_SHA: ${{ steps.pr_files.outputs.base_pro_sha }}
@@ -157,6 +255,9 @@ jobs:
         id: preview_matrix
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
+          ELIGIBLE: ${{ steps.source.outputs.eligible }}
+          PR_NUMBER: ${{ steps.source.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.source.outputs.head_sha }}
           HAS_ADMIN_MAIN_CHANGE: ${{ steps.pr_files.outputs.has_admin_main_change }}
           HAS_VOLUME_MAIN_CHANGE: ${{ steps.pr_files.outputs.has_volume_main_change }}
           HAS_PRO_CHANGE: ${{ steps.pr_files.outputs.has_pro_change }}
@@ -165,6 +266,15 @@ jobs:
           script: |
             const fs = require('fs');
             const path = require('path');
+            const noopMatrix = {
+              include: [{ image: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop', marker: 'noop' }]
+            };
+
+            if (process.env.ELIGIBLE !== 'true') {
+              core.setOutput('should_build', 'false');
+              core.setOutput('matrix', JSON.stringify(noopMatrix));
+              return;
+            }
 
             let proChangedFiles = [];
             if (process.env.HAS_PRO_CHANGE === 'true') {
@@ -224,18 +334,51 @@ jobs:
               });
             }
 
-            const matrix = images.length > 0
-              ? { include: images }
-              : { include: [{ image: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop', marker: 'noop' }] };
+            const prNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const headSha = process.env.HEAD_SHA;
+            const publishedImages = new Set();
+            if (images.length > 0 && Number.isInteger(prNumber) && headSha) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100
+              });
+              for (const img of images) {
+                const expectedRef = `ghcr.io/${context.repo.owner}/fastgpt-pr:${img.image}_${headSha}`;
+                const alreadyPublished = comments.some(
+                  (item) =>
+                    item.user?.login === 'github-actions[bot]' &&
+                    item.body?.includes(img.marker) &&
+                    item.body?.includes(expectedRef)
+                );
+                if (alreadyPublished) {
+                  publishedImages.add(img.image);
+                }
+              }
+            }
 
-            core.info(`Pro preview images selected: ${images.map((image) => image.image).join(', ') || 'none'}`);
-            core.setOutput('should_build', images.length > 0 ? 'true' : 'false');
+            const imagesToBuild = images.filter((img) => !publishedImages.has(img.image));
+            if (publishedImages.size > 0) {
+              core.info(`Skipping already published Pro preview images for ${headSha}: ${Array.from(publishedImages).join(', ')}`);
+            }
+
+            const matrix = imagesToBuild.length > 0
+              ? { include: imagesToBuild }
+              : noopMatrix;
+
+            core.info(`Pro preview images selected to build: ${imagesToBuild.map((image) => image.image).join(', ') || 'none'}`);
+            core.setOutput('should_build', imagesToBuild.length > 0 ? 'true' : 'false');
             core.setOutput('matrix', JSON.stringify(matrix));
 
   build:
     needs: detect_changes
     if: ${{ needs.detect_changes.outputs.should_build == 'true' }}
     runs-on: ubuntu-24.04
+    env:
+      STRICT_VERIFY: 'true'
+      EXPECTED_HEAD_SHA: ${{ needs.detect_changes.outputs.head_sha }}
+      EXPECTED_HEAD_REPO_ID: ${{ needs.detect_changes.outputs.head_repo_id }}
     permissions:
       contents: read
       packages: write
@@ -253,8 +396,8 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ steps.source.outputs.head_sha }}
+          repository: ${{ steps.source.outputs.head_repo_full_name }}
           allow-unsafe-pr-checkout: true
           persist-credentials: false
           fetch-depth: 1
@@ -291,13 +434,13 @@ jobs:
           target: ${{ matrix.target }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/fastgpt-pr:${{ matrix.image }}_${{ github.event.pull_request.head.sha }}
+          tags: ghcr.io/${{ github.repository_owner }}/fastgpt-pr:${{ matrix.image }}_${{ steps.source.outputs.head_sha }}
           provenance: false
           sbom: false
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/FastGPT
             org.opencontainers.image.description=${{ matrix.description }}
-            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.head_sha }}
 
       - name: Format preview timestamp
         id: preview_time
@@ -308,10 +451,10 @@ jobs:
         if: success()
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.source.outputs.pr_number }}
           PREVIEW_IMAGE: ${{ matrix.image }}
           PREVIEW_MARKER: ${{ matrix.marker }}
-          PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          PREVIEW_SHA: ${{ steps.source.outputs.head_sha }}
           PREVIEW_TIME: ${{ steps.preview_time.outputs.value }}
           REPO_OWNER: ${{ github.repository_owner }}
         with:

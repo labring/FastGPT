@@ -298,8 +298,28 @@ describe('affected test planner', () => {
       expect(nonScopeOutputs.run_light).toBe('true');
       expect(nonScopeOutputs.light_needs_plan).toBe('false');
       expect(nonScopeOutputs.run_app).toBe('false');
+      expect(nonScopeOutputs.run_typecheck_app).toBe('false');
       expect(nonScopeOutputs.run_global).toBe('false');
     }
+
+    // 4b-2. App / SDK / packages 变更触发独立 typecheck-app；仅改动 CLI 不触发 typecheck-app
+    const sdkTypecheckOutputs = formatActionOutputs(
+      computeAffectedTestPlan({
+        repoRoot: REPO_ROOT,
+        repoIndex,
+        changedFiles: ['sdk/storage/src/types.ts']
+      })
+    );
+    expect(sdkTypecheckOutputs.run_typecheck_app).toBe('true');
+
+    const cliOnlyOutputs = formatActionOutputs(
+      computeAffectedTestPlan({
+        repoRoot: REPO_ROOT,
+        repoIndex,
+        changedFiles: ['cli/src/index.ts']
+      })
+    );
+    expect(cliOnlyOutputs.run_typecheck_app).toBe('false');
 
     // 4c. redactProPaths 模式隐藏私有 pro 路径且保持计数与脱敏 reason
     const redacted = computeAffectedTestPlan({
@@ -312,7 +332,8 @@ describe('affected test planner', () => {
     });
     expect(formatActionOutputs(redacted)).toMatchObject({
       run_light: 'true',
-      light_needs_plan: 'false'
+      light_needs_plan: 'false',
+      run_typecheck_app: 'true'
     });
     expect(redacted.changedFiles).toEqual([]);
     expect(redacted.changedFileCount).toBe(1);
