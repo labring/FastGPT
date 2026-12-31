@@ -6,9 +6,11 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { stripExternalTargetFingerprint } from '../../../../common/response/externalQuote';
-import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import {
+  isActiveAutoDatasetTagFilterValue,
+  type DatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
-import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -17,12 +19,8 @@ import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
-import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 import { getTeamModelHandle } from '../../../ai/model/catalog/service';
-import {
-  extractMetadataFilter,
-  type MetadataFilterExtractResult
-} from '../../../ai/functions/metadataFilter';
+import { extractMetadataFilter } from '../../../ai/functions/metadataFilter';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import {
   filterExternalSearchDatasets,
@@ -233,14 +231,11 @@ export const dispatchDatasetSearch = async (
 
     let effectiveCollectionFilterMatch: string | undefined =
       typeof collectionFilterMatch === 'string' ? collectionFilterMatch : undefined;
-    let autoFilterExtract:
-      | { result: MetadataFilterExtractResult; model: LLMModelDataType }
-      | undefined;
     let autoCollectionFilterMatch:
       | {
           logic: 'AND' | 'OR';
           mode: 'auto';
-          conditions: MetadataFilterExtractResult['value']['conditions'];
+          conditions: DatasetTagFilterValue['conditions'];
           filterTime?: number;
         }
       | undefined;
@@ -261,9 +256,22 @@ export const dispatchDatasetSearch = async (
           userKey: externalProvider.openaiAccount,
           signal: WorkflowContext.getStore()?.stopSignal
         });
-        effectiveCollectionFilterMatch = extracted?.filter;
+
+        // 模型返回即登记抽取用量：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗。
         if (extracted) {
-          autoFilterExtract = { result: extracted, model: filterModel };
+          searchUsageCollector.recordCollectionFilterUsage({
+            model: filterModel,
+            inputTokens: extracted.inputTokens,
+            outputTokens: extracted.outputTokens,
+            cacheReadTokens: extracted.cacheReadTokens,
+            cacheCreationTokens: extracted.cacheCreationTokens,
+            usedUserOpenAIKey: extracted.usedUserOpenAIKey
+          });
+        }
+
+        // 仅在解析出过滤条件时应用；解析失败按无过滤降级。
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted?.value) {
           autoCollectionFilterMatch = {
             ...extracted.value,
             mode: 'auto',
@@ -342,27 +350,6 @@ export const dispatchDatasetSearch = async (
     });
     const childrenResponses: ChatHistoryItemResType[] = [];
     let childrenResponsePoints = 0;
-    // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
-    if (autoFilterExtract) {
-      const { result, model } = autoFilterExtract;
-      const { totalPoints } = formatModelChars2Points({
-        model,
-        inputTokens: result.inputTokens,
-        outputTokens: result.outputTokens,
-        cacheReadTokens: result.cacheReadTokens,
-        cacheCreationTokens: result.cacheCreationTokens
-      });
-      nodeUsages.push({
-        totalPoints: result.usedUserOpenAIKey ? 0 : totalPoints,
-        moduleName: i18nT('workflow:collection_filter_model'),
-        modelId: model.modelId,
-        inputTokens: result.inputTokens,
-        outputTokens: result.outputTokens,
-        cacheReadTokens: result.cacheReadTokens,
-        cacheCreationTokens: result.cacheCreationTokens
-      });
-    }
-
     if (queryExtensionResult && extensionModelData) {
       const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
         totalPoints: 0,

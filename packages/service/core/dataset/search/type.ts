@@ -119,6 +119,16 @@ export type DatasetSearchEmbeddingUsage = {
   inputTokens: number;
 };
 
+/** 自动标签过滤抽取的模型用量：模型返回即登记，与检索阶段共用同一账源结算。 */
+export type DatasetSearchCollectionFilterUsage = {
+  model: LLMModelDataType;
+  inputTokens: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  usedUserOpenAIKey?: boolean;
+};
+
 /** 检索各已完成阶段的增量用量，供入口统一归集并在成功/失败/取消任一出口恰好结算一次。 */
 export type DatasetSearchCompletedStageUsage = {
   queryExtensionResult?: SearchDatasetDataResponse['queryExtensionResult'];

@@ -441,10 +441,11 @@ const parseStructuredDatasetTagFilterValue = (
   return parseDatasetTagFilterValue(value);
 };
 
-/** 是否为「自动过滤」值：条件在检索时按用户问题动态生成。插件字符串入参同样识别。 */
-export const isAutoDatasetTagFilterValue = (
-  value: unknown
-): value is DatasetTagFilterValue & { mode: 'auto' } => {
+/**
+ * 是否为「自动过滤」值：条件在检索时按用户问题动态生成。
+ * 插件字符串入参同样识别，但字符串无法收窄为对象，因此这里只给出布尔判定，由调用方另行取解析结果。
+ */
+export const isAutoDatasetTagFilterValue = (value: unknown): boolean => {
   return parseStructuredDatasetTagFilterValue(value)?.mode === 'auto';
 };
 

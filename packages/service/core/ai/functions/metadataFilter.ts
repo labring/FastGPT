@@ -5,14 +5,18 @@ import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   DatasetTagFilterValueSchema,
-  serializeDatasetTagFilterValue,
   type DatasetTagFilterRawValue,
   type DatasetTagFilterValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import { serializeDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
+import { formatTagOptionKey } from '@fastgpt/global/core/dataset/search/tagFilter/uiUtils';
 import { tagFilterOperators } from '@fastgpt/global/core/dataset/constants';
-import { createLLMResponse } from '../llm/request';
+import { createLLMResponse } from '../llm/request/createLLMResponse';
 import { parseJsonArgs } from '../utils';
+import { getLogger, LogCategories } from '../../../common/logger';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
+
+const logger = getLogger(LogCategories.MODULE.AI.FUNCTIONS);
 
 const metadataFilterSystemPrompt = `你是 FastGPT 知识库标签过滤条件抽取器。
 根据用户问题，从给定的标签目录中抽取检索前的集合过滤条件。
@@ -39,10 +43,12 @@ const MetadataFilterResultSchema = {
   }
 };
 
-export type MetadataFilterCondition = DatasetTagFilterRawValue['conditions'][number];
-
 export type MetadataFilterExtractResult = {
-  value: DatasetTagFilterValue;
+  /**
+   * 解析成功时的过滤条件。
+   * 模型返回为空、JSON 无法解析或流程被取消时为 undefined，但该次模型调用已产生的用量仍需结算。
+   */
+  value?: DatasetTagFilterValue;
   filter?: string;
   requestId: string;
   seconds: number;
@@ -53,23 +59,78 @@ export type MetadataFilterExtractResult = {
   usedUserOpenAIKey: boolean;
 };
 
+/** 标签目录读取的并发上限：多库同时全量读取会压垮 DB，按批次串行推进。 */
+const MAX_TAG_CATALOG_CONCURRENCY = 4;
+
+/** 单个知识库最多纳入目录的标签定义数量，超过即判定目录超预算（不做静默截断）。 */
+const MAX_TAGS_PER_DATASET = 100;
+
+/** 目录预算上下限：按模型上下文折算，避免单条消息撑爆上下文。 */
+const MIN_TAG_CATALOG_BUDGET = 50;
+const MAX_TAG_CATALOG_BUDGET = 200;
+
+/** 单个标签字段在模型上下文中折算的 token 成本。 */
+const TAG_CATALOG_CONTEXT_COST_PER_TAG = 20;
+
+/** 模型未声明 maxContext 时的兜底上下文预算。 */
+const DEFAULT_MODEL_MAX_CONTEXT = 8000;
+
+/**
+ * 按并发上限分批读取各知识库的标签定义，并按 (tag, tagType) 去重。
+ * - 取消后立即停止派发后续批次；
+ * - 单库标签数或目录总量超出预算时返回 exceeded，由调用方按无过滤策略降级。
+ */
 const listTagDefinitions = async ({
   teamId,
-  datasetIds
+  datasetIds,
+  signal,
+  maxTags
 }: {
   teamId: string;
   datasetIds: string[];
-}): Promise<DatasetCollectionTagV2Record[]> => {
+  signal?: AbortSignal;
+  maxTags: number;
+}): Promise<{ definitions: DatasetCollectionTagV2Record[]; exceeded: boolean }> => {
   const repo = injectRepo(DatasetCollectionTagV2RepoToken);
-  const definitions = await Promise.all(
-    datasetIds.map((datasetId) => repo.listByDataset({ teamId, datasetId }))
-  );
   const unique = new Map<string, DatasetCollectionTagV2Record>();
-  for (const definition of definitions.flat()) {
-    const key = `${definition.tag}\u0000${definition.tagType}`;
-    if (!unique.has(key)) unique.set(key, definition);
+  let exceeded = false;
+
+  // 分批读取：限制同时在途的读取数量，避免多库全量读取压垮 DB。
+  for (let index = 0; index < datasetIds.length; index += MAX_TAG_CATALOG_CONCURRENCY) {
+    // 已取消时不再派发新的批次。
+    if (signal?.aborted) break;
+
+    const batch = datasetIds.slice(index, index + MAX_TAG_CATALOG_CONCURRENCY);
+    const batchDefinitions = await Promise.all(
+      batch.map((datasetId) => repo.listByDataset({ teamId, datasetId }))
+    );
+
+    for (const definitions of batchDefinitions) {
+      // 单库标签过多时不做静默截断，直接判定目录超预算。
+      if (definitions.length > MAX_TAGS_PER_DATASET) {
+        exceeded = true;
+      }
+      for (const definition of definitions) {
+        const key = formatTagOptionKey(definition.tag, definition.tagType);
+        if (!unique.has(key)) unique.set(key, definition);
+      }
+    }
+
+    // 目录总量超预算时停止后续读取，直接降级。
+    if (unique.size > maxTags) {
+      exceeded = true;
+      break;
+    }
   }
-  return [...unique.values()];
+
+  return { definitions: [...unique.values()], exceeded };
+};
+
+/** 按模型上下文折算标签目录预算：目录过大时降级为无过滤，不截断后继续抽取。 */
+const getTagCatalogBudget = (model: LLMModelDataType): number => {
+  const maxContext = model.config?.maxContext || DEFAULT_MODEL_MAX_CONTEXT;
+  const budget = Math.floor(maxContext / TAG_CATALOG_CONTEXT_COST_PER_TAG);
+  return Math.min(MAX_TAG_CATALOG_BUDGET, Math.max(MIN_TAG_CATALOG_BUDGET, budget));
 };
 
 const allowedMetadataOps = new Set([
@@ -113,10 +174,18 @@ const normalizeConditionValue = ({
   if (value === undefined || value === null) return { ok: false };
 
   if (tagType === 'number') {
-    const parsed = typeof value === 'number' ? value : Number(value);
-    return Number.isFinite(parsed) && typeof value !== 'boolean' && String(value).trim() !== ''
-      ? { ok: true, value: parsed }
-      : { ok: false };
+    // 数字标签只接受有限数字或非空数值字符串：数组、布尔、对象等一律拒绝，
+    // 避免 Number(value) 把异常结构（如 [9]）转换成合法数字后错误限制召回。
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return { ok: false };
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? { ok: true, value: parsed } : { ok: false };
+    }
+    return { ok: false };
   }
 
   if (tagType === 'datetime') {
@@ -154,13 +223,13 @@ const normalizeConditions = (
   definitions: DatasetCollectionTagV2Record[]
 ): DatasetTagFilterValue => {
   const definitionMap = new Map(
-    definitions.map((item) => [`${item.tag}\u0000${item.tagType}`, item])
+    definitions.map((item) => [formatTagOptionKey(item.tag, item.tagType), item])
   );
   const conditions = value.conditions.flatMap((condition) => {
     const tag = typeof condition.tag === 'string' ? condition.tag.trim() : '';
     const tagType = typeof condition.tagType === 'string' ? condition.tagType.trim() : '';
     const op = typeof condition.op === 'string' ? condition.op : '';
-    const definition = definitionMap.get(`${tag}\u0000${tagType}`);
+    const definition = definitionMap.get(formatTagOptionKey(tag, tagType));
     const allowedOps = definition ? allowedOpsByTagType[definition.tagType] : undefined;
     if (!definition || !allowedOps?.has(op)) return [];
     const normalizedValue = normalizeConditionValue({
@@ -197,7 +266,21 @@ export const extractMetadataFilter = async ({
   userKey?: OpenaiAccountType;
   signal?: AbortSignal;
 }): Promise<MetadataFilterExtractResult | undefined> => {
-  const definitions = await listTagDefinitions({ teamId, datasetIds });
+  const { definitions, exceeded } = await listTagDefinitions({
+    teamId,
+    datasetIds,
+    signal,
+    maxTags: getTagCatalogBudget(model)
+  });
+
+  // 目录超出预算：按已声明的策略降级为无过滤，不截断后继续抽取。
+  if (exceeded) {
+    logger.warn('Automatic tag filter skipped: tag catalog exceeds budget', {
+      teamId,
+      datasetCount: datasetIds.length
+    });
+    return;
+  }
   if (definitions.length === 0 || signal?.aborted) return;
 
   const fields = definitions.map(({ tag, tagType, options }) => ({
@@ -224,14 +307,9 @@ export const extractMetadataFilter = async ({
       ...(lowestReasoningEffort ? { reasoning_effort: lowestReasoningEffort } : {})
     }
   });
-  if (!answerText || signal?.aborted) return;
 
-  const parsed = MetadataFilterResultSchema.parse(parseJsonArgs(answerText));
-  if (!parsed) return;
-  const value = normalizeConditions(parsed, definitions);
-  return {
-    value,
-    filter: serializeDatasetTagFilterValue(value),
+  // 模型已返回即产生消耗：即使回答为空、解析失败或流程被取消，用量也必须随结果返回给调用方结算。
+  const usageResult = {
     requestId,
     seconds: +((Date.now() - startedAt) / 1000).toFixed(2),
     inputTokens: usage.inputTokens,
@@ -239,5 +317,18 @@ export const extractMetadataFilter = async ({
     cacheReadTokens: usage.cacheReadTokens,
     cacheCreationTokens: usage.cacheCreationTokens,
     usedUserOpenAIKey: usage.usedUserOpenAIKey
+  };
+
+  // 空回答、非法 JSON 或已取消：只返回用量，不产出过滤条件。
+  if (!answerText || signal?.aborted) return usageResult;
+
+  const parsed = MetadataFilterResultSchema.parse(parseJsonArgs(answerText));
+  if (!parsed) return usageResult;
+
+  const value = normalizeConditions(parsed, definitions);
+  return {
+    ...usageResult,
+    value,
+    filter: serializeDatasetTagFilterValue(value)
   };
 };

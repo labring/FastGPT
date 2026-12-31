@@ -11,7 +11,8 @@ import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import {
   formatCollectionFilterMatchParam,
-  isActiveAutoDatasetTagFilterValue
+  isActiveAutoDatasetTagFilterValue,
+  type DatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -24,10 +25,7 @@ import { resolveReadableCollectionIds } from '../../../../../../../support/permi
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
-import {
-  extractMetadataFilter,
-  type MetadataFilterExtractResult
-} from '../../../../../../ai/functions/metadataFilter';
+import { extractMetadataFilter } from '../../../../../../ai/functions/metadataFilter';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
@@ -332,12 +330,11 @@ export const dispatchAgentDatasetSearch = async ({
     let effectiveCollectionFilterMatch = formatCollectionFilterMatchParam({
       value: datasetParams.collectionFilterMatch
     });
-    let autoFilterExtract: MetadataFilterExtractResult | undefined;
     let autoCollectionFilterMatch:
       | {
           logic: 'AND' | 'OR';
           mode: 'auto';
-          conditions: MetadataFilterExtractResult['value']['conditions'];
+          conditions: DatasetTagFilterValue['conditions'];
           filterTime?: number;
         }
       | undefined;
@@ -353,9 +350,22 @@ export const dispatchAgentDatasetSearch = async ({
           userKey,
           signal: stopSignal
         });
-        effectiveCollectionFilterMatch = extracted?.filter;
+
+        // 模型返回即登记抽取用量：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗。
         if (extracted) {
-          autoFilterExtract = extracted;
+          searchUsageCollector.recordCollectionFilterUsage({
+            model: llmModel,
+            inputTokens: extracted.inputTokens,
+            outputTokens: extracted.outputTokens,
+            cacheReadTokens: extracted.cacheReadTokens,
+            cacheCreationTokens: extracted.cacheCreationTokens,
+            usedUserOpenAIKey: extracted.usedUserOpenAIKey
+          });
+        }
+
+        // 仅在解析出过滤条件时应用；解析失败按无过滤降级。
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted?.value) {
           autoCollectionFilterMatch = {
             ...extracted.value,
             mode: 'auto',
@@ -427,26 +437,6 @@ export const dispatchAgentDatasetSearch = async ({
     const childrenResponses: ChatHistoryItemResType[] = [];
     let childrenResponsePoints = 0;
     let searchResults = searchRes;
-
-    // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
-    if (autoFilterExtract) {
-      const { totalPoints } = formatModelChars2Points({
-        model: llmModel,
-        inputTokens: autoFilterExtract.inputTokens,
-        outputTokens: autoFilterExtract.outputTokens,
-        cacheReadTokens: autoFilterExtract.cacheReadTokens,
-        cacheCreationTokens: autoFilterExtract.cacheCreationTokens
-      });
-      usages.push({
-        totalPoints: autoFilterExtract.usedUserOpenAIKey ? 0 : totalPoints,
-        moduleName: i18nT('workflow:collection_filter_model'),
-        modelId: llmModel.modelId,
-        inputTokens: autoFilterExtract.inputTokens,
-        outputTokens: autoFilterExtract.outputTokens,
-        cacheReadTokens: autoFilterExtract.cacheReadTokens,
-        cacheCreationTokens: autoFilterExtract.cacheCreationTokens
-      });
-    }
 
     if (queryExtensionResult && extensionModelData) {
       const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
