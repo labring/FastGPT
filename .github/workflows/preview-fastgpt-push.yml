@@ -15,11 +15,14 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       contains(github.event.comment.body, '/preview push'))
+       contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
+       startsWith(github.event.comment.body, '/preview') &&
+       !startsWith(github.event.comment.body, '/preview/'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
+      issues: read
       pull-requests: write
     outputs:
       should_publish: ${{ steps.prepare.outputs.should_publish }}
@@ -30,11 +33,48 @@ jobs:
       matrix: ${{ steps.prepare.outputs.matrix }}
 
     steps:
-      - name: Resolve preview build and publish permission
-        id: prepare
+      - name: Check preview build metadata artifact
+        id: check_meta
+        if: >-
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'issue_comment' &&
+          github.event.workflow_run.conclusion == 'success'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.payload.workflow_run.id,
+              per_page: 100
+            });
+            const metaArtifact = artifacts.find(
+              (artifact) =>
+                !artifact.expired &&
+                (artifact.name === 'preview-build-meta' || artifact.name.startsWith('preview-build-meta-'))
+            );
+            core.setOutput('has_meta', metaArtifact ? 'true' : 'false');
+            core.setOutput('meta_artifact_name', metaArtifact?.name || '');
+
+      - name: Download preview build metadata
+        if: steps.check_meta.outputs.has_meta == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ steps.check_meta.outputs.meta_artifact_name }}
+          path: ${{ runner.temp }}/preview-build-meta
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve preview build and publish permission
+        id: prepare
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          META_ARTIFACT_NAME: ${{ steps.check_meta.outputs.meta_artifact_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
             const emptyMatrix = JSON.stringify({
               include: [{ image: 'noop', artifact_name: 'noop', image_name: 'noop' }]
             });
@@ -43,16 +83,20 @@ jobs:
               { image: 'code-sandbox', artifact_name: 'preview-code-sandbox-image', image_name: 'fastgpt-code-sandbox' },
               { image: 'mcp_server', artifact_name: 'preview-mcp_server-image', image_name: 'fastgpt-mcp-server' }
             ];
+            const trustedAssociations = new Set(['MEMBER', 'COLLABORATOR', 'OWNER']);
+            const trustedRoles = new Set(['admin', 'maintain', 'write', 'triage']);
+            const trustedPermissions = new Set(['admin', 'maintain', 'write']);
 
-            const hasPublishPermission = async (username) => {
-              if (!username) return false;
+            const isTrustedMember = async (authorAssociation, username, userType) => {
+              if (!username || userType === 'Bot') return false;
+              if (trustedAssociations.has(authorAssociation)) return true;
               try {
                 const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   username
                 });
-                return ['admin', 'maintain', 'write', 'read'].includes(data.permission);
+                return trustedRoles.has(data.role_name) || trustedPermissions.has(data.permission);
               } catch (error) {
                 core.warning(`Unable to resolve repository permission for ${username}: ${error.message}`);
                 return false;
@@ -123,6 +167,29 @@ jobs:
               return artifactConfigs.filter((config) => artifactNames.has(config.artifact_name));
             };
 
+            const getPublishedImages = async (issueNumber, commitSha) => {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                per_page: 100
+              });
+              const published = new Set();
+              for (const config of artifactConfigs) {
+                const marker = `<!-- fastgpt-preview-${config.image} -->`;
+                const expectedRef = `ghcr.io/${context.repo.owner}/fastgpt-pr:${config.image}_${commitSha}`;
+                if (comments.some(
+                  (item) =>
+                    item.user?.login === 'github-actions[bot]' &&
+                    item.body?.includes(marker) &&
+                    item.body?.includes(expectedRef)
+                )) {
+                  published.add(config.image);
+                }
+              }
+              return published;
+            };
+
             setDefaultOutputs();
 
             let prNumber;
@@ -133,7 +200,7 @@ jobs:
 
             if (context.eventName === 'workflow_run') {
               const workflowRun = context.payload.workflow_run;
-              if (workflowRun.event !== 'pull_request' || workflowRun.conclusion !== 'success') {
+              if (!['pull_request', 'issue_comment'].includes(workflowRun.event) || workflowRun.conclusion !== 'success') {
                 core.info(`Build workflow concluded with ${workflowRun.conclusion}; skipping preview publish.`);
                 return;
               }
@@ -144,40 +211,42 @@ jobs:
                 core.info('No preview images were built for this run.');
                 return;
               }
-              sha = workflowRun.head_sha;
-              prNumber = workflowRun.pull_requests?.[0]?.number;
 
-              if (!prNumber) {
-                const headOwner = workflowRun.head_repository?.owner?.login;
-                const headBranch = workflowRun.head_branch;
-                if (headOwner && headBranch) {
-                  const { data: pullRequests } = await github.rest.pulls.list({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    state: 'open',
-                    head: `${headOwner}:${headBranch}`
-                  });
-                  const matchedPullRequest = pullRequests.find((pullRequest) => pullRequest.head.sha === sha);
-                  prNumber = matchedPullRequest?.number;
+              if (workflowRun.event === 'pull_request') {
+                sha = workflowRun.head_sha;
+                prNumber = workflowRun.pull_requests?.[0]?.number;
+
+                if (!prNumber) {
+                  const headOwner = workflowRun.head_repository?.owner?.login;
+                  const headBranch = workflowRun.head_branch;
+                  if (headOwner && headBranch) {
+                    const { data: pullRequests } = await github.rest.pulls.list({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      state: 'open',
+                      head: `${headOwner}:${headBranch}`
+                    });
+                    const matchedPullRequest = pullRequests.find((pullRequest) => pullRequest.head.sha === sha);
+                    prNumber = matchedPullRequest?.number;
+                  }
                 }
-              }
 
-              if (!prNumber) {
-                core.warning('No pull request was found for the completed preview build.');
-                return;
-              }
+                if (!prNumber) {
+                  core.warning('No pull request was found for the completed preview build.');
+                  return;
+                }
 
-              const { data: pullRequest } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber
-              });
-              if (pullRequest.state !== 'open' || !matchesBuild(workflowRun, pullRequest)) {
-                core.info(`Skipping stale preview build ${sha}; the current PR head is ${pullRequest.head.sha}.`);
-                return;
-              }
-              if (!await hasPublishPermission(pullRequest.user.login)) {
-                await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
+                const { data: pullRequest } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: prNumber
+                });
+                if (pullRequest.state !== 'open' || !matchesBuild(workflowRun, pullRequest)) {
+                  core.info(`Skipping stale preview build ${sha}; the current PR head is ${pullRequest.head.sha}.`);
+                  return;
+                }
+                if (!await isTrustedMember(pullRequest.author_association, pullRequest.user?.login, pullRequest.user?.type)) {
+                  await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
             ✅ Preview images built successfully for \`${sha}\`.
 
             Automatic publishing is disabled for this PR. A maintainer can comment:
@@ -185,23 +254,78 @@ jobs:
             \`/preview push\`
 
             to publish the images from this exact build.`);
-                core.warning(`PR #${prNumber} author association is ${pullRequest.author_association}; waiting for a maintainer comment before publishing.`);
-                return;
+                  core.warning(`PR #${prNumber} author association is ${pullRequest.author_association}; waiting for a maintainer comment before publishing.`);
+                  return;
+                }
+              } else {
+                if (workflowRun.head_branch !== context.payload.repository.default_branch) {
+                  core.warning(`Ignoring issue_comment build from non-default branch ${workflowRun.head_branch}.`);
+                  return;
+                }
+                const metaPath = path.join(process.env.RUNNER_TEMP_DIR, 'preview-build-meta', 'preview-build-meta.json');
+                if (!fs.existsSync(metaPath)) {
+                  core.warning('Missing preview build metadata for issue_comment build; skipping publish.');
+                  return;
+                }
+                const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                if (meta.event !== 'issue_comment' ||
+                    !Number.isInteger(meta.pr_number) || meta.pr_number <= 0 ||
+                    typeof meta.head_sha !== 'string' || !/^[0-9a-f]{40}$/.test(meta.head_sha) ||
+                    typeof meta.head_ref !== 'string' || !meta.head_ref ||
+                    !Number.isInteger(meta.head_repo_id) || meta.head_repo_id <= 0 ||
+                    !Number.isInteger(meta.trigger_comment_id) || meta.trigger_comment_id <= 0) {
+                  core.warning('Invalid preview build metadata; skipping publish.');
+                  return;
+                }
+                const expectedMetaName = `preview-build-meta-${meta.pr_number}-${meta.head_sha}`;
+                if (process.env.META_ARTIFACT_NAME !== expectedMetaName &&
+                    process.env.META_ARTIFACT_NAME !== 'preview-build-meta') {
+                  core.warning(`Metadata artifact name ${process.env.META_ARTIFACT_NAME} does not match ${expectedMetaName}; skipping publish.`);
+                  return;
+                }
+
+                const { data: triggerComment } = await github.rest.issues.getComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: meta.trigger_comment_id
+                });
+                if (!triggerComment.issue_url?.endsWith(`/issues/${meta.pr_number}`) ||
+                    triggerComment.body?.trim() !== '/preview' ||
+                    !await isTrustedMember(triggerComment.author_association, triggerComment.user?.login, triggerComment.user?.type)) {
+                  core.warning(`Trigger comment ${meta.trigger_comment_id} is no longer an authorized /preview command; skipping publish.`);
+                  return;
+                }
+
+                const { data: pullRequest } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: meta.pr_number
+                });
+                if (pullRequest.state !== 'open' ||
+                    pullRequest.head.sha !== meta.head_sha ||
+                    pullRequest.head.ref !== meta.head_ref ||
+                    pullRequest.head.repo?.id !== meta.head_repo_id) {
+                  core.info(`Skipping stale comment-triggered preview build ${meta.head_sha}; the current PR head is ${pullRequest.head.sha}.`);
+                  return;
+                }
+
+                prNumber = meta.pr_number;
+                sha = meta.head_sha;
               }
             } else if (context.eventName === 'issue_comment') {
               const issue = context.payload.issue;
               const comment = context.payload.comment;
-              if (!issue.pull_request || comment.body.trim() !== '/preview push') {
+              const command = comment.body.trim();
+              if (!issue.pull_request || (command !== '/preview push' && command !== '/preview')) {
                 return;
               }
 
-              if (!await hasPublishPermission(comment.user.login)) {
+              if (!await isTrustedMember(comment.author_association, comment.user?.login, comment.user?.type)) {
                 core.warning(`Comment author ${comment.user.login} does not have repository publish permission.`);
                 return;
               }
 
               prNumber = issue.number;
-              manual = true;
               const { data: pullRequest } = await github.rest.pulls.get({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -212,12 +336,29 @@ jobs:
               const buildRun = await findBuildRun(pullRequest);
 
               if (!buildRun) {
-                await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
+                if (command === '/preview push') {
+                  await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
             ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
+                }
                 return;
               }
-              runId = buildRun.id;
-              images = buildRun.images;
+
+              if (command === '/preview') {
+                // 仅在外部 PR 已通过 qa:wait 构建但尚未发布时复用旧产物推送；已发布的直接去重跳过。
+                const published = await getPublishedImages(prNumber, sha);
+                const pendingImages = buildRun.images.filter((img) => !published.has(img.image));
+                if (!pendingImages.length) {
+                  core.info(`All existing preview build artifacts for ${sha} are already published; skipping duplicate push.`);
+                  return;
+                }
+                runId = buildRun.id;
+                images = pendingImages;
+                manual = false;
+              } else {
+                manual = true;
+                runId = buildRun.id;
+                images = buildRun.images;
+              }
             } else {
               return;
             }

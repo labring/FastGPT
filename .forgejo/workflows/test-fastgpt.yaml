@@ -95,6 +95,7 @@ jobs:
       run_light: ${{ steps.plan.outputs.run_light }}
       light_needs_plan: ${{ steps.plan.outputs.light_needs_plan }}
       run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
+      run_typecheck_app: ${{ steps.plan.outputs.run_typecheck_app }}
       run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
 
     steps:
@@ -432,3 +433,31 @@ jobs:
           FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_app == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
           FASTGPT_TEST_SHARD: ${{ needs.detect-changes.outputs.shard_count_app != '1' && format('{0}/{1}', matrix.shard, needs.detect-changes.outputs.shard_count_app) || '' }}
         run: pnpm test
+
+  typecheck-app:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_typecheck_app == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          runtime: node@24
+          cache: true
+          install: false
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
+
+      - name: 'Typecheck workspace SDKs'
+        run: |
+          pnpm --filter @fastgpt-sdk/storage typecheck
+          pnpm --filter @fastgpt-sdk/otel typecheck
+
+      - name: 'Typecheck app'
+        env:
+          NODE_OPTIONS: '--max-old-space-size=5120'
+        run: pnpm --filter @fastgpt/app typecheck

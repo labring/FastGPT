@@ -622,6 +622,20 @@ const LINT_DIFF_CONFIG_PREFIXES = [
   '.forgejo/workflows/test-fastgpt.yaml'
 ];
 
+const TYPECHECK_APP_PREFIXES = [
+  'projects/app',
+  'packages',
+  'sdk',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'tsconfig.json',
+  '.npmrc',
+  'turbo.json',
+  '.github/workflows/test-fastgpt.yaml',
+  '.forgejo/workflows/test-fastgpt.yaml'
+];
+
 /**
  * 与 `test-light` 中的差异检查对齐：判断文件是否纳入 PR Diff ESLint 检查范围。
  *
@@ -1467,6 +1481,7 @@ const isExcludedCoverageFile = (scopeName, repoRelativePath) => {
  *   globalFull: boolean;
  *   globalFullReason: string | null;
  *   runLintDiff: boolean;
+ *   runTypecheckApp: boolean;
  *   runProLintDiff: boolean;
  *   runPlannerGuard: boolean;
  *   changedFileCount: number;
@@ -1688,6 +1703,7 @@ export const computeAffectedTestPlan = ({
       globalFull: true,
       globalFullReason,
       runLintDiff: true,
+      runTypecheckApp: activeScopes.includes('app'),
       runProLintDiff: includePro,
       runPlannerGuard: true,
       changedFileCount: normalizedChanged.length,
@@ -1895,6 +1911,9 @@ export const computeAffectedTestPlan = ({
   const runLintDiff = normalizedChanged.some(
     (file) => isLintableTsFile(file) || matchesAnyPrefix(file, LINT_DIFF_CONFIG_PREFIXES)
   );
+  const runTypecheckApp =
+    activeScopes.includes('app') &&
+    normalizedChanged.some((file) => matchesAnyPrefix(file, TYPECHECK_APP_PREFIXES));
   // 任何 pro 子包（admin/browser-sandbox/license-server/volume-manager/sso 等）TS 变更或子模块 diff 不可用时，
   // 均触发 Pro CI 增量 ESLint 门禁，补齐非 admin 子包与非 DAL/Schema 文件的静态规则覆盖。
   const runProLintDiff =
@@ -1908,6 +1927,7 @@ export const computeAffectedTestPlan = ({
     globalFull: false,
     globalFullReason: null,
     runLintDiff,
+    runTypecheckApp,
     runProLintDiff,
     runPlannerGuard,
     changedFileCount: normalizedChanged.length,
@@ -1928,6 +1948,7 @@ export const formatActionOutputs = (plan) => {
     run_light: String(plan.runLintDiff || plan.runPlannerGuard),
     light_needs_plan: 'false',
     run_lint_diff: plan.runLintDiff ? 'true' : 'false',
+    run_typecheck_app: plan.runTypecheckApp ? 'true' : 'false',
     run_pro_lint_diff: plan.runProLintDiff ? 'true' : 'false',
     run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
