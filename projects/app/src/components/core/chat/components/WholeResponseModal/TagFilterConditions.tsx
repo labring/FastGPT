@@ -76,7 +76,8 @@ const TagFilterConditions = ({ value }: { value?: unknown }) => {
   const { t } = useSafeTranslation();
   // 工具返回的过滤结构不可信，先按共享 Schema 校验，非法行只隐藏自身。
   const parsedValue = useMemo(() => parseAutoTagFilterValue(value), [value]);
-  const conditions = parsedValue?.conditions ?? [];
+  // 条件行单独收敛：避免每次渲染生成新数组，导致下游 useMemo 依赖失效。
+  const conditions = useMemo(() => parsedValue?.conditions ?? [], [parsedValue]);
   const logic = parsedValue?.logic || DatasetTagFilterLogicEnum.AND;
 
   const renderedConditions = useMemo(
