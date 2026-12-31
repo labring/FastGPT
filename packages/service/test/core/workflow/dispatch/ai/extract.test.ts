@@ -5,6 +5,7 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -263,41 +264,141 @@ describe('dispatchContentExtract', () => {
     });
   });
 
-  it('returns default required fields when the model response has no JSON content', async () => {
-    getLLMModelMock.mockReturnValue({
-      model: 'gpt-4o',
-      name: 'GPT-4o',
-      maxContext: 128000,
-      reasoning: false,
-      toolChoice: false
-    });
-    createLLMResponseMock.mockResolvedValue(mockLLMResponse('没有可提取的信息'));
+  it.each([
+    { label: 'Chinese plain text', answer: '没有可提取的信息' },
+    { label: 'English plain text', answer: 'Very sorry, no matching fields found.' },
+    { label: 'whitespace only', answer: '   \n  ' }
+  ])(
+    'logs missing JSON without SyntaxError and returns default required fields for $label',
+    async ({ answer }) => {
+      const warnSpy = vi.spyOn(getLogger(LogCategories.MODULE.WORKFLOW.AI), 'warn');
+      try {
+        getLLMModelMock.mockReturnValue({
+          model: 'gpt-4o',
+          name: 'GPT-4o',
+          maxContext: 128000,
+          reasoning: false,
+          toolChoice: false
+        });
+        createLLMResponseMock.mockResolvedValue(mockLLMResponse(answer));
 
-    const result = await dispatchContentExtract(createProps());
+        const result = await dispatchContentExtract(createProps());
 
-    expect(result.data).toMatchObject({
-      success: true,
-      name: ''
-    });
+        expect(result.data).toMatchObject({
+          success: true,
+          name: ''
+        });
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Content extract result has no JSON content',
+          expect.objectContaining({
+            requestId: 'request_1',
+            model: 'gpt-4o',
+            finishReason: 'stop',
+            answerLength: answer.length
+          })
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    { label: 'malformed JSON', answer: '{"name": }' },
+    { label: 'truncated fenced JSON', answer: '```json\n{"name":"张' }
+  ])(
+    'logs parse failure when response contains broken or truncated JSON ($label)',
+    async ({ answer }) => {
+      const warnSpy = vi.spyOn(getLogger(LogCategories.MODULE.WORKFLOW.AI), 'warn');
+      try {
+        getLLMModelMock.mockReturnValue({
+          model: 'gpt-4o',
+          name: 'GPT-4o',
+          maxContext: 128000,
+          reasoning: false,
+          toolChoice: false
+        });
+        createLLMResponseMock.mockResolvedValue(mockLLMResponse(answer));
+
+        const result = await dispatchContentExtract(createProps());
+
+        expect(result.data).toMatchObject({
+          success: true,
+          name: ''
+        });
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Failed to parse extract result',
+          expect.objectContaining({
+            requestId: 'request_1',
+            model: 'gpt-4o',
+            finishReason: 'stop',
+            answerLength: answer.length,
+            error: expect.any(SyntaxError)
+          })
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    }
+  );
+
+  it('warns non-object result when response is a JSON array', async () => {
+    const warnSpy = vi.spyOn(getLogger(LogCategories.MODULE.WORKFLOW.AI), 'warn');
+    try {
+      getLLMModelMock.mockReturnValue({
+        model: 'gpt-4o',
+        name: 'GPT-4o',
+        maxContext: 128000,
+        reasoning: false,
+        toolChoice: false
+      });
+      createLLMResponseMock.mockResolvedValue(mockLLMResponse('[1, 2]'));
+
+      const result = await dispatchContentExtract(createProps());
+
+      expect(result.data).toMatchObject({
+        success: true,
+        name: ''
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Content extract result is not an object',
+        expect.objectContaining({
+          requestId: 'request_1',
+          model: 'gpt-4o',
+          resultType: 'array'
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('ignores scalar JSON responses and keeps the workflow running', async () => {
-    getLLMModelMock.mockReturnValue({
-      model: 'gpt-4o',
-      name: 'GPT-4o',
-      maxContext: 128000,
-      reasoning: false,
-      toolChoice: false
-    });
-    createLLMResponseMock.mockResolvedValue(mockLLMResponse('1'));
+    const warnSpy = vi.spyOn(getLogger(LogCategories.MODULE.WORKFLOW.AI), 'warn');
+    try {
+      getLLMModelMock.mockReturnValue({
+        model: 'gpt-4o',
+        name: 'GPT-4o',
+        maxContext: 128000,
+        reasoning: false,
+        toolChoice: false
+      });
+      createLLMResponseMock.mockResolvedValue(mockLLMResponse('1'));
 
-    const result = await dispatchContentExtract(createProps());
+      const result = await dispatchContentExtract(createProps());
 
-    expect(result.data).toMatchObject({
-      success: true,
-      name: ''
-    });
-    expect(result.error).toBeUndefined();
+      expect(result.data).toMatchObject({
+        success: true,
+        name: ''
+      });
+      expect(result.error).toBeUndefined();
+      expect(warnSpy).not.toHaveBeenCalledWith('Failed to parse extract result', expect.anything());
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('extracts multiple fields and removes fields outside the schema', async () => {

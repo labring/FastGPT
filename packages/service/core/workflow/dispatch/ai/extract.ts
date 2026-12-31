@@ -255,7 +255,9 @@ const completions = async (props: ActionProps) => {
     cacheCreationTokens
   });
 
-  if (!jsonStr) {
+  // sliceJsonStr 在不含 { / [ 时会原样返回 answer.trim()；
+  // 检查任意位置而非仅首字符，确保带前缀或代码围栏的截断 JSON 仍走解析失败告警。
+  if (!jsonStr || !/[{\[]/.test(jsonStr)) {
     logger.warn('Content extract result has no JSON content', {
       requestId,
       model: extractModel.model,
