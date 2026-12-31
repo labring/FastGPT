@@ -2,10 +2,19 @@ import { Box, Button, Flex } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { GetModelPresetStatusResponse } from '@fastgpt/global/openapi/core/ai/model/preset';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import MyMenu, { type MenuItemData } from '@fastgpt/web/components/common/MyMenu';
+import type { IconNameType } from '@fastgpt/web/components/common/Icon/type';
+import MyPopover from '@fastgpt/web/components/common/MyPopover';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MutableRefObject
+} from 'react';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import {
   getModelPresetStatus,
@@ -31,25 +40,24 @@ const formatPresetUpdatedTime = (iso?: string): string | undefined => {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
 };
 
-type ModelPresetMenuProps = {
+type UseModelPresetSyncOptions = {
+  enabled?: boolean;
+  isBusyRef?: MutableRefObject<boolean>;
   onUpdated?: () => Promise<void> | void;
 };
 
-/**
- * 系统管理员模型预设快捷入口：
- * - 禁用市场时仅保留「上传预设包」直达按钮；
- * - 正常联网展示更新时间与模型数，提供「从插件市场同步」与「上传预设包 (.zip / .pkg)」；
- * - 最近同步不可达时自动将「上传预设包」前置，下方保留「重试同步」。
- */
-const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
+/** 复用模型预设状态读取与市场同步逻辑，供模型配置弹窗菜单与后台内嵌市场同步按钮共用。 */
+export const useModelPresetSync = ({
+  enabled = true,
+  isBusyRef,
+  onUpdated
+}: UseModelPresetSyncOptions = {}) => {
   const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { feConfigs } = useSystemStore();
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [status, setStatus] = useState<GetModelPresetStatusResponse | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [uploading, setUploading] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -61,6 +69,7 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     void getModelPresetStatus()
       .then((result) => {
@@ -70,19 +79,13 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [enabled]);
 
   const marketplaceEnabled = status ? status.marketplaceEnabled : !feConfigs?.disableMarketplace;
   const isUnreachable = marketplaceEnabled && status?.marketplaceReachable === false;
-  const isBusy = syncing || uploading;
-
-  const triggerFileSelect = useCallback(() => {
-    if (isBusy) return;
-    fileInputRef.current?.click();
-  }, [isBusy]);
 
   const handleSync = useCallback(async () => {
-    if (isBusy) return;
+    if (syncing || isBusyRef?.current) return;
     setSyncing(true);
     try {
       const res = await postSyncModelPresets();
@@ -126,7 +129,121 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
     } finally {
       setSyncing(false);
     }
-  }, [isBusy, loadStatus, onUpdated, t, toast]);
+  }, [isBusyRef, loadStatus, onUpdated, syncing, t, toast]);
+
+  const statusText = useMemo(() => {
+    if (isUnreachable) {
+      return t('config_model:model_preset_marketplace_unreachable');
+    }
+    if (!status) return undefined;
+    const formattedTime = formatPresetUpdatedTime(status.updatedAt);
+    if (formattedTime) {
+      return t('config_model:model_preset_updated_at', {
+        time: formattedTime,
+        count: status.modelCount
+      });
+    }
+    return t('config_model:model_preset_builtin_status', {
+      count: status.modelCount
+    });
+  }, [isUnreachable, status, t]);
+
+  return {
+    status,
+    setStatus,
+    syncing,
+    marketplaceEnabled,
+    isUnreachable,
+    statusText,
+    loadStatus,
+    handleSync
+  };
+};
+
+/** 后台内嵌市场模型预设页的在线同步操作栏：轻提示当前状态 + 单按钮直达同步，不混入离线上传。 */
+export const ModelPresetSyncAction = ({
+  statusText,
+  isUnreachable,
+  syncing,
+  onSync
+}: {
+  statusText?: string;
+  isUnreachable: boolean;
+  syncing: boolean;
+  onSync: () => Promise<void> | void;
+}) => {
+  const { t } = useSafeTranslation();
+
+  return (
+    <Flex alignItems="center" gap={3} flexShrink={0}>
+      {statusText && (
+        <Flex alignItems="center" gap={1.5} fontSize="12px" color="myGray.500" whiteSpace="nowrap">
+          {isUnreachable && (
+            <Box w="6px" h="6px" borderRadius="full" bg="orange.400" flexShrink={0} />
+          )}
+          <Box>{statusText}</Box>
+        </Flex>
+      )}
+      <Button
+        size="sm"
+        h="32px"
+        px={3}
+        variant="whiteBase"
+        borderColor="myGray.200"
+        color="myGray.900"
+        fontWeight="normal"
+        isLoading={syncing}
+        loadingText={t('config_model:model_preset_syncing')}
+        leftIcon={<MyIcon name="common/refresh" w="14px" h="14px" color="myGray.500" />}
+        onClick={() => {
+          void onSync();
+        }}
+      >
+        {isUnreachable
+          ? t('config_model:model_preset_retry_sync')
+          : t('config_model:model_preset_sync_action')}
+      </Button>
+    </Flex>
+  );
+};
+
+type ModelPresetMenuProps = {
+  onUpdated?: () => Promise<void> | void;
+};
+
+/**
+ * 系统管理员模型预设快捷入口：
+ * - 禁用市场时仅保留「上传预设包」直达按钮；
+ * - 正常联网展示更新时间与模型数，提供「从插件市场同步」与「上传预设包」；
+ * - 最近同步不可达时自动将「上传预设包」前置，下方保留「重试同步」。
+ */
+const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
+  const { t } = useSafeTranslation();
+  const { toast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadingRef = useRef(false);
+  const [uploading, setUploading] = useState(false);
+
+  const {
+    setStatus,
+    syncing,
+    marketplaceEnabled,
+    isUnreachable,
+    statusText,
+    loadStatus,
+    handleSync
+  } = useModelPresetSync({
+    enabled: true,
+    isBusyRef: uploadingRef,
+    onUpdated
+  });
+
+  const isBusy = syncing || uploading;
+
+  const triggerFileSelect = useCallback(() => {
+    if (isBusy) return;
+    fileInputRef.current?.click();
+  }, [isBusy]);
 
   const handleFileChange = useCallback(
     async (event: ChangeEvent<HTMLInputElement>) => {
@@ -139,6 +256,7 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
         formData.append('file', file, file.name);
       }
 
+      uploadingRef.current = true;
       setUploading(true);
       try {
         const res = await postUploadModelPresets(formData);
@@ -163,83 +281,40 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
           title: getErrText(error, t('config_model:model_preset_upload_failed'))
         });
       } finally {
+        uploadingRef.current = false;
         setUploading(false);
       }
     },
-    [isBusy, marketplaceEnabled, onUpdated, t, toast]
+    [isBusy, marketplaceEnabled, onUpdated, setStatus, t, toast]
   );
 
-  const statusText = useMemo(() => {
-    if (isUnreachable) {
-      return t('config_model:model_preset_marketplace_unreachable');
-    }
-    if (!status) return undefined;
-    const formattedTime = formatPresetUpdatedTime(status.updatedAt);
-    if (formattedTime) {
-      return t('config_model:model_preset_updated_at', {
-        time: formattedTime,
-        count: status.modelCount
-      });
-    }
-    return t('config_model:model_preset_builtin_status', {
-      count: status.modelCount
-    });
-  }, [isUnreachable, status, t]);
-
-  const menuList = useMemo<MenuItemData[]>(() => {
+  const actionItems = useMemo<
+    Array<{
+      key: string;
+      icon: IconNameType;
+      label: string;
+      onClick: () => void;
+    }>
+  >(() => {
     const syncAction = {
-      icon: 'common/refreshLight',
+      key: 'sync',
+      icon: 'common/refresh' as const,
       label: isUnreachable
         ? t('config_model:model_preset_retry_sync')
         : t('config_model:model_preset_sync_from_marketplace'),
-      disabled: isBusy,
       onClick: () => {
         void handleSync();
       }
     };
     const uploadAction = {
-      icon: 'upload',
+      key: 'upload',
+      icon: 'file/uploadFile' as const,
       label: t('config_model:model_preset_upload_package'),
-      disabled: isBusy,
       onClick: triggerFileSelect
     };
 
-    const actions = isUnreachable ? [uploadAction, syncAction] : [syncAction, uploadAction];
-
-    if (!statusText) {
-      return [{ children: actions }];
-    }
-
-    return [
-      {
-        children: [
-          {
-            disabled: true,
-            label: (
-              <Flex alignItems="center" gap={1.5} color="myGray.500" fontSize="xs" fontWeight="400">
-                {isUnreachable && (
-                  <Box w="6px" h="6px" borderRadius="full" bg="orange.400" flexShrink={0} />
-                )}
-                <Box>{statusText}</Box>
-              </Flex>
-            ),
-            menuItemStyles: {
-              py: 1.5,
-              px: 3,
-              cursor: 'default',
-              opacity: 1,
-              bg: 'transparent',
-              _hover: { bg: 'transparent' },
-              _disabled: { opacity: 1, cursor: 'default' }
-            }
-          }
-        ]
-      },
-      {
-        children: actions
-      }
-    ];
-  }, [handleSync, isBusy, isUnreachable, statusText, t, triggerFileSelect]);
+    return isUnreachable ? [uploadAction, syncAction] : [syncAction, uploadAction];
+  }, [handleSync, isUnreachable, t, triggerFileSelect]);
 
   const hiddenInput = (
     <input
@@ -259,10 +334,14 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
         <Button
           size="sm"
           h="36px"
+          px={3}
           variant="whiteBase"
+          borderColor="myGray.200"
+          color="myGray.900"
+          fontWeight="normal"
           isLoading={uploading}
           loadingText={t('config_model:model_preset_uploading')}
-          leftIcon={<MyIcon name="upload" w="14px" />}
+          leftIcon={<MyIcon name="file/uploadFile" w="14px" h="14px" color="myGray.500" />}
           onClick={triggerFileSelect}
         >
           {t('config_model:model_preset_upload_short')}
@@ -274,24 +353,37 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
   return (
     <>
       {hiddenInput}
-      <MyMenu
+      <MyPopover
         trigger="click"
         placement="bottom-end"
-        size="sm"
-        width={220}
-        Button={
+        hasArrow={false}
+        offset={[0, 6]}
+        closeOnBlur
+        onOpenFunc={loadStatus}
+        w="max-content"
+        minW="180px"
+        zIndex={1500}
+        bg="white"
+        border="1px solid"
+        borderColor="myGray.200"
+        borderRadius="md"
+        boxShadow="0 8px 24px rgba(15, 23, 42, 0.08)"
+        Trigger={
           <Button
             size="sm"
             h="36px"
+            px={3}
             variant="whiteBase"
+            borderColor="myGray.200"
+            color="myGray.900"
+            fontWeight="normal"
             isLoading={isBusy}
             loadingText={
               syncing
                 ? t('config_model:model_preset_syncing')
                 : t('config_model:model_preset_uploading')
             }
-            leftIcon={<MyIcon name="common/refreshLight" w="14px" />}
-            rightIcon={<MyIcon name="core/chat/chevronDown" w="14px" />}
+            rightIcon={<MyIcon name="core/chat/chevronDown" w="15px" h="15px" color="myGray.500" />}
           >
             <Flex alignItems="center" gap={1.5}>
               {isUnreachable && (
@@ -301,8 +393,73 @@ const ModelPresetMenu = ({ onUpdated }: ModelPresetMenuProps) => {
             </Flex>
           </Button>
         }
-        menuList={menuList}
-      />
+      >
+        {({ onClose }) => (
+          <Box p="6px">
+            {statusText && (
+              <Flex
+                alignItems="center"
+                gap={1.5}
+                px={2.5}
+                pt={1}
+                pb={2}
+                mb={1}
+                borderBottom="1px solid"
+                borderColor="myGray.100"
+                color="myGray.500"
+                fontSize="12px"
+                lineHeight="16px"
+                whiteSpace="nowrap"
+              >
+                {isUnreachable && (
+                  <Box w="6px" h="6px" borderRadius="full" bg="orange.400" flexShrink={0} />
+                )}
+                <Box>{statusText}</Box>
+              </Flex>
+            )}
+            <Flex flexDirection="column" gap="2px">
+              {actionItems.map((item) => (
+                <Flex
+                  key={item.key}
+                  as="button"
+                  type="button"
+                  role="group"
+                  w="100%"
+                  alignItems="center"
+                  gap={2}
+                  px={2.5}
+                  py="7px"
+                  borderRadius="xs"
+                  fontSize="sm"
+                  lineHeight="20px"
+                  color="myGray.800"
+                  whiteSpace="nowrap"
+                  cursor={isBusy ? 'not-allowed' : 'pointer'}
+                  opacity={isBusy ? 0.5 : 1}
+                  disabled={isBusy}
+                  transition="background 0.12s ease, color 0.12s ease"
+                  _hover={isBusy ? undefined : { bg: 'primary.50', color: 'primary.600' }}
+                  onClick={() => {
+                    if (isBusy) return;
+                    onClose();
+                    item.onClick();
+                  }}
+                >
+                  <MyIcon
+                    name={item.icon}
+                    w="14px"
+                    h="14px"
+                    flexShrink={0}
+                    color="myGray.500"
+                    _groupHover={isBusy ? undefined : { color: 'primary.600' }}
+                  />
+                  <Box>{item.label}</Box>
+                </Flex>
+              ))}
+            </Flex>
+          </Box>
+        )}
+      </MyPopover>
     </>
   );
 };

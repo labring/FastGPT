@@ -1,5 +1,26 @@
-import { readZipEntries } from '@fastgpt/service/common/file/zip';
+import { Readable } from 'node:stream';
+import { iterateRemoteZipAsTarEntries } from '@fastgpt/service/common/file/zip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const readZipBufferForTest = async (buffer: Buffer): Promise<Map<string, Buffer>> => {
+  const entries = new Map<string, Buffer>();
+  for await (const entry of iterateRemoteZipAsTarEntries({
+    totalSize: buffer.byteLength,
+    readRange: async ({ start, end }) => Readable.from([buffer.subarray(start, end + 1)])
+  })) {
+    if (entry.type !== 'file' || !entry.content) continue;
+    if (Buffer.isBuffer(entry.content)) {
+      entries.set(entry.path, entry.content);
+      continue;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of await entry.content()) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    entries.set(entry.path, Buffer.concat(chunks));
+  }
+  return entries;
+};
 
 const repoMocks = vi.hoisted(() => ({
   listToolIndexes: vi.fn()
@@ -74,7 +95,7 @@ describe('marketplace model preset zip service', () => {
     expect(first?.pluginIds).toEqual(['model-provider-claude', 'model-provider-openai']);
     expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledTimes(2);
 
-    const loadedEntries = await readZipEntries(first!.buffer);
+    const loadedEntries = await readZipBufferForTest(first!.buffer);
     expect([...loadedEntries.keys()].sort()).toEqual([
       'model-provider-claude.pkg',
       'model-provider-openai.pkg'

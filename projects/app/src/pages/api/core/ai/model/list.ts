@@ -9,7 +9,8 @@ import { ensureFreshModelProviders } from '@fastgpt/service/core/ai/model/provid
 
 /** 返回无需鉴权的公开系统模型价格目录。 */
 async function handler(): Promise<GetSystemModelsResponse> {
-  const [modelHandle] = await Promise.all([getSystemModelHandle(), ensureFreshModelProviders()]);
+  await ensureFreshModelProviders();
+  const modelHandle = await getSystemModelHandle();
   return GetSystemModelsResponseSchema.parse({
     models: modelHandle.getSystemModels().filter((model) => model.isActive),
     providers: getModelProviderMetadata().providers

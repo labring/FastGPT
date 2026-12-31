@@ -6,6 +6,7 @@ import { getPkgdownloadURL } from '@/service/s3';
 import {
   GetMarketplaceToolsBodySchema,
   getMarketplaceToolsResponseSchema,
+  MarketplaceModelPresetMetaSchema,
   MarketplaceOfficialSource,
   type GetMarketplaceToolsBodyType,
   type MarketplaceToolsResponseType,
@@ -28,18 +29,12 @@ const matchSource = (itemSource: string | undefined, source: MarketplaceSourceFi
 };
 
 const getModelSearchText = (meta: Record<string, unknown> | undefined): string => {
-  if (!meta) return '';
-  const parts: string[] = [];
-  if (typeof meta.provider === 'string') {
-    parts.push(meta.provider);
-  }
-  if (Array.isArray(meta.models)) {
-    for (const model of meta.models) {
-      if (!model || typeof model !== 'object') continue;
-      const item = model as { model?: unknown; name?: unknown };
-      if (typeof item.model === 'string') parts.push(item.model);
-      if (typeof item.name === 'string') parts.push(item.name);
-    }
+  const parsed = MarketplaceModelPresetMetaSchema.safeParse(meta);
+  if (!parsed.success) return '';
+  const parts: string[] = [parsed.data.provider];
+  for (const model of parsed.data.models) {
+    parts.push(model.model);
+    if (model.name) parts.push(model.name);
   }
   return parts.join(' ');
 };

@@ -6,23 +6,58 @@ import { refreshModelCatalogVersion } from '../catalog/version';
 import { preloadModelProviders } from './controller';
 
 let loadedProviderVersion: string | undefined;
-let inFlightProviderRefresh: Promise<void> | undefined;
+let providerReloadSeq = 0;
+let inFlightProviderRefresh: { seq: number; promise: Promise<void> } | undefined;
 
 const getProviderLogger = () => getLogger(LogCategories.MODULE.AI.CONFIG);
 
-const runSingleFlightProviderReload = async (targetVersion?: string): Promise<void> => {
-  if (!inFlightProviderRefresh) {
-    inFlightProviderRefresh = preloadModelProviders()
-      .then(() => {
-        if (targetVersion !== undefined) {
-          loadedProviderVersion = targetVersion;
-        }
-      })
-      .finally(() => {
-        inFlightProviderRefresh = undefined;
-      });
+/**
+ * 串行化本节点的 Provider 重载：
+ * - 读路径（`forceNew = false`）复用正在进行的重载并在完成后校验目标版本；
+ * - 写后刷新或版本继续前进时等待旧在途重载结束再启动新一轮，防止陈旧响应倒序覆盖 `global.ModelProviderRawCache` 与版本号。
+ */
+const runSerializedProviderReload = async ({
+  targetVersion,
+  forceNew = false
+}: {
+  targetVersion?: string;
+  forceNew?: boolean;
+}): Promise<number> => {
+  if (inFlightProviderRefresh && !forceNew) {
+    const existing = inFlightProviderRefresh;
+    await existing.promise;
+    if (
+      targetVersion === undefined ||
+      (loadedProviderVersion === targetVersion && global.ModelProviderRawCache !== undefined)
+    ) {
+      return existing.seq;
+    }
   }
-  await inFlightProviderRefresh;
+
+  while (inFlightProviderRefresh) {
+    await inFlightProviderRefresh.promise.catch(() => undefined);
+  }
+
+  const seq = ++providerReloadSeq;
+  const entry: { seq: number; promise: Promise<void> } = {
+    seq,
+    promise: Promise.resolve()
+  };
+  entry.promise = preloadModelProviders()
+    .then(() => {
+      if (seq === providerReloadSeq && targetVersion !== undefined) {
+        loadedProviderVersion = targetVersion;
+      }
+    })
+    .finally(() => {
+      if (inFlightProviderRefresh === entry) {
+        inFlightProviderRefresh = undefined;
+      }
+    });
+
+  inFlightProviderRefresh = entry;
+  await entry.promise;
+  return seq;
 };
 
 /**
@@ -48,7 +83,7 @@ export const ensureFreshModelProviders = async (): Promise<string | undefined> =
   }
 
   try {
-    await runSingleFlightProviderReload(remoteVersion);
+    await runSerializedProviderReload({ targetVersion: remoteVersion });
   } catch (error) {
     // 已有本地缓存时降级保留旧数据；冷启动无缓存时向上抛错。
     if (global.ModelProviderRawCache === undefined) {
@@ -64,16 +99,29 @@ export const ensureFreshModelProviders = async (): Promise<string | undefined> =
 
 /**
  * 模型预设热更新提交后刷新本节点 Provider 缓存，并递增 Redis 版本号通知集群其他副本。
- * Redis 刷新失败仅记录告警，不将已成功的预设写入误报为失败。
+ * 预设已在插件服务提交，本节点缓存重载或 Redis 刷新失败仅记录告警并留待后续读屏障重试，
+ * 不把已成功的预设写入误报为失败或中断后续审计。
  */
 export const refreshModelProvidersClusterCache = async (): Promise<void> => {
-  await preloadModelProviders();
+  let reloadSeq: number | undefined;
+  try {
+    reloadSeq = await runSerializedProviderReload({ forceNew: true });
+  } catch (error) {
+    loadedProviderVersion = undefined;
+    getProviderLogger()?.warn(
+      'Failed to reload local model providers after preset update; deferring to read barrier',
+      { error }
+    );
+  }
 
   try {
     await systemVersionCache.refresh({ key: SystemCacheKeyEnum.aiModelProviders });
-    loadedProviderVersion = await systemVersionCache.getOrInitialize({
+    const nextVersion = await systemVersionCache.getOrInitialize({
       key: SystemCacheKeyEnum.aiModelProviders
     });
+    if (reloadSeq !== undefined && reloadSeq === providerReloadSeq) {
+      loadedProviderVersion = nextVersion;
+    }
   } catch (error) {
     getProviderLogger()?.warn('Failed to bump model provider Redis version', { error });
   }
@@ -84,5 +132,6 @@ export const refreshModelProvidersClusterCache = async (): Promise<void> => {
 
 export const resetModelProviderVersionStateForTest = () => {
   loadedProviderVersion = undefined;
+  providerReloadSeq = 0;
   inFlightProviderRefresh = undefined;
 };

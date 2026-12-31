@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IntSchema } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
 
 /* ============================================================================
@@ -14,11 +15,11 @@ export const GetModelPresetStatusResponseSchema = z.object({
     example: '2026-12-29T03:15:00.000Z',
     description: '最近一次预设更新的 ISO 时间；仅内置默认时为空'
   }),
-  modelCount: z.number().int().nonnegative().meta({
+  modelCount: IntSchema.meta({
     example: 402,
     description: '当前生效的模型预设总数'
   }),
-  providerCount: z.number().int().nonnegative().meta({
+  providerCount: IntSchema.meta({
     example: 38,
     description: '当前生效的模型提供商总数'
   }),
@@ -54,11 +55,11 @@ export const SyncModelPresetsResponseSchema = z.object({
     example: ['OpenAI', 'DeepSeek'],
     description: '本次增量更新的提供商标识列表'
   }),
-  modelCount: z.number().int().nonnegative().meta({
+  modelCount: IntSchema.meta({
     example: 402,
     description: '同步后生效的模型预设总数'
   }),
-  providerCount: z.number().int().nonnegative().meta({
+  providerCount: IntSchema.meta({
     example: 38,
     description: '同步后生效的模型提供商总数'
   }),
@@ -84,17 +85,18 @@ export const UploadModelPresetsBodySchema = z.object({
       'multipart/form-data file 字段，支持上传聚合 .zip 或单个/多个提供商 .pkg 文件（总大小上限 30MB）'
   })
 });
+export type UploadModelPresetsBody = z.infer<typeof UploadModelPresetsBodySchema>;
 
 export const UploadModelPresetsResponseSchema = z.object({
   updatedProviders: z.array(z.string()).meta({
     example: ['OpenAI', 'Anthropic'],
     description: '本次导入更新的提供商标识列表'
   }),
-  modelCount: z.number().int().nonnegative().meta({
+  modelCount: IntSchema.meta({
     example: 402,
     description: '导入后生效的模型预设总数'
   }),
-  providerCount: z.number().int().nonnegative().meta({
+  providerCount: IntSchema.meta({
     example: 38,
     description: '导入后生效的模型提供商总数'
   }),

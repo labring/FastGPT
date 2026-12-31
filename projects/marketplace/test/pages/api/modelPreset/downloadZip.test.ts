@@ -33,7 +33,12 @@ const createResponse = () => {
       res.body = payload;
       return res;
     }),
-    end: vi.fn(() => res)
+    end: vi.fn((payload?: unknown) => {
+      if (payload !== undefined) {
+        res.body = payload;
+      }
+      return res;
+    })
   };
   return res;
 };
@@ -51,8 +56,7 @@ describe('/api/modelPreset/downloadZip', () => {
       indexes: []
     });
 
-    const { default: handler } =
-      await import('@/pages/api/modelPreset/downloadZip');
+    const { default: handler } = await import('@/pages/api/modelPreset/downloadZip');
     const res = createResponse();
     await handler(
       {
@@ -81,8 +85,7 @@ describe('/api/modelPreset/downloadZip', () => {
     });
     downloadCountMocks.increaseDownloadCount.mockResolvedValue(undefined);
 
-    const { default: handler } =
-      await import('@/pages/api/modelPreset/downloadZip');
+    const { default: handler } = await import('@/pages/api/modelPreset/downloadZip');
     const res = createResponse();
     await handler(
       {
@@ -97,6 +100,7 @@ describe('/api/modelPreset/downloadZip', () => {
     expect(res.headers.get('content-type')).toBe('application/zip');
     expect(res.headers.get('content-disposition')).toContain('fastgpt-model-presets.zip');
     expect(res.body).toEqual(zipBuffer);
+    expect(res.send).not.toHaveBeenCalled();
     expect(downloadCountMocks.increaseDownloadCount).toHaveBeenCalledWith(
       'model-provider-openai',
       'model'
@@ -110,8 +114,7 @@ describe('/api/modelPreset/downloadZip', () => {
   it('returns 404 when no model presets exist', async () => {
     zipMocks.getLatestModelPresetZipMeta.mockResolvedValue(null);
 
-    const { default: handler } =
-      await import('@/pages/api/modelPreset/downloadZip');
+    const { default: handler } = await import('@/pages/api/modelPreset/downloadZip');
     const res = createResponse();
     await handler(
       {

@@ -34,10 +34,9 @@ export async function handler(
   }).query;
 
   const catalogIdentity = await authModelViewer({ req, outLinkAuthData });
-  const [modelHandle] = await Promise.all([
-    getTeamModelHandle({ teamId: catalogIdentity.teamId }),
-    ensureFreshModelProviders()
-  ]);
+  // 先确保本节点 Provider 缓存最新，再加载目录句柄，防止目录重载时用旧 Provider 计算内容 version 哈希。
+  await ensureFreshModelProviders();
+  const modelHandle = await getTeamModelHandle({ teamId: catalogIdentity.teamId });
   const providers = getModelProviderMetadata().providers;
   // 复用同一目录快照计算使用权，保证目录内容与 version 对应同一快照。
   const authorizedIds = await getAuthorizedModelIds({

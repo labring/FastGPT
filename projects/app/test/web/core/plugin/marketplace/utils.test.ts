@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import type { MarketplaceToolListItemType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
+  buildMarketplaceDisplayTools,
   comparePluginVersion,
   getBatchUpdateFailures,
   getInstallErrorReason,
@@ -8,10 +10,15 @@ import {
   getMarketplaceToolStateAfterInstall,
   hasMarketplaceToolUpdate,
   parseTeamInstallFailure,
+  resolveEmbeddedMarketplaceTab,
   shouldReinstallOfflineMarketplaceTool,
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
+import {
+  buildMarketplaceModelPresets,
+  getMarketplaceModelPresetTotalCount
+} from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetCard';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
 
 const createInstalledPlugins = () => {
@@ -134,7 +141,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'url-1', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'ja'
       })
@@ -147,7 +154,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'other-url', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'other-url', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'en'
       })
@@ -311,7 +318,7 @@ describe('marketplace install failure helpers', () => {
     expect(
       getInstallFailureMessage({
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: '   ' } }]
+          failed: [{ url: 'url-1', reason: { en: '   ', 'zh-CN': '   ' } }]
         },
         language: 'en',
         fallback: 'Error'
@@ -376,5 +383,174 @@ describe('marketplace install failure helpers', () => {
       failedCount: 2,
       firstReason: '下载超时'
     });
+  });
+});
+
+describe('resolveEmbeddedMarketplaceTab', () => {
+  it('resolves all four marketplace tabs for admin mode from type or tab query params', () => {
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin' })).toBe('tool');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'tool' })).toBe('tool');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'moderation' })).toBe('moderation');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'externalDataset' })).toBe(
+      'externalDataset'
+    );
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'model' })).toBe('model');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', tab: ' model ' })).toBe('model');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: ['model', 'tool'] })).toBe('model');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'moderation', tab: 'model' })).toBe(
+      'moderation'
+    );
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'admin', type: 'invalid' })).toBe('tool');
+  });
+
+  it('always locks team mode to tool tab even when admin tab query params are supplied', () => {
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'team', type: 'model' })).toBe('tool');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'team', tab: 'model' })).toBe('tool');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'team', type: 'moderation' })).toBe('tool');
+    expect(resolveEmbeddedMarketplaceTab({ mode: 'team', type: 'externalDataset' })).toBe('tool');
+  });
+});
+
+const createMarketplaceListItem = (
+  overrides: Partial<MarketplaceToolListItemType> &
+    Pick<MarketplaceToolListItemType, 'toolId' | 'type' | 'name'>
+): MarketplaceToolListItemType => ({
+  id: overrides.toolId,
+  pluginId: overrides.toolId,
+  version: '1.0.0',
+  etag: 'etag-1',
+  isToolset: false,
+  description: '',
+  icon: '',
+  downloadCount: 0,
+  hasSecret: false,
+  downloadUrl: `https://cdn.example.com/${overrides.toolId}.pkg`,
+  ...overrides
+});
+
+describe('buildMarketplaceModelPresets', () => {
+  it('maps model preset items with metadata and ignores non-model marketplace items', () => {
+    const result = buildMarketplaceModelPresets(
+      [
+        createMarketplaceListItem({
+          toolId: 'model-provider-openai',
+          type: 'model',
+          name: { en: 'OpenAI', 'zh-CN': 'OpenAI 预设' },
+          description: { en: 'OpenAI models', 'zh-CN': 'OpenAI 模型预设' },
+          icon: 'https://cdn.example.com/openai.svg',
+          meta: {
+            provider: 'OpenAI',
+            modelCount: 2,
+            models: [
+              { model: 'gpt-5', type: 'llm', maxContext: 128000, vision: true, toolChoice: true },
+              { model: 'text-embedding-3-large', type: 'embedding', maxToken: 8192 }
+            ]
+          }
+        }),
+        createMarketplaceListItem({
+          toolId: 'weather-tool',
+          type: 'tool',
+          name: { en: 'Weather' },
+          description: { en: 'Weather lookup' }
+        }),
+        createMarketplaceListItem({
+          toolId: 'mod-plugin',
+          type: 'moderation',
+          name: { en: 'Moderation' },
+          description: { en: 'Content moderation' }
+        }),
+        createMarketplaceListItem({
+          toolId: 'ext-dataset',
+          type: 'externalDataset',
+          name: { en: 'External KB' },
+          description: { en: 'External KB' }
+        })
+      ],
+      'zh-CN'
+    );
+
+    expect(result).toEqual([
+      {
+        id: 'model-provider-openai',
+        name: 'OpenAI 预设',
+        description: 'OpenAI 模型预设',
+        icon: 'https://cdn.example.com/openai.svg',
+        provider: 'OpenAI',
+        modelCount: 2,
+        models: [
+          { model: 'gpt-5', type: 'llm', maxContext: 128000, vision: true, toolChoice: true },
+          { model: 'text-embedding-3-large', type: 'embedding', maxToken: 8192 }
+        ]
+      }
+    ]);
+  });
+
+  it('falls back safely when model preset meta is missing or malformed', () => {
+    expect(buildMarketplaceModelPresets(undefined, 'zh-CN')).toEqual([]);
+
+    expect(
+      buildMarketplaceModelPresets(
+        [
+          createMarketplaceListItem({
+            toolId: 'model-provider-custom',
+            type: 'model',
+            name: { en: 'Custom Provider' },
+            icon: '',
+            meta: { provider: 123 }
+          })
+        ],
+        'en'
+      )
+    ).toEqual([
+      {
+        id: 'model-provider-custom',
+        name: 'Custom Provider',
+        description: '',
+        icon: '',
+        provider: 'Custom Provider',
+        modelCount: 0,
+        models: []
+      }
+    ]);
+  });
+
+  it('excludes model presets from buildMarketplaceDisplayTools', () => {
+    const tools = buildMarketplaceDisplayTools({
+      tools: [
+        createMarketplaceListItem({
+          toolId: 'model-provider-openai',
+          type: 'model',
+          name: { en: 'OpenAI' }
+        }),
+        createMarketplaceListItem({
+          toolId: 'weather-tool',
+          type: 'tool',
+          name: { en: 'Weather' }
+        })
+      ],
+      allTags: [],
+      language: 'en'
+    });
+
+    expect(tools.map((item) => item.id)).toEqual(['weather-tool']);
+  });
+
+  it('computes total model preset provider count across paginated and stale responses', () => {
+    expect(
+      getMarketplaceModelPresetTotalCount({ rawCount: 20, filteredCount: 20, total: 38 })
+    ).toBe(38);
+    expect(getMarketplaceModelPresetTotalCount({ rawCount: 1, filteredCount: 1, total: 1 })).toBe(
+      1
+    );
+    expect(getMarketplaceModelPresetTotalCount({ rawCount: 0, filteredCount: 0, total: 0 })).toBe(
+      0
+    );
+    // 旧版市场忽略 type=model 仅返回 tool 时，不得把工具 total 当作模型提供商总数
+    expect(
+      getMarketplaceModelPresetTotalCount({ rawCount: 20, filteredCount: 0, total: 120 })
+    ).toBe(0);
+    expect(
+      getMarketplaceModelPresetTotalCount({ rawCount: 20, filteredCount: 2, total: 120 })
+    ).toBe(2);
   });
 });

@@ -186,16 +186,13 @@ vi.mock('@/web/api', () => ({
   getToolTags: vi.fn()
 }));
 
-vi.mock('@/web/components/ModelPresetCard', () => ({
+vi.mock('@fastgpt/web/components/core/plugin/modelPreset/ModelPresetCard', () => ({
   default: ({ item, onClick }: { item: { id: string }; onClick?: () => void }) =>
-    React.createElement(
-      'button',
-      { 'data-testid': `model-card-${item.id}`, onClick },
-      item.id
-    )
+    React.createElement('button', { 'data-testid': `model-card-${item.id}`, onClick }, item.id),
+  buildMarketplaceModelPresets: () => []
 }));
 
-vi.mock('@/web/components/ModelPresetDrawer', () => ({
+vi.mock('@fastgpt/web/components/core/plugin/modelPreset/ModelPresetDrawer', () => ({
   default: ({ item, onClose }: { item: { id: string } | null; onClose: () => void }) =>
     item
       ? React.createElement(

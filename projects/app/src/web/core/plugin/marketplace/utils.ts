@@ -388,6 +388,29 @@ export const buildMarketplaceDisplayTools = ({
     .filter((tool) => (!installedFilter ? true : !tool.installed));
 };
 
+/** 解析内嵌插件市场当前生效的 Tab：非管理员模式固定回退为系统工具，避免团队成员通过 URL 进入管理员专属视图。 */
+export const resolveEmbeddedMarketplaceTab = ({
+  type,
+  tab,
+  mode
+}: {
+  type?: string | string[];
+  tab?: string | string[];
+  mode: 'admin' | 'team';
+}): MarketplacePluginType => {
+  if (mode !== 'admin') {
+    return 'tool';
+  }
+  const rawType = Array.isArray(type) ? type[0] : type;
+  const rawTab = Array.isArray(tab) ? tab[0] : tab;
+  const candidate = rawType?.trim() || rawTab?.trim();
+
+  if (candidate === 'moderation' || candidate === 'externalDataset' || candidate === 'model') {
+    return candidate;
+  }
+  return 'tool';
+};
+
 /** 汇总批量更新结果，区分全成功、部分成功和全部失败以决定后续 Toast 与抽屉状态。 */
 export const summarizeBatchUpdateResult = ({
   totalCount,

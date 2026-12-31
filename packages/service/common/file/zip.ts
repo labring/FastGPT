@@ -455,13 +455,3 @@ export async function createZipBuffer(
     compression: options.compression ?? 'STORE'
   });
 }
-
-export async function readZipEntries(buffer: Buffer): Promise<Map<string, Buffer>> {
-  const zip = await JSZip.loadAsync(buffer);
-  const result = new Map<string, Buffer>();
-  for (const [name, entry] of Object.entries(zip.files)) {
-    if (entry.dir) continue;
-    result.set(name, await entry.async('nodebuffer'));
-  }
-  return result;
-}

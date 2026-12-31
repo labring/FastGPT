@@ -18,7 +18,6 @@ import { useVirtualGridView } from '@fastgpt/web/hooks/useVirtualView';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
   MarketplaceCommunitySource,
-  MarketplaceModelPresetMetaSchema,
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
@@ -29,8 +28,12 @@ import {
   getMarketplaceTools,
   getToolTags
 } from '@/web/api';
-import ModelPresetCard, { type ModelPresetCardItem } from '@/web/components/ModelPresetCard';
-import ModelPresetDrawer from '@/web/components/ModelPresetDrawer';
+import ModelPresetCard, {
+  buildMarketplaceModelPresets,
+  getMarketplaceModelPresetTotalCount,
+  type ModelPresetCardItem
+} from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetCard';
+import ModelPresetDrawer from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetDrawer';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import I18nLngSelector from '@/web/common/Select/I18nLngSelector';
@@ -257,6 +260,7 @@ const ToolkitMarketplaceContent = ({
 
   const {
     data: tools,
+    total: toolsTotal,
     isLoading: loadingTools,
     scrollProps
   } = useScrollPagination(getMarketplaceTools, {
@@ -270,27 +274,21 @@ const ToolkitMarketplaceContent = ({
   });
 
   const displayModelPresets: ModelPresetCardItem[] = useMemo(() => {
-    if (activeTab !== 'model' || !tools || !Array.isArray(tools)) return [];
-
-    return tools.map((tool) => {
-      const parsedMeta = MarketplaceModelPresetMetaSchema.safeParse(tool.meta);
-      const models = parsedMeta.success ? parsedMeta.data.models : [];
-      const modelCount = parsedMeta.success ? parsedMeta.data.modelCount : models.length;
-      const provider = parsedMeta.success
-        ? parsedMeta.data.provider
-        : parseI18nString(tool.name || '', i18n.language) || tool.toolId;
-
-      return {
-        id: tool.toolId || tool.pluginId,
-        name: parseI18nString(tool.name || '', i18n.language) || provider,
-        description: parseI18nString(tool.description || '', i18n.language) || '',
-        icon: tool.icon,
-        provider,
-        modelCount,
-        models
-      };
-    });
+    if (activeTab !== 'model') return [];
+    return buildMarketplaceModelPresets(tools, i18n.language);
   }, [activeTab, tools, i18n.language]);
+
+  const displayModelPresetTotal = useMemo(
+    () =>
+      activeTab === 'model'
+        ? getMarketplaceModelPresetTotalCount({
+            rawCount: tools?.length ?? 0,
+            filteredCount: displayModelPresets.length,
+            total: toolsTotal
+          })
+        : 0,
+    [activeTab, displayModelPresets.length, tools?.length, toolsTotal]
+  );
 
   const selectedModelPreset = useMemo(() => {
     if (activeTab !== 'model' || !selectedModelPresetId) return null;
@@ -707,7 +705,9 @@ const ToolkitMarketplaceContent = ({
                       <Button
                         size={'sm'}
                         variant={'whiteBase'}
-                        leftIcon={<MyIcon name={'common/downloadLine'} w={4} color={'myGray.600'} />}
+                        leftIcon={
+                          <MyIcon name={'common/downloadLine'} w={4} color={'myGray.600'} />
+                        }
                         onClick={handleDownloadModelPresetZip}
                       >
                         {t('marketplace:model_preset_download_pack')}
@@ -917,7 +917,7 @@ const ToolkitMarketplaceContent = ({
                   <Flex alignItems={'center'} justifyContent={'space-between'} gap={4}>
                     <Text fontSize={'13px'} color={'myGray.500'}>
                       {t('marketplace:model_preset_provider_count', {
-                        count: displayModelPresets.length
+                        count: displayModelPresetTotal
                       })}
                     </Text>
                     <Button

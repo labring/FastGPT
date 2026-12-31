@@ -44,7 +44,11 @@ vi.mock('@fastgpt/service/core/ai/model/channel/cache', () => ({
   getCachedTypeMetas: (fetch: () => Promise<unknown>) => fetch()
 }));
 vi.mock('@fastgpt/service/core/ai/model/provider/controller', () => ({
-  getModelProviders: getModelProvidersMock
+  getModelProviders: getModelProvidersMock,
+  preloadModelProviders: vi.fn().mockResolvedValue(undefined)
+}));
+vi.mock('@fastgpt/service/core/ai/model/provider/version', () => ({
+  ensureFreshModelProviders: vi.fn().mockResolvedValue(undefined)
 }));
 vi.mock('@fastgpt/service/core/ai/model/service', () => ({
   createModel: createModelMock,

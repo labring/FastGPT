@@ -440,4 +440,159 @@ describe('model preset sync & upload service', () => {
     await refreshModelProvidersClusterCache();
     expect(mocks.preloadModelProviders).toHaveBeenCalledTimes(3);
   });
+
+  it('ignores non-model items returned by legacy marketplaces that do not filter ?type=model', async () => {
+    mocks.getPluginModelPresetMeta.mockResolvedValue({
+      updatedAt: '2026-12-29T01:00:00.000Z',
+      modelCount: 120,
+      providerCount: 2,
+      providers: []
+    });
+
+    const fetchImpl = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      if (url === 'https://marketplace.test/api/tool/versions?type=model') {
+        return buildJsonResponse({
+          code: 200,
+          data: [
+            {
+              type: 'tool',
+              toolId: 'weather-search',
+              version: '1.0.0',
+              etag: 'etag-tool-1',
+              downloadUrl: 'https://cdn.test/weather.pkg'
+            },
+            {
+              toolId: 'legacy-tool-without-type',
+              version: '1.0.0',
+              etag: 'etag-tool-2'
+            }
+          ]
+        });
+      }
+      throw new Error(`Unexpected download for non-model item: ${url}`);
+    });
+
+    const res = await syncModelPresetsFromMarketplace({
+      trigger: 'manual',
+      marketplaceEnabled: true,
+      fetchImpl
+    });
+
+    expect(res).toEqual({
+      status: 'not_modified',
+      updatedProviders: [],
+      modelCount: 120,
+      providerCount: 2,
+      updatedAt: '2026-12-29T01:00:00.000Z'
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(mocks.installPluginModelPresets).not.toHaveBeenCalled();
+  });
+
+  it('maps upstream 4xx plugin install errors to 502 during marketplace sync', async () => {
+    mocks.getPluginModelPresetMeta.mockResolvedValue({
+      modelCount: 0,
+      providerCount: 0,
+      providers: []
+    });
+    mocks.installPluginModelPresets.mockRejectedValueOnce(
+      new PluginModelPresetError({
+        statusCode: 400,
+        message: 'Corrupted upstream pkg'
+      })
+    );
+
+    const fetchImpl = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      if (url === 'https://marketplace.test/api/tool/versions?type=model') {
+        return buildJsonResponse({
+          code: 200,
+          data: [
+            {
+              type: 'model',
+              toolId: 'model-provider-openai',
+              version: '1.0.0',
+              etag: 'etag-broken',
+              downloadUrl: 'https://cdn.test/broken.pkg'
+            }
+          ]
+        });
+      }
+      return new Response(Buffer.from('broken-pkg'), { status: 200 });
+    });
+
+    await expect(
+      syncModelPresetsFromMarketplace({
+        trigger: 'manual',
+        marketplaceEnabled: true,
+        fetchImpl
+      })
+    ).rejects.toEqual(new ApiHttpError(502, 'Corrupted upstream pkg'));
+  });
+
+  it('does not fail committed upload or skip audit if local provider preload fails transiently', async () => {
+    mocks.installPluginModelPresets.mockResolvedValueOnce({
+      updatedProviders: ['OpenAI'],
+      meta: {
+        updatedAt: '2026-12-29T05:00:00.000Z',
+        modelCount: 405,
+        providerCount: 38,
+        providers: []
+      }
+    });
+    mocks.preloadModelProviders.mockRejectedValueOnce(new Error('transient plugin hiccup'));
+
+    const audit = { userId: 'u-root', teamId: 't-root', tmbId: 'm-root' };
+    const res = await uploadModelPresetPackages({
+      files: [{ filename: 'model-provider-openai.pkg', buffer: Buffer.from('valid-pkg') }],
+      audit
+    });
+
+    expect(res).toEqual({
+      updatedProviders: ['OpenAI'],
+      modelCount: 405,
+      providerCount: 38,
+      updatedAt: '2026-12-29T05:00:00.000Z'
+    });
+    expect(mocks.refreshModelCatalogVersion).toHaveBeenCalledTimes(1);
+    expect(mocks.writeSystemModelAudit).toHaveBeenCalledTimes(1);
+
+    // Subsequent read barrier retries reload because loadedProviderVersion was cleared on failure
+    mocks.preloadModelProviders.mockResolvedValueOnce(undefined);
+    await ensureFreshModelProviders();
+    expect(mocks.preloadModelProviders).toHaveBeenCalledTimes(2);
+  });
+
+  it('serializes write-after-preset-update reload behind in-flight read so stale snapshot cannot overwrite newer providers', async () => {
+    const events: string[] = [];
+    let resolveFirstRead!: () => void;
+    const firstReadGate = new Promise<void>((resolve) => {
+      resolveFirstRead = resolve;
+    });
+
+    mocks.preloadModelProviders
+      .mockImplementationOnce(async () => {
+        events.push('read-start');
+        await firstReadGate;
+        events.push('read-end');
+      })
+      .mockImplementationOnce(async () => {
+        events.push('write-start');
+        events.push('write-end');
+      });
+
+    const readPromise = ensureFreshModelProviders();
+    const writePromise = refreshModelProvidersClusterCache();
+
+    // Yield microtasks so writePromise has entered refreshModelProvidersClusterCache
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual(['read-start']);
+
+    resolveFirstRead();
+    await Promise.all([readPromise, writePromise]);
+
+    expect(events).toEqual(['read-start', 'read-end', 'write-start', 'write-end']);
+  });
 });

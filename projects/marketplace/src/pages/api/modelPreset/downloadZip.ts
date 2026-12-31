@@ -72,7 +72,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       logger.warning('Failed to record model preset zip download counts', { error });
     });
 
-    res.status(200).send(zipResult.buffer);
+    // 使用 res.end 直接输出二进制，避免 Next.js res.send 重新生成并覆盖聚合 ETag 导致 304 失效。
+    res.status(200).end(zipResult.buffer);
   } catch (error) {
     logger.error('Failed to build aggregated model preset zip', { error });
     res.status(500).json({

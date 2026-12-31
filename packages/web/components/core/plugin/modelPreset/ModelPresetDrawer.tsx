@@ -11,10 +11,10 @@ import {
   Text,
   VStack
 } from '@chakra-ui/react';
-import Avatar from '@fastgpt/web/components/common/Avatar';
-import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { MarketplaceModelPresetSummaryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import Avatar from '../../../common/Avatar';
+import EmptyTip from '../../../common/EmptyTip';
+import { useSafeTranslation } from '../../../../hooks/useSafeTranslation';
 import type { ModelPresetCardItem } from './ModelPresetCard';
 
 const formatContextLength = (value?: number): string | null => {
@@ -57,12 +57,7 @@ const ModelRow = ({ model }: { model: MarketplaceModelPresetSummaryType }) => {
       gap={3}
     >
       <Box minW={0} flex={1}>
-        <Text
-          fontSize={'13px'}
-          fontWeight={'600'}
-          color={'myGray.900'}
-          wordBreak={'break-all'}
-        >
+        <Text fontSize={'13px'} fontWeight={'600'} color={'myGray.900'} wordBreak={'break-all'}>
           {model.model}
         </Text>
         <Flex mt={1.5} gap={1.5} flexWrap={'wrap'}>

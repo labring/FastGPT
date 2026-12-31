@@ -1,4 +1,5 @@
 import { successMarkerCache } from '@fastgpt/dal/redis/caches';
+import { batchRun } from '@fastgpt/global/common/system/utils';
 import {
   GetMarketplaceDownloadUrlResponseSchema,
   GetMarketplaceToolVersionsResponseSchema,
@@ -237,31 +238,6 @@ const readBoundedResponseBuffer = async ({
   return Buffer.concat(chunks, total);
 };
 
-const mapWithConcurrency = async <T, R>({
-  items,
-  concurrency,
-  worker
-}: {
-  items: T[];
-  concurrency: number;
-  worker: (item: T) => Promise<R>;
-}): Promise<R[]> => {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const workerCount = Math.min(concurrency, items.length);
-
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (cursor < items.length) {
-        const index = cursor++;
-        results[index] = await worker(items[index]);
-      }
-    })
-  );
-
-  return results;
-};
-
 const sanitizePkgFilename = (toolId: string): string => {
   const safe = toolId.replace(/[^a-zA-Z0-9._-]/g, '_');
   return safe.endsWith('.pkg') ? safe : `${safe}.pkg`;
@@ -344,9 +320,10 @@ export const syncModelPresetsFromMarketplace = async ({
     );
   }
 
-  // 每个 pluginId 仅保留市场返回的首条最新版本记录
+  // 兼容旧版未实现 type=model 筛选的远端市场：仅同步显式标记为 model 的记录，每个 pluginId 保留首条最新版本。
   const latestRemoteByToolId = new Map<string, MarketplaceToolVersionType>();
   for (const item of remoteVersions) {
+    if (item.type !== 'model') continue;
     if (!latestRemoteByToolId.has(item.toolId)) {
       latestRemoteByToolId.set(item.toolId, item);
     }
@@ -375,10 +352,10 @@ export const syncModelPresetsFromMarketplace = async ({
 
   let downloadedFiles: ModelPresetUploadPayloadFile[];
   try {
-    downloadedFiles = await mapWithConcurrency({
-      items: changedItems,
-      concurrency: MODEL_PRESET_DOWNLOAD_CONCURRENCY,
-      worker: async (item) => {
+    downloadedFiles = await batchRun({
+      arr: changedItems,
+      batchSize: MODEL_PRESET_DOWNLOAD_CONCURRENCY,
+      fn: async (item) => {
         const rawUrl = await resolvePackageDownloadUrl({ item, marketplaceUrl, fetchImpl });
         const targetUrl = assertHttpUrl(rawUrl);
         const response = await fetchImpl(targetUrl, {
@@ -445,8 +422,12 @@ export const syncModelPresetsFromMarketplace = async ({
       getPresetLogger()?.warn('Scheduled model preset install failed', { error });
       return { status: 'failed', updatedProviders: [] };
     }
-    if (error instanceof PluginModelPresetError && error.statusCode >= 400 && error.statusCode < 500) {
-      throw new ApiHttpError(400, error.message);
+    if (
+      error instanceof PluginModelPresetError &&
+      error.statusCode >= 400 &&
+      error.statusCode < 500
+    ) {
+      throw new ApiHttpError(502, error.message);
     }
     throw error;
   }
@@ -508,7 +489,11 @@ export const uploadModelPresetPackages = async ({
       fetchImpl
     });
   } catch (error) {
-    if (error instanceof PluginModelPresetError && error.statusCode >= 400 && error.statusCode < 500) {
+    if (
+      error instanceof PluginModelPresetError &&
+      error.statusCode >= 400 &&
+      error.statusCode < 500
+    ) {
       throw new ApiHttpError(400, error.message);
     }
     throw error;

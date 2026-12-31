@@ -15,10 +15,8 @@ import { ensureFreshModelProviders } from '@fastgpt/service/core/ai/model/provid
 export async function handler(req: ApiRequestProps): Promise<ModelReferenceSourcesResponse> {
   if (req.method !== 'GET') throw new ApiHttpError(405, 'Method not allowed');
   const { teamId } = await authTeamModelReferences(req);
-  const [handle] = await Promise.all([
-    getTeamModelHandle({ teamId }),
-    ensureFreshModelProviders()
-  ]);
+  await ensureFreshModelProviders();
+  const handle = await getTeamModelHandle({ teamId });
   return ModelReferenceSourcesResponseSchema.parse({
     models: await readTeamModelReplacementSources({ teamId, handle }),
     providers: getModelProviderMetadata().providers
