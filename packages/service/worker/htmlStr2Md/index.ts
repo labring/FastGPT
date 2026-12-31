@@ -5,6 +5,7 @@ import {
   handleWorkerUploadFileResponse,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import { createWorkerTaskErrorPayload, type WorkerErrorMeta } from '../utils/error';
 import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
@@ -14,17 +15,19 @@ type IncomingMessage = {
   type?: 'uploadFileResult' | 'uploadFileError';
   requestId?: string;
   data?: any;
+  errorMeta?: WorkerErrorMeta;
 };
 
 parentPort?.on('message', async (params: IncomingMessage) => {
-  const { id, html, requestId, data, type } = params;
+  const { id, html, requestId, data, type, errorMeta } = params;
 
   if (isWorkerUploadFileResponse(type)) {
     handleWorkerUploadFileResponse({
       taskId: id,
       type,
       requestId,
-      data
+      data,
+      errorMeta
     });
     return;
   }
@@ -42,7 +45,11 @@ parentPort?.on('message', async (params: IncomingMessage) => {
 
       parentPort?.postMessage({ id, type: 'success', data: md });
     } catch (error) {
-      parentPort?.postMessage({ id, type: 'error', data: error });
+      parentPort?.postMessage({
+        id,
+        type: 'error',
+        ...createWorkerTaskErrorPayload(error)
+      });
     } finally {
       uploadFileHandler.cleanup();
     }

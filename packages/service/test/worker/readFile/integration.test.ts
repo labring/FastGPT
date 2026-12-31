@@ -4,6 +4,7 @@ import path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import XLSX from 'xlsx';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { writeXlsxFixture } from '@test/utils/xlsx';
 import { anydocTestExtensions, createAnydocFixture } from './anydocFixtures';
@@ -686,14 +687,36 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     180000
   );
 
-  it('未知扩展名应被 reject', async () => {
-    await expect(
-      readRawContentFromBuffer({
-        extension: 'unknown_xyz',
+  it('未知扩展名应以 UserError 被 reject 并记录 warn 而非 error', async () => {
+    await parseText('warmup');
+    const pool = getReadFilePool();
+    const warnSpy = vi.spyOn(pool.logger, 'warn');
+    const errorSpy = vi.spyOn(pool.logger, 'error');
+
+    try {
+      const rejected = await readRawContentFromBuffer({
+        extension: 'zip',
         encoding: 'utf-8',
-        buffer: Buffer.from('x')
-      })
-    ).rejects.toBeTruthy();
+        buffer: Buffer.from('PK\x03\x04fakezip')
+      }).catch((error: unknown) => error);
+
+      expect(rejected).toBeInstanceOf(UserError);
+      expect(rejected).toMatchObject({
+        name: 'UserError',
+        message: expect.stringContaining('The current file extension is "zip"')
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({
+          eventName: 'worker.task.failed',
+          error: rejected
+        })
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
 
     // worker 在 reject 后应仍存活、可继续接任务
     const ok = await parseText('still alive');
