@@ -292,7 +292,7 @@ describe('scheduled system model deprecation', () => {
     expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope })).toBe(7);
   });
 
-  it('round-trips disabled history via JSON without allowing an expired model to go live', async () => {
+  it('round-trips disabled history via JSON while ordinary edits still require future dates', async () => {
     const { modelId } = await createModel({
       ...owner,
       modelData: { ...draft, isActive: false, plannedDeprecationAt: soon }
@@ -315,9 +315,6 @@ describe('scheduled system model deprecation', () => {
       isActive: false,
       isUpcomingDeprecation: false
     });
-    await expect(
-      importSystemModels({ config: [{ ...parsed.config[0], isActive: true }] })
-    ).rejects.toThrow('error_future_deadline');
     await expect(
       updateModel({
         ...owner,
@@ -464,20 +461,30 @@ describe('scheduled system model deprecation', () => {
     }
   );
 
-  it('assigns local IDs on import and clears omitted plans regardless of the legacy warning flag', async () => {
+  it('imports dates and flags independently, retaining omitted fields on an existing model', async () => {
     const foreignId = new Types.ObjectId().toString();
     await importSystemModels({
-      config: [{ ...draft, modelId: foreignId, plannedDeprecationAt: soon }]
+      config: [
+        { ...draft, modelId: foreignId, plannedDeprecationAt: soon, isUpcomingDeprecation: false }
+      ]
     });
     const [stored] = await Array.fromAsync(iterateScheduledSystemModels());
     expect(stored._id).not.toBe(foreignId);
-    expect(stored.isUpcomingDeprecation).toBe(true);
-    await importSystemModels({
-      config: [{ ...draft, modelId: stored._id, isUpcomingDeprecation: true }]
-    });
+    expect(stored.isUpcomingDeprecation).toBe(false);
+
+    const { isActive: _isActive, ...fields } = draft;
+    const entry = { ...fields, modelId: stored._id };
+    await importSystemModels({ config: [{ ...entry, isUpcomingDeprecation: true }] });
     expect(await findAIModelDocById(stored._id)).toMatchObject({
+      isActive: true,
+      plannedDeprecationAt: soon,
+      isUpcomingDeprecation: true
+    });
+    await importSystemModels({ config: [{ ...entry, plannedDeprecationAt: null }] });
+    expect(await findAIModelDocById(stored._id)).toMatchObject({
+      isActive: true,
       plannedDeprecationAt: null,
-      isUpcomingDeprecation: false
+      isUpcomingDeprecation: true
     });
     expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
   });

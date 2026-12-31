@@ -101,8 +101,27 @@ describe('admin settings model updateWithJson api', () => {
     configMocks.updatedReloadSystemModel.mockReset().mockResolvedValue(undefined);
   });
 
+  it('round-trips an active overdue model while renaming another model', async () => {
+    const schedule = {
+      plannedDeprecationAt: new Date('2020-03-31T00:00:00+08:00'),
+      isUpcomingDeprecation: true,
+      isActive: true
+    };
+    const overdue = await insertAIModelRawDoc({ ...buildStoredLlm('overdue'), ...schedule });
+    const other = await insertAIModelRawDoc(buildStoredLlm('other'));
+    const root = await getRootUser();
+    const response = await Call<string>(getConfigJsonApi, { auth: root });
+    const { config } = UpdateSystemModelsWithJsonBodySchema.parse({ config: response.data });
+    const renamed = config.map((record) =>
+      record.modelId === other._id.toHexString() ? { ...record, name: 'Renamed' } : record
+    );
+    expect((await callUpdateWithJson(JSON.stringify(renamed))).code).toBe(200);
+    expect(await findAIModelDocById(overdue._id)).toMatchObject(schedule);
+    expect(await findAIModelDocById(other._id)).toMatchObject({ name: 'Renamed' });
+  });
+
   it.each([{}, { plannedDeprecationAt: null }])(
-    'preserves an undated legacy warning through a JSON rename until explicitly cleared (%j)',
+    'preserves an undated legacy warning through a JSON rename and date clear (%j)',
     async (legacy) => {
       const { _id } = await insertAIModelRawDoc({
         ...buildStoredLlm('legacy-warning'),
@@ -127,7 +146,7 @@ describe('admin settings model updateWithJson api', () => {
       expect((await callUpdateWithJson(JSON.stringify(cleared))).code).toBe(200);
       expect(await findAIModelDocById(_id)).toMatchObject({
         plannedDeprecationAt: null,
-        isUpcomingDeprecation: false
+        isUpcomingDeprecation: true
       });
     }
   );

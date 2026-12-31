@@ -81,7 +81,6 @@ const AI_MODEL_IDENTITY_PROJECTION = {
   model: 1,
   type: 1,
   isActive: 1,
-  plannedDeprecationAt: 1,
   isUpcomingDeprecation: 1
 } as const;
 
@@ -490,10 +489,7 @@ export class MongoAIModelRepository
     return rows;
   }
 
-  async *iterateScheduledSystemModels({
-    after,
-    through
-  }: Parameters<NonNullable<AIModelRepository['iterateScheduledSystemModels']>>[0]) {
+  async *iterateScheduledSystemModels() {
     const readOpts = this.readOpts({ forcePrimary: true });
     const cursor = this.model
       .find(
@@ -501,11 +497,7 @@ export class MongoAIModelRepository
           scope: ModelScopeEnum.system,
           deleteTime: null,
           isActive: true,
-          plannedDeprecationAt: {
-            $type: 'date',
-            ...(after && { $gt: after }),
-            ...(through && { $lte: through })
-          }
+          plannedDeprecationAt: { $type: 'date' }
         },
         { _id: 1, name: 1, plannedDeprecationAt: 1, isUpcomingDeprecation: 1 },
         readOpts

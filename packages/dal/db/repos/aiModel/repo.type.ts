@@ -83,14 +83,12 @@ export const AIModelDefaultCheckReadSchema = z.object({
 });
 export type AIModelDefaultCheckDTO = z.infer<typeof AIModelDefaultCheckReadSchema>;
 
-/** JSON 覆盖导入时按本地身份区分已排期的模型与无日期的历史预警。 */
+/** JSON 导入按本地身份匹配已有模型，并读取原启停与预警状态供引用扫描对比。 */
 export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   model: true,
   type: true,
   isActive: true,
-  /** @ob-pending [listSystemModelIdentities.plannedDeprecationAt] 覆盖导入时读取原排期 */
-  plannedDeprecationAt: true,
   isUpcomingDeprecation: true
 });
 export type AIModelIdentityDTO = z.infer<typeof AIModelIdentityReadSchema>;
@@ -321,11 +319,8 @@ export type AIModelRepository = {
     tx?: DbSession;
   }) => Promise<AIModelDeprecationConfigDTO[]>;
 
-  /** 后台调度在事务外从主库遍历 (after, through] 内已排期、启用且未删除的系统模型，不承诺顺序。 */
-  iterateScheduledSystemModels?: (range: {
-    after?: Date;
-    through?: Date;
-  }) => AsyncIterable<ScheduledSystemModelDTO>;
+  /** 后台调度在事务外从主库遍历已排期、启用且未删除的系统模型，不承诺顺序。 */
+  iterateScheduledSystemModels?: () => AsyncIterable<ScheduledSystemModelDTO>;
 
   /** 在状态事务中按日期匹配启用、未删除的系统模型，返回变更前的状态。非法输入抛错，过时或已处理返回 null。 */
   applyScheduledDeprecation?: (

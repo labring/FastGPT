@@ -29,7 +29,7 @@ import { collectModelStatusChange, registerModelIssueScan } from './issueScan';
 const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 const CATALOG_REFRESH_BATCH_SIZE = 100;
 
-/** 每日汇总只写一份通知快照。控制模型数和名称总字节，给重复字段、渠道和回执留出空间。 */
+/** 每次扫描只写一份通知快照。控制模型数和名称总字节，给重复字段、渠道和回执留出空间。 */
 export const MAX_MODEL_DEPRECATION_CANDIDATES = 1000;
 export const MAX_MODEL_DEPRECATION_NAME_BYTES = 1024 * 1024;
 const exceedsCapacity = (count: number, nameBytes: number) =>
@@ -42,6 +42,13 @@ export const assertModelDeprecationCapacity = (count: number, nameBytes = 0) => 
   }
 };
 
+export const assertModelDeprecationSupported = () => {
+  // 未提供排期读写能力的数据库不能将新日期静默丢弃后仍向管理员报告成功。
+  if (!injectRepo(AIModelRepoToken).applyScheduledDeprecation) {
+    throw new DbConfigurationError('Scheduled model deprecation is unavailable');
+  }
+};
+
 type ModelState = Pick<
   AIModelDomainDTO,
   'isActive' | 'isUpcomingDeprecation' | 'plannedDeprecationAt'
@@ -51,30 +58,24 @@ type ModelState = Pick<
 export const getSystemModelDeprecationUpdate = ({
   existing,
   plannedDeprecationAt,
-  isActive,
-  restoreDisabledHistory = false
+  isActive
 }: {
   existing?: ModelState;
   plannedDeprecationAt?: Date | null;
   isActive?: boolean;
-  restoreDisabledHistory?: boolean;
 }) => {
   const cleared = { plannedDeprecationAt: null, isUpcomingDeprecation: false };
   if (plannedDeprecationAt === null) return cleared;
   const date = plannedDeprecationAt ?? existing?.plannedDeprecationAt;
   if (!date) return { isUpcomingDeprecation: undefined };
 
-  // 未提供排期读写能力的数据库不能将新日期静默丢弃后仍向管理员报告成功。
-  if (!injectRepo(AIModelRepoToken).applyScheduledDeprecation) {
-    throw new DbConfigurationError('Scheduled model deprecation is unavailable');
-  }
+  assertModelDeprecationSupported();
   const enabled = isActive ?? existing?.isActive ?? false;
   const days = getDeprecationDaysRemaining(date);
   if (days <= 0) {
     // 自动停用后保留原日期供核对，仅在重新启用时移除。仍在等待当日扫描的模型不因普通编辑撤销预警。
     if (isActive && !existing?.isActive && plannedDeprecationAt === undefined) return cleared;
-    // 仅 JSON 全量回导允许恢复已停用模型的历史日期，不能借导入让过期模型上线。
-    if (plannedDeprecationAt && (!restoreDisabledHistory || isActive !== false)) {
+    if (plannedDeprecationAt) {
       throw new UserError(i18nT('config_model:model_deprecation.error_future_deadline'));
     }
     return { plannedDeprecationAt, isUpcomingDeprecation: enabled ? undefined : false };
@@ -85,12 +86,8 @@ export const getSystemModelDeprecationUpdate = ({
   };
 };
 
-/** 每日状态同步读取全部排期，通知投递时可按下架日期区间复核。 */
-export async function* iterateScheduledSystemModels({
-  after,
-  through
-}: { after?: Date; through?: Date } = {}): AsyncGenerator<ScheduledSystemModelDTO> {
-  yield* injectRepo(AIModelRepoToken).iterateScheduledSystemModels?.({ after, through }) ?? [];
+export async function* iterateScheduledSystemModels(): AsyncGenerator<ScheduledSystemModelDTO> {
+  yield* injectRepo(AIModelRepoToken).iterateScheduledSystemModels?.() ?? [];
 }
 
 /** 沿用单条状态事务，过期快照或并发输家不登记扫描、不记审计。 */
@@ -165,7 +162,7 @@ const applyModelTransition = async (
   return true;
 };
 
-/** 日扫逐条同步开关，只保留 30 天内的通知候选。超限也必须完成后续模型的预警和停用。 */
+/** 每次扫描逐条同步开关，只保留 30 天内的通知候选。超限也必须完成后续模型的预警和停用。 */
 export const syncScheduledModelDeprecations = async (
   now: Date
 ): Promise<ScheduledSystemModelDTO[]> => {

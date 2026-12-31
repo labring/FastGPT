@@ -57,7 +57,6 @@ const MyModelBaseSchema = z.object({
   avatar: z.string().optional().meta({ description: '模型图标' }),
   isActive: z.boolean().optional().meta({ description: '模型是否启用' }),
   isUpcomingDeprecation: LLMModelDocumentSchema.shape.isUpcomingDeprecation,
-  plannedDeprecationAt: LLMModelDocumentSchema.shape.plannedDeprecationAt,
   testMode: z.boolean().optional().meta({ description: '是否为测试模式' }),
   pricing: ModelPricingSchema.optional().meta({ description: '模型计价配置；缺失时免费' })
 });
@@ -846,7 +845,7 @@ export const UpdateSystemModelsWithJsonBodySchema = z.object({
     example:
       '[{"modelId":"68ad85a7463006c963799a05","scope":"system","type":"llm","provider":"OpenAI","model":"gpt-5","name":"GPT-5","isActive":true,"config":{"maxContext":400000,"maxResponse":128000,"quoteMaxToken":300000,"toolChoice":true}}]',
     description:
-      '完整系统模型配置 JSON，每条记录必须包含源实例模型 ID；省略 plannedDeprecationAt 会清空已有日期，保留本地无日期的旧预警，显式传 null 清除日期和预警；LLM 阶梯上限使用 maxInputTokensK；sortOrder 会被忽略，已有展示顺序保持不变'
+      '完整系统模型配置 JSON，每条记录必须包含源实例模型 ID；下架日期、预警和启停状态分别按文件保存，已有模型省略的这三个字段保留原值，plannedDeprecationAt 为 null 时仅清空日期；LLM 阶梯上限使用 maxInputTokensK；sortOrder 会被忽略，已有展示顺序保持不变'
   })
 });
 export type UpdateSystemModelsWithJsonBody = z.input<typeof UpdateSystemModelsWithJsonBodySchema>;

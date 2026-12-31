@@ -8,7 +8,7 @@ import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pric
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { type ParsedSystemModelsWithJsonBody } from '@fastgpt/global/openapi/core/ai/model/api';
 import { deleteModelRecords } from './cleanup';
-import { getSystemModelDeprecationUpdate } from './deprecation';
+import { assertModelDeprecationSupported } from './deprecation';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { updatedReloadSystemModel } from './catalog/service';
 import { getModelConfigUpdate } from './utils';
@@ -31,6 +31,7 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
     }
   };
   assertNoDuplicateIds(latestRecords);
+  if (config.some((model) => model.plannedDeprecationAt)) assertModelDeprecationSupported();
 
   const context = { scope: ModelScopeEnum.system } as const;
   const changes = await runModelTransactionWithIssueScan(context, async (tx, revision) => {
@@ -62,32 +63,29 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
       if (existingModel && existingModel.type !== record.type) {
         throw new UserError(`Model type cannot be changed: ${modelId}`);
       }
-      return { data: record, existingModel };
+      return { data: record, modelId, existingModel };
     });
 
     const resolvedModels = importedModels.map(
-      ({ data: { modelId, ...importedData }, existingModel }) => {
-        const { sortOrder: _sortOrder, ...normalized } = normalizeModelReasoningEffortForSave(
+      ({ data: { modelId: _ignoredModelId, ...importedData }, modelId, existingModel }) => {
+        const { sortOrder: _sortOrder, ...modelData } = normalizeModelReasoningEffortForSave(
           normalizeModelPricingForSave(importedData)
         );
-        // 缺省日期撤销已存在的排期。没有排期的旧预警沿用本地值，只有显式 null 才清除。
-        const modelData = {
-          ...normalized,
-          ...getSystemModelDeprecationUpdate({
-            existing: existingModel,
-            plannedDeprecationAt:
-              normalized.plannedDeprecationAt === undefined && existingModel?.plannedDeprecationAt
-                ? null
-                : normalized.plannedDeprecationAt,
-            isActive: normalized.isActive,
-            restoreDisabledHistory: true
-          })
-        };
+        if (!existingModel) {
+          return {
+            modelId,
+            model: modelData.model,
+            modelData,
+            isExistingModel: false
+          };
+        }
+
+        const targetModel = modelData.model;
         return {
-          modelId: existingModel?.modelId ?? modelId,
-          model: modelData.model,
-          modelData,
-          isExistingModel: existingModel !== undefined
+          modelId: existingModel.modelId,
+          model: targetModel,
+          modelData: { ...modelData, model: targetModel },
+          isExistingModel: true
         };
       }
     );

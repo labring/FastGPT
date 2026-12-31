@@ -2116,13 +2116,8 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
             doc: { ...buildSystemLlmInput(name), ...fields }
           });
         }
-        const scheduled = (range: { after?: Date; through?: Date } = {}) =>
-          Array.fromAsync(repo.iterateScheduledSystemModels(range));
+        const scheduled = () => Array.fromAsync(repo.iterateScheduledSystemModels());
         expect(await scheduled()).toHaveLength(2);
-        expect(await scheduled({ after: plannedDeprecationAt, through: later })).toEqual([
-          expect.objectContaining({ name: 'Name later', plannedDeprecationAt: later })
-        ]);
-        expect(await scheduled({ after: later })).toEqual([]);
         expect(
           await repo.listSystemDeprecationConfigsByIds({
             modelIds: [modelId, deleted._id, team._id, 'invalid']
@@ -2136,16 +2131,14 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
             plannedDeprecationAt
           }
         ]);
-        for (const range of [{}, { after: plannedDeprecationAt, through: later }]) {
-          const { explain } = await captureAndExplainMongoQuery({
-            model,
-            method: 'find',
-            run: () => scheduled(range)
-          });
-          expect(explain.usesIndex('fg_ai_model_planned_deprecation')).toBe(true);
-          expect(explain.hasCollscan || explain.hasSort).toBe(false);
-          expect(explain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
-        }
+        const { explain: scan } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: scheduled
+        });
+        expect(scan.usesIndex('fg_ai_model_planned_deprecation')).toBe(true);
+        expect(scan.hasCollscan || scan.hasSort).toBe(false);
+        expect(scan.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
 
         const data = { modelId, plannedDeprecationAt, action: 'warn' as const };
         await expect(
@@ -2203,7 +2196,9 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
             buildSystemLlmInput(`scheduled-${index}`, { plannedDeprecationAt })
           )
         });
-        const rows = await scheduled({ through: plannedDeprecationAt });
+        const rows = (await scheduled()).filter(
+          (row) => row.plannedDeprecationAt.getTime() === plannedDeprecationAt.getTime()
+        );
         expect(rows.map(({ _id }) => _id).toSorted()).toEqual(
           batch.map(({ _id }) => _id).toSorted()
         );
