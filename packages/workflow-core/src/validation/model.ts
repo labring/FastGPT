@@ -231,7 +231,7 @@ export const checkWorkflowModels = ({
 
       for (const input of modelInputs) {
         const canonical = input.key === modelIdKey && modelIdInputs.length > 0 ? input : undefined;
-        const legacy = legacyKey && input.key === legacyKey ? input : legacyInputs[0];
+        const legacy = input.key === legacyKey ? input : legacyInputs[0];
         // 问题优化只认实际选择的 ID，旧名称和默认值不能掩盖未选择状态。
         const modelId = isDatasetQueryExtension
           ? canonical?.value
@@ -275,7 +275,7 @@ export const checkWorkflowModels = ({
       for (const slot of workflowDatasetParamModelSlots) {
         checkModel({
           modelId: datasetParams[slot.modelIdKey],
-          model: slot.legacyKey ? datasetParams[slot.legacyKey] : undefined,
+          model: datasetParams[slot.legacyKey],
           type: slot.type,
           slotKey: slot.modelIdKey,
           enabled:

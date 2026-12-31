@@ -167,7 +167,7 @@ export const getWorkflowModelCheckData = async ({
       for (const { legacyKey, modelIdKey, type, featureKey } of workflowDatasetParamModelSlots) {
         add(
           datasetParams?.[modelIdKey],
-          legacyKey ? datasetParams?.[legacyKey] : undefined,
+          datasetParams?.[legacyKey],
           featureKey && datasetParams?.[featureKey] ? type : undefined
         );
       }

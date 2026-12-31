@@ -53,6 +53,6 @@ export const workflowDatasetParamModelSlots = [
   workflowSystemModelSlots[2]
 ] as const;
 
-export const workflowModelKeyMappings = workflowSystemModelSlots.flatMap(
-  ({ legacyKey, modelIdKey }) => (legacyKey ? [[legacyKey, modelIdKey] as const] : [])
+export const workflowModelKeyMappings = workflowSystemModelSlots.map(
+  ({ legacyKey, modelIdKey }) => [legacyKey, modelIdKey] as const
 );

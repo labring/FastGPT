@@ -164,11 +164,9 @@ export const getWorkflowNodeModelInputs = ({
   const modelIdInputs = node.inputs.filter(
     (input) => input.key === slot.modelIdKey && isWorkflowSystemModelInput({ node, input })
   );
-  const legacyInputs = slot.legacyKey
-    ? node.inputs.filter(
-        (input) => input.key === slot.legacyKey && isWorkflowSystemModelInput({ node, input })
-      )
-    : [];
+  const legacyInputs = node.inputs.filter(
+    (input) => input.key === slot.legacyKey && isWorkflowSystemModelInput({ node, input })
+  );
   return { modelIdInputs, legacyInputs };
 };
 

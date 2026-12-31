@@ -60,7 +60,6 @@ export const addModelNamesToWorkflow = ({
 
   nodes?.forEach((node) => {
     for (const { legacyKey, modelIdKey, type } of workflowSystemModelSlots) {
-      if (!legacyKey) continue;
       const modelIdInput = node.inputs.find((input) => input.key === modelIdKey);
       if (
         !modelIdInput ||
@@ -87,7 +86,6 @@ export const addModelNamesToWorkflow = ({
     if (!datasetParams) return;
 
     for (const { legacyKey, modelIdKey, type } of workflowDatasetParamModelSlots) {
-      if (!legacyKey) continue;
       addConfigModelName({
         config: datasetParams,
         legacyKey,

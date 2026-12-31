@@ -119,8 +119,7 @@ export const collectNodeIssues = (
     ) {
       const key = typeof params?.slotKey === 'string' ? params.slotKey : inputKey;
       const inputNameKey = workflowSystemModelSlots.find(
-        ({ modelIdKey, legacyKey }) =>
-          key === modelIdKey || (Boolean(legacyKey) && key === legacyKey)
+        ({ modelIdKey, legacyKey }) => key === modelIdKey || key === legacyKey
       )?.label;
       issue.params =
         getWorkflowInputNameParams({ node, input: key === inputKey && input ? input : { key } }) ??

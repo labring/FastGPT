@@ -180,7 +180,7 @@ export const formatModels = ({
     defaultWhenEmpty = true
   }: {
     config?: Record<string, unknown>;
-    legacyKey?: string | null;
+    legacyKey?: string;
     modelIdKey?: string;
     type: ModelTypeEnum;
     featureEnabled: boolean;
@@ -189,18 +189,18 @@ export const formatModels = ({
     defaultWhenEmpty?: boolean;
   }) => {
     if (!config) return;
-    const resolvedLegacyKey = legacyKey === null ? undefined : (legacyKey ?? 'model');
+    const resolvedLegacyKey = legacyKey ?? 'model';
     const modelId = config[modelIdKey];
-    const model = resolvedLegacyKey ? config[resolvedLegacyKey] : undefined;
+    const model = config[resolvedLegacyKey];
     if (modelId === undefined && model === undefined && (!canMaterializeDefault || !featureEnabled))
       return;
     if (isDynamicModelValue(modelId)) {
-      if (resolvedLegacyKey) delete config[resolvedLegacyKey];
+      delete config[resolvedLegacyKey];
       return;
     }
     if (modelId === undefined && isDynamicModelValue(model)) {
       config[modelIdKey] = model;
-      if (resolvedLegacyKey) delete config[resolvedLegacyKey];
+      delete config[resolvedLegacyKey];
       return;
     }
 
@@ -212,7 +212,7 @@ export const formatModels = ({
       defaultWhenEmpty,
       feature
     });
-    if (resolvedLegacyKey) delete config[resolvedLegacyKey];
+    delete config[resolvedLegacyKey];
   };
 
   formatConfigModelReference({
@@ -276,8 +276,7 @@ export const formatModels = ({
       for (const targetInput of targetInputs) {
         if (!nodeInputIsReference(targetInput) && !isDynamicModelValue(targetInput.value)) {
           const modelId = targetInput.key === modelIdKey ? targetInput.value : undefined;
-          const model =
-            legacyKey && targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel;
+          const model = targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel;
           // 派生输入缺省时继承主模型引用（含旧名），不再要求选择没有入口的标签模型。
           const inheritsMainModel =
             isAppDerivedCollectionFilterModelInput(targetInput) && isEmptyModelValue(modelId);
@@ -294,7 +293,7 @@ export const formatModels = ({
       }
       if (synthesizedInput) {
         node.inputs.push(synthesizedInput);
-      } else if (legacyKey) {
+      } else {
         node.inputs = node.inputs.filter(
           (input) => !(input.key === legacyKey && isWorkflowSystemModelInput({ node, input }))
         );
@@ -309,7 +308,7 @@ export const formatModels = ({
     for (const slot of workflowDatasetParamModelSlots) {
       formatConfigModelReference({
         config: datasetParams,
-        legacyKey: slot.legacyKey ?? null,
+        legacyKey: slot.legacyKey,
         modelIdKey: slot.modelIdKey,
         type: slot.type,
         featureEnabled: hasSelectedAgentDataset && datasetParams[slot.featureKey] === true,
