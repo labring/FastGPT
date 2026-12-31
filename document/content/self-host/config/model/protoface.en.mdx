@@ -33,6 +33,8 @@ Turn on **Active**, **Vision model**, **Supports tool calling**, and **Model sup
 }
 ```
 
+After validation, remove `reasoning_effort: "none"` from **Body extra fields** to restore the model's default thinking behavior.
+
 The following models use the same provider connection. When adding a model, use the context window, output limits, and capabilities returned by the [live model catalog](https://llm.protoface.com/v1/models).
 
 | Model                    | Model identifier                    | Image input   |
@@ -44,7 +46,7 @@ The following models use the same provider connection. When adding a model, use 
 
 ## 3. Add a model provider
 
-Open **Model providers** and click **Add provider**:
+Open the **Model provider** tab and click **Added channels**:
 
 | Parameter                               | Value                                         |
 | --------------------------------------- | --------------------------------------------- |
@@ -65,7 +67,7 @@ The model provider field controls model display and classification. The OpenAI p
 
 ## 4. Verify the connection
 
-Save the provider and run **Model test** to confirm that the model succeeds. Then create a Chat Agent, select the new model, and send a short question to check its response.
+Save the provider and run **Model testing** to confirm that the model succeeds. Then create a Chat Agent, select the new model, and send a short question to check its response.
 
 You can also set `PROTOFACE_API_KEY` locally and verify the API independently:
 

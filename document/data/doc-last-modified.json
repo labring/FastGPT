@@ -395,6 +395,8 @@
   "content/self-host/config/model/intro.mdx": "2026-12-09T10:20:30+08:00",
   "content/self-host/config/model/minimax.en.mdx": "2026-12-10T08:27:54+08:00",
   "content/self-host/config/model/minimax.mdx": "2026-12-10T08:27:54+08:00",
+  "content/self-host/config/model/protoface.en.mdx": "2026-12-30T17:22:02-08:00",
+  "content/self-host/config/model/protoface.mdx": "2026-12-30T17:22:02-08:00",
   "content/self-host/config/model/siliconCloud.en.mdx": "2026-11-12T14:01:38+08:00",
   "content/self-host/config/model/siliconCloud.mdx": "2026-12-09T10:20:30+08:00",
   "content/self-host/config/model/tokenDance.en.mdx": "2026-11-12T14:01:38+08:00",
@@ -773,6 +775,6 @@
   "content/self-host/upgrading/upgrade-instruction.mdx": "2026-12-09T10:20:30+08:00",
   "content/self-host/upgrading/version-timeline.en.mdx": "2026-11-12T14:01:38+08:00",
   "content/self-host/upgrading/version-timeline.mdx": "2026-08-16T23:16:43+08:00",
-  "content/toc.en.mdx": "2026-12-30T12:13:39+08:00",
-  "content/toc.mdx": "2026-12-30T12:13:39+08:00"
+  "content/toc.en.mdx": "2026-12-30T17:22:02-08:00",
+  "content/toc.mdx": "2026-12-30T17:22:02-08:00"
 }
