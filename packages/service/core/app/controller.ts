@@ -26,6 +26,7 @@ import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/ty
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getClientToolPreviewNode } from './tool/utils/client';
 import {
+  formatAgentSelectedToolConfigSecrets,
   formatChatConfigSecrets,
   formatToolConfigHeaderSecrets,
   formatToolInputSecrets,
@@ -262,60 +263,18 @@ export const formatAppWorkflowSecretsForStorage = ({
     selectedToolsInput.value.forEach((selectedTool: any, toolIndex: number) => {
       // 即使工具预览不可用，已确认的鉴权容器也不能保存明文。
       formatToolConfigHeaderSecrets(selectedTool?.toolConfig);
-      if (
-        isPlainRecord(selectedTool?.config) &&
-        (selectedTool.flowNodeType === undefined ||
-          selectedTool.flowNodeType === FlowNodeTypeEnum.tool)
-      ) {
-        const legacyInputs = [NodeInputKeyEnum.toolData, 'toolData']
-          .filter((key) => selectedTool.config[key] !== undefined)
-          .map((key) => ({
-            key,
-            renderTypeList: [] as FlowNodeInputTypeEnum[],
-            value: selectedTool.config[key]
-          }));
-        if (legacyInputs.length > 0) {
-          formatToolInputSecrets({
-            flowNodeType: FlowNodeTypeEnum.tool,
-            inputs: legacyInputs
-          });
-          legacyInputs.forEach((item) => {
-            selectedTool.config[item.key] = item.value;
-          });
-        }
-      }
-      if (!selectedTool?.id || !selectedTool.config) return;
+      if (!isPlainRecord(selectedTool?.config)) return;
 
-      const preview = agentToolPreviews?.get(getAgentToolPreviewKey(node.nodeId, toolIndex));
-      if (preview) {
-        const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
-        const configInputs = Object.keys(selectedTool.config)
-          .map((key) => inputMap.get(key))
-          .filter((input): input is (typeof preview.inputs)[number] => !!input)
-          .map((input) => ({
-            ...input,
-            value: selectedTool.config[input.key]
-          }));
-
-        formatToolInputSecrets({ inputs: configInputs, flowNodeType: preview.flowNodeType });
-        configInputs.forEach((input) => {
-          selectedTool.config[input.key] = input.value;
-        });
-        return;
-      }
-
-      // 预览不可用时，只对可确认身份的系统工具清理临时值，不能猜测业务参数。
-      if (!isSystemOrCommercialToolId(selectedTool.id)) return;
-      const fallbackInput = {
-        key: NodeInputKeyEnum.systemInputConfig,
-        renderTypeList: [],
-        value: selectedTool.config[NodeInputKeyEnum.systemInputConfig]
-      };
-      formatToolInputSecrets({
-        flowNodeType: FlowNodeTypeEnum.tool,
-        inputs: [fallbackInput]
+      const preview = selectedTool.id
+        ? agentToolPreviews?.get(getAgentToolPreviewKey(node.nodeId, toolIndex))
+        : undefined;
+      formatAgentSelectedToolConfigSecrets({
+        config: selectedTool.config,
+        flowNodeType: selectedTool.flowNodeType,
+        preview,
+        isSystemOrCommercialTool:
+          typeof selectedTool.id === 'string' && isSystemOrCommercialToolId(selectedTool.id)
       });
-      selectedTool.config[NodeInputKeyEnum.systemInputConfig] = fallbackInput.value;
     });
   });
 };

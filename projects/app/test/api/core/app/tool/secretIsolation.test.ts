@@ -1201,138 +1201,140 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
       decryptSecret(readCipherFromValue(draftAfterRetry.chatConfig?.variables?.[0]?.defaultValue))
     ).toBe('CONCURRENT-B-AUTOSAVE-SECRET');
 
-    // 6. Agent 子工具历史纯字符串密码：详情读取成功并经 serializeAgentTool 序列化，
-    //    自动保存时工具预览暂不可用，仍应保护并加密旧密码（不写成 { value: '' }），且保留普通字符串。
-    const childPluginCreate = await Call(createAppHandler, {
-      auth: owner,
-      body: {
-        name: 'agent-child-legacy-plugin',
-        type: AppTypeEnum.workflowTool,
-        edges: [
-          {
-            source: 'plugin-in',
-            target: 'plugin-out',
-            sourceHandle: 'plugin-in-source-right',
-            targetHandle: 'plugin-out-target-left'
-          }
-        ],
-        chatConfig: {},
-        nodes: [
-          {
-            nodeId: 'plugin-in',
-            flowNodeType: FlowNodeTypeEnum.pluginInput,
-            name: 'Plugin Input',
-            inputs: [
-              {
-                key: 'legacyPwd',
-                label: 'Legacy Password',
-                renderTypeList: [FlowNodeInputTypeEnum.password],
-                valueType: WorkflowIOValueTypeEnum.string
-              },
-              {
-                key: 'ordinaryText',
-                label: 'Ordinary Text',
-                renderTypeList: [FlowNodeInputTypeEnum.input],
-                valueType: WorkflowIOValueTypeEnum.string
-              }
-            ],
-            outputs: []
-          },
-          {
-            nodeId: 'plugin-out',
-            flowNodeType: FlowNodeTypeEnum.pluginOutput,
-            name: 'Plugin Output',
-            inputs: [],
-            outputs: []
-          }
-        ]
-      }
-    });
-    expect(childPluginCreate.code, String(childPluginCreate.error)).toBe(200);
-    const childPluginAppId = String(childPluginCreate.data);
-    const agentAppId = await onCreateApp({
-      name: 'agent-legacy-tool-autosave',
-      type: AppTypeEnum.workflow,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      nodes: [],
-      edges: [],
-      chatConfig: {}
-    });
-    const agentToolRefId = `personal-${childPluginAppId}`;
-    const legacyAgentVersion = await injectRepo(AppVersionRepoToken).create({
-      data: {
+    // 6. Agent 子工具密码字段（含与旧 MCP 同名的 toolData / system_toolData）及历史纯字符串密码：
+    //    详情读取成功并经 serializeAgentTool 序列化（不含 flowNodeType），
+    //    在预览可用和预览暂不可用两种情况下原样自动保存，均应保留并加密原值（不报错、不写成占位符或清空），且保留普通字符串。
+    for (const passwordKey of ['legacyPwd', 'toolData', 'system_toolData'] as const) {
+      const childPluginCreate = await Call(createAppHandler, {
+        auth: owner,
+        body: {
+          name: `agent-child-legacy-plugin-${passwordKey}`,
+          type: AppTypeEnum.workflowTool,
+          edges: [
+            {
+              source: 'plugin-in',
+              target: 'plugin-out',
+              sourceHandle: 'plugin-in-source-right',
+              targetHandle: 'plugin-out-target-left'
+            }
+          ],
+          chatConfig: {},
+          nodes: [
+            {
+              nodeId: 'plugin-in',
+              flowNodeType: FlowNodeTypeEnum.pluginInput,
+              name: 'Plugin Input',
+              inputs: [
+                {
+                  key: passwordKey,
+                  label: `Password ${passwordKey}`,
+                  renderTypeList: [FlowNodeInputTypeEnum.password],
+                  valueType: WorkflowIOValueTypeEnum.string
+                },
+                {
+                  key: 'ordinaryText',
+                  label: 'Ordinary Text',
+                  renderTypeList: [FlowNodeInputTypeEnum.input],
+                  valueType: WorkflowIOValueTypeEnum.string
+                }
+              ],
+              outputs: []
+            },
+            {
+              nodeId: 'plugin-out',
+              flowNodeType: FlowNodeTypeEnum.pluginOutput,
+              name: 'Plugin Output',
+              inputs: [],
+              outputs: []
+            }
+          ]
+        }
+      });
+      expect(childPluginCreate.code, String(childPluginCreate.error)).toBe(200);
+      const childPluginAppId = String(childPluginCreate.data);
+      const agentAppId = await onCreateApp({
+        name: `agent-legacy-tool-autosave-${passwordKey}`,
+        type: AppTypeEnum.workflow,
+        teamId: owner.teamId,
         tmbId: owner.tmbId,
-        appId: agentAppId,
-        versionName: 'legacy-agent-v1',
-        isPublish: true,
-        nodes: [
-          {
-            nodeId: 'agent-node',
-            flowNodeType: FlowNodeTypeEnum.agent,
-            name: 'Agent',
-            inputs: [
-              {
-                key: NodeInputKeyEnum.selectedTools,
-                label: 'Selected Tools',
-                renderTypeList: [FlowNodeInputTypeEnum.hidden],
-                value: [
-                  {
-                    id: agentToolRefId,
-                    name: 'agent-child-legacy-plugin',
-                    inputs: [
-                      { key: 'legacyPwd', mode: 'manual' },
-                      { key: 'ordinaryText', mode: 'manual' }
-                    ],
-                    config: {
-                      legacyPwd: 'LEGACY-AGENT-AUTOSAVE-PLAIN',
-                      ordinaryText: 'keep-agent-text'
-                    }
-                  }
-                ]
-              }
-            ],
-            outputs: []
-          }
-        ],
+        nodes: [],
         edges: [],
-        chatConfig: {},
-        time: new Date()
+        chatConfig: {}
+      });
+      const agentToolRefId = `personal-${childPluginAppId}`;
+      const expectedSecret = `LEGACY-AGENT-AUTOSAVE-${passwordKey}`;
+      const legacyAgentVersion = await injectRepo(AppVersionRepoToken).create({
+        data: {
+          tmbId: owner.tmbId,
+          appId: agentAppId,
+          versionName: `legacy-agent-v1-${passwordKey}`,
+          isPublish: true,
+          nodes: [
+            {
+              nodeId: 'agent-node',
+              flowNodeType: FlowNodeTypeEnum.agent,
+              name: 'Agent',
+              inputs: [
+                {
+                  key: NodeInputKeyEnum.selectedTools,
+                  label: 'Selected Tools',
+                  renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                  value: [
+                    {
+                      id: agentToolRefId,
+                      name: `agent-child-legacy-plugin-${passwordKey}`,
+                      inputs: [
+                        { key: passwordKey, mode: 'manual' },
+                        { key: 'ordinaryText', mode: 'manual' }
+                      ],
+                      config: {
+                        [passwordKey]: expectedSecret,
+                        ordinaryText: 'keep-agent-text'
+                      }
+                    }
+                  ]
+                }
+              ],
+              outputs: []
+            }
+          ],
+          edges: [],
+          chatConfig: {},
+          time: new Date()
+        }
+      });
+
+      const agentDetailRes = await Call<
+        Record<string, never>,
+        { appId: string },
+        GetAppDetailResponseType
+      >(detailAppHandler, {
+        auth: owner,
+        query: { appId: agentAppId }
+      });
+      expect(agentDetailRes.code, String(agentDetailRes.error)).toBe(200);
+      const agentDetailNode = agentDetailRes.data?.nodes[0];
+      const selectedToolsInput = agentDetailNode?.inputs.find(
+        (item) => item.key === NodeInputKeyEnum.selectedTools
+      );
+      if (!agentDetailNode || !Array.isArray(selectedToolsInput?.value)) {
+        throw new Error('Expected agent detail selectedTools array');
       }
-    });
+      const detailTool = SelectedToolItemTypeSchema.parse(selectedToolsInput.value[0]);
+      expect(detailTool.inputs.find((item) => item.key === passwordKey)?.value).toEqual({
+        secret: SecretMaskedValue
+      });
+      expect(detailTool.inputs.find((item) => item.key === 'ordinaryText')?.value).toBe(
+        'keep-agent-text'
+      );
 
-    const agentDetailRes = await Call<
-      Record<string, never>,
-      { appId: string },
-      GetAppDetailResponseType
-    >(detailAppHandler, {
-      auth: owner,
-      query: { appId: agentAppId }
-    });
-    expect(agentDetailRes.code, String(agentDetailRes.error)).toBe(200);
-    const agentDetailNode = agentDetailRes.data?.nodes[0];
-    const selectedToolsInput = agentDetailNode?.inputs.find(
-      (item) => item.key === NodeInputKeyEnum.selectedTools
-    );
-    if (!agentDetailNode || !Array.isArray(selectedToolsInput?.value)) {
-      throw new Error('Expected agent detail selectedTools array');
-    }
-    const detailTool = SelectedToolItemTypeSchema.parse(selectedToolsInput.value[0]);
-    expect(detailTool.inputs.find((item) => item.key === 'legacyPwd')?.value).toEqual({
-      secret: SecretMaskedValue
-    });
-    expect(detailTool.inputs.find((item) => item.key === 'ordinaryText')?.value).toBe(
-      'keep-agent-text'
-    );
+      const serializedAgentTool = serializeAgentTool({ tool: detailTool });
+      expect(serializedAgentTool).not.toHaveProperty('flowNodeType');
+      expect(serializedAgentTool.config?.[passwordKey]).toEqual({ secret: SecretMaskedValue });
+      expect(serializedAgentTool.config?.ordinaryText).toBe('keep-agent-text');
 
-    const serializedAgentTool = serializeAgentTool({ tool: detailTool });
-    expect(serializedAgentTool.config?.legacyPwd).toEqual({ secret: SecretMaskedValue });
-    expect(serializedAgentTool.config?.ordinaryText).toBe('keep-agent-text');
-    const previewFailSpy = vi
-      .spyOn(clientToolUtils, 'getClientToolPreviewNode')
-      .mockRejectedValue(new Error('Preview temporarily unavailable'));
-    try {
-      const autoSavePreviewFailRes = await Call<
+      // 6a. 预览可用时自动保存
+      const autoSavePreviewOkRes = await Call<
         Record<string, unknown>,
         { appId: string },
         PublishAppResponseType
@@ -1356,26 +1358,82 @@ describe('secret isolation across preview, chat init, editor detail, save, and d
           autoSave: true
         }
       });
-      expect(autoSavePreviewFailRes.code, String(autoSavePreviewFailRes.error)).toBe(200);
-    } finally {
-      previewFailSpy.mockRestore();
-    }
+      expect(
+        autoSavePreviewOkRes.code,
+        `${passwordKey} preview-ok: ${String(autoSavePreviewOkRes.error)}`
+      ).toBe(200);
 
-    const savedAgentDraft = await getAppDraftWorkflow(agentAppId);
-    const savedSelectedTools = savedAgentDraft.nodes[0]?.inputs.find(
-      (item) => item.key === NodeInputKeyEnum.selectedTools
-    )?.value;
-    const savedToolEntry: unknown = Array.isArray(savedSelectedTools)
-      ? savedSelectedTools[0]
-      : undefined;
-    const savedToolConfig =
-      isPlainRecord(savedToolEntry) && isPlainRecord(savedToolEntry.config)
-        ? savedToolEntry.config
+      const savedDraftPreviewOk = await getAppDraftWorkflow(agentAppId);
+      const savedSelectedToolsOk = savedDraftPreviewOk.nodes[0]?.inputs.find(
+        (item) => item.key === NodeInputKeyEnum.selectedTools
+      )?.value;
+      const savedToolEntryOk: unknown = Array.isArray(savedSelectedToolsOk)
+        ? savedSelectedToolsOk[0]
         : undefined;
-    expect(decryptSecret(readCipherFromValue(savedToolConfig?.legacyPwd))).toBe(
-      'LEGACY-AGENT-AUTOSAVE-PLAIN'
-    );
-    expect(savedToolConfig?.ordinaryText).toBe('keep-agent-text');
+      const savedToolConfigOk =
+        isPlainRecord(savedToolEntryOk) && isPlainRecord(savedToolEntryOk.config)
+          ? savedToolEntryOk.config
+          : undefined;
+      expect(
+        decryptSecret(readCipherFromValue(savedToolConfigOk?.[passwordKey])),
+        `${passwordKey} preview-ok`
+      ).toBe(expectedSecret);
+      expect(savedToolConfigOk?.ordinaryText).toBe('keep-agent-text');
+
+      // 6b. 仅在保存时模拟预览暂不可用，仍应保留加密原值而不写入占位符
+      const previewFailSpy = vi
+        .spyOn(clientToolUtils, 'getClientToolPreviewNode')
+        .mockRejectedValue(new Error('Preview temporarily unavailable'));
+      try {
+        const autoSavePreviewFailRes = await Call<
+          Record<string, unknown>,
+          { appId: string },
+          PublishAppResponseType
+        >(publishAppHandler, {
+          auth: owner,
+          query: { appId: agentAppId },
+          body: {
+            nodes: [
+              {
+                ...agentDetailNode,
+                inputs: agentDetailNode.inputs.map((input) =>
+                  input.key === NodeInputKeyEnum.selectedTools
+                    ? { ...input, value: [serializedAgentTool] }
+                    : input
+                )
+              }
+            ],
+            edges: [],
+            chatConfig: agentDetailRes.data?.chatConfig,
+            sourceVersionId: String(legacyAgentVersion._id),
+            autoSave: true
+          }
+        });
+        expect(
+          autoSavePreviewFailRes.code,
+          `${passwordKey} preview-fail: ${String(autoSavePreviewFailRes.error)}`
+        ).toBe(200);
+      } finally {
+        previewFailSpy.mockRestore();
+      }
+
+      const savedAgentDraft = await getAppDraftWorkflow(agentAppId);
+      const savedSelectedTools = savedAgentDraft.nodes[0]?.inputs.find(
+        (item) => item.key === NodeInputKeyEnum.selectedTools
+      )?.value;
+      const savedToolEntry: unknown = Array.isArray(savedSelectedTools)
+        ? savedSelectedTools[0]
+        : undefined;
+      const savedToolConfig =
+        isPlainRecord(savedToolEntry) && isPlainRecord(savedToolEntry.config)
+          ? savedToolEntry.config
+          : undefined;
+      expect(
+        decryptSecret(readCipherFromValue(savedToolConfig?.[passwordKey])),
+        `${passwordKey} preview-fail`
+      ).toBe(expectedSecret);
+      expect(savedToolConfig?.ordinaryText).toBe('keep-agent-text');
+    }
 
     // 7. Agent 同时选择同 ID 的系统工具与团队工具（含旧 toolConfig.systemTool.source），
     //    原样自动保存应各自保留独立凭据 [A, B]，不互相覆盖。

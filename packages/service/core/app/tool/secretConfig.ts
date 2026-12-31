@@ -10,6 +10,7 @@ import {
   isUnconfiguredSystemToolInputConfig
 } from '@fastgpt/global/core/app/tool/systemTool/secret';
 import {
+  UNRESOLVED_MASKED_SECRET_ERROR,
   encryptSecretValue,
   resolveClientSecretValue,
   resolveClientStoreSecretValue,
@@ -74,6 +75,23 @@ const isLegacyMcpToolDataInput = ({
 }): boolean =>
   flowNodeType === FlowNodeTypeEnum.tool &&
   (inputKey === NodeInputKeyEnum.toolData || inputKey === 'toolData');
+
+/** 仅在非已声明密码字段且确含 `headerSecret` 时视为旧版 MCP `toolData` 容器。 */
+const isLegacyMcpToolDataContainer = ({
+  flowNodeType,
+  inputKey,
+  value,
+  isDeclaredPassword = false
+}: {
+  flowNodeType?: FlowNodeTypeEnum;
+  inputKey: string;
+  value: Record<string, unknown>;
+  isDeclaredPassword?: boolean;
+}): boolean =>
+  !isDeclaredPassword &&
+  isLegacyMcpToolDataInput({ flowNodeType, inputKey }) &&
+  value.headerSecret !== undefined &&
+  value.headerSecret !== null;
 
 type ParsedLegacyMcpHeaderSecret =
   | { kind: 'single'; value: SecretValueType }
@@ -234,30 +252,29 @@ export const stripClientSecretInputs = <
   flowNodeType?: FlowNodeTypeEnum;
 }): T[] => {
   return inputs.map((input) => {
-    if (isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key })) {
-      const hasValueHeader = isPlainRecord(input.value) && 'headerSecret' in input.value;
-      const hasDefaultHeader =
-        isPlainRecord(input.defaultValue) && 'headerSecret' in input.defaultValue;
-      if (!hasValueHeader && !hasDefaultHeader) {
-        return input;
-      }
-      return {
-        ...input,
-        ...(hasValueHeader && isPlainRecord(input.value)
-          ? { value: omitHeaderSecret(input.value) }
-          : {}),
-        ...(hasDefaultHeader && isPlainRecord(input.defaultValue)
-          ? { defaultValue: omitHeaderSecret(input.defaultValue) }
-          : {})
-      };
-    }
-
     const secretInputKind = flowNodeType
       ? getWorkflowSecretInputKind({ flowNodeType, inputKey: input.key })
       : undefined;
     const isPassword = Boolean(input.renderTypeList?.includes(FlowNodeInputTypeEnum.password));
 
     if (!isPassword && !secretInputKind) {
+      if (isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key })) {
+        const hasValueHeader = isPlainRecord(input.value) && 'headerSecret' in input.value;
+        const hasDefaultHeader =
+          isPlainRecord(input.defaultValue) && 'headerSecret' in input.defaultValue;
+        if (!hasValueHeader && !hasDefaultHeader) {
+          return input;
+        }
+        return {
+          ...input,
+          ...(hasValueHeader && isPlainRecord(input.value)
+            ? { value: omitHeaderSecret(input.value) }
+            : {}),
+          ...(hasDefaultHeader && isPlainRecord(input.defaultValue)
+            ? { defaultValue: omitHeaderSecret(input.defaultValue) }
+            : {})
+        };
+      }
       return input;
     }
 
@@ -433,14 +450,21 @@ export const formatToolInputSecrets = ({
       input.value = storeSecretValue(input.value);
     }
 
+    const isPassword = Boolean(input.renderTypeList?.includes(FlowNodeInputTypeEnum.password));
+
     if (
-      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
-      isPlainRecord(input.value)
+      isPlainRecord(input.value) &&
+      isLegacyMcpToolDataContainer({
+        flowNodeType,
+        inputKey: input.key,
+        value: input.value,
+        isDeclaredPassword: isPassword
+      })
     ) {
       input.value = formatLegacyMcpToolDataValue(input.value);
     }
 
-    if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+    if (isPassword) {
       const normalizedVal = normalizeDeclaredPasswordValue(input.value);
       const parsedVal = parseSecretValue(normalizedVal);
       if (parsedVal) {
@@ -585,14 +609,21 @@ export const maskToolInputSecrets = ({
       input.value = parsed.success ? maskStoreSecretValue(parsed.data) : {};
     }
 
+    const isPassword = Boolean(input.renderTypeList?.includes(FlowNodeInputTypeEnum.password));
+
     if (
-      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
-      isPlainRecord(input.value)
+      isPlainRecord(input.value) &&
+      isLegacyMcpToolDataContainer({
+        flowNodeType,
+        inputKey: input.key,
+        value: input.value,
+        isDeclaredPassword: isPassword
+      })
     ) {
       input.value = maskLegacyMcpToolDataValue(input.value);
     }
 
-    if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+    if (isPassword) {
       input.value = maskSecretValue(normalizeDeclaredPasswordValue(input.value));
       if (input.defaultValue !== undefined) {
         input.defaultValue = maskSecretValue(normalizeDeclaredPasswordValue(input.defaultValue));
@@ -619,7 +650,15 @@ const maskAgentSelectedToolConfig = ({
       config[key] = maskSystemInputConfigValue({ value: val, inputList });
       return;
     }
-    if (isLegacyMcpToolDataInput({ flowNodeType, inputKey: key }) && isPlainRecord(val)) {
+    if (
+      isPlainRecord(val) &&
+      isLegacyMcpToolDataContainer({
+        flowNodeType,
+        inputKey: key,
+        value: val,
+        isDeclaredPassword: Boolean(passwordKeys?.has(key))
+      })
+    ) {
       config[key] = maskLegacyMcpToolDataValue(val);
       return;
     }
@@ -691,7 +730,88 @@ export const getAgentToolPreviewKey = (nodeId: string, toolIndex: number) =>
   `${nodeId}:${toolIndex}`;
 
 export type AgentToolSecretPreview = {
+  flowNodeType?: FlowNodeTypeEnum;
   inputs: readonly SecretMaskInput[];
+};
+
+/**
+ * 统一格式化 Agent 选中工具 `config` 的存储凭据：
+ * - 优先依据工具预览定义处理已声明字段与旧版 MCP `headerSecret` 容器；
+ * - 预览不可用或遇到未声明字段时，仍拒绝未解析的脱敏占位符，并加密可确认的旧版 MCP 容器及系统工具凭据。
+ */
+export const formatAgentSelectedToolConfigSecrets = ({
+  config,
+  flowNodeType,
+  preview,
+  isSystemOrCommercialTool = false
+}: {
+  config: Record<string, unknown>;
+  flowNodeType?: unknown;
+  preview?: {
+    flowNodeType: FlowNodeTypeEnum;
+    inputs: readonly Pick<
+      FlowNodeInputItemType,
+      'key' | 'value' | 'defaultValue' | 'renderTypeList' | 'inputList'
+    >[];
+  };
+  isSystemOrCommercialTool?: boolean;
+}): void => {
+  const effectiveFlowNodeType = preview?.flowNodeType ?? parseFlowNodeType(flowNodeType);
+
+  const formatUndeclaredEntry = (key: string, value: unknown) => {
+    if (isMaskedSecretValue(value)) {
+      throw new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR);
+    }
+    if (
+      isPlainRecord(value) &&
+      isLegacyMcpToolDataContainer({
+        flowNodeType: effectiveFlowNodeType,
+        inputKey: key,
+        value
+      })
+    ) {
+      config[key] = formatLegacyMcpToolDataValue(value);
+    }
+  };
+
+  if (preview) {
+    const inputMap = new Map(preview.inputs.map((input) => [input.key, input]));
+    const configInputs = Object.keys(config)
+      .map((key) => inputMap.get(key))
+      .filter((input): input is (typeof preview.inputs)[number] => !!input)
+      .map((input) => ({
+        ...input,
+        value: config[input.key]
+      }));
+
+    formatToolInputSecrets({ inputs: configInputs, flowNodeType: preview.flowNodeType });
+    configInputs.forEach((input) => {
+      config[input.key] = input.value;
+    });
+
+    Object.entries(config).forEach(([key, value]) => {
+      if (inputMap.has(key)) return;
+      formatUndeclaredEntry(key, value);
+    });
+    return;
+  }
+
+  Object.entries(config).forEach(([key, value]) => {
+    formatUndeclaredEntry(key, value);
+  });
+
+  if (!isSystemOrCommercialTool) return;
+  const emptyRenderTypes: FlowNodeInputTypeEnum[] = [];
+  const fallbackInput = {
+    key: NodeInputKeyEnum.systemInputConfig,
+    renderTypeList: emptyRenderTypes,
+    value: config[NodeInputKeyEnum.systemInputConfig]
+  };
+  formatToolInputSecrets({
+    flowNodeType: FlowNodeTypeEnum.tool,
+    inputs: [fallbackInput]
+  });
+  config[NodeInputKeyEnum.systemInputConfig] = fallbackInput.value;
 };
 
 /** 校验并回填单个 headerSecret 字典；即使存在畸形条目也逐项拒绝客户端真密文。 */
@@ -1148,9 +1268,16 @@ const hydrateInputsSecrets = ({
       input.value = resolved;
     }
 
+    const isPassword = Boolean(input.renderTypeList?.includes(FlowNodeInputTypeEnum.password));
+
     if (
-      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
-      isPlainRecord(input.value)
+      isPlainRecord(input.value) &&
+      isLegacyMcpToolDataContainer({
+        flowNodeType,
+        inputKey: input.key,
+        value: input.value,
+        isDeclaredPassword: isPassword
+      })
     ) {
       input.value = hydrateLegacyMcpToolDataValue({
         value: input.value,
@@ -1158,7 +1285,7 @@ const hydrateInputsSecrets = ({
       });
     }
 
-    if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
+    if (isPassword) {
       input.value = resolveClientSecretValue({
         value: input.value,
         previousValue: normalizeDeclaredPasswordValue(prevInput?.value),
@@ -1303,7 +1430,8 @@ export const hydrateClientWorkflowSecrets = ({
             const toolKey = getAgentToolLookupKey(tool);
             const prevTool = toolKey ? prevToolMap.get(toolKey) : undefined;
             const prevToolConfigMap = isPlainRecord(prevTool?.config) ? prevTool.config : undefined;
-            const toolFlowNodeType = parseFlowNodeType(tool.flowNodeType);
+            const preview = agentToolPreviews?.get(getAgentToolPreviewKey(node.nodeId, toolIndex));
+            const toolFlowNodeType = preview?.flowNodeType ?? parseFlowNodeType(tool.flowNodeType);
 
             hydrateToolConfigHeaderSecrets({
               toolConfig: tool.toolConfig,
@@ -1340,9 +1468,7 @@ export const hydrateClientWorkflowSecrets = ({
               const prevToolInputMap = new Map(
                 (toSecretMaskInputs(prevTool?.inputs) ?? []).map((item) => [item.key, item.value])
               );
-              const previewInputs = agentToolPreviews?.get(
-                getAgentToolPreviewKey(node.nodeId, toolIndex)
-              )?.inputs;
+              const previewInputs = preview?.inputs;
               const schemaInputs = [...(toolInputs ?? []), ...(previewInputs ?? [])];
               const systemConfigInput = schemaInputs.find(
                 (item) => item.key === NodeInputKeyEnum.systemInputConfig && item.inputList
@@ -1368,12 +1494,18 @@ export const hydrateClientWorkflowSecrets = ({
                   });
                   return;
                 }
+                const declaredInput = declaredInputMap.get(configKey);
+                const isDeclaredPassword = Boolean(
+                  declaredInput?.renderTypeList.includes(FlowNodeInputTypeEnum.password)
+                );
                 if (
-                  isLegacyMcpToolDataInput({
+                  isPlainRecord(configVal) &&
+                  isLegacyMcpToolDataContainer({
                     flowNodeType: toolFlowNodeType,
-                    inputKey: configKey
-                  }) &&
-                  isPlainRecord(configVal)
+                    inputKey: configKey,
+                    value: configVal,
+                    isDeclaredPassword
+                  })
                 ) {
                   toolConfigRecord[configKey] = hydrateLegacyMcpToolDataValue({
                     value: configVal,
@@ -1383,11 +1515,10 @@ export const hydrateClientWorkflowSecrets = ({
                 }
                 const rawPrevious =
                   prevToolConfigMap?.[configKey] ?? prevToolInputMap.get(configKey);
-                const declaredInput = declaredInputMap.get(configKey);
                 // 预览加载失败且客户端提交稀疏 inputs（无 renderTypeList）时，若匹配到同源旧工具且提交了脱敏占位符，
                 // 按历史字符串密码归一化并加密保留，避免自动保存静默清空旧凭据；普通字符串与显式清空均非占位符，不受影响。
                 const shouldNormalizeLegacyPrevious = declaredInput
-                  ? declaredInput.renderTypeList.includes(FlowNodeInputTypeEnum.password)
+                  ? isDeclaredPassword
                   : isMaskedSecretValue(configVal);
                 const { resolved } = resolveClientSecretValue({
                   value: configVal,

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as swaggerUtils from '@fastgpt/global/common/string/swagger';
 import {
+  formatAgentSelectedToolConfigSecrets,
   formatChatConfigSecrets,
   formatToolInputSecrets,
   getAgentToolPreviewKey,
@@ -2188,4 +2189,147 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       Authorization: { value: 'brand-new-token' }
     });
   });
+
+  it.each(['legacyPwd', 'toolData', 'system_toolData'] as const)(
+    'preserves normal Agent plugin password field %s on round-trip with or without preview and rejects unresolved masks on storage',
+    (fieldKey) => {
+      const storedCipher = encryptSecret(`plugin-cipher-${fieldKey}`);
+      const legacyPlain = `plugin-plain-${fieldKey}`;
+
+      for (const [label, storedValue, expectedPlain] of [
+        ['encrypted', { secret: storedCipher }, `plugin-cipher-${fieldKey}`],
+        ['legacy-plain', legacyPlain, legacyPlain]
+      ] as const) {
+        for (const withPreview of [true, false]) {
+          const previousNodes = [
+            {
+              nodeId: 'agent-plugin-node',
+              flowNodeType: FlowNodeTypeEnum.agent,
+              inputs: [
+                {
+                  key: NodeInputKeyEnum.selectedTools,
+                  renderTypeList: [],
+                  value: [
+                    {
+                      id: 'personal-plugin-1',
+                      name: 'Plugin',
+                      inputs: [
+                        {
+                          key: fieldKey,
+                          renderTypeList: [FlowNodeInputTypeEnum.password],
+                          value: storedValue
+                        }
+                      ],
+                      config: {
+                        [fieldKey]: storedValue,
+                        ordinaryText: 'keep-me'
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ];
+
+          const detailNodes = structuredClone(previousNodes);
+          maskWorkflowNodesSecretsForDetail(detailNodes);
+          expect(detailNodes[0].inputs[0].value[0].config[fieldKey], `${label}`).toEqual({
+            secret: SecretMaskedValue
+          });
+
+          const serialized = serializeAgentTool({
+            tool: {
+              id: 'personal-plugin-1',
+              name: 'Plugin',
+              avatar: '',
+              flowNodeType: FlowNodeTypeEnum.pluginModule,
+              inputs: [
+                {
+                  key: fieldKey,
+                  label: fieldKey,
+                  renderTypeList: [FlowNodeInputTypeEnum.password],
+                  value: { secret: SecretMaskedValue }
+                },
+                {
+                  key: 'ordinaryText',
+                  label: 'Ordinary Text',
+                  renderTypeList: [FlowNodeInputTypeEnum.input],
+                  value: 'keep-me'
+                }
+              ],
+              outputs: []
+            }
+          });
+          expect(serialized).not.toHaveProperty('flowNodeType');
+
+          const submittedNodes = [
+            {
+              nodeId: 'agent-plugin-node',
+              flowNodeType: FlowNodeTypeEnum.agent,
+              inputs: [
+                {
+                  key: NodeInputKeyEnum.selectedTools,
+                  renderTypeList: [],
+                  value: [serialized]
+                }
+              ]
+            }
+          ];
+
+          const preview = withPreview
+            ? {
+                flowNodeType: FlowNodeTypeEnum.pluginModule,
+                inputs: [
+                  {
+                    key: fieldKey,
+                    label: fieldKey,
+                    renderTypeList: [FlowNodeInputTypeEnum.password]
+                  },
+                  {
+                    key: 'ordinaryText',
+                    label: 'Ordinary Text',
+                    renderTypeList: [FlowNodeInputTypeEnum.input]
+                  }
+                ]
+              }
+            : undefined;
+          const agentToolPreviews = preview
+            ? new Map([[getAgentToolPreviewKey('agent-plugin-node', 0), preview]])
+            : new Map();
+
+          hydrateClientWorkflowSecrets({
+            nodes: submittedNodes,
+            previousNodes,
+            agentToolPreviews
+          });
+
+          const config = submittedNodes[0].inputs[0].value[0].config;
+          expect(config, `${fieldKey}:${label}:preview=${withPreview}`).toBeDefined();
+          if (config) {
+            formatAgentSelectedToolConfigSecrets({
+              config,
+              preview,
+              isSystemOrCommercialTool: false
+            });
+            expect(
+              decryptSecret(getSecretCipherValue(config[fieldKey])),
+              `${fieldKey}:${label}:preview=${withPreview}`
+            ).toBe(expectedPlain);
+            expect(config.ordinaryText).toBe('keep-me');
+          }
+        }
+      }
+
+      // 存储阶段即使 preview 缺失也必须拒绝未解析占位符
+      expect(() =>
+        formatAgentSelectedToolConfigSecrets({
+          config: {
+            [fieldKey]: { secret: SecretMaskedValue }
+          },
+          preview: undefined,
+          isSystemOrCommercialTool: false
+        })
+      ).toThrow(UNRESOLVED_MASKED_SECRET_ERROR);
+    }
+  );
 });
