@@ -28,8 +28,8 @@ concurrency:
         format('preview-fastgpt-build-{0}', github.event.issue.number)) ||
       format('preview-fastgpt-build-noop-{0}', github.run_id)
     }}
-  # 评论触发不打断同 PR 进行中的构建，排队后由 detect_changes 按 head_sha 去重跳过；新提交与合入仍立即取消旧构建。
-  cancel-in-progress: ${{ github.event_name != 'issue_comment' }}
+  # 同一提交的标签和评论等待已有构建结束。只有更新提交和合入才中止构建。
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:
   contents: read
@@ -45,7 +45,7 @@ jobs:
         github.event.issue.pull_request &&
         contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
         github.event.comment.user.type != 'Bot' &&
-        github.event.comment.body == '/preview')
+        (github.event.comment.body == '/preview' || github.event.comment.body == '/preview push'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -69,16 +69,16 @@ jobs:
           script: |
             const fs = require('fs');
             const path = require('path');
-            const noopMatrix = JSON.stringify({
+            const noopMatrix = {
               include: [{ image: 'noop', image_name: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop' }]
-            });
+            };
             const trustedAssociations = new Set(['MEMBER', 'COLLABORATOR', 'OWNER']);
             const trustedRoles = new Set(['admin', 'maintain', 'write', 'triage']);
             const trustedPermissions = new Set(['admin', 'maintain', 'write']);
 
             const setNoopOutputs = () => {
               core.setOutput('should_build', 'false');
-              core.setOutput('matrix', noopMatrix);
+              core.setOutput('matrix', JSON.stringify(noopMatrix));
               core.setOutput('pr_number', '');
               core.setOutput('head_sha', '');
               core.setOutput('head_repo_full_name', '');
@@ -102,6 +102,7 @@ jobs:
 
             let pr;
             let triggerCommentId = null;
+            let command = null;
             if (context.eventName === 'pull_request') {
               pr = context.payload.pull_request;
               if (!pr || pr.state !== 'open' || !pr.head?.repo?.full_name) {
@@ -124,8 +125,10 @@ jobs:
                 ...context.repo,
                 comment_id: comment.id
               });
+              command = comment.body?.toLowerCase();
               if (!liveComment.issue_url?.endsWith(`/issues/${issue.number}`) ||
-                  liveComment.body !== '/preview' ||
+                  !['/preview', '/preview push'].includes(command) ||
+                  liveComment.body?.toLowerCase() !== command ||
                   liveComment.user?.type === 'Bot' ||
                   !trustedAssociations.has(liveComment.author_association)) {
                 core.info('Comment is not an authorized /preview command; skipping preview build.');
@@ -268,15 +271,17 @@ jobs:
               }
             }
 
-            const imagesToBuild = pending.filter(({ image }) => !sources.has(image));
-            const matrix = imagesToBuild.length ? { include: imagesToBuild } : JSON.parse(noopMatrix);
+            // 手动推送只查找产物，不构建缺少的镜像。
+            const imagesToBuild = command === '/preview push' ? [] : pending.filter(({ image }) => !sources.has(image));
+            const matrix = imagesToBuild.length ? { include: imagesToBuild } : noopMatrix;
             // 即使全部复用，也要让本次命令在构建队列之后触发发布。
-            if (triggerCommentId && pending.length) {
+            if (pending.length) {
               for (const { image } of imagesToBuild) sources.set(image, context.runId);
               fs.writeFileSync(
                 path.join(process.env.RUNNER_TEMP_DIR, 'preview-build-meta.json'),
                 JSON.stringify({
-                  event: 'issue_comment',
+                  event: context.eventName,
+                  command,
                   pr_number: pr.number,
                   head_sha: headSha,
                   head_ref: pr.head.ref,
@@ -295,7 +300,7 @@ jobs:
             core.setOutput('head_sha', pr.head.sha);
             core.setOutput('head_repo_full_name', pr.head.repo.full_name);
 
-      # 元数据产物在检出 PR 代码前由可信步骤固化，供 workflow_run 阶段的发布任务复核。
+      # 所有入口只交付来源提示，发布授权由默认分支的 workflow_run 独立判断。
       - name: Upload preview build metadata
         if: steps.preview_matrix.outputs.has_plan == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

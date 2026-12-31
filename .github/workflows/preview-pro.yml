@@ -42,8 +42,8 @@ concurrency:
         format('preview-pro-{0}', github.event.issue.number)) ||
       format('preview-pro-noop-{0}', github.run_id)
     }}
-  # 评论触发不打断同 PR 进行中的构建，排队后由 detect_changes 按 head_sha 去重跳过；新提交与合入仍立即取消旧构建。
-  cancel-in-progress: ${{ github.event_name != 'issue_comment' }}
+  # 同一提交的标签和评论等待已有构建结束。只有更新提交和合入才中止构建。
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:
   contents: read
@@ -133,7 +133,7 @@ jobs:
                 comment_id: comment.id
               });
               if (!liveComment.issue_url?.endsWith(`/issues/${issue.number}`) ||
-                  liveComment.body !== '/preview' ||
+                  liveComment.body?.toLowerCase() !== '/preview' ||
                   liveComment.user?.type === 'Bot' ||
                   !trustedAssociations.has(liveComment.author_association)) {
                 return failOrSkip('Comment is not an authorized /preview command.');

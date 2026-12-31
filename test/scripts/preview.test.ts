@@ -31,20 +31,24 @@ const run = (id: number, event = 'issue_comment') => ({
 });
 
 /** 执行工作流内的实际脚本，只替换 Actions API 和 runner 文件系统。 */
-function preview(files = ['projects/app/a.ts']) {
+function preview(files = ['projects/app/a.ts'], event = 'issue_comment') {
   const comment = { ...command };
   const pr = {
     number: 7,
     state: 'open',
+    labels: [{ name: 'qa:wait' }],
     head: { ...head },
     author_association: 'NONE',
     user: { login: 'external' }
   };
-  const runs = [run(30), run(20), run(10, 'pull_request')];
+  const runs = [run(30, event), run(20), run(10, 'pull_request')];
   const artifacts = new Map<number, string[]>();
+  const expired = new Set<string>();
   const comments: { user: { login: string }; body: string }[] = [];
   const listWorkflowRunArtifacts = ({ run_id }: { run_id: number }) => ({
-    data: { artifacts: artifacts.get(run_id)?.map((name) => ({ name, expired: false })) ?? [] }
+    data: {
+      artifacts: artifacts.get(run_id)?.map((name) => ({ name, expired: expired.has(name) })) ?? []
+    }
   });
   const listWorkflowRuns = ({ event }: { event: string }) => ({
     data: { workflow_runs: runs.filter((item) => item.event === event && item.id !== 30) }
@@ -66,12 +70,16 @@ function preview(files = ['projects/app/a.ts']) {
         get: () => ({ data: pr }),
         listFiles: () => files.map((filename) => ({ filename }))
       },
-      issues: { getComment: () => ({ data: comment }), listComments: () => comments },
+      issues: {
+        getComment: () => ({ data: comment }),
+        listComments: () => ({ data: comments }),
+        createComment: vi.fn()
+      },
       repos: { getCollaboratorPermissionLevel: () => ({ data: { permission: 'read' } }) }
     },
     paginate: (fn: Function, params: object) => {
       const result = fn(params);
-      return result.data?.artifacts ?? result.data?.workflow_runs ?? result;
+      return result.data?.artifacts ?? result.data?.workflow_runs ?? result.data ?? result;
     }
   };
   let metadata = '';
@@ -91,8 +99,11 @@ function preview(files = ['projects/app/a.ts']) {
       repo: { owner: 'org', repo: 'FastGPT' },
       runId: 30,
       actor: 'member',
-      eventName: id === 'preview_matrix' ? 'issue_comment' : 'workflow_run',
+      eventName: id === 'preview_matrix' ? event : 'workflow_run',
       payload: {
+        action: 'labeled',
+        label: { name: 'qa:wait' },
+        pull_request: pr,
         comment,
         issue: { number: 7, pull_request: {} },
         repository: { default_branch: 'main' },
@@ -126,6 +137,7 @@ function preview(files = ['projects/app/a.ts']) {
   };
   return {
     pr,
+    expired,
     comment,
     comments,
     artifacts,
@@ -175,6 +187,56 @@ describe('preview image handoff', () => {
       ]
     ).toContain('matrix.run_id');
   });
+  it.each([false, true])(
+    'publishes all QA sources and rebuilds only expired artifacts (expired=%s)',
+    async (expired) => {
+      const flow = preview(['projects/app/a.ts', 'projects/code-sandbox/a.ts'], 'pull_request');
+      flow.pr.author_association = 'MEMBER';
+      flow.artifacts.set(10, ['preview-code-sandbox-image']);
+      flow.artifacts.set(20, [metaName, 'preview-fastgpt-image']);
+      if (expired) flow.expired.add('preview-code-sandbox-image');
+      const plan = await flow.buildPlan();
+      expect(plan.should_build).toBe(String(expired));
+      if (expired) {
+        expect(JSON.parse(plan.matrix).include).toMatchObject([{ image: 'code-sandbox' }]);
+        flow.expired.clear();
+        flow.artifacts.get(30)?.push('preview-code-sandbox-image');
+      }
+      expect(JSON.parse((await flow.prepare()).matrix).include).toMatchObject([
+        { image: 'fastgpt', run_id: 20 },
+        { image: 'code-sandbox', run_id: expired ? 30 : 10 }
+      ]);
+    }
+  );
+  it.each(['issue_comment', 'pull_request'])(
+    'publishes once for an external PR when %s arrives first',
+    async (first) => {
+      for (const spec of [build, pro]) {
+        const cancel = spec.concurrency['cancel-in-progress'];
+        expect(cancel).toContain("github.event.action == 'synchronize'");
+        expect(cancel).toContain("github.event.action == 'closed'");
+        expect(cancel).not.toContain('labeled');
+      }
+      const second = first === 'pull_request' ? 'issue_comment' : 'pull_request';
+      const initial = preview(undefined, first);
+      const queued = preview(undefined, second);
+      expect((await initial.buildPlan()).should_build).toBe('true');
+      initial.artifacts.get(30)?.push('preview-fastgpt-image');
+      queued.artifacts.set(first === 'pull_request' ? 10 : 20, [metaName, 'preview-fastgpt-image']);
+      expect(await queued.buildPlan()).toMatchObject({ should_build: 'false', has_plan: 'true' });
+      const plans = await Promise.all([initial.prepare(), queued.prepare()]);
+      expect(plans.map((plan) => plan.should_publish)).toEqual(
+        first === 'pull_request' ? ['false', 'true'] : ['true', 'false']
+      );
+    }
+  );
+  it('accepts a case-insensitive manual push without rebuilding', async () => {
+    const manual = preview();
+    manual.comment.body = '/Preview Push';
+    manual.artifacts.set(20, [metaName, 'preview-fastgpt-image']);
+    expect((await manual.buildPlan()).should_build).toBe('false');
+    expect(await manual.prepare()).toMatchObject({ manual: 'true', should_publish: 'true' });
+  });
   it('rechecks the source workflow before using a previous comment artifact', async () => {
     const flow = preview();
     flow.artifacts.set(20, [metaName, 'preview-fastgpt-image']);
@@ -205,7 +267,8 @@ describe('preview image handoff', () => {
       expect(spec.concurrency.group).toContain("github.event.comment.body == '/preview'");
       expect(spec.jobs.detect_changes.if).toContain("github.event.comment.body == '/preview'");
     }
-    expect(push.jobs.prepare.if).toContain("github.event.comment.body == '/preview push'");
+    expect(build.jobs.detect_changes.if).toContain("github.event.comment.body == '/preview push'");
+    expect(push.on.issue_comment).toBeUndefined();
     const flow = preview();
     flow.comment.body = '/preview status';
     expect((await flow.buildPlan()).should_build).toBe('false');
