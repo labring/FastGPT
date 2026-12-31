@@ -1012,6 +1012,17 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         fixedUpstream: true
       },
       {
+        name: 'token count overflow after processing image patches stays inputTooLong',
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message: 'After processing image patches, the input token count exceeds the limit.',
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong,
+        fixedUpstream: true
+      },
+      {
         name: '500 upstream outage mentioning image patches remains retryable unavailable',
         status: 500,
         code: 'internal_error',
@@ -1028,6 +1039,28 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         code: 'internal_error',
         type: 'server_error',
         message: 'Internal error while counting image patches',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        fixedUpstream: false
+      },
+      {
+        name: 'HTTP 400 wrapped internal_error checking image patch limit remains retryable unavailable',
+        status: 400,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal error while checking the image patch limit',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        fixedUpstream: false
+      },
+      {
+        name: 'HTTP 400 wrapped internal_error failing to resize image remains retryable unavailable',
+        status: 400,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal error: failed to resize the image',
         category: 'upstreamUnavailable',
         retryable: true,
         errorCode: ModelErrEnum.serviceUnavailable,
@@ -1124,25 +1157,32 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       }
     );
 
-    it('preserves embedding and training retry eligibility for HTTP 400 wrapped internal_error mentioning image patches', () => {
-      const raw = makeApiError({
-        status: 400,
-        code: 'internal_error',
-        type: 'server_error',
-        message: 'Internal error while counting image patches'
-      });
+    it.each([
+      'Internal error while counting image patches',
+      'Internal error while checking the image patch limit',
+      'Internal error: failed to resize the image'
+    ])(
+      'preserves embedding and training retry eligibility for HTTP 400 wrapped internal_error (%s)',
+      (message) => {
+        const raw = makeApiError({
+          status: 400,
+          code: 'internal_error',
+          type: 'server_error',
+          message
+        });
 
-      const failure = inspectEmbeddingFailure(raw);
-      expect(failure.classification).toMatchObject({
-        category: 'upstreamUnavailable',
-        retryable: true,
-        errorCode: ModelErrEnum.serviceUnavailable
-      });
-      expect(failure.retryDirective).toEqual({ allowsRequestRetry: true });
+        const failure = inspectEmbeddingFailure(raw);
+        expect(failure.classification).toMatchObject({
+          category: 'upstreamUnavailable',
+          retryable: true,
+          errorCode: ModelErrEnum.serviceUnavailable
+        });
+        expect(failure.retryDirective).toEqual({ allowsRequestRetry: true });
 
-      const normalized = normalizeEmbeddingError(raw);
-      expect(isNonRetryableModelError(normalized)).toBe(false);
-    });
+        const normalized = normalizeEmbeddingError(raw);
+        expect(isNonRetryableModelError(normalized)).toBe(false);
+      }
+    );
 
     it('rejects retryable transient imageDownloadFailed and invalidRequest in isFixedUpstreamModelError and validates structural guards strictly', () => {
       const transientDownload = classifyModelUpstreamError(

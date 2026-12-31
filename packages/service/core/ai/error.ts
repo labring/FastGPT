@@ -289,19 +289,29 @@ const INVALID_IMAGE_PATTERN =
   /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:file )?(?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?)|\bresize\s+(?:the\s+|your\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\b(?:size|resolution|dimensions?|length|width|height|aspect\s+ratio|pixels?)\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\boversize[_\s-]?image\b|\boversized\s+image\b|\bimage(?:\s+file)?\s+(?:is\s+)?too\s+(?:large|big|small)\b|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素|大小|过大|过小)/i;
 
 // 仅在错误明确指向图片 patch 数量超限或越界时归类为 invalidImage；
-// 单纯提及 image patches / 图片切片（如上下文 token 超长说明或代理包装的内部统计故障）不得命中。
+// 明确上下文/token 超限与结构化服务端故障已按更高优先级拦截，此处同时限定同一子句，避免误伤无关正文。
 const IMAGE_PATCH_LIMIT_PATTERNS: readonly RegExp[] = [
-  // 1. 直接声明图片 patch 数量限制，如 "image patch limit exceeded"
-  /\bimage\s+patch(?:es)?(?:\s+count)?\s+limit\b/i,
-  // 2. 前置数量/超限修饰语直接指向图片 patch，如 "too many image patches"、"exceeded the maximum number of image patches"
-  /\b(?:too\s+many|max(?:imum)?(?:\s+number\s+of)?|exceed(?:s|ed|ing)?(?:\s+the)?(?:\s+max(?:imum)?)?(?:\s+number\s+of)?)\s+(?:image\s+patch(?:es)?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b/i,
-  // 3. 同一子句中 image 与 patch(es) 紧随明确的越界/超限谓词，并排除 context/token 上下文超长表述
-  /\b(?:image\b[^.)\n]{0,80}\bpatch(?:es)?(?:\s+count)?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b[^.)\n]{0,40}\b(?:(?:exceed(?:s|ed|ing)?|cannot\s+exceed)\b(?!\s+(?:(?:the\s+)?(?:max(?:imum)?\s+)?(?:allowed\s+|number\s+of\s+)?(?:context|token|input|prompt|sequence|batch)|(?:(?:the\s+)?(?:max(?:imum)?\s+)?limit\s+of\s+)?[\d,]+\s+tokens?\b))|(?:is|are)\s+too\s+(?:many|large|big|high)\b|(?:over|above)\s+(?:the\s+)?(?:max(?:imum)?\s+)?limit\b|out\s+of\s+range\b|must\s+be\s+(?:<=|(?:less\s+than|at\s+most|no\s+more\s+than|within)\b)|do(?:es)?\s+not\s+meet\b)/i,
+  // 1. 前置超限修饰语直接指向图片 patch，如 "too many image patches"、"exceeded the maximum number of image patches"、"exceeds the image patch limit"
+  /\b(?:too\s+many|exceed(?:s|ed|ing)?(?:\s+the)?(?:\s+max(?:imum)?)?(?:\s+number\s+of)?|(?:over|above|reached?)(?:\s+the)?(?:\s+max(?:imum)?)?)\s+(?:image\s+patch(?:es)?(?:\s+(?:count|limit))?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b/i,
+  // 2. 明确声明图片 patch 上限被触发，如 "image patch limit exceeded"（不匹配仅提及 "checking the image patch limit"）
+  /\bimage\s+patch(?:es)?(?:\s+count)?\s+limit\s+(?:exceeded|reached)\b/i,
+  // 3. 同一子句（或紧随逗号的分词/定语从句）中 image 与 patch(es) 紧跟明确越界谓词
+  /\b(?:image\b[^.,;()\n]{0,80}\bpatch(?:es)?(?:\s+count)?|patch(?:es)?\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image)\b[^.,;()\n]{0,30}(?:(?:,\s*(?:which\s+)?)?\b(?:exceed(?:s|ed|ing)?|cannot\s+exceed)\b|\b(?:is|are)\s+too\s+(?:many|large|big|high)\b|\b(?:over|above)\s+(?:the\s+)?(?:max(?:imum)?\s+)?limit\b|\bout\s+of\s+range\b|\bmust\s+be\s+(?:<=|(?:less\s+than|at\s+most|no\s+more\s+than|within)\b)|\bdo(?:es)?\s+not\s+meet\b)/i,
   // 4. 同一子句中 image 紧随超限谓词指向 patch(es)，如 "The image exceeds the maximum number of patches"
-  /\bimage\b[^.)\n]{0,60}\b(?:exceed(?:s|ed|ing)?(?!\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:allowed\s+|number\s+of\s+)?(?:context|token|input|prompt|sequence|batch))|too\s+many|(?:over|above)\s+(?:the\s+)?max(?:imum)?)\b[^.()\n]{0,40}\bpatch(?:es)?\b/i,
-  // 5. 中文图片切片数量超限/不支持，不匹配单纯提及"图片切片"的上下文超长或内部报错
+  /\bimage\b[^.,;()\n]{0,60}\b(?:exceed(?:s|ed|ing)?|too\s+many|(?:over|above)\s+(?:the\s+)?max(?:imum)?)\b[^.,;()\n]{0,40}\bpatch(?:es)?\b/i,
+  // 5. 中文图片切片数量超限/不支持
   /图片切片(?:数|数量)?\s*(?:超限|超出|超过|过多|过大|不支持|不符合|超出范围)/
 ];
+
+// 明确的上下文窗口/token 总量超限正文信号，优先于图片/媒体正文推断，
+// 避免“处理 image patches 后输入 token 超限”等报错被误判为 invalidImage 而跳过上下文压缩。
+const EXPLICIT_INPUT_TOO_LONG_PATTERN =
+  /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|token count exceeds|exceed(?:s|ed|ing)? (?:the )?(?:max(?:imum)? )?(?:number of tokens|(?:context|token|prompt|sequence|batch)[_\s-]?(?:length|size|limit))|range of input length|(?:input|prompt) (?:is )?too long|token limit|上下文长度超限|(?:上下文|token)\s*(?:长度|数量|数)?\s*(?:超限|超出|超过)|超过最大\s*token/i;
+
+// 通用长度/体积超限正文信号，保留在图片/媒体正文规则之后，
+// 避免“图片尺寸超过最大限制”或“图片切片数超过最大限制”被通用超限规则抢先归类为 inputTooLong。
+const GENERIC_INPUT_TOO_LONG_PATTERN =
+  /exceeds? (?:the )?(?:max(?:imum)? )?(?:input|content)[_\s-]?(?:length|size|limit)|payload too large|request entity too large|长度超限|超过最大(?:长度|限制)/i;
 
 // 覆盖常见模型供应商（OpenAI、火山方舟、百炼等）的远程图片/多模态资源拉取失败文案，
 // 包括 "Error while downloading: https://..."、"Timeout while downloading https://..." 等不带 image 名词的格式。
@@ -818,6 +828,13 @@ export const classifyModelUpstreamError = (
     });
   }
 
+  // 信号优先级（从权威结构化信号到正文推断）：
+  // 1) 结构化超长（413 / INPUT_TOO_LONG_CODES）
+  // 2) 结构化图片错误码（INVALID_IMAGE_CODES，含点分末段）
+  // 3) 结构化服务端瞬时故障（409 / UPSTREAM_UNAVAILABLE_CODES / UPSTREAM_UNAVAILABLE_TYPES）
+  // 4) 明确上下文/token 总量超限正文（EXPLICIT_INPUT_TOO_LONG_PATTERN）
+  // 5) 图片/音视频正文推断（INVALID_IMAGE_PATTERN / IMAGE_PATCH_LIMIT_PATTERNS / invalidMedia）
+  // 6) 通用长度/体积超限正文（GENERIC_INPUT_TOO_LONG_PATTERN，如“超过最大限制”）
   if (
     signals.status === 413 ||
     intersects(codeKeys, INPUT_TOO_LONG_CODES) ||
@@ -830,11 +847,38 @@ export const classifyModelUpstreamError = (
     });
   }
 
-  // 在通用长度/超限正文匹配之前先识别明确的图片尺寸、格式、像素与 patch 限制，
-  // 避免“图片尺寸超过最大限制”或图片 patch 超限等报错被通用超限规则抢先归类为 inputTooLong 或落入 invalidRequest。
   if (
     matchesCodeOrSuffix(codeKeys, INVALID_IMAGE_CODES) ||
-    matchesCodeOrSuffix(signals.types, INVALID_IMAGE_CODES) ||
+    matchesCodeOrSuffix(signals.types, INVALID_IMAGE_CODES)
+  ) {
+    return classified({
+      category: 'invalidImage',
+      retryable: false,
+      errorCode: ModelErrEnum.invalidImage
+    });
+  }
+
+  // 明确的结构化服务端瞬时故障码/类型即使被代理包装为 HTTP 400，也优先于正文推断与通用 4xx 识别，
+  // 避免可恢复的上游波动因正文提及图片/patch/缩放或长度词根被误判为确定性失败而跳过重试。
+  if (
+    signals.status === 409 ||
+    intersects(codeKeys, UPSTREAM_UNAVAILABLE_CODES) ||
+    intersects(signals.types, UPSTREAM_UNAVAILABLE_TYPES)
+  ) {
+    return classified(unavailableClassification);
+  }
+
+  if (EXPLICIT_INPUT_TOO_LONG_PATTERN.test(signals.payloadText)) {
+    return classified({
+      category: 'inputTooLong',
+      retryable: false,
+      errorCode: ModelErrEnum.inputTooLong
+    });
+  }
+
+  // 在通用长度/超限正文匹配之前识别明确的图片尺寸、格式、像素与 patch 限制，
+  // 避免“图片尺寸超过最大限制”或图片 patch 超限等报错被通用超限规则抢先归类为 inputTooLong 或落入 invalidRequest。
+  if (
     INVALID_IMAGE_PATTERN.test(signals.payloadText) ||
     IMAGE_PATCH_LIMIT_PATTERNS.some((pattern) => pattern.test(signals.payloadText))
   ) {
@@ -860,11 +904,7 @@ export const classifyModelUpstreamError = (
     });
   }
 
-  if (
-    /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|token count exceeds|exceeds? (the )?(max(imum)? )?(number of tokens|(context|token|input|content|sequence|batch)[_\s-]?(length|size|limit))|range of input length|(?:input|prompt) (?:is )?too long|payload too large|request entity too large|token limit|长度超限|超过最大(长度|限制|token)/i.test(
-      signals.payloadText
-    )
-  ) {
+  if (GENERIC_INPUT_TOO_LONG_PATTERN.test(signals.payloadText)) {
     return classified({
       category: 'inputTooLong',
       retryable: false,
@@ -898,16 +938,6 @@ export const classifyModelUpstreamError = (
       retryable: false,
       errorCode: ModelErrEnum.modelNotFound
     });
-  }
-
-  // 明确的结构化服务端瞬时故障码/类型即使被代理包装为 HTTP 400，也先于参数错误与通用 4xx 识别，
-  // 避免可恢复的上游波动误判为确定性失败而直接终止训练队列。
-  if (
-    signals.status === 409 ||
-    intersects(codeKeys, UPSTREAM_UNAVAILABLE_CODES) ||
-    intersects(signals.types, UPSTREAM_UNAVAILABLE_TYPES)
-  ) {
-    return classified(unavailableClassification);
   }
 
   // 明确的结构化参数错误先于宽泛正文匹配，避免参数值本身包含 `overloaded` 等字样时被误判为服务不可用。
