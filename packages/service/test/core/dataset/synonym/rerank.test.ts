@@ -54,7 +54,9 @@ describe('rerankDatasetWithSynonyms', () => {
       .mockResolvedValueOnce({ results: [{ id: 'a', score: 0.9 }], inputTokens: 8 });
 
     const onSynonymRerankResult = vi.fn();
+    const onUsage = vi.fn();
     const resultPromise = rerankDatasetWithSynonyms({
+      onUsage,
       teamId: 't1',
       query: 'alias',
       documents,
@@ -67,6 +69,7 @@ describe('rerankDatasetWithSynonyms', () => {
 
     expect(onSynonymRerankResult).toHaveBeenCalledWith({ triggered: true, failed: false });
     expect(result.inputTokens).toBe(18);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(18);
     expect(result.results).toEqual([{ id: 'a', score: 0.9 }]);
     expect(mocks.reRankRecall).toHaveBeenNthCalledWith(
       2,
@@ -122,10 +125,15 @@ describe('rerankDatasetWithSynonyms', () => {
   it('reports failed=true via onSynonymRerankResult when second pass rerank fails silently', async () => {
     mocks.reRankRecall
       .mockResolvedValueOnce({ results: [{ id: 'a', score: 0.8 }], inputTokens: 10 })
-      .mockRejectedValueOnce(new Error('second pass timeout'));
+      .mockImplementationOnce(async ({ onPartialUsage }) => {
+        onPartialUsage(7);
+        throw new Error('second pass timeout');
+      });
+    const onUsage = vi.fn();
     const onSynonymRerankResult = vi.fn();
 
     const result = await rerankDatasetWithSynonyms({
+      onUsage,
       teamId: 't1',
       query: 'alias',
       documents,
@@ -133,6 +141,8 @@ describe('rerankDatasetWithSynonyms', () => {
     });
 
     expect(result.results).toEqual([{ id: 'a', score: 0.8 }]);
+    expect(result.inputTokens).toBe(17);
+    expect(onUsage).toHaveBeenCalledExactlyOnceWith(17);
     expect(onSynonymRerankResult).toHaveBeenCalledWith({ triggered: true, failed: true });
   });
 

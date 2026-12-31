@@ -51,7 +51,7 @@ const createModelData = (type: ModelTypeEnum): AIModelDocumentDataType => {
     };
   }
   if (type === ModelTypeEnum.rerank) {
-    return { ...base, type, config: { maxToken: 8000 } };
+    return { ...base, type, config: {} };
   }
   if (type === ModelTypeEnum.tts) {
     return { ...base, type, config: { voices: [] } };
@@ -323,7 +323,9 @@ describe('buildBlankChannelModelData', () => {
     }
 
     expect(modelData.config.maxResponse).toBe(16000);
-    expect(computedMaxToken({ maxToken: 2048, model: modelData })).toBe(2048);
+    expect(
+      computedMaxToken({ maxToken: 2048, model: { ...modelData, modelId: 'channel-model' } })
+    ).toBe(2048);
   });
 
   it('keeps blank LLM defaults when upstream omits its limits', () => {
@@ -372,7 +374,9 @@ describe('buildBlankChannelModelData', () => {
     }
 
     expect(modelData.config).toMatchObject({ maxContext: 32000, maxResponse: 2048 });
-    expect(computedMaxToken({ maxToken: 8192, model: modelData })).toBe(2048);
+    expect(
+      computedMaxToken({ maxToken: 8192, model: { ...modelData, modelId: 'channel-model' } })
+    ).toBe(2048);
   });
 
   it('defaults a blank LLM quote limit from its context length', () => {
@@ -398,6 +402,20 @@ describe('buildBlankChannelModelData', () => {
     });
 
     expect(modelData?.config).toMatchObject(config);
+  });
+
+  it('leaves the blank rerank limit unset when the channel omits context length', () => {
+    const { modelData } = createChannelBlankModelData({
+      id: 'upstream/rerank',
+      architecture: { output_modalities: ['rerank'] }
+    });
+    const draft = buildBlankChannelModelData({
+      providerModelSlug: 'upstream/rerank',
+      modelData,
+      createModelData
+    });
+
+    expect(draft?.config).not.toHaveProperty('maxToken');
   });
 
   it('keeps the blank embedding default when upstream omits its context limit', () => {

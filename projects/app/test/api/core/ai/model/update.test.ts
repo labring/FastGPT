@@ -136,6 +136,57 @@ describe('admin settings model create/update api', () => {
     clearTeamModelCatalogCache();
   });
 
+  it.each([{}, { maxToken: 8000 }])(
+    '重排模型 %j 只改别名时保留缺省与显式值，主动清空才取消限制',
+    async (config) => {
+      const stored = await insertSystemModel({
+        ...buildLlmDocument(),
+        type: ModelTypeEnum.rerank,
+        config
+      });
+      const detail = formatDbModelToRuntimeModel(stored, { fallbackProvider: true });
+      expect(detail.config).toEqual({ maxToken: 8000 });
+      const modelId = String(stored._id);
+      const modelData = { ...detail, name: 'Renamed' };
+      const update = async (config: typeof detail.config) => {
+        const response = await callApi({
+          handler: updateModelApi,
+          body: { modelId, modelData: { ...modelData, config } }
+        });
+        expect(response.code).toBe(200);
+        return findAIModelDocById(modelId);
+      };
+      const renamed = await update(detail.config);
+      expect(renamed?.name).toBe('Renamed');
+      expect(renamed?.config).toEqual(config);
+      expect((await update({}))?.config).toEqual({ unlimitedDocumentTokens: true });
+    }
+  );
+
+  it('重排模型创建、设置单次限制和清空后，回读不会串用旧单条限制', async () => {
+    const modelData = { ...buildLlmDocument(), type: ModelTypeEnum.rerank, config: {} };
+    const created = await callApi({ handler: createModelApi, body: { modelData } });
+    expect(created.code).toBe(200);
+    const modelId = created.data.modelId;
+    const readConfig = async () => {
+      const stored = await findAIModelDocById(modelId);
+      return formatDbModelToRuntimeModel(stored!, { fallbackProvider: true }).config;
+    };
+    expect(await readConfig()).toEqual({});
+    for (const config of [
+      { maxToken: 8192, batchSize: 64, maxBatchToken: 32768 },
+      { batchSize: 64 },
+      {}
+    ]) {
+      const updated = await callApi({
+        handler: updateModelApi,
+        body: { modelId, modelData: { ...modelData, config } }
+      });
+      expect(updated.code).toBe(200);
+      expect(await readConfig()).toEqual(config);
+    }
+  });
+
   it.each([{}, { unitPrice: 0.2 }, null, { type: 'unknown', unitPrice: 0.2 }])(
     'rejects invalid STT prices on create and update despite permissive database reads: %j',
     async (pricing) => {

@@ -1,11 +1,15 @@
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
+import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { normalizeReasoningEffortList } from '@fastgpt/global/core/ai/llm/utils';
 import {
   AIModelDocumentDataSchema,
   ModelPricingSchema,
   STTModelPricingSchema,
   TTSModelPricingSchema,
+  RerankModelConfigSchema,
+  type RerankModelConfigType,
   type AIModelDataType,
   type AIModelDocumentDataType
 } from '@fastgpt/global/core/ai/model/schema';
@@ -45,7 +49,7 @@ const configKeysMap: Record<ModelTypeEnum, string[]> = {
     'dbConfig',
     'queryConfig'
   ],
-  [ModelTypeEnum.rerank]: ['maxToken', 'defaultConfig'],
+  [ModelTypeEnum.rerank]: ['maxToken', 'batchSize', 'maxBatchToken', 'defaultConfig'],
   [ModelTypeEnum.tts]: ['voices'],
   [ModelTypeEnum.stt]: []
 };
@@ -83,6 +87,37 @@ const normalizeLlmConfigForRead = (
       llmConfig.reasoningEffortList.filter((item): item is string => typeof item === 'string')
     )
   };
+};
+
+const hasRerankLimit = ({ maxToken, batchSize, maxBatchToken }: RerankModelConfigType) =>
+  maxToken !== undefined || batchSize !== undefined || maxBatchToken !== undefined;
+
+const legacyRerankMaxToken = 8000;
+const usesLegacyRerankLimit = (config: RerankModelConfigType) =>
+  !config.unlimitedDocumentTokens && !hasRerankLimit(config);
+
+/** 仅运行时展开历史默认值，存储标记不参与上游请求。 */
+export const getRuntimeRerankConfig = (stored: RerankModelConfigType) => {
+  const { unlimitedDocumentTokens, ...config } = stored;
+  return usesLegacyRerankLimit(stored) ? { ...config, maxToken: legacyRerankMaxToken } : config;
+};
+
+/** 表单提交完整配置。根据事务中读取的原值区分历史默认值回显、显式填写和主动清空。 */
+export const normalizeModelForStorage = (
+  input: AIModelDocumentDataType,
+  previousConfig?: unknown
+): AIModelDocumentDataType => {
+  const model = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(input));
+  if (model.type !== ModelTypeEnum.rerank) return model;
+  const { maxToken, ...rest } = model.config;
+  if (maxToken === legacyRerankMaxToken && !hasRerankLimit(rest)) {
+    const previous = RerankModelConfigSchema.safeParse(previousConfig);
+    if (previous.success && usesLegacyRerankLimit(previous.data)) {
+      return { ...model, config: rest };
+    }
+  }
+  if (hasRerankLimit(model.config)) return model;
+  return { ...model, config: { ...model.config, unlimitedDocumentTokens: true } };
 };
 
 /**

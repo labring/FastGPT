@@ -116,7 +116,7 @@ const createBlankModelData = ({
   }
   if (type === ModelTypeEnum.stt)
     return { ...base, type, config: {}, pricing: { type: 'duration' } };
-  return { ...base, type: ModelTypeEnum.rerank, config: { maxToken: 8000 } };
+  return { ...base, type: ModelTypeEnum.rerank, config: {} };
 };
 
 const AddModelButton = ({

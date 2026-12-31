@@ -95,8 +95,10 @@ export const buildBlankChannelModelData = ({
           quoteMaxToken: getLimit('quoteMaxToken', Math.floor(maxContext * 0.8))
         }
       : {}),
-    ...(type === ModelTypeEnum.embedding || type === ModelTypeEnum.rerank
-      ? { maxToken: contextLimit ?? getLimit('maxToken') }
+    ...(type === ModelTypeEnum.embedding ? { maxToken: contextLimit ?? getLimit('maxToken') } : {}),
+    // 重排限制可选。没有上游覆盖值时保留草稿或模板的原值，不补零。
+    ...(type === ModelTypeEnum.rerank && contextLimit !== undefined
+      ? { maxToken: contextLimit }
       : {})
   };
 

@@ -35,6 +35,7 @@ vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   appendModelsToChannels: vi.fn().mockResolvedValue({ addedModelsByChannel: [], failures: [] })
 }));
 
+import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import updateWithJsonApi from '@/pages/api/core/ai/model/updateWithJson';
 import getConfigJsonApi from '@/pages/api/core/ai/model/getConfigJson';
 
@@ -98,6 +99,28 @@ const callUpdateWithJson = async (config: string) => {
 describe('admin settings model updateWithJson api', () => {
   beforeEach(() => {
     configMocks.updatedReloadSystemModel.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('重排 JSON 往返区分历史缺省、主动清空和只限候选数', async () => {
+    const configs = [{}, { unlimitedDocumentTokens: true }, { batchSize: 64 }];
+    const ids = [];
+    for (const [index, config] of configs.entries()) {
+      const { _id } = await insertAIModelRawDoc({
+        ...buildStoredLlm('rerank-' + index),
+        type: ModelTypeEnum.rerank,
+        config
+      });
+      ids.push(_id);
+    }
+    const exported = await Call<string>(getConfigJsonApi, { auth: await getRootUser() });
+    expect((await callUpdateWithJson(exported.data)).code).toBe(200);
+    for (const [index, id] of ids.entries()) {
+      const stored = await findAIModelDocById(id);
+      expect(stored?.config).toEqual(configs[index]);
+      expect(formatDbModelToRuntimeModel(stored!, { fallbackProvider: true }).config).toEqual(
+        [{ maxToken: 8000 }, {}, { batchSize: 64 }][index]
+      );
+    }
   });
 
   it('keeps K-tier limits and million-unit rates across an export/import round trip', async () => {

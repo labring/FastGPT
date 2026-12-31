@@ -10,8 +10,6 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
-import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { NEW_MODEL_SORT_ORDER, sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
 import type {
   CreateModelBody,
@@ -38,6 +36,7 @@ import {
   removeModelsFromChannels
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
+import { normalizeModelForStorage } from './transform';
 import { importSystemModels as importSystemModelRecords } from './import';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { refreshModelTemplates } from './template';
@@ -133,8 +132,9 @@ export const updateModel = async ({
         }))
       )
         throw new UserError(ModelErrEnum.alreadyExists);
-      const normalizedModelData = normalizeModelReasoningEffortForSave(
-        normalizeModelPricingForSave({ ...modelData, model: newModel })
+      const normalizedModelData = normalizeModelForStorage(
+        { ...modelData, model: newModel },
+        existing.config
       );
       const persistedModelData =
         context.scope === ModelScopeEnum.team
@@ -347,7 +347,7 @@ export const createModel = async ({
     scope: _scope,
     sortOrder: _sortOrder,
     ...data
-  } = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(modelData));
+  } = normalizeModelForStorage(modelData);
   const model = await runModelTransaction(context, async (tx) => {
     const aiModelRepo = injectRepo(AIModelRepoToken);
     if (await aiModelRepo.existsByModelNameInScope({ scope: filter, model: data.model, tx })) {
@@ -420,9 +420,7 @@ export const createModelsFromTemplates = async ({
         const template = templateMap.get(key);
         if (!template) throw new UserError(`Model template no longer exists: ${key}`);
         // 模板只提供模型配置，不继承模板携带的 rank。
-        const { sortOrder: _sortOrder, ...modelData } = normalizeModelReasoningEffortForSave(
-          normalizeModelPricingForSave(template)
-        );
+        const { sortOrder: _sortOrder, ...modelData } = normalizeModelForStorage(template);
         return [template.model, modelData] as const;
       })
     ).values()
