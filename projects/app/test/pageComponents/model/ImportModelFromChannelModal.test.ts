@@ -20,18 +20,24 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock('@chakra-ui/react', () => {
   const asTag = (tag: string) => {
     const MockTag = ({
+      as,
       children,
       display,
       onClick,
+      type,
+      disabled,
       'aria-live': ariaLive
     }: React.PropsWithChildren<{
+      as?: string;
       display?: string;
       onClick?: React.MouseEventHandler;
+      type?: string;
+      disabled?: boolean;
       'aria-live'?: React.AriaAttributes['aria-live'];
     }>) =>
       React.createElement(
-        tag,
-        { hidden: display === 'none', onClick, 'aria-live': ariaLive },
+        as ?? tag,
+        { hidden: display === 'none', onClick, type, disabled, 'aria-live': ariaLive },
         children
       );
     MockTag.displayName = `Mock${tag}`;
@@ -85,34 +91,19 @@ vi.mock('@chakra-ui/react', () => {
 
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/MyMenu', () => ({
+vi.mock('@fastgpt/web/components/common/MyPopover', () => ({
   default: ({
-    Button,
-    menuList
+    Trigger,
+    children
   }: {
-    Button: React.ReactNode;
-    menuList: Array<{
-      children: Array<{ label: React.ReactNode; onClick?: () => void; disabled?: boolean }>;
-    }>;
+    Trigger: React.ReactNode;
+    children: (e: { onClose: () => void }) => React.ReactNode;
   }) =>
     React.createElement(
       'div',
       { 'data-testid': 'model-preset-menu' },
-      Button,
-      ...menuList.flatMap((group, gi) =>
-        group.children.map((item, ci) =>
-          React.createElement(
-            'button',
-            {
-              key: `${gi}-${ci}`,
-              type: 'button',
-              disabled: item.disabled,
-              onClick: item.onClick
-            },
-            item.label
-          )
-        )
-      )
+      Trigger,
+      children({ onClose: () => {} })
     )
 }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
