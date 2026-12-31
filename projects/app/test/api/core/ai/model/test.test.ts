@@ -269,8 +269,10 @@ describe('/api/core/ai/model/test channel ownership verification', () => {
       }
     });
 
-    const wrappedHandler = createApiEntry({ requestI18n: apiI18n })(handler as any);
-    await wrappedHandler(req as any, res as any);
+    const wrappedHandler = createApiEntry<typeof req, typeof res>({ requestI18n: apiI18n })(
+      handler
+    );
+    await wrappedHandler(req, res);
 
     expect(res.statusCode).toBe(400);
     expect(res.json).toHaveBeenCalledWith(

@@ -1,9 +1,7 @@
 import type { Readable } from 'node:stream';
-import { isAxiosError } from 'axios';
-import { getSafeHttpErrorLog } from '../../../common/api/httpError';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
-import { normalizeModelUpstreamError, pickModelErrorDiagnosticFields } from '../error';
+import { handleModelUpstreamRequestError } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import FormData from 'form-data';
 import { type STTModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -60,22 +58,12 @@ export const aiTranscriptions = async ({
 
     return result;
   } catch (error) {
-    const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+    throw handleModelUpstreamRequestError({
+      error,
+      logger,
+      label: 'STT',
+      model: modelData.model,
       signal
     });
-    if (classification?.category === 'aborted') {
-      logger.warn('STT request aborted', { model: modelData.model });
-    } else if (classification?.errorCode) {
-      logger.warn('STT request failed', {
-        model: modelData.model,
-        ...pickModelErrorDiagnosticFields(classification)
-      });
-    } else if (classification) {
-      logger.error('STT request failed', {
-        model: modelData.model,
-        error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
-      });
-    }
-    throw normalizedError;
   }
 };

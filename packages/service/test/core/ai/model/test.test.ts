@@ -1,16 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Readable } from 'node:stream';
-import {
-  AxiosError,
-  AxiosHeaders,
-  type AxiosResponse,
-  type InternalAxiosRequestConfig
-} from 'axios';
+import { AxiosError } from 'axios';
 import OpenAI from '@fastgpt/global/core/ai';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { createAxiosError } from '../../../utils/axiosErrorFixture';
 
 vi.unmock('@fastgpt/service/common/response');
 
@@ -234,34 +230,6 @@ describe('testModelConnection request timeout', () => {
   });
 });
 
-const makeAxiosError = ({
-  status,
-  data,
-  code = AxiosError.ERR_BAD_REQUEST
-}: {
-  status: number;
-  data: unknown;
-  code?: string;
-}) => {
-  const config: InternalAxiosRequestConfig = {
-    headers: new AxiosHeaders({ Authorization: 'Bearer sk-super-secret' })
-  };
-  const response: AxiosResponse = {
-    status,
-    statusText: 'Bad Request',
-    headers: {},
-    config,
-    data
-  };
-  return new AxiosError(
-    `Request failed with status code ${status}`,
-    code,
-    config,
-    undefined,
-    response
-  );
-};
-
 describe('testModelConnection upstream error normalization', () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -277,8 +245,10 @@ describe('testModelConnection upstream error normalization', () => {
       label: 'STT AxiosError 400',
       type: ModelTypeEnum.stt,
       setup: (err: unknown) => mocks.aiTranscriptions.mockRejectedValueOnce(err),
-      rawError: makeAxiosError({
+      rawError: createAxiosError({
         status: 400,
+        statusText: 'Bad Request',
+        authHeader: 'Bearer sk-super-secret',
         data: {
           error: {
             message: 'bad parameter',
@@ -297,8 +267,10 @@ describe('testModelConnection upstream error normalization', () => {
       label: 'Rerank AxiosError 400',
       type: ModelTypeEnum.rerank,
       setup: (err: unknown) => mocks.reRankRecall.mockRejectedValueOnce(err),
-      rawError: makeAxiosError({
+      rawError: createAxiosError({
         status: 400,
+        statusText: 'Bad Request',
+        authHeader: 'Bearer sk-super-secret',
         data: { message: 'invalid rerank parameter' }
       }),
       expectedCode: ModelErrEnum.invalidRequest,
@@ -405,57 +377,158 @@ describe('testModelConnection upstream error normalization', () => {
     }
   );
 
-  it('omits synthetic opaque upstream code/type from model test logs while preserving classification and HTTP 400', async () => {
-    const opaqueCode = 'opaque_vendor_code_9f8e7d';
-    const opaqueType = 'opaque_vendor_type_4c2b1a';
-    const rawError = makeAxiosError({
-      status: 400,
-      data: {
-        error: {
-          message: 'opaque upstream detail',
-          code: opaqueCode,
-          type: opaqueType
+  it.each([
+    {
+      label: 'synthetic long opaque code only',
+      code: `opaque_vendor_code_${'a'.repeat(2000)}`,
+      type: 'invalid_request_error',
+      retainedField: { upstreamType: 'invalid_request_error' },
+      omittedKey: 'upstreamCode'
+    },
+    {
+      label: 'synthetic long opaque type only',
+      code: 'invalid_parameter',
+      type: `opaque_vendor_type_${'b'.repeat(2000)}`,
+      retainedField: { upstreamCode: 'invalid_parameter' },
+      omittedKey: 'upstreamType'
+    }
+  ])(
+    'omits $label from model test logs while retaining the known sibling field and HTTP 400',
+    async ({ code, type, retainedField, omittedKey }) => {
+      const rawError = createAxiosError({
+        status: 400,
+        statusText: 'Bad Request',
+        authHeader: 'Bearer sk-super-secret',
+        data: {
+          error: {
+            message: 'opaque upstream detail',
+            code,
+            type
+          }
         }
-      }
-    });
-    mocks.aiTranscriptions.mockRejectedValueOnce(rawError);
+      });
+      mocks.aiTranscriptions.mockRejectedValueOnce(rawError);
 
-    const model = createModel(ModelTypeEnum.stt);
-    let caught: unknown;
+      const model = createModel(ModelTypeEnum.stt);
+      let caught: unknown;
+      try {
+        await testModelConnection({ model, channelId: 12 });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ModelRequestError);
+      expect(caught).toMatchObject({
+        message: ModelErrEnum.invalidRequest,
+        errorCode: ModelErrEnum.invalidRequest,
+        category: 'invalidRequest',
+        retryable: false,
+        upstreamStatus: 400,
+        cause: rawError
+      });
+
+      expect(mocks.logger.warn).toHaveBeenCalledWith('Model connection test failed', {
+        model: model.model,
+        type: model.type,
+        channelId: 12,
+        errorCategory: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400,
+        ...retainedField
+      });
+      const warnMeta = mocks.logger.warn.mock.calls[0]?.[1] as Record<string, unknown>;
+      expect(omittedKey in warnMeta).toBe(false);
+      const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(serializedWarn).not.toContain('opaque_vendor_');
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+
+      expect(processError({ error: caught, url: '/api/core/ai/model/test' })).toMatchObject({
+        statusText: ModelErrEnum.invalidRequest,
+        httpStatus: 400
+      });
+    }
+  );
+
+  it('preserves local EMFILE exhaustion as HTTP 500 System unexpected error across TTS and model test, while mapping ECONNREFUSED to HTTP 502', async () => {
+    const emfileError = new OpenAI.APIConnectionError({
+      cause: Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('Too many open files'), { code: 'EMFILE' })
+      })
+    });
+    mocks.createSpeech.mockRejectedValueOnce(emfileError);
+
+    let emfileCaught: unknown;
     try {
-      await testModelConnection({ model, channelId: 12 });
+      await testModelConnection({ model: ttsModel, channelId: 12 });
     } catch (err) {
-      caught = err;
+      emfileCaught = err;
     }
 
-    expect(caught).toBeInstanceOf(ModelRequestError);
-    expect(caught).toMatchObject({
-      message: ModelErrEnum.invalidRequest,
-      errorCode: ModelErrEnum.invalidRequest,
-      category: 'invalidRequest',
-      retryable: false,
-      upstreamStatus: 400,
-      cause: rawError
+    expect(emfileCaught).toBe(emfileError);
+    expect(emfileCaught).not.toBeInstanceOf(ModelRequestError);
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+    expect(mocks.logger.error).toHaveBeenCalledWith('TTS request failed', {
+      model: ttsModel.model,
+      error: emfileError
     });
 
-    expect(mocks.logger.warn).toHaveBeenCalledWith('Model connection test failed', {
-      model: model.model,
-      type: model.type,
-      channelId: 12,
-      errorCategory: 'invalidRequest',
-      retryable: false,
-      errorCode: ModelErrEnum.invalidRequest,
-      upstreamStatus: 400
+    const processedEmfile = processError({ error: emfileCaught, url: '/api/core/ai/model/test' });
+    expect(processedEmfile).toMatchObject({
+      statusText: 'error',
+      httpStatus: 500
     });
-    const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
-    expect(serializedWarn).not.toContain(opaqueCode);
-    expect(serializedWarn).not.toContain(opaqueType);
+    expect(mocks.logger.error).toHaveBeenCalledWith(
+      'System unexpected error',
+      expect.objectContaining({
+        url: '/api/core/ai/model/test',
+        error: emfileError
+      })
+    );
+
+    vi.clearAllMocks();
+
+    const connRefusedError = new OpenAI.APIConnectionError({
+      cause: Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), {
+          code: 'ECONNREFUSED'
+        })
+      })
+    });
+    mocks.createSpeech.mockRejectedValueOnce(connRefusedError);
+
+    let connRefusedCaught: unknown;
+    try {
+      await testModelConnection({ model: ttsModel, channelId: 12 });
+    } catch (err) {
+      connRefusedCaught = err;
+    }
+
+    expect(connRefusedCaught).toBeInstanceOf(ModelRequestError);
+    expect(connRefusedCaught).toMatchObject({
+      message: ModelErrEnum.networkError,
+      errorCode: ModelErrEnum.networkError,
+      category: 'networkError',
+      retryable: true,
+      cause: connRefusedError
+    });
     expect(mocks.logger.error).not.toHaveBeenCalled();
-
-    expect(processError({ error: caught, url: '/api/core/ai/model/test' })).toMatchObject({
-      statusText: ModelErrEnum.invalidRequest,
-      httpStatus: 400
+    expect(mocks.logger.warn).toHaveBeenCalledWith('Model connection test failed', {
+      model: ttsModel.model,
+      type: ttsModel.type,
+      channelId: 12,
+      errorCategory: 'networkError',
+      retryable: true,
+      errorCode: ModelErrEnum.networkError
     });
+
+    expect(
+      processError({ error: connRefusedCaught, url: '/api/core/ai/model/test' })
+    ).toMatchObject({
+      statusText: ModelErrEnum.networkError,
+      httpStatus: 502
+    });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 
   it('preserves UserError, already-normalized ModelRequestError, registered ERROR_RESPONSE keys, parent abort, and unknown errors', async () => {
@@ -508,8 +581,10 @@ describe('testModelConnection upstream error normalization', () => {
   it('keeps probeModelStatus red contract and formats ModelErrEnum with upstream HTTP status', async () => {
     vi.useFakeTimers();
     const sttModel = createModel(ModelTypeEnum.stt);
-    const axios400 = makeAxiosError({
+    const axios400 = createAxiosError({
       status: 400,
+      statusText: 'Bad Request',
+      authHeader: 'Bearer sk-super-secret',
       data: { error: { message: 'bad audio parameter' } }
     });
     mocks.aiTranscriptions.mockRejectedValue(axios400);

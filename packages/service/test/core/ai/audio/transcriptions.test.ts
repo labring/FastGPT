@@ -1,14 +1,10 @@
 import { Readable } from 'node:stream';
-import {
-  AxiosError,
-  AxiosHeaders,
-  type AxiosResponse,
-  type InternalAxiosRequestConfig
-} from 'axios';
+import { AxiosError } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { STTModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { createAxiosError } from '../../../utils/axiosErrorFixture';
 
 vi.unmock('@fastgpt/service/common/response');
 
@@ -57,35 +53,19 @@ const sttModel: STTModelDataType = {
   config: {}
 };
 
-const makeAxiosError = (status: number, data: unknown, code = AxiosError.ERR_BAD_REQUEST) => {
-  const config: InternalAxiosRequestConfig = {
-    headers: new AxiosHeaders({ Authorization: 'Bearer sk-stt-secret' })
-  };
-  const response: AxiosResponse = {
-    status,
-    statusText: 'Error',
-    headers: {},
-    config,
-    data
-  };
-  return new AxiosError(
-    `Request failed with status code ${status}`,
-    code,
-    config,
-    undefined,
-    response
-  );
-};
-
 describe('aiTranscriptions error normalization', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('normalizes upstream HTTP 400 AxiosError into ModelRequestError with redacted warn log and HTTP 400 response', async () => {
-    const axiosError = makeAxiosError(400, {
-      code: 'InvalidParameter',
-      message: 'unsupported sample rate'
+    const axiosError = createAxiosError({
+      status: 400,
+      authHeader: 'Bearer sk-stt-secret',
+      data: {
+        code: 'InvalidParameter',
+        message: 'unsupported sample rate'
+      }
     });
     mocks.post.mockRejectedValueOnce(axiosError);
 
@@ -132,55 +112,81 @@ describe('aiTranscriptions error normalization', () => {
     expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 
-  it('omits synthetic opaque upstream code/type from STT warn logs while preserving classification and HTTP 400', async () => {
-    const opaqueCode = 'opaque_stt_code_7a6b5c';
-    const opaqueType = 'opaque_stt_type_3d2e1f';
-    const axiosError = makeAxiosError(400, {
-      code: opaqueCode,
-      type: opaqueType,
-      message: 'unsupported sample rate'
-    });
-    mocks.post.mockRejectedValueOnce(axiosError);
-
-    let caught: unknown;
-    try {
-      await aiTranscriptions({
-        model: sttModel,
-        fileStream: Readable.from(Buffer.from('audio-bytes')),
-        filename: 'sample.mp3'
-      });
-    } catch (error) {
-      caught = error;
+  it.each([
+    {
+      label: 'only synthetic long opaque code',
+      code: `opaque_stt_code_${'x'.repeat(2003)}`,
+      type: 'invalid_request_error',
+      retainedField: { upstreamType: 'invalid_request_error' },
+      omittedKey: 'upstreamCode'
+    },
+    {
+      label: 'only synthetic long opaque type',
+      code: 'InvalidParameter',
+      type: `opaque_stt_type_${'y'.repeat(2003)}`,
+      retainedField: { upstreamCode: 'InvalidParameter' },
+      omittedKey: 'upstreamType'
     }
+  ])(
+    'omits $label from STT warn logs while retaining the known sibling field and HTTP 400',
+    async ({ code, type, retainedField, omittedKey }) => {
+      const axiosError = createAxiosError({
+        status: 400,
+        authHeader: 'Bearer sk-stt-secret',
+        data: {
+          code,
+          type,
+          message: 'unsupported sample rate'
+        }
+      });
+      mocks.post.mockRejectedValueOnce(axiosError);
 
-    expect(caught).toBeInstanceOf(ModelRequestError);
-    expect(caught).toMatchObject({
-      message: ModelErrEnum.invalidRequest,
-      errorCode: ModelErrEnum.invalidRequest,
-      category: 'invalidRequest',
-      retryable: false,
-      upstreamStatus: 400,
-      cause: axiosError
-    });
-    expect(mocks.logger.warn).toHaveBeenCalledWith('STT request failed', {
-      model: sttModel.model,
-      errorCategory: 'invalidRequest',
-      retryable: false,
-      errorCode: ModelErrEnum.invalidRequest,
-      upstreamStatus: 400
-    });
-    const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
-    expect(serializedWarn).not.toContain(opaqueCode);
-    expect(serializedWarn).not.toContain(opaqueType);
-    expect(processError({ error: caught, url: '/api/v1/audio/transcriptions' })).toMatchObject({
-      statusText: ModelErrEnum.invalidRequest,
-      httpStatus: 400
-    });
-  });
+      let caught: unknown;
+      try {
+        await aiTranscriptions({
+          model: sttModel,
+          fileStream: Readable.from(Buffer.from('audio-bytes')),
+          filename: 'sample.mp3'
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(ModelRequestError);
+      expect(caught).toMatchObject({
+        message: ModelErrEnum.invalidRequest,
+        errorCode: ModelErrEnum.invalidRequest,
+        category: 'invalidRequest',
+        retryable: false,
+        upstreamStatus: 400,
+        cause: axiosError
+      });
+      expect(mocks.logger.warn).toHaveBeenCalledWith('STT request failed', {
+        model: sttModel.model,
+        errorCategory: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400,
+        ...retainedField
+      });
+      const warnMeta = mocks.logger.warn.mock.calls[0]?.[1] as Record<string, unknown>;
+      expect(omittedKey in warnMeta).toBe(false);
+      const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
+      expect(serializedWarn).not.toContain('opaque_stt_');
+      expect(processError({ error: caught, url: '/api/v1/audio/transcriptions' })).toMatchObject({
+        statusText: ModelErrEnum.invalidRequest,
+        httpStatus: 400
+      });
+    }
+  );
 
   it('normalizes relay 404 no available channel into ModelRequestError', async () => {
-    const axiosError = makeAxiosError(404, {
-      error: { message: 'no available channel for model whisper-1' }
+    const axiosError = createAxiosError({
+      status: 404,
+      authHeader: 'Bearer sk-stt-secret',
+      data: {
+        error: { message: 'no available channel for model whisper-1' }
+      }
     });
     mocks.post.mockRejectedValueOnce(axiosError);
 

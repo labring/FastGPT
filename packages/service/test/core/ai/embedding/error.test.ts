@@ -17,6 +17,7 @@ import {
   getModelRetryDirective,
   isFixedUpstreamModelError,
   isModelRequestError,
+  normalizeModelUpstreamError,
   pickModelErrorDiagnosticFields
 } from '@fastgpt/service/core/ai/error';
 
@@ -1153,6 +1154,108 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         errorCategory: 'rateLimited',
         retryable: true,
         errorCode: ModelErrEnum.rateLimited
+      });
+    });
+
+    it.each([
+      {
+        label: 'only code replaced with 2019-char synthetic string',
+        code: `opaque_code_${'x'.repeat(2007)}`,
+        type: 'invalid_request_error',
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamType: 'invalid_request_error'
+        },
+        omittedKey: 'upstreamCode'
+      },
+      {
+        label: 'only type replaced with 2019-char synthetic string',
+        code: 'InvalidParameter',
+        type: `opaque_type_${'y'.repeat(2007)}`,
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'InvalidParameter'
+        },
+        omittedKey: 'upstreamType'
+      }
+    ])('handles single-field redaction when $label', ({ code, type, expected, omittedKey }) => {
+      const raw = makeApiError({
+        status: 400,
+        code,
+        type,
+        message: 'bad param'
+      });
+      const diagnostic = pickModelErrorDiagnosticFields(classifyModelUpstreamError(raw));
+      expect(diagnostic).toEqual(expected);
+      expect(omittedKey in diagnostic).toBe(false);
+    });
+  });
+
+  describe('local system resource exhaustion preservation', () => {
+    it.each(['EMFILE', 'ENFILE', 'ENOMEM', 'ENOSPC', 'ENOBUFS'] as const)(
+      'keeps %s wrapped in APIConnectionError/fetch failed as unclassified system error without normalizing',
+      (errno) => {
+        const localError = new OpenAI.APIConnectionError({
+          cause: Object.assign(new TypeError('fetch failed'), {
+            cause: Object.assign(new Error(`local ${errno}`), { code: errno })
+          })
+        });
+
+        expect(classifyModelUpstreamError(localError)).toEqual({
+          category: 'unknown',
+          retryable: false
+        });
+        expect(normalizeModelUpstreamError(localError)).toEqual({
+          error: localError,
+          classification: {
+            category: 'unknown',
+            retryable: false
+          }
+        });
+        expect(normalizeEmbeddingError(localError)).toBe(localError);
+        expect(processError({ error: localError })).toMatchObject({
+          statusText: 'error',
+          httpStatus: 500
+        });
+      }
+    );
+
+    it('keeps ECONNREFUSED mapped to networkError (HTTP 502) and still classifies HTTP 500 response body mentioning EMFILE as upstream', () => {
+      const networkError = new OpenAI.APIConnectionError({
+        cause: Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+        })
+      });
+      const normalizedNetwork = normalizeModelUpstreamError(networkError);
+      expect(normalizedNetwork.error).toMatchObject({
+        name: 'ModelRequestError',
+        message: ModelErrEnum.networkError,
+        errorCode: ModelErrEnum.networkError,
+        category: 'networkError',
+        retryable: true,
+        cause: networkError
+      });
+      expect(processError({ error: normalizedNetwork.error })).toMatchObject({
+        statusText: ModelErrEnum.networkError,
+        httpStatus: 502
+      });
+
+      const upstreamBodyEmfile = makeApiError({
+        status: 500,
+        code: 'EMFILE',
+        message: 'upstream server ran out of fds'
+      });
+      expect(classifyModelUpstreamError(upstreamBodyEmfile)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        upstreamStatus: 500
       });
     });
   });

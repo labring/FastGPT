@@ -1,8 +1,6 @@
-import { isAxiosError } from 'axios';
-import { getSafeHttpErrorLog } from '../../../common/api/httpError';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getAIApi, getModelOpenAIOptions } from '../config';
-import { normalizeModelUpstreamError, pickModelErrorDiagnosticFields } from '../error';
+import { handleModelUpstreamRequestError } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { Readable, type Writable } from 'stream';
 import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -70,23 +68,13 @@ export const requestSpeech = async ({
       getModelOpenAIOptions({ model, baseUrl: requestMeta.baseUrl, signal, headers, maxRetries })
     );
   } catch (error) {
-    const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+    throw handleModelUpstreamRequestError({
+      error,
+      logger,
+      label: 'TTS',
+      model: model.model,
       signal
     });
-    if (classification?.category === 'aborted') {
-      logger.warn('TTS request aborted', { model: model.model });
-    } else if (classification?.errorCode) {
-      logger.warn('TTS request failed', {
-        model: model.model,
-        ...pickModelErrorDiagnosticFields(classification)
-      });
-    } else if (classification) {
-      logger.error('TTS request failed', {
-        model: model.model,
-        error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
-      });
-    }
-    throw normalizedError;
   }
 };
 

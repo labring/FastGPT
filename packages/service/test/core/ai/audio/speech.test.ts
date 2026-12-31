@@ -352,4 +352,60 @@ describe('requestSpeech error normalization', () => {
     });
     expect(mocks.logger.error).not.toHaveBeenCalled();
   });
+
+  it('preserves local EMFILE system exhaustion as error while keeping ECONNREFUSED normalized as networkError', async () => {
+    const emfileError = new OpenAI.APIConnectionError({
+      cause: Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('Too many open files'), { code: 'EMFILE' })
+      })
+    });
+    speechCreateMock.mockRejectedValueOnce(emfileError);
+
+    await expect(
+      requestSpeech({
+        model: createTTSModel(),
+        voice: 'longanlingxin_v3.1',
+        input: 'Hi'
+      })
+    ).rejects.toBe(emfileError);
+
+    expect(mocks.logger.error).toHaveBeenCalledWith('TTS request failed', {
+      model: 'qwen-audio-3.1-tts-flash',
+      error: emfileError
+    });
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+
+    const connRefusedError = new OpenAI.APIConnectionError({
+      cause: Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), {
+          code: 'ECONNREFUSED'
+        })
+      })
+    });
+    speechCreateMock.mockRejectedValueOnce(connRefusedError);
+
+    await expect(
+      requestSpeech({
+        model: createTTSModel(),
+        voice: 'longanlingxin_v3.1',
+        input: 'Hi'
+      })
+    ).rejects.toMatchObject({
+      name: 'ModelRequestError',
+      message: ModelErrEnum.networkError,
+      errorCode: ModelErrEnum.networkError,
+      category: 'networkError',
+      retryable: true,
+      cause: connRefusedError
+    });
+    expect(mocks.logger.warn).toHaveBeenCalledWith('TTS request failed', {
+      model: 'qwen-audio-3.1-tts-flash',
+      errorCategory: 'networkError',
+      retryable: true,
+      errorCode: ModelErrEnum.networkError
+    });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
 });

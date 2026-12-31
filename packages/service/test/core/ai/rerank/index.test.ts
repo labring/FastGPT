@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-  AxiosError,
-  AxiosHeaders,
-  type AxiosResponse,
-  type InternalAxiosRequestConfig
-} from 'axios';
+import { AxiosError } from 'axios';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   RerankModelConfigType,
@@ -12,6 +7,7 @@ import type {
 } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelRequestError } from '@fastgpt/service/core/ai/error';
+import { createAxiosError } from '../../../utils/axiosErrorFixture';
 
 // hoisted：让 mock 实例可在 beforeEach 中重设
 const { mockCountPromptTokens, mockCountPromptTokensBatch, mockAxiosPost, mockLogger } = vi.hoisted(
@@ -736,23 +732,12 @@ describe('reRankRecall', () => {
   });
 
   it('上游返回 HTTP 400 AxiosError 时归一化为 ModelRequestError，记录脱敏 warn 且保留已完成批次用量', async () => {
-    const config: InternalAxiosRequestConfig = {
-      headers: new AxiosHeaders({ Authorization: 'Bearer sk-rerank-secret' })
-    };
-    const response: AxiosResponse = {
+    const axiosError = createAxiosError({
       status: 400,
       statusText: 'Bad Request',
-      headers: {},
-      config,
+      authHeader: 'Bearer sk-rerank-secret',
       data: { code: 'InvalidParameter', message: 'invalid top_n' }
-    };
-    const axiosError = new AxiosError(
-      'Request failed with status code 400',
-      AxiosError.ERR_BAD_REQUEST,
-      config,
-      undefined,
-      response
-    );
+    });
     const onPartialUsage = vi.fn();
     mockAxiosPost
       .mockResolvedValueOnce({
