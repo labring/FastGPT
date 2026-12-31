@@ -128,6 +128,10 @@ describe('上游异常归一化为 ApiHttpError', () => {
   );
 
   it.each([
+    [
+      '实例代理认证失败 HTTP 407',
+      { response: { status: 407, statusText: 'Proxy Authentication Required' } }
+    ],
     ['HTTP 503', { response: { status: 503, data: { msg: 'upstream unavailable' } } }],
     ['网络异常 ECONNRESET', { code: 'ECONNRESET', message: 'socket hang up' }],
     ['未知无状态异常', new Error('飞书文件列表响应缺失或格式错误')],

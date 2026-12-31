@@ -87,6 +87,10 @@ describe('第三方知识库目录浏览接口', () => {
   });
 
   it.each([
+    [
+      '实例代理认证失败 HTTP 407',
+      { response: { status: 407, statusText: 'Proxy Authentication Required' } }
+    ],
     ['HTTP 503', { response: { status: 503, data: { msg: 'service unavailable' } } }],
     ['网络异常', { code: 'ETIMEDOUT', message: 'timeout' }]
   ])('上游 %s 保持原样抛出', async (_, upstreamError) => {

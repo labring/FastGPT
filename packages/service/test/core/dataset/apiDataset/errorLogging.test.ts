@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -19,6 +20,7 @@ import { useApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset/c
 import { useFeishuDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset/feishuDataset/api';
 import { runApiDatasetHttpRequest } from '@fastgpt/service/core/dataset/apiDataset/httpError';
 import { useYuqueDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset/yuqueDataset/api';
+import { serviceEnv } from '@fastgpt/service/env';
 
 type CapturedConsoleRecord = {
   level: 'log' | 'debug' | 'info' | 'warn' | 'error';
@@ -126,6 +128,7 @@ describe('API dataset request error logging', () => {
   afterEach(() => {
     axiosLibrary.defaults.adapter = originalAdapter;
     axiosWithoutSSRF.defaults.adapter = originalTokenAdapter;
+    vi.unstubAllEnvs();
   });
 
   it.each(['feishu', 'yuque', 'custom'] as const)(
@@ -176,6 +179,15 @@ describe('API dataset request error logging', () => {
         expect(consoleRecords[0].level).toBe('warn');
         expect(otelRecords).toHaveLength(1);
         expect(otelRecords[0].severityText).toBe('warning');
+        expect(otelRecords[0].body).toEqual({
+          __log_message: providerErrorMessage[provider],
+          error: {
+            name: 'HttpRequestError',
+            message: 'HTTP request failed',
+            code: 'ERR_BAD_REQUEST',
+            status
+          }
+        });
         expect({
           consoleContainsSecret: JSON.stringify(consoleRecords).includes(marker),
           otelContainsSecret: JSON.stringify(otelRecords).includes(marker)
@@ -197,9 +209,10 @@ describe('API dataset request error logging', () => {
   );
 
   it.each(['feishu', 'yuque', 'custom'] as const)(
-    '%s keeps error level for upstream 5xx and network failures without logging credentials',
+    '%s keeps error level and structured error field for proxy 407, upstream 5xx and network failures without logging credentials',
     async (provider) => {
       const failureCases = [
+        { code: 'ERR_BAD_REQUEST', status: 407 },
         { code: 'ERR_BAD_RESPONSE', status: 503 },
         { code: 'ECONNRESET', status: undefined }
       ] as const;
@@ -237,11 +250,26 @@ describe('API dataset request error logging', () => {
         expect(consoleRecords[0].level).toBe('error');
         expect(otelRecords).toHaveLength(1);
         expect(otelRecords[0].severityText).toBe('error');
+        expect(otelRecords[0].body).toEqual({
+          __log_message: providerErrorMessage[provider],
+          error: {
+            name: 'HttpRequestError',
+            message: 'HTTP request failed',
+            code,
+            ...(status !== undefined ? { status } : {})
+          }
+        });
         expect(JSON.stringify(consoleRecords)).not.toContain(marker);
         expect(JSON.stringify(otelRecords)).not.toContain(marker);
-        expect(JSON.stringify(consoleRecords)).toContain(code);
-        if (status) {
-          expect(JSON.stringify(consoleRecords)).toContain(String(status));
+        for (const records of [consoleRecords, otelRecords]) {
+          const log = JSON.stringify(records);
+          for (const excluded of excludedLogTokens) {
+            expect(log).not.toContain(excluded);
+          }
+          expect(log).toContain(code);
+          if (status) {
+            expect(log).toContain(String(status));
+          }
         }
       }
     }
@@ -351,5 +379,147 @@ describe('API dataset request error logging', () => {
       true
     );
     expect(errorLogs.some((item) => item.text.includes('System unexpected error'))).toBe(true);
+  });
+
+  it('contrasts real HTTP_PROXY 407 against upstream 403 through NextAPI and Yuque adapter', async () => {
+    let proxyMode: 'forward' | 'reject-407' = 'forward';
+    let proxyRequests = 0;
+    let upstreamRequests = 0;
+
+    const upstreamServer = http.createServer((_req, res) => {
+      upstreamRequests++;
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'yuque upstream forbidden' }));
+    });
+    await new Promise<void>((resolveListen) =>
+      upstreamServer.listen(0, '127.0.0.1', resolveListen)
+    );
+    const upstreamAddress = upstreamServer.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string') {
+      throw new Error('Invalid upstream server address');
+    }
+
+    const proxyServer = http.createServer((req, res) => {
+      proxyRequests++;
+      if (proxyMode === 'reject-407') {
+        res.writeHead(407, 'Proxy Authentication Required', {
+          'proxy-authenticate': 'Basic realm="instance-proxy"',
+          'content-type': 'text/plain'
+        });
+        res.end('proxy auth required');
+        return;
+      }
+
+      const target = new URL(req.url || '/', `http://127.0.0.1:${upstreamAddress.port}`);
+      const forwarded = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: upstreamAddress.port,
+          path: `${target.pathname}${target.search}`,
+          method: req.method,
+          headers: req.headers
+        },
+        (upstreamRes) => {
+          res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+          upstreamRes.pipe(res);
+        }
+      );
+      forwarded.on('error', (error) => {
+        res.writeHead(502);
+        res.end(error.message);
+      });
+      req.pipe(forwarded);
+    });
+    await new Promise<void>((resolveListen) => proxyServer.listen(0, '127.0.0.1', resolveListen));
+    const proxyAddress = proxyServer.address();
+    if (!proxyAddress || typeof proxyAddress === 'string') {
+      throw new Error('Invalid proxy server address');
+    }
+
+    const previousYuqueBaseUrl = serviceEnv.YUQUE_DATASET_BASE_URL;
+    try {
+      vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${proxyAddress.port}`);
+      vi.stubEnv('http_proxy', `http://127.0.0.1:${proxyAddress.port}`);
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+      Reflect.set(serviceEnv, 'YUQUE_DATASET_BASE_URL', `http://127.0.0.1:${upstreamAddress.port}`);
+
+      const entry = createApiEntry({
+        requestI18n: async (_ctx, fn) => fn()
+      });
+      const route = entry(async () => {
+        const api = createProviderApi('yuque', marker);
+        return runApiDatasetHttpRequest(() => api.listFiles({}));
+      });
+
+      // 1. 代理放行、上游返回 403：路由降级为 HTTP 403，仅记 1 条 warn（含结构化 error 字段）且 0 error。
+      consoleRecords.length = 0;
+      otelRecords.length = 0;
+      proxyMode = 'forward';
+      const upstreamForbiddenCtx = createNextHttpContext({
+        url: '/api/core/dataset/apiDataset/getCatalog'
+      });
+      await route(upstreamForbiddenCtx.req, upstreamForbiddenCtx.res);
+
+      expect(proxyRequests).toBe(1);
+      expect(upstreamRequests).toBe(1);
+      expect(upstreamForbiddenCtx.res.statusCode).toBe(403);
+      expect(consoleRecords.filter((item) => item.level === 'warn')).toHaveLength(1);
+      expect(consoleRecords.filter((item) => item.level === 'error')).toHaveLength(0);
+      expect(otelRecords.filter((item) => item.severityText === 'warning')).toHaveLength(1);
+      expect(otelRecords.filter((item) => item.severityText === 'error')).toHaveLength(0);
+      expect(otelRecords.find((item) => item.severityText === 'warning')?.body).toEqual({
+        __log_message: 'Yuque dataset request failed',
+        requestId: expect.any(String),
+        error: {
+          name: 'HttpRequestError',
+          message: 'HTTP request failed',
+          code: 'ERR_BAD_REQUEST',
+          status: 403
+        }
+      });
+
+      // 2. 仅改为代理返回 407：上游 0 次请求，路由保留 HTTP 500，console 与 OTel 均保留 2 条 error、0 条 warn。
+      consoleRecords.length = 0;
+      otelRecords.length = 0;
+      proxyRequests = 0;
+      upstreamRequests = 0;
+      proxyMode = 'reject-407';
+      const proxyAuthCtx = createNextHttpContext({
+        url: '/api/core/dataset/apiDataset/getCatalog'
+      });
+      await route(proxyAuthCtx.req, proxyAuthCtx.res);
+
+      expect(proxyRequests).toBe(1);
+      expect(upstreamRequests).toBe(0);
+      expect(proxyAuthCtx.res.statusCode).toBe(500);
+      expect(consoleRecords.filter((item) => item.level === 'warn')).toHaveLength(0);
+      expect(consoleRecords.filter((item) => item.level === 'error')).toHaveLength(2);
+      expect(otelRecords.filter((item) => item.severityText === 'warning')).toHaveLength(0);
+      const otelErrorRecords = otelRecords.filter((item) => item.severityText === 'error');
+      expect(otelErrorRecords).toHaveLength(2);
+      expect(otelErrorRecords[0].body).toEqual({
+        __log_message: 'Yuque dataset request failed',
+        requestId: expect.any(String),
+        error: {
+          name: 'HttpRequestError',
+          message: 'HTTP request failed',
+          code: 'ERR_BAD_REQUEST',
+          status: 407
+        }
+      });
+      expect(JSON.stringify(consoleRecords)).not.toContain(marker);
+      expect(JSON.stringify(otelRecords)).not.toContain(marker);
+    } finally {
+      Reflect.set(serviceEnv, 'YUQUE_DATASET_BASE_URL', previousYuqueBaseUrl);
+      await Promise.all([
+        new Promise<void>((resolveClose, rejectClose) =>
+          proxyServer.close((err) => (err ? rejectClose(err) : resolveClose()))
+        ),
+        new Promise<void>((resolveClose, rejectClose) =>
+          upstreamServer.close((err) => (err ? rejectClose(err) : resolveClose()))
+        )
+      ]);
+    }
   });
 });

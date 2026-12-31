@@ -86,6 +86,10 @@ describe('collection/read 外部知识库预览上游异常归一化', () => {
   );
 
   it.each([
+    [
+      '实例代理认证失败 HTTP 407',
+      { response: { status: 407, statusText: 'Proxy Authentication Required' } }
+    ],
     ['HTTP 503', { response: { status: 503, data: { msg: 'upstream unavailable' } } }],
     ['网络异常', { code: 'ECONNRESET', message: 'socket hang up' }]
   ])('上游 %s 保持原样抛出', async (_, upstreamError) => {
