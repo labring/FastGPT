@@ -1,3 +1,4 @@
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { STT_PRICE_UNITS } from '@fastgpt/global/core/ai/audio/constants';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -169,20 +170,20 @@ const rerankLimits = [
   {
     key: 'batchSize',
     min: 1,
-    label: 'config_model:rerank_batch_size',
-    tip: 'config_model:rerank_batch_size_tip'
+    label: i18nT('config_model:rerank_batch_size'),
+    tip: i18nT('config_model:rerank_batch_size_tip')
   },
   {
     key: 'maxBatchToken',
     min: 1,
-    label: 'config_model:rerank_max_batch_token',
-    tip: 'config_model:rerank_max_batch_token_tip'
+    label: i18nT('config_model:rerank_max_batch_token'),
+    tip: i18nT('config_model:rerank_max_batch_token_tip')
   },
   {
     key: 'maxToken',
     min: 1000,
-    label: 'config_model:rerank_max_token',
-    tip: 'config_model:rerank_max_token_tip'
+    label: i18nT('config_model:rerank_max_token'),
+    tip: i18nT('config_model:rerank_max_token_tip')
   }
 ] as const;
 
