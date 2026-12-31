@@ -214,3 +214,32 @@ export const getAgentDatasetParams = (
   const input = node.inputs.find((item) => item.key === NodeInputKeyEnum.datasetParams);
   return isPlainRecord(input?.value) ? input.value : undefined;
 };
+
+/**
+ * 读取工作流主模型引用（chat 节点的 aiModelId / aiModel）。
+ * 表单应用的标签过滤模型复用主模型：主模型只有旧名时按同一引用解析，
+ * 不要求用户选择没有入口的隐藏模型。
+ */
+export const getWorkflowMainModelReference = ({
+  nodes
+}: {
+  nodes: ReadonlyArray<Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>> | undefined;
+}): { modelId?: string; model?: string } => {
+  const chatNode = nodes?.find((node) => node.flowNodeType === FlowNodeTypeEnum.chatNode);
+  if (!chatNode) return {};
+  const modelId = chatNode.inputs.find((input) => input.key === NodeInputKeyEnum.aiModelId)?.value;
+  const model = chatNode.inputs.find((input) => input.key === NodeInputKeyEnum.aiModel)?.value;
+  return {
+    ...(typeof modelId === 'string' && modelId ? { modelId } : {}),
+    ...(typeof model === 'string' && model ? { model } : {})
+  };
+};
+
+/**
+ * 标签过滤模型输入是否由应用配置派生。
+ * 派生输入没有用户可选入口（不是模型选择器），缺省时复用应用主模型；
+ * 工作流检索节点上用户可选择的模型槽位不受此规则影响。
+ */
+export const isAppDerivedCollectionFilterModelInput = (input: FlowNodeInputItemType) =>
+  input.key === NodeInputKeyEnum.collectionFilterModelId &&
+  !input.renderTypeList.includes(FlowNodeInputTypeEnum.selectLLMModel);

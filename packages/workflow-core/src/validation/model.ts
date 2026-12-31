@@ -1,8 +1,10 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { collectAgentSelectedToolModelEntries } from '@fastgpt/global/common/workflow/model/agentTool';
 import {
+  getWorkflowMainModelReference,
   getWorkflowNodeModelInputs,
   findWorkflowModelReference,
+  isAppDerivedCollectionFilterModelInput,
   isWorkflowModelExpression,
   isWorkflowSystemModelInput
 } from '@fastgpt/global/common/workflow/model/parse';
@@ -46,6 +48,9 @@ export const checkWorkflowModels = ({
   templates: ReadonlyArray<Pick<FlowNodeTemplateType, 'flowNodeType' | 'inputs'>>;
 }): WorkflowDiagnostic[] => {
   const diagnostics: WorkflowDiagnostic[] = [];
+
+  // 表单应用的标签过滤模型复用主模型：主模型引用在此统一解析，派生输入缺省时不再报缺项。
+  const mainModelReference = getWorkflowMainModelReference({ nodes: document.nodes });
 
   /** 节点、Agent 参数和聊天配置共享类型与引用匹配，定位信息由各调用点提供。 */
   const checkModel = ({
@@ -227,12 +232,17 @@ export const checkWorkflowModels = ({
       for (const input of modelInputs) {
         const canonical = input.key === modelIdKey && modelIdInputs.length > 0 ? input : undefined;
         const legacy = legacyKey && input.key === legacyKey ? input : legacyInputs[0];
+        // 问题优化只认实际选择的 ID，旧名称和默认值不能掩盖未选择状态。
+        const modelId = isDatasetQueryExtension
+          ? canonical?.value
+          : (canonical?.value ?? canonical?.defaultValue);
+        const model = isDatasetQueryExtension ? undefined : (legacy?.value ?? legacy?.defaultValue);
+        // 派生输入缺省时继承主模型引用（含旧名），不再要求选择没有入口的标签模型。
+        const inheritsMainModel =
+          isAppDerivedCollectionFilterModelInput(input) && isEmptyModelValue(modelId);
         checkModel({
-          // 问题优化只认实际选择的 ID，旧名称和默认值不能掩盖未选择状态。
-          modelId: isDatasetQueryExtension
-            ? canonical?.value
-            : (canonical?.value ?? canonical?.defaultValue),
-          model: isDatasetQueryExtension ? undefined : (legacy?.value ?? legacy?.defaultValue),
+          modelId: inheritsMainModel ? mainModelReference.modelId : modelId,
+          model: inheritsMainModel ? (model ?? mainModelReference.model) : model,
           type,
           enabled,
           slotKey: modelIdKey,

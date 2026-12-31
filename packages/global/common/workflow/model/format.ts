@@ -18,7 +18,9 @@ import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
 import {
   getAgentDatasetParams,
+  getWorkflowMainModelReference,
   getWorkflowNodeModelInputs,
+  isAppDerivedCollectionFilterModelInput,
   isWorkflowModelExpression,
   isWorkflowModelSlotEnabled,
   isWorkflowSystemModelInput,
@@ -233,6 +235,9 @@ export const formatModels = ({
     return nodes;
   }
 
+  // 表单应用的标签过滤模型复用主模型：主模型引用在此统一解析，各节点不再各自兜底。
+  const mainModelReference = getWorkflowMainModelReference({ nodes });
+
   nodes.forEach((node) => {
     for (const slot of workflowSystemModelSlots) {
       const { legacyKey, modelIdKey, type, feature, defaultWhenEmpty } = slot;
@@ -270,10 +275,15 @@ export const formatModels = ({
       const fallbackLegacyModel = legacyInputs[0]?.value;
       for (const targetInput of targetInputs) {
         if (!nodeInputIsReference(targetInput) && !isDynamicModelValue(targetInput.value)) {
+          const modelId = targetInput.key === modelIdKey ? targetInput.value : undefined;
+          const model =
+            legacyKey && targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel;
+          // 派生输入缺省时继承主模型引用（含旧名），不再要求选择没有入口的标签模型。
+          const inheritsMainModel =
+            isAppDerivedCollectionFilterModelInput(targetInput) && isEmptyModelValue(modelId);
           targetInput.value = resolveModelId({
-            modelId: targetInput.key === modelIdKey ? targetInput.value : undefined,
-            model:
-              legacyKey && targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel,
+            modelId: inheritsMainModel ? mainModelReference.modelId : modelId,
+            model: inheritsMainModel ? (model ?? mainModelReference.model) : model,
             type,
             featureEnabled,
             defaultWhenEmpty,

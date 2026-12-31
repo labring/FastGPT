@@ -8,7 +8,7 @@
 - 沿用 `collectionFilterMatch` 三态：关闭 `undefined`（或 `{ logic: 'AND', mode: 'auto', conditions: [], open: false }`）；手动为既有结构化值/旧版字符串/变量引用；自动为 `{ logic: 'AND', mode: 'auto', conditions: [] }`（可带 `open`）。
 - `isActiveAutoDatasetTagFilterValue`（`mode === 'auto' && open !== false`，兼容对象与 JSON 字符串）用于 dispatch、模型槽位校验、资源收集与前端 modelData；`isAutoDatasetTagFilterValue` 仅表示带自动模式标记。
 - `formatCollectionFilterMatchParam` 对生效的自动值保留 JSON 字符串（含内嵌 `collectionFilterModelId`），对 `open: false` 返回 `undefined`。
-- `collectionFilterModelId` 只作为工作流 `datasetSearchNode` 的「标签模型」输入存在（`workflowSystemModelSlots` 的 `collection_filter` 槽位，`defaultWhenEmpty: false`）；Agent 复用主模型，知识库参数内不再维护该槽位（`workflowDatasetParamModelSlots` 只含重排与问题优化），运行时直接取主模型 `llmModel`；简易应用由检索节点输入承载，值取应用主模型 ID，旧版应用在名称解析出 modelId 后回填（`useResolveLegacyMainModelId`）。
+- `collectionFilterModelId` 只作为工作流 `datasetSearchNode` 的「标签模型」输入存在（`workflowSystemModelSlots` 的 `collection_filter` 槽位，`defaultWhenEmpty: false`）；Agent 复用主模型，知识库参数内不再维护该槽位（`workflowDatasetParamModelSlots` 只含重排与问题优化），运行时直接取主模型 `llmModel`；表单应用的标签过滤模型由隐藏输入派生（不是用户可选的模型选择器），缺省时按同一主模型引用解析（旧名 `aiModel` 同样按系统模型名称解析），服务端 `formatModels` 与前端 `checkWorkflowModels` 口径一致，不再要求选择没有入口的模型；工作流检索节点上用户可选的模型槽位仍需显式选择。
 - 多轮工具 `systemTool-agentic-search` 的 `collectionFilterMatch` 为 `hidden` 字符串入参；`collectionFilterModelId` 只内嵌在 marker 中，不写入工具 `config` 顶层或 `inputs`。
 - DAL 读契约：`DatasetCollectionTagV2Repo.listForCatalog`（可选能力，仅 Mongo 实现）返回 `{ rows, exceeded }`。`rows` 为解析后的标签定义行（最多 `limit` 行），`exceeded` 在解析之前按原始行数判定（原始行数超过 `limit` 即为 true）：脏行同样占用读取额度并计入原始行数，解析后不进入 `rows`；调用方按 `exceeded` 直接降级为无过滤，不再依赖解析后的行数长度。全量回退路径（`listByDataset`）只能按解析后的数量判断，可能低估原始规模。
 
@@ -38,7 +38,7 @@
 
 ## 5. 测试与验证结果
 
-- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（17）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（2）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（22）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（31）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（46）、`projects/app/test/pageComponents/app/detail/Edit/FormComponent/useResolveLegacyMainModelId.test.ts`（3）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
+- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（17）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（3）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（22）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（31）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（47）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
 - 门禁：`pnpm lint:diff --base upstream/main`（0 error / 0 warning）、`pnpm typecheck:test --diff upstream/main`（exit 0）、`pnpm --dir packages/workflow-core typecheck`（exit 0）、`pnpm --dir projects/app typecheck`（exit 0）、`pnpm --dir packages/dal typecheck`（exit 0）。
 
 ## 6. 已知限制
@@ -47,4 +47,4 @@
 2. 插件边界（agent-builder 的 assistant/agentic 路由）自动抽取未接入引擎 `usagePush`；引擎内两个 dispatch 路径已计费。
 3. 抽取调用未设置独立短超时，沿用 `createLLMResponse` 默认超时。
 5. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行在解析阶段已被跳过，回退路径的计数可能低估原始规模；适配时需在 OB 实现里同样补齐 `{ rows, exceeded }` 并恢复相同边界测试。建议按 P1 排入 `needs-oceanbase-adapt`。
-4. 旧版简易应用只持久化主模型名称（`aiSettings.model`），开启自动标签过滤时需要可用的 `modelId`：前端按模型目录解析旧名称后回填 `aiSettings.modelId`（`useResolveLegacyMainModelId`），名称无法解析时需在模型选择器重新指定；服务端不做旧名称回退。
+4. 旧版简易应用只持久化主模型名称（`aiSettings.model`）：标签过滤模型按同一主模型引用解析，旧名同样按系统模型名称解析；名称无法解析时仍需在模型选择器重新指定主模型。

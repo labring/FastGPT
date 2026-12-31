@@ -8,7 +8,6 @@ import { useSimpleAppSnapshots } from '../FormComponent/useSnapshots';
 import { useDebounceEffect, useMount } from 'ahooks';
 import { defaultAppSelectFileConfig } from '@fastgpt/global/core/app/constants';
 import { form2AppWorkflow, appWorkflow2Form } from './utils';
-import { useResolveLegacyMainModelId } from '../FormComponent/useResolveLegacyMainModelId';
 import PublishChannel from '../../Publish';
 import Logs from '../../Logs';
 import Edit from './Edit';
@@ -37,9 +36,6 @@ const SimpleEdit = () => {
     }
     return past[0].appForm;
   });
-
-  // 旧版应用只保存主模型名称，先解析出 modelId，自动标签过滤复用主模型时才可发布。
-  useResolveLegacyMainModelId({ appForm, setAppForm });
 
   // Init app form
   useMount(() => {

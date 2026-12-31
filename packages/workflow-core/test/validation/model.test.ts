@@ -253,6 +253,40 @@ describe('checkWorkflowModels', () => {
     expect(check(makeDocument(closedAutoFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
   });
 
+  it('inherits the main model for app derived tag filter inputs', () => {
+    const document = createWorkflowDocument({
+      nodes: [
+        {
+          nodeId: 'chat',
+          name: 'Chat',
+          flowNodeType: FlowNodeTypeEnum.chatNode,
+          inputs: [makeInput(NodeInputKeyEnum.aiModel, { value: 'gpt-4o' })],
+          outputs: []
+        },
+        {
+          nodeId: 'dataset-search',
+          name: 'Dataset search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          inputs: [
+            makeInput(NodeInputKeyEnum.datasetSelectList, { value: [{ datasetId: 'dataset' }] }),
+            makeInput(NodeInputKeyEnum.collectionFilterMatch, {
+              value: { logic: 'AND', mode: 'auto', conditions: [] }
+            }),
+            makeInput(NodeInputKeyEnum.collectionFilterModelId, {
+              renderTypeList: [FlowNodeInputTypeEnum.hidden]
+            })
+          ],
+          outputs: []
+        }
+      ]
+    });
+
+    // 派生输入没有可选入口：标签过滤模型复用主模型（含旧名），不报缺项。
+    expect(checkWorkflowModels({ document, modelData, templates: moduleTemplatesFlat })).toEqual(
+      []
+    );
+  });
+
   it('does not require a tag filter model in agent dataset params', () => {
     const inputs = [
       makeInput(NodeInputKeyEnum.aiModelId, { value: 'llm-id' }),
