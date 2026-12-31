@@ -237,11 +237,12 @@ export const dispatchDatasetSearch = async (
           filterTime?: number;
         }
       | undefined;
-    // 只选外部库时没有本地标签目录：不再加载标签模型，也不发起抽取。
+    // 只选外部库时没有本地标签目录；纯图片检索也没有可抽取的问题：两种情况都不加载标签模型、不发起抽取。
     if (
       isProVersion() &&
       isActiveAutoDatasetTagFilterValue(collectionFilterMatch) &&
-      nativeDatasetIds.length > 0
+      nativeDatasetIds.length > 0 &&
+      textQueries.length > 0
     ) {
       try {
         const modelHandle = await getTeamModelHandle({ teamId });

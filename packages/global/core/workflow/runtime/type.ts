@@ -99,7 +99,13 @@ const RuntimeCollectionFilterMatchSchema = z.object({
       tagType: z.string().optional(),
       op: z.string().optional(),
       valueMode: optionalFallbackEnum(['input', 'reference']),
-      value: z.unknown().optional()
+      value: z
+        .unknown()
+        .optional()
+        .meta({
+          description: '筛选值',
+          ...JsonValueOpenApiMeta
+        })
     })
   )
 });

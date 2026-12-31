@@ -638,6 +638,38 @@ describe('dispatchDatasetSearch', () => {
     expect(extractMetadataFilterMock).not.toHaveBeenCalled();
   });
 
+  it('skips the automatic tag filter extraction when the query has no text', async () => {
+    isProVersionMock.mockReturnValue(true);
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    // 纯图片检索没有可抽取的文本问题：不加载标签模型，也不发起抽取。
+    await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: '',
+          [NodeInputKeyEnum.datasetSearchInput]: ['https://files.example.com/query.png'],
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
+
+    expect(loadWorkflowModelResourceMock).not.toHaveBeenCalled();
+    expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+  });
+
   it('skips automatic tag filter extraction when auto mode is closed (open:false)', async () => {
     isProVersionMock.mockReturnValue(true);
     defaultSearchDatasetDataMock.mockResolvedValue({

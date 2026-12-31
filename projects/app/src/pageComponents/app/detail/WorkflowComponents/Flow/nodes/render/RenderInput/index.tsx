@@ -21,6 +21,23 @@ import {
 } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 
+/**
+ * 标签过滤的「关闭」渲染类型在画布上仍按手动/自动展示：实际开关由过滤值决定。
+ * 关闭态只是状态值，不改变控件类型，筛选与展示两处共用同一份映射。
+ */
+const resolveCollectionFilterRenderType = (input: FlowNodeInputItemType) => {
+  const rawRenderType = getSelectedInputRenderType(input);
+  if (
+    input.key !== NodeInputKeyEnum.collectionFilterMatch ||
+    rawRenderType !== FlowNodeInputTypeEnum.off
+  ) {
+    return rawRenderType;
+  }
+  return isAutoDatasetTagFilterValue(input.value)
+    ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+    : FlowNodeInputTypeEnum.datasetTagFilter;
+};
+
 const RenderList: Record<
   FlowNodeInputTypeEnum,
   | {
@@ -202,14 +219,7 @@ const RenderInput = ({
 
   const filterInputs = useMemoEnhance(() => {
     return filterProInputs.filter((input) => {
-      const rawRenderType = getSelectedInputRenderType(input);
-      const renderType =
-        input.key === NodeInputKeyEnum.collectionFilterMatch &&
-        rawRenderType === FlowNodeInputTypeEnum.off
-          ? isAutoDatasetTagFilterValue(input.value)
-            ? FlowNodeInputTypeEnum.datasetTagFilterAuto
-            : FlowNodeInputTypeEnum.datasetTagFilter
-          : rawRenderType;
+      const renderType = resolveCollectionFilterRenderType(input);
       const isDynamic = !!input.canEdit;
 
       // Agent 的过滤来源由知识库参数弹窗编辑，引用模式也不重复生成独立输入行。
@@ -244,14 +254,7 @@ const RenderInput = ({
   return (
     <>
       {filterInputs.map((input) => {
-        const rawRenderType = getSelectedInputRenderType(input);
-        const renderType =
-          input.key === NodeInputKeyEnum.collectionFilterMatch &&
-          rawRenderType === FlowNodeInputTypeEnum.off
-            ? isAutoDatasetTagFilterValue(input.value)
-              ? FlowNodeInputTypeEnum.datasetTagFilterAuto
-              : FlowNodeInputTypeEnum.datasetTagFilter
-            : (rawRenderType ?? FlowNodeInputTypeEnum.custom);
+        const renderType = resolveCollectionFilterRenderType(input) ?? FlowNodeInputTypeEnum.custom;
         const agentGeneratedDeveloperType =
           input.renderTypeList.find((type) => type !== FlowNodeInputTypeEnum.agentGenerated) ??
           FlowNodeInputTypeEnum.input;
