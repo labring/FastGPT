@@ -915,6 +915,85 @@ export const classifyModelUpstreamError = (
   return classified({ category: 'unknown', retryable: true });
 };
 
+const HTTP_CLIENT_SAFE_CODES = new Set([
+  'ERR_BAD_REQUEST',
+  'ERR_BAD_RESPONSE',
+  'ERR_CANCELED',
+  'ABORT_ERR'
+]);
+
+const MAX_DIAGNOSTIC_UPSTREAM_TOKEN_LENGTH = 64;
+const DIAGNOSTIC_UPSTREAM_TOKEN_PATTERN = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
+
+const buildNormalizedTokenSet = (
+  ...collections: ReadonlyArray<Iterable<string>>
+): ReadonlySet<string> => {
+  const normalized = new Set<string>();
+  for (const collection of collections) {
+    for (const item of collection) {
+      normalized.add(item.toLowerCase());
+      normalized.add(normalizeCodeKey(item));
+    }
+  }
+  return normalized;
+};
+
+/** 日志边界允许保留的已知上游/客户端错误码集合（复用分类器词表作为单一来源）。 */
+const KNOWN_DIAGNOSTIC_UPSTREAM_CODES = buildNormalizedTokenSet(
+  TIMEOUT_CODES,
+  TIMEOUT_ERROR_CODES,
+  NETWORK_CODES,
+  HTTP_CLIENT_SAFE_CODES,
+  QUOTA_CODES,
+  RATE_LIMIT_CODES,
+  AUTH_CODES,
+  CONTENT_BLOCK_CODES,
+  INPUT_TOO_LONG_CODES,
+  PERMISSION_CODES,
+  MODEL_NOT_FOUND_CODES,
+  NO_AVAILABLE_CHANNEL_CODES,
+  IMAGE_DOWNLOAD_FAILED_CODES,
+  INVALID_REQUEST_CODES,
+  UPSTREAM_UNAVAILABLE_CODES,
+  ['bad_response']
+);
+
+/** 日志边界允许保留的已知上游错误类型集合（复用分类器词表作为单一来源）。 */
+const KNOWN_DIAGNOSTIC_UPSTREAM_TYPES = buildNormalizedTokenSet(
+  TIMEOUT_ERROR_CODES,
+  QUOTA_CODES,
+  RATE_LIMIT_CODES,
+  AUTH_CODES,
+  CONTENT_BLOCK_TYPES,
+  INPUT_TOO_LONG_CODES,
+  PERMISSION_CODES,
+  MODEL_NOT_FOUND_CODES,
+  NO_AVAILABLE_CHANNEL_CODES,
+  INVALID_REQUEST_CODES,
+  UPSTREAM_UNAVAILABLE_CODES,
+  UPSTREAM_UNAVAILABLE_TYPES,
+  ['aiproxy_error', 'upstream_error', 'api_error', 'permission_error']
+);
+
+const sanitizeDiagnosticUpstreamToken = (
+  value: string | undefined,
+  knownTokens: ReadonlySet<string>
+): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_DIAGNOSTIC_UPSTREAM_TOKEN_LENGTH ||
+    !DIAGNOSTIC_UPSTREAM_TOKEN_PATTERN.test(trimmed)
+  ) {
+    return undefined;
+  }
+  if (knownTokens.has(trimmed.toLowerCase()) || knownTokens.has(normalizeCodeKey(trimmed))) {
+    return trimmed;
+  }
+  return undefined;
+};
+
 export type ModelUpstreamDiagnosticFields = {
   errorCategory: ModelUpstreamErrorCategory;
   retryable: boolean;
@@ -925,26 +1004,58 @@ export type ModelUpstreamDiagnosticFields = {
   upstreamType?: string;
 };
 
-/** 从模型上游错误分类结果中提取白名单脱敏诊断字段，不含密钥、请求体或未脱敏上游原文。 */
+/**
+ * 日志边界诊断字段提取器（仅做日志值脱敏，不影响内部分类、HTTP 状态与重试语义）。
+ *
+ * 完整判定表：
+ * - `errorCategory`：封闭内部枚举（非法值回退 `'unknown'`）；
+ * - `retryable`：布尔值；
+ * - `errorCode`：仅保留已登记 `ModelErrEnum`；
+ * - `retryAfterMs`：仅保留非负有限数值；
+ * - `upstreamStatus`：仅保留 100-599 整型 HTTP 状态码；
+ * - `upstreamCode` / `upstreamType`：仅保留长度 <= 64、符合单标识符格式
+ *   `^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$` 且命中已知词表的供应商/客户端码或类型；
+ * - 明确省略：任意未知或不透明的供应商字符串、纯数字业务码、超长值、含空白/控制字符/标点的值，
+ *   以及原始报错正文、请求头、密钥与用户输入。
+ */
 export const pickModelErrorDiagnosticFields = (
   classification: ModelUpstreamErrorClassification
-): ModelUpstreamDiagnosticFields => ({
-  errorCategory: classification.category,
-  retryable: classification.retryable,
-  ...(classification.errorCode !== undefined ? { errorCode: classification.errorCode } : {}),
-  ...(classification.retryAfterMs !== undefined
-    ? { retryAfterMs: classification.retryAfterMs }
-    : {}),
-  ...(classification.upstreamStatus !== undefined
-    ? { upstreamStatus: classification.upstreamStatus }
-    : {}),
-  ...(classification.upstreamCode !== undefined
-    ? { upstreamCode: classification.upstreamCode }
-    : {}),
-  ...(classification.upstreamType !== undefined
-    ? { upstreamType: classification.upstreamType }
-    : {})
-});
+): ModelUpstreamDiagnosticFields => {
+  const errorCategory = MODEL_UPSTREAM_ERROR_CATEGORIES.has(classification.category)
+    ? classification.category
+    : 'unknown';
+  const errorCode =
+    classification.errorCode !== undefined && MODEL_ERR_ENUM_VALUES.has(classification.errorCode)
+      ? classification.errorCode
+      : undefined;
+  const retryAfterMs =
+    typeof classification.retryAfterMs === 'number' &&
+    Number.isFinite(classification.retryAfterMs) &&
+    classification.retryAfterMs >= 0
+      ? classification.retryAfterMs
+      : undefined;
+  const upstreamStatus = isHttpStatus(classification.upstreamStatus)
+    ? classification.upstreamStatus
+    : undefined;
+  const upstreamCode = sanitizeDiagnosticUpstreamToken(
+    classification.upstreamCode,
+    KNOWN_DIAGNOSTIC_UPSTREAM_CODES
+  );
+  const upstreamType = sanitizeDiagnosticUpstreamToken(
+    classification.upstreamType,
+    KNOWN_DIAGNOSTIC_UPSTREAM_TYPES
+  );
+
+  return {
+    errorCategory,
+    retryable: classification.retryable,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+    ...(upstreamCode !== undefined ? { upstreamCode } : {}),
+    ...(upstreamType !== undefined ? { upstreamType } : {})
+  };
+};
 
 /**
  * 将上游模型调用异常归一化为 `ModelRequestError`：

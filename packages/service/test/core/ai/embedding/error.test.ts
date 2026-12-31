@@ -16,7 +16,8 @@ import {
   classifyModelUpstreamError,
   getModelRetryDirective,
   isFixedUpstreamModelError,
-  isModelRequestError
+  isModelRequestError,
+  pickModelErrorDiagnosticFields
 } from '@fastgpt/service/core/ai/error';
 
 vi.unmock('@fastgpt/service/common/response');
@@ -1009,6 +1010,150 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
           upstreamStatus: '400'
         })
       ).toBe(false);
+    });
+  });
+
+  describe('pickModelErrorDiagnosticFields', () => {
+    it.each([
+      {
+        label: 'PascalCase known vendor code and type',
+        raw: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          message: 'bad param'
+        }),
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'InvalidParameter',
+          upstreamType: 'BadRequest'
+        }
+      },
+      {
+        label: 'snake_case known auth code and type',
+        raw: makeApiError({
+          status: 401,
+          code: 'invalid_api_key',
+          type: 'authentication_error',
+          message: 'Invalid API key sk-secret'
+        }),
+        expected: {
+          errorCategory: 'authFailed',
+          retryable: false,
+          errorCode: ModelErrEnum.authFailed,
+          upstreamStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamType: 'authentication_error'
+        }
+      },
+      {
+        label: 'Axios ERR_BAD_REQUEST code with AIProxy upstream_error type',
+        raw: makeApiError({
+          status: 400,
+          code: 'ERR_BAD_REQUEST',
+          type: 'upstream_error',
+          message: 'bad request'
+        }),
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'ERR_BAD_REQUEST',
+          upstreamType: 'upstream_error'
+        }
+      },
+      {
+        label: 'AIProxy bad_response code and aiproxy_error type',
+        raw: makeApiError({
+          status: 429,
+          code: 'bad_response',
+          type: 'aiproxy_error',
+          message: 'rate limited'
+        }),
+        expected: {
+          errorCategory: 'rateLimited',
+          retryable: true,
+          errorCode: ModelErrEnum.rateLimited,
+          upstreamStatus: 429,
+          upstreamCode: 'bad_response',
+          upstreamType: 'aiproxy_error'
+        }
+      }
+    ])('retains known bounded upstream code/type for $label', ({ raw, expected }) => {
+      const classification = classifyModelUpstreamError(raw);
+      expect(pickModelErrorDiagnosticFields(classification)).toEqual(expected);
+    });
+
+    it('omits synthetic opaque, over-length, numeric, and malformed upstream code/type without altering classification or HTTP status', () => {
+      const opaqueCode = 'opaque_vendor_code_9f8e7d';
+      const opaqueType = 'opaque_vendor_type_4c2b1a';
+      const opaqueErr = makeApiError({
+        status: 400,
+        code: opaqueCode,
+        type: opaqueType,
+        message: 'vendor specific rejection'
+      });
+
+      const classification = classifyModelUpstreamError(opaqueErr);
+      expect(classification).toMatchObject({
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400
+      });
+
+      const diagnostic = pickModelErrorDiagnosticFields(classification);
+      expect(diagnostic).toEqual({
+        errorCategory: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400
+      });
+      expect('upstreamCode' in diagnostic).toBe(false);
+      expect('upstreamType' in diagnostic).toBe(false);
+      expect(JSON.stringify(diagnostic)).not.toContain(opaqueCode);
+      expect(JSON.stringify(diagnostic)).not.toContain(opaqueType);
+
+      const normalized = normalizeEmbeddingError(opaqueErr);
+      expect(processError({ error: normalized })).toMatchObject({
+        statusText: ModelErrEnum.invalidRequest,
+        httpStatus: 400
+      });
+
+      const malformedCases = [
+        { upstreamCode: 'a'.repeat(65), upstreamType: 'b'.repeat(65) },
+        { upstreamCode: 'invalid_api_key sk-secret', upstreamType: 'invalid_request_error\nleak' },
+        { upstreamCode: 'invalid---api---key', upstreamType: 'upstream__error' },
+        { upstreamCode: '10042', upstreamType: '400' }
+      ];
+      for (const malformed of malformedCases) {
+        const fields = pickModelErrorDiagnosticFields({
+          category: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          ...malformed
+        });
+        expect('upstreamCode' in fields).toBe(false);
+        expect('upstreamType' in fields).toBe(false);
+      }
+
+      const defensive = pickModelErrorDiagnosticFields({
+        category: 'rateLimited',
+        retryable: true,
+        errorCode: ModelErrEnum.rateLimited,
+        retryAfterMs: -1,
+        upstreamStatus: 999
+      });
+      expect(defensive).toEqual({
+        errorCategory: 'rateLimited',
+        retryable: true,
+        errorCode: ModelErrEnum.rateLimited
+      });
     });
   });
 });

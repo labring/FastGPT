@@ -318,16 +318,15 @@ describe('requestSpeech error normalization', () => {
       upstreamCode: 'invalid_voice',
       cause: apiError
     });
-    expect(mocks.logger.warn).toHaveBeenCalledWith(
-      'TTS request failed',
-      expect.objectContaining({
-        model: 'qwen-audio-3.1-tts-flash',
-        errorCategory: 'invalidRequest',
-        errorCode: ModelErrEnum.invalidRequest,
-        upstreamStatus: 400,
-        upstreamCode: 'invalid_voice'
-      })
-    );
+    expect(mocks.logger.warn).toHaveBeenCalledWith('TTS request failed', {
+      model: 'qwen-audio-3.1-tts-flash',
+      errorCategory: 'invalidRequest',
+      retryable: false,
+      errorCode: ModelErrEnum.invalidRequest,
+      upstreamStatus: 400,
+      upstreamType: 'invalid_request_error'
+    });
+    expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('invalid_voice');
     expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 

@@ -701,4 +701,44 @@ describe('createChatCompletion', () => {
     );
     expect(mockLogger.warn).not.toHaveBeenCalled();
   });
+
+  it('omits synthetic opaque upstream code/type from LLM upstream error warn log while preserving normalization', async () => {
+    const opaqueCode = 'opaque_llm_code_8d7c6b';
+    const opaqueType = 'opaque_llm_type_5a4b3c';
+    const upstreamError = Object.assign(new Error('400 Input text violates content policy.'), {
+      status: 400,
+      code: opaqueCode,
+      type: opaqueType,
+      error: {
+        code: opaqueCode,
+        type: opaqueType,
+        message: 'Input text violates content policy.'
+      }
+    });
+    const create = vi.fn().mockRejectedValue(upstreamError);
+    mockApi({ create });
+
+    const err = await createChatCompletion({
+      modelData: createModel(),
+      body: createBody()
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ModelRequestError);
+    expect(err).toMatchObject({
+      message: ModelErrEnum.contentBlocked,
+      errorCode: ModelErrEnum.contentBlocked,
+      upstreamStatus: 400,
+      cause: upstreamError
+    });
+    expect(mockLogger.warn).toHaveBeenCalledWith('LLM upstream error', {
+      model: 'gpt-4o',
+      errorCategory: 'contentModeration',
+      errorCode: ModelErrEnum.contentBlocked,
+      upstreamStatus: 400
+    });
+    const serializedWarn = JSON.stringify(mockLogger.warn.mock.calls);
+    expect(serializedWarn).not.toContain(opaqueCode);
+    expect(serializedWarn).not.toContain(opaqueType);
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
 });

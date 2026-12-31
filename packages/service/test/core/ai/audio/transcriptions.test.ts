@@ -84,7 +84,7 @@ describe('aiTranscriptions error normalization', () => {
 
   it('normalizes upstream HTTP 400 AxiosError into ModelRequestError with redacted warn log and HTTP 400 response', async () => {
     const axiosError = makeAxiosError(400, {
-      code: 'InvalidAudioParam',
+      code: 'InvalidParameter',
       message: 'unsupported sample rate'
     });
     mocks.post.mockRejectedValueOnce(axiosError);
@@ -107,7 +107,7 @@ describe('aiTranscriptions error normalization', () => {
       category: 'invalidRequest',
       retryable: false,
       upstreamStatus: 400,
-      upstreamCode: 'InvalidAudioParam',
+      upstreamCode: 'InvalidParameter',
       cause: axiosError
     });
 
@@ -118,7 +118,7 @@ describe('aiTranscriptions error normalization', () => {
         errorCategory: 'invalidRequest',
         errorCode: ModelErrEnum.invalidRequest,
         upstreamStatus: 400,
-        upstreamCode: 'InvalidAudioParam'
+        upstreamCode: 'InvalidParameter'
       })
     );
     expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('sk-stt-secret');
@@ -130,6 +130,52 @@ describe('aiTranscriptions error normalization', () => {
       httpStatus: 400
     });
     expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('omits synthetic opaque upstream code/type from STT warn logs while preserving classification and HTTP 400', async () => {
+    const opaqueCode = 'opaque_stt_code_7a6b5c';
+    const opaqueType = 'opaque_stt_type_3d2e1f';
+    const axiosError = makeAxiosError(400, {
+      code: opaqueCode,
+      type: opaqueType,
+      message: 'unsupported sample rate'
+    });
+    mocks.post.mockRejectedValueOnce(axiosError);
+
+    let caught: unknown;
+    try {
+      await aiTranscriptions({
+        model: sttModel,
+        fileStream: Readable.from(Buffer.from('audio-bytes')),
+        filename: 'sample.mp3'
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ModelRequestError);
+    expect(caught).toMatchObject({
+      message: ModelErrEnum.invalidRequest,
+      errorCode: ModelErrEnum.invalidRequest,
+      category: 'invalidRequest',
+      retryable: false,
+      upstreamStatus: 400,
+      cause: axiosError
+    });
+    expect(mocks.logger.warn).toHaveBeenCalledWith('STT request failed', {
+      model: sttModel.model,
+      errorCategory: 'invalidRequest',
+      retryable: false,
+      errorCode: ModelErrEnum.invalidRequest,
+      upstreamStatus: 400
+    });
+    const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
+    expect(serializedWarn).not.toContain(opaqueCode);
+    expect(serializedWarn).not.toContain(opaqueType);
+    expect(processError({ error: caught, url: '/api/v1/audio/transcriptions' })).toMatchObject({
+      statusText: ModelErrEnum.invalidRequest,
+      httpStatus: 400
+    });
   });
 
   it('normalizes relay 404 no available channel into ModelRequestError', async () => {

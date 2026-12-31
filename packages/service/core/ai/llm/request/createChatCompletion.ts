@@ -11,7 +11,8 @@ import { sanitizeLLMRequestRecordPayload } from '../../record/controller';
 import {
   classifyModelUpstreamError,
   isFixedUpstreamModelError,
-  ModelRequestError
+  ModelRequestError,
+  pickModelErrorDiagnosticFields
 } from '../../error';
 import { assertTeamModelRuntimeLimit } from '../../model/rateLimit';
 
@@ -71,14 +72,13 @@ export const normalizeLLMUpstreamError = ({
     return undefined;
   }
 
+  const { retryable: _retryable, ...diagnosticFields } =
+    pickModelErrorDiagnosticFields(classification);
+
   logger.warn('LLM upstream error', {
     ...(requestId ? { requestId } : {}),
     ...(model ? { model } : {}),
-    errorCategory: classification.category,
-    errorCode: classification.errorCode,
-    upstreamStatus: classification.upstreamStatus,
-    upstreamCode: classification.upstreamCode,
-    upstreamType: classification.upstreamType
+    ...diagnosticFields
   });
 
   return new ModelRequestError(classification.errorCode, {

@@ -280,13 +280,17 @@ describe('testModelConnection upstream error normalization', () => {
       rawError: makeAxiosError({
         status: 400,
         data: {
-          error: { message: 'bad parameter', code: 'invalid_param', type: 'invalid_request_error' }
+          error: {
+            message: 'bad parameter',
+            code: 'invalid_parameter',
+            type: 'invalid_request_error'
+          }
         }
       }),
       expectedCode: ModelErrEnum.invalidRequest,
       expectedCategory: 'invalidRequest',
       expectedUpstreamStatus: 400,
-      expectedUpstreamCode: 'invalid_param',
+      expectedUpstreamCode: 'invalid_parameter',
       expectedHttpStatus: 400
     },
     {
@@ -400,6 +404,59 @@ describe('testModelConnection upstream error normalization', () => {
       expect(mocks.logger.error).not.toHaveBeenCalled();
     }
   );
+
+  it('omits synthetic opaque upstream code/type from model test logs while preserving classification and HTTP 400', async () => {
+    const opaqueCode = 'opaque_vendor_code_9f8e7d';
+    const opaqueType = 'opaque_vendor_type_4c2b1a';
+    const rawError = makeAxiosError({
+      status: 400,
+      data: {
+        error: {
+          message: 'opaque upstream detail',
+          code: opaqueCode,
+          type: opaqueType
+        }
+      }
+    });
+    mocks.aiTranscriptions.mockRejectedValueOnce(rawError);
+
+    const model = createModel(ModelTypeEnum.stt);
+    let caught: unknown;
+    try {
+      await testModelConnection({ model, channelId: 12 });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ModelRequestError);
+    expect(caught).toMatchObject({
+      message: ModelErrEnum.invalidRequest,
+      errorCode: ModelErrEnum.invalidRequest,
+      category: 'invalidRequest',
+      retryable: false,
+      upstreamStatus: 400,
+      cause: rawError
+    });
+
+    expect(mocks.logger.warn).toHaveBeenCalledWith('Model connection test failed', {
+      model: model.model,
+      type: model.type,
+      channelId: 12,
+      errorCategory: 'invalidRequest',
+      retryable: false,
+      errorCode: ModelErrEnum.invalidRequest,
+      upstreamStatus: 400
+    });
+    const serializedWarn = JSON.stringify(mocks.logger.warn.mock.calls);
+    expect(serializedWarn).not.toContain(opaqueCode);
+    expect(serializedWarn).not.toContain(opaqueType);
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+
+    expect(processError({ error: caught, url: '/api/core/ai/model/test' })).toMatchObject({
+      statusText: ModelErrEnum.invalidRequest,
+      httpStatus: 400
+    });
+  });
 
   it('preserves UserError, already-normalized ModelRequestError, registered ERROR_RESPONSE keys, parent abort, and unknown errors', async () => {
     // 1. 缺少 teamId 触发本地 UserError，原样保留

@@ -16,7 +16,12 @@ import {
   inspectEmbeddingFailure,
   normalizeEmbeddingFailure
 } from './error';
-import { isFixedUpstreamModelError, isModelRequestError, pickModelRetryHeaders } from '../error';
+import {
+  isFixedUpstreamModelError,
+  isModelRequestError,
+  pickModelErrorDiagnosticFields,
+  pickModelRetryHeaders
+} from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 
 const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
@@ -315,15 +320,12 @@ async function executeGetVectors({
     model: model.model,
     inputTypes,
     inputCount: inputs.length,
-    errorCategory: classification.category,
-    retryable: classification.retryable,
-    errorCode: classification.errorCode,
-    ...(retryDirective?.retryAfterMs !== undefined
-      ? { retryAfterMs: retryDirective.retryAfterMs }
-      : {}),
-    upstreamStatus: classification.upstreamStatus,
-    upstreamCode: classification.upstreamCode,
-    upstreamType: classification.upstreamType
+    ...pickModelErrorDiagnosticFields({
+      ...classification,
+      ...(retryDirective?.retryAfterMs !== undefined
+        ? { retryAfterMs: retryDirective.retryAfterMs }
+        : {})
+    })
   };
 
   // 内容风控、无效图片、永久拉图失败等上游确定性拒绝记为 warn，仅保留白名单诊断字段，不输出原始上游错误文本。
