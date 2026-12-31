@@ -311,4 +311,77 @@ describe('readPdfByLiteParse', () => {
     expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
     expect(mockLiteParseParse).toHaveBeenCalledTimes(1);
   });
+
+  it('同一微任务先 resolve 解析结果再触发逃逸 trap 时，优先传播 trap 且跳过 free', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const {
+      handleEscapedLiteParseWasmTrap: freshHandleEscapedTrap,
+      isLiteParseWasmPoisoned: freshIsPoisoned,
+      readPdfByLiteParse: freshReadPdfByLiteParse
+    } = await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+    const escapedTrap = new WebAssembly.RuntimeError('unreachable');
+    mockLiteParseParse.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          queueMicrotask(() => {
+            resolve({ text: '', pages: [] });
+            expect(freshHandleEscapedTrap(escapedTrap)).toBe('active_parse');
+          });
+        })
+    );
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('pdf-resolve-then-trap')
+      })
+    ).rejects.toBe(escapedTrap);
+
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+    expect(freshIsPoisoned()).toBe(true);
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('next pdf')
+      })
+    ).rejects.toBeInstanceOf(WebAssembly.RuntimeError);
+    expect(mockLiteParseConstructor).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一微任务先以普通错误 reject 再触发逃逸 trap 时，优先传播 trap 且跳过 free', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const {
+      handleEscapedLiteParseWasmTrap: freshHandleEscapedTrap,
+      isLiteParseWasmPoisoned: freshIsPoisoned,
+      readPdfByLiteParse: freshReadPdfByLiteParse
+    } = await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+    const escapedTrap = new WebAssembly.RuntimeError('unreachable');
+    mockLiteParseParse.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          queueMicrotask(() => {
+            reject(new Error('parse rejected'));
+            expect(freshHandleEscapedTrap(escapedTrap)).toBe('active_parse');
+          });
+        })
+    );
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('pdf-reject-then-trap')
+      })
+    ).rejects.toBe(escapedTrap);
+
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+    expect(freshIsPoisoned()).toBe(true);
+  });
 });

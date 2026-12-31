@@ -62,12 +62,26 @@ type WorkerMessage = {
   recycleWorker?: boolean;
 };
 
+const isEscapedTrapLog = (msg: WorkerMessage, stage?: 'active_parse' | 'background'): boolean => {
+  if (msg.type !== 'log' || typeof msg.data !== 'object' || msg.data === null) return false;
+  if (!('meta' in msg.data) || typeof msg.data.meta !== 'object' || msg.data.meta === null) {
+    return false;
+  }
+  const meta = msg.data.meta;
+  if (!('eventName' in meta) || meta.eventName !== 'worker.read_file.liteparse_escaped_wasm_trap') {
+    return false;
+  }
+  if (!stage) return true;
+  return 'stage' in meta && meta.stage === stage;
+};
+
 type WorkerHarness = {
   port: MessagePort;
   messages: WorkerMessage[];
   addedUncaughtListeners: NodeJS.UncaughtExceptionListener[];
   addedUnhandledListeners: NodeJS.UnhandledRejectionListener[];
   waitForResult: () => Promise<WorkerMessage>;
+  waitForMessage: (predicate: (message: WorkerMessage) => boolean) => Promise<WorkerMessage>;
   dispose: () => void;
 };
 
@@ -93,17 +107,29 @@ const setupReadFileWorkerHarness = async (): Promise<WorkerHarness> => {
   const addedUnhandledListeners = process.listeners('unhandledRejection');
 
   const messages: WorkerMessage[] = [];
-  let resolveResult: ((message: WorkerMessage) => void) | undefined;
-  const resultPromise = new Promise<WorkerMessage>((resolve) => {
-    resolveResult = resolve;
-  });
+  const waiters: Array<{
+    predicate: (message: WorkerMessage) => boolean;
+    resolve: (message: WorkerMessage) => void;
+  }> = [];
 
   channel.port1.on('message', (message: WorkerMessage) => {
     messages.push(message);
-    if (message.type === 'success' || message.type === 'error') {
-      resolveResult?.(message);
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i].predicate(message)) {
+        const [{ resolve }] = waiters.splice(i, 1);
+        resolve(message);
+      }
     }
   });
+
+  const waitForMessage = (predicate: (message: WorkerMessage) => boolean) => {
+    const matched = messages.find(predicate);
+    if (matched) return Promise.resolve(matched);
+
+    return new Promise<WorkerMessage>((resolve) => {
+      waiters.push({ predicate, resolve });
+    });
+  };
 
   const dispose = () => {
     for (const listener of addedUncaughtListeners) {
@@ -128,7 +154,8 @@ const setupReadFileWorkerHarness = async (): Promise<WorkerHarness> => {
     messages,
     addedUncaughtListeners,
     addedUnhandledListeners,
-    waitForResult: () => resultPromise,
+    waitForResult: () => waitForMessage((msg) => msg.type === 'success' || msg.type === 'error'),
+    waitForMessage,
     dispose
   };
 };
@@ -252,11 +279,23 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
   });
 
   it('PDF.js 回退期间 FinalizationRegistry 触发二次 WASM trap 时仅告警抑制，不中断当前任务', async () => {
-    harness = await setupReadFileWorkerHarness();
+    const activeHarness = await setupReadFileWorkerHarness();
+    harness = activeHarness;
     v8.setFlagsFromString('--expose_gc');
-    const triggerGc = vm.runInNewContext('gc') as () => void;
+    const maybeGc: unknown = vm.runInNewContext('gc');
+    if (typeof maybeGc !== 'function') {
+      throw new Error('Expected V8 gc function to be exposed');
+    }
+    const triggerGc = () => {
+      maybeGc();
+    };
 
+    let resolveFinalizerRan!: () => void;
+    const finalizerRan = new Promise<void>((resolve) => {
+      resolveFinalizerRan = resolve;
+    });
     const closureRegistry = new FinalizationRegistry(() => {
+      resolveFinalizerRan();
       triggerRealWasmUnreachable();
     });
 
@@ -269,14 +308,15 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
     });
 
     mockReadPdfByPdfJs.mockImplementationOnce(async () => {
-      // 在 PDF.js 回退执行期间触发 GC，促使 FinalizationRegistry 回调在 try/catch 之外抛出 WASM trap。
+      // 在 PDF.js 回退执行期间触发 GC，由终结器信号与后台告警确认触发后再结束任务，避免固定延时抖动。
       triggerGc();
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await finalizerRan;
+      await activeHarness.waitForMessage((msg) => isEscapedTrapLog(msg, 'background'));
       return { rawText: 'pdfjs survived finalizer trap' };
     });
 
     const pdfBytes = Buffer.from('%PDF-1.4 finalizer');
-    harness.port.postMessage({
+    activeHarness.port.postMessage({
       id: 'worker-finalizer',
       extension: 'pdf',
       encoding: 'utf-8',
@@ -284,7 +324,7 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
       bufferSize: pdfBytes.byteLength
     });
 
-    const result = await harness.waitForResult();
+    const result = await activeHarness.waitForResult();
     expect(result).toMatchObject({
       id: 'worker-finalizer',
       type: 'success',
@@ -292,17 +332,7 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
       data: { rawText: 'pdfjs survived finalizer trap' }
     });
 
-    const backgroundLog = harness.messages.find(
-      (msg) =>
-        msg.type === 'log' &&
-        typeof msg.data === 'object' &&
-        msg.data !== null &&
-        'meta' in msg.data &&
-        typeof msg.data.meta === 'object' &&
-        msg.data.meta !== null &&
-        'stage' in msg.data.meta &&
-        msg.data.meta.stage === 'background'
-    );
+    const backgroundLog = activeHarness.messages.find((msg) => isEscapedTrapLog(msg, 'background'));
     expect(backgroundLog).toMatchObject({
       data: {
         level: 'warn',
@@ -314,6 +344,161 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
         }
       }
     });
+  });
+
+  it('同一微任务先 resolve 末批空页再触发 WASM trap 时，禁止污染后 free、仅回退一次并请求回收', async () => {
+    harness = await setupReadFileWorkerHarness();
+    mockLiteParseParse
+      .mockResolvedValueOnce({
+        text: 'page 1',
+        pages: [
+          {
+            pageNum: 1,
+            width: 1000,
+            height: 1000,
+            text: '',
+            textItems: [{ text: 'page 1', x: 10, y: 10, width: 50, height: 12 }]
+          }
+        ]
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            queueMicrotask(() => {
+              resolve({ text: '', pages: [] });
+              triggerRealWasmUnreachable();
+            });
+          })
+      );
+    mockReadPdfByPdfJs.mockResolvedValueOnce({
+      rawText: 'pdfjs fallback after same-microtask resolve'
+    });
+
+    const pdfBytes = Buffer.from('%PDF-1.4 resolve-then-trap');
+    harness.port.postMessage({
+      id: 'worker-resolve-trap',
+      extension: 'pdf',
+      encoding: 'utf-8',
+      buffer: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength),
+      bufferSize: pdfBytes.byteLength
+    });
+
+    const result = await harness.waitForResult();
+    expect(result).toMatchObject({
+      id: 'worker-resolve-trap',
+      type: 'success',
+      recycleWorker: true,
+      data: { rawText: 'pdfjs fallback after same-microtask resolve' }
+    });
+    expect(mockReadPdfByPdfJs).toHaveBeenCalledTimes(1);
+    // 仅第 1 批健康解析调用过 1 次 free()；第 2 批污染后禁止再调用 free()。
+    expect(mockLiteParseFree).toHaveBeenCalledTimes(1);
+    expect(harness.messages.some((msg) => isEscapedTrapLog(msg, 'active_parse'))).toBe(true);
+  });
+
+  it('同一微任务先 reject 普通错误再触发 WASM trap 时，禁止污染后 free、仅回退一次并请求回收', async () => {
+    harness = await setupReadFileWorkerHarness();
+    mockLiteParseParse.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          queueMicrotask(() => {
+            reject(new Error('parse rejected'));
+            triggerRealWasmUnreachable();
+          });
+        })
+    );
+    mockReadPdfByPdfJs.mockResolvedValueOnce({
+      rawText: 'pdfjs fallback after same-microtask reject'
+    });
+
+    const pdfBytes = Buffer.from('%PDF-1.4 reject-then-trap');
+    harness.port.postMessage({
+      id: 'worker-reject-trap',
+      extension: 'pdf',
+      encoding: 'utf-8',
+      buffer: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength),
+      bufferSize: pdfBytes.byteLength
+    });
+
+    const result = await harness.waitForResult();
+    expect(result).toMatchObject({
+      id: 'worker-reject-trap',
+      type: 'success',
+      recycleWorker: true,
+      data: { rawText: 'pdfjs fallback after same-microtask reject' }
+    });
+    expect(mockReadPdfByPdfJs).toHaveBeenCalledTimes(1);
+    expect(mockLiteParseFree).not.toHaveBeenCalled();
+    expect(harness.messages.some((msg) => isEscapedTrapLog(msg, 'active_parse'))).toBe(true);
+  });
+
+  it('空闲期触发后台 WASM trap 时，先输出告警再单独发送 recycleWorker 且不重复通知', async () => {
+    harness = await setupReadFileWorkerHarness();
+    mockLiteParseParse
+      .mockResolvedValueOnce({
+        text: 'healthy page',
+        pages: [
+          {
+            pageNum: 1,
+            width: 1000,
+            height: 1000,
+            text: '',
+            textItems: [{ text: 'healthy page', x: 10, y: 10, width: 80, height: 12 }]
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        text: '',
+        pages: []
+      });
+
+    const pdfBytes = Buffer.from('%PDF-1.4 healthy');
+    harness.port.postMessage({
+      id: 'worker-idle-trap',
+      extension: 'pdf',
+      encoding: 'utf-8',
+      buffer: pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength),
+      bufferSize: pdfBytes.byteLength
+    });
+
+    const firstResult = await harness.waitForResult();
+    expect(firstResult).toMatchObject({
+      id: 'worker-idle-trap',
+      type: 'success',
+      data: { rawText: 'healthy page\n' }
+    });
+    expect(firstResult.recycleWorker).toBeUndefined();
+
+    // 任务已回包、worker 处于空闲期时触发后台 trap，应先发告警日志再单独发 recycleWorker。
+    queueMicrotask(() => {
+      triggerRealWasmUnreachable();
+    });
+
+    const recycleMsg = await harness.waitForMessage((msg) => msg.type === 'recycleWorker');
+    expect(recycleMsg).toEqual({
+      id: 'worker-idle-trap',
+      type: 'recycleWorker'
+    });
+
+    const backgroundLogIndex = harness.messages.findIndex((msg) =>
+      isEscapedTrapLog(msg, 'background')
+    );
+    const recycleMsgIndex = harness.messages.findIndex((msg) => msg.type === 'recycleWorker');
+    expect(backgroundLogIndex).toBeGreaterThanOrEqual(0);
+    expect(backgroundLogIndex).toBeLessThan(recycleMsgIndex);
+
+    // 再次触发后台 trap 时仅记录告警，不重复发送 recycleWorker。
+    const backgroundCountBefore = harness.messages.filter((msg) =>
+      isEscapedTrapLog(msg, 'background')
+    ).length;
+    queueMicrotask(() => {
+      triggerRealWasmUnreachable();
+    });
+    await vi.waitFor(() => {
+      const count = harness!.messages.filter((msg) => isEscapedTrapLog(msg, 'background')).length;
+      expect(count).toBe(backgroundCountBefore + 1);
+    });
+    expect(harness.messages.filter((msg) => msg.type === 'recycleWorker')).toHaveLength(1);
   });
 
   it('非 WASM 异常与未加载 LiteParse 时的异常原样重新抛出，不掩盖真实线程故障', async () => {

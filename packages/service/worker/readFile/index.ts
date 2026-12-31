@@ -151,6 +151,7 @@ type ActiveReadTaskContext = {
 
 let lastWorkerId: string | undefined;
 let activeTaskContext: ActiveReadTaskContext | undefined;
+let recycleNotificationSent = false;
 
 /**
  * 拦截脱离 `parser.parse()` Promise 链的 LiteParse WASM trap（如 `queueMicrotask`、
@@ -177,6 +178,20 @@ const handleWorkerProcessError = (
       bufferSize: activeTaskContext?.bufferSize,
       error
     });
+
+    // 无在途任务可附带 recycleWorker 标记时（如空闲期终结器触发污染），必须先落告警日志再主动通知线程池回收，
+    // 避免受污染空闲线程继续接单，同时确保日志在主线程卸载监听前送达。
+    if (!activeTaskContext && !recycleNotificationSent) {
+      recycleNotificationSent = true;
+      try {
+        parentPort.postMessage({
+          id: workerId,
+          type: 'recycleWorker'
+        });
+      } catch {
+        // 忽略通道已关闭等极端发送异常，避免在进程级异常处理器内抛出二次错误。
+      }
+    }
   }
 };
 
@@ -237,34 +252,55 @@ const finishReadTask = ({
   cleanup: () => void;
   taskPromise: Promise<ReadFileResponse>;
 }) => {
+  let cleanedUp = false;
+  const runCleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    cleanup();
+  };
+
+  const postTaskResult = (
+    payload:
+      | {
+          type: 'success';
+          data: ReadFileResponse & { sourceMetadata?: MaterializedWorkerFile['metadata'] };
+        }
+      | { type: 'error'; data: unknown }
+  ) => {
+    const processingDurationMs =
+      state.processingStartedAt === undefined
+        ? undefined
+        : performance.now() - state.processingStartedAt;
+    const recycleWorker = isLiteParseWasmPoisoned();
+    if (recycleWorker) {
+      recycleNotificationSent = true;
+    }
+    // 在发回包前先退出活跃任务上下文：若本次未携带 recycleWorker，紧随其后的微任务或空闲期 trap
+    // 才能识别出“已无在途回包”并补发独立回收通知。
+    runCleanup();
+    parentPort?.postMessage({
+      id,
+      ...payload,
+      processingDurationMs,
+      // LiteParse WASM 实例受损后主动请求主线程回收当前 worker，避免残留受损内存或后续 GC 二次 trap。
+      ...(recycleWorker ? { recycleWorker: true } : {})
+    });
+  };
+
   void taskPromise
     .then((data) => {
-      const processingDurationMs =
-        state.processingStartedAt === undefined
-          ? undefined
-          : performance.now() - state.processingStartedAt;
-      parentPort?.postMessage({
-        id,
+      postTaskResult({
         type: 'success',
-        processingDurationMs,
-        // LiteParse WASM 实例受损后主动请求主线程回收当前 worker，避免残留受损内存或后续 GC 二次 trap。
-        ...(isLiteParseWasmPoisoned() ? { recycleWorker: true } : {}),
         data: state.sourceMetadata ? { ...data, sourceMetadata: state.sourceMetadata } : data
       });
     })
     .catch((error: unknown) => {
-      parentPort?.postMessage({
-        id,
+      postTaskResult({
         type: 'error',
-        data: error,
-        ...(isLiteParseWasmPoisoned() ? { recycleWorker: true } : {}),
-        processingDurationMs:
-          state.processingStartedAt === undefined
-            ? undefined
-            : performance.now() - state.processingStartedAt
+        data: error
       });
     })
-    .finally(cleanup);
+    .finally(runCleanup);
 };
 
 if (parentPort) {

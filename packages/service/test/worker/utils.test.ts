@@ -57,6 +57,9 @@ parentPort.on('message', (message) => {
       parentPort.postMessage({ id, type: 'error', data: response.data });
     });
     parentPort.postMessage({ id, type: 'loadFile', requestId: 'load-1' });
+    if (message.emitRecycleOnLoad) {
+      parentPort.postMessage({ id, type: 'recycleWorker' });
+    }
     return;
   }
 
@@ -92,6 +95,11 @@ parentPort.on('message', (message) => {
         ...(message.recycleWorker ? { recycleWorker: true } : {}),
         data: message.fail ? 'simple failure' : { payload: message.payload }
       });
+      if (typeof message.emitRecycleAfterMs === 'number') {
+        setTimeout(() => {
+          parentPort.postMessage({ id, type: 'recycleWorker' });
+        }, message.emitRecycleAfterMs);
+      }
     }, message.delayMs || 0);
     return;
   }
@@ -332,6 +340,110 @@ describe('worker/utils WorkerPool', () => {
     });
     expect(pool.workerQueue).toHaveLength(1);
     expect(pool.workerQueue[0].status).toBe('idle');
+  });
+
+  it('空闲线程主动发送独立 recycleWorker 通知时立即摘除，不受 minIdleWorkers 保留限制', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const logger = createLogger();
+    const pool = createPool<
+      { simple: true; payload: string; emitRecycleAfterMs?: number },
+      { payload: string }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      minIdleWorkers: 1,
+      idleWorkerTimeoutMs: 60_000,
+      logger
+    });
+
+    await expect(
+      pool.run({ simple: true, payload: 'first', emitRecycleAfterMs: 10 })
+    ).resolves.toEqual({ payload: 'first' });
+    expect(pool.workerQueue).toHaveLength(1);
+    const poisonedWorkerId = pool.workerQueue[0].id;
+
+    await vi.waitFor(() => expect(pool.workerQueue).toHaveLength(0));
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({
+        workerId: poisonedWorkerId,
+        reason: 'worker_recycle'
+      })
+    );
+
+    await expect(pool.run({ simple: true, payload: 'second' })).resolves.toEqual({
+      payload: 'second'
+    });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].id).not.toBe(poisonedWorkerId);
+  });
+
+  it('已派发新任务后收到独立 recycleWorker 通知时，不误杀在途任务并在任务完成后回收线程', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const logger = createLogger();
+    const pool = createPool<
+      { simple: true; payload: string } | { loadFile: true; emitRecycleOnLoad?: boolean },
+      { payload: string } | { bufferSize: number; firstByte: number }
+    >({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      logger
+    });
+
+    await expect(pool.run({ simple: true, payload: 'warm' })).resolves.toEqual({
+      payload: 'warm'
+    });
+    expect(pool.workerQueue).toHaveLength(1);
+    const originalWorkerId = pool.workerQueue[0].id;
+
+    let releaseLoadFile!: () => void;
+    const loadFileGate = new Promise<void>((resolve) => {
+      releaseLoadFile = resolve;
+    });
+    const loadFile = vi.fn(async () => {
+      await loadFileGate;
+      return {
+        buffer: new Uint8Array([42]).buffer,
+        bufferSize: 1,
+        metadata: { extension: 'txt' }
+      };
+    });
+
+    // 任务已进入 running 状态时，worker 上报独立 recycleWorker（且最终回包不携带 recycleWorker 标记）。
+    const runningTask = pool.run({ loadFile: true, emitRecycleOnLoad: true }, undefined, {
+      loadFile
+    });
+
+    await vi.waitFor(() => {
+      expect(loadFile).toHaveBeenCalledTimes(1);
+      expect(pool.workerQueue[0]?.recyclePending).toBe(true);
+    });
+    // 仍在运行的新任务不得被提前终止。
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].id).toBe(originalWorkerId);
+    expect(pool.workerQueue[0].status).toBe('running');
+    expect(logger.debug).not.toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({ workerId: originalWorkerId })
+    );
+
+    releaseLoadFile();
+    await expect(runningTask).resolves.toEqual({ bufferSize: 1, firstByte: 42 });
+    expect(pool.workerQueue).toHaveLength(0);
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Worker thread deleted',
+      expect.objectContaining({
+        workerId: originalWorkerId,
+        reason: 'worker_recycle'
+      })
+    );
+
+    // 后续任务分配全新线程执行。
+    await expect(pool.run({ simple: true, payload: 'after-recycle' })).resolves.toEqual({
+      payload: 'after-recycle'
+    });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].id).not.toBe(originalWorkerId);
   });
 
   it('回收资源线程时等待终止完成后再派发等待任务并释放预留', async () => {

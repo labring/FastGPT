@@ -225,6 +225,8 @@ type WorkerQueueItem<Props = Record<string, any>> = {
   currentTask?: WorkerRunTaskType<Props>;
   /** 线程创建时的配置版本；版本变化后完成当前任务即回收。 */
   envVersion?: string;
+  /** 线程主动上报已污染或待回收；运行中则等待当前任务完成后回收。 */
+  recyclePending?: boolean;
 };
 type WorkerResponse<T = any> = {
   id: string;
@@ -232,7 +234,7 @@ type WorkerResponse<T = any> = {
   requestId?: string;
   processingDurationMs?: number;
   recycleWorker?: boolean;
-  data: T;
+  data?: T;
 };
 
 type WorkerPoolMemoryDetails = {
@@ -1093,6 +1095,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         return;
       }
 
+      if (type === 'recycleWorker') {
+        this.handleRecycleWorkerMessage(item);
+        return;
+      }
+
       if (type === 'success' || type === 'error') {
         this.completeTask(item, {
           type,
@@ -1171,7 +1178,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     const deleteReason =
       item.envVersion !== this.workerEnvVersion
         ? 'config_change'
-        : result.recycleWorker
+        : item.recyclePending || result.recycleWorker
           ? 'worker_recycle'
           : item.tasksCompleted >= this.maxTasksPerWorker
             ? 'max_tasks'
@@ -1263,6 +1270,20 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       taskId: item.currentTask?.taskId,
       taskType: item.currentTask?.taskType
     });
+  }
+
+  /**
+   * 处理 worker 主动上报的独立回收请求（例如空闲期后台终结器触发 WASM trap）。
+   * 线程仍空闲时立即摘除，避免后续任务继续命中受损实例；
+   * 若主线程已同步派发新任务，则仅打标记等待当前在途任务完成后回收，避免误杀新任务。
+   */
+  private handleRecycleWorkerMessage(item: WorkerQueueItem<Props>) {
+    if (!this.workerQueue.includes(item)) return;
+
+    item.recyclePending = true;
+    if (item.status === 'idle') {
+      this.deleteWorker({ workerId: item.id, reason: 'worker_recycle' });
+    }
   }
 
   private handleUploadFileMessage({

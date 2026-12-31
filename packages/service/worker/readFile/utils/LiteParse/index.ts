@@ -20,6 +20,7 @@ type LiteParsePoisonState = {
 type ActiveLiteParseRun = {
   parser: LiteParseInstance;
   reject: (error: unknown) => void;
+  escapedTrap?: unknown;
 };
 
 type EscapedLiteParseWasmTrapOutcome = 'active_parse' | 'background' | 'unhandled';
@@ -76,6 +77,7 @@ export const handleEscapedLiteParseWasmTrap = (error: unknown): EscapedLiteParse
   const activeRun = activeLiteParseRun;
   markLiteParseWasmPoisoned(activeRun?.parser);
   if (activeRun) {
+    activeRun.escapedTrap = error;
     activeLiteParseRun = undefined;
     activeRun.reject(error);
     return 'active_parse';
@@ -159,28 +161,41 @@ export const readPdfByLiteParse = async ({
         const parsePromise = parser.parse(buffer);
         // 逃逸 trap 提前终止竞争后，原 parsePromise 仍可能延迟 reject；挂接空捕获避免二次 unhandledRejection。
         void Promise.resolve(parsePromise).catch(() => undefined);
-        return await Promise.race([parsePromise, escapedTrapPromise]);
+        const batchResult = await Promise.race([parsePromise, escapedTrapPromise]);
+        // 同一微任务先 resolve parsePromise 再在清理阶段触发 trap 时，Promise.race 胜者已锁定，
+        // 必须在此优先传播已接管的 trap，避免吞掉污染结果并跳过 PDF.js 回退。
+        if (activeRun?.escapedTrap !== undefined) {
+          throw activeRun.escapedTrap;
+        }
+        return batchResult;
       } catch (error) {
-        parseError = error;
-        if (isLiteParseWasmRuntimeError(error)) {
+        // 同一微任务先以普通错误 reject parsePromise 再触发 trap 时，同样优先传播本批次 trap。
+        const effectiveError = activeRun?.escapedTrap ?? error;
+        parseError = effectiveError;
+        if (isLiteParseWasmRuntimeError(effectiveError)) {
           // wasm-bindgen 模块内缓存单一 wasm 实例且 Rust panic=abort 不会执行 Drop；
           // trap 后线性内存与锁状态不可信，标记污染并强引用该 parser 阻止 GC 终结器二次进入 WASM。
           markLiteParseWasmPoisoned(parser);
         }
-        throw error;
+        throw effectiveError;
       } finally {
         if (activeRun && activeLiteParseRun === activeRun) {
           activeLiteParseRun = undefined;
         }
-        // WASM trap 后跳过 parser.free()，避免二次 trap 覆盖原始 RuntimeError。
-        if (parser && !isLiteParseWasmRuntimeError(parseError)) {
-          try {
-            parser.free();
-          } catch (freeError) {
-            if (isLiteParseWasmRuntimeError(freeError)) {
-              markLiteParseWasmPoisoned(parser);
+        // WASM 已污染或本次解析抛出 runtime trap 时禁止调用 parser.free()，
+        // 强引用当前 parser 阻止终结器重入受损 WASM 并避免二次 trap 覆盖原始 RuntimeError。
+        if (parser) {
+          if (isLiteParseWasmPoisoned() || isLiteParseWasmRuntimeError(parseError)) {
+            markLiteParseWasmPoisoned(parser);
+          } else {
+            try {
+              parser.free();
+            } catch (freeError) {
+              if (isLiteParseWasmRuntimeError(freeError)) {
+                markLiteParseWasmPoisoned(parser);
+              }
+              if (!parseError) throw freeError;
             }
-            if (!parseError) throw freeError;
           }
         }
       }
