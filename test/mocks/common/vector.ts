@@ -1,4 +1,5 @@
 import type {
+  InsertVectorControllerPropsType,
   VectorCollectionScope,
   VectorControllerType
 } from '@fastgpt/service/common/vectorDB/type';
@@ -8,7 +9,7 @@ import { vi } from 'vitest';
  * Mock Vector Controller for testing
  */
 
-export const mockVectorInsert = vi.fn(async ({ vectors }: { vectors: number[][] }) => ({
+export const mockVectorInsert = vi.fn(async ({ vectors }: InsertVectorControllerPropsType) => ({
   insertIds: vectors.map((_, i) => 'id_' + (i + 1))
 }));
 

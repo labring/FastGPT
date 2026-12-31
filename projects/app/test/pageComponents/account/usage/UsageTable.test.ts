@@ -227,14 +227,11 @@ describe('UsageTableList', () => {
 
   it('opens details with one request and uses the returned order instead of the stale summary', async () => {
     const { summary, detail, page } = await renderSummary();
-    expect(mocks.getUserUsages).toHaveBeenCalledWith(
-      expect.objectContaining({ summaryOnly: true })
-    );
+    expect(mocks.getUserUsages.mock.calls[0][0].usageId).toBeUndefined();
     mocks.getUserUsages.mockClear().mockResolvedValue({ ...page, list: [detail] });
     await clickOption('account_usage:details');
     expect(mocks.getUserUsages).toHaveBeenCalledTimes(1);
     expect(mocks.getUserUsages.mock.calls[0][0].usageId).toBe(summary.id);
-    expect(mocks.getUserUsages.mock.calls[0][0].summaryOnly).not.toBe(true);
     expect(mocks.detail).toHaveBeenCalledWith(expect.objectContaining({ usage: detail }));
   });
 
@@ -293,7 +290,7 @@ describe('UsageTableList', () => {
     expect(typeTrigger.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('exports the selected scenes and translated names for current and legacy usage records', async () => {
+  it('exports the selected scenes and translated names for system snapshots', async () => {
     await renderPage();
     await openTypeFilter();
     await clickOption('account_usage:category_dataset');
@@ -316,15 +313,13 @@ describe('UsageTableList', () => {
     expect(body.title).toBe(
       'common:user.Time,account_usage:member,account_usage:category_scene,account_usage:related_object,account_usage:token_length,account_usage:total_points'
     );
-    expect(body.appNameMap).toMatchObject({
+    expect(body.objectMap).toMatchObject({
       'common:support.wallet.usage.Optimize Prompt': '提示词优化',
       'common:support.wallet.usage.Code Copilot': 'common:support.wallet.usage.Code Copilot',
       'account_usage:pdf_enhanced_parse': 'account_usage:pdf_enhanced_parse',
       'common:core.app.Question Guide': 'common:core.app.Question Guide',
-      'core.app.Question Guide': 'common:core.app.Question Guide',
       'common:support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
-      'support.wallet.usage.Whisper': 'common:support.wallet.usage.Whisper',
-      'core.dataset.training.Auto mode': 'common:core.dataset.training.Auto mode'
+      'common:core.dataset.training.Auto mode': 'common:core.dataset.training.Auto mode'
     });
   });
 
@@ -501,29 +496,38 @@ describe('UsageTableList', () => {
   });
 
   it.each([
-    ['Legacy App', 'Legacy App'],
-    ['core.dataset.training.Auto mode', 'common:core.dataset.training.Auto mode']
-  ])('shows the legacy object %s with an unknown source', async (appName, expected) => {
-    mocks.getUserUsages.mockResolvedValue({
-      list: [
-        {
-          id: '68ee0bd23d17260b7829b139',
-          time: new Date('2026-11-01T00:00:00.000Z'),
-          appName,
-          source: UNKNOWN_ENUM_VALUE,
-          totalPoints: 3,
-          list: [],
-          sourceMember: { name: 'Member A', status: TeamMemberStatusEnum.active }
-        }
-      ],
-      total: 1,
-      context: contextFor({ type: 'member', ids: [] }, true)
-    });
+    ['common:support.wallet.usage.Optimize Prompt', true, '提示词优化'],
+    [
+      'common:support.wallet.usage.Optimize Prompt',
+      false,
+      'common:support.wallet.usage.Optimize Prompt'
+    ]
+  ] as const)(
+    'renders a snapshot according to the system flag %s %s',
+    async (relatedObjectName, relatedObjectNameIsKey, expected) => {
+      mocks.getUserUsages.mockResolvedValue({
+        list: [
+          {
+            id: '68ee0bd23d17260b7829b139',
+            time: new Date('2026-11-01T00:00:00.000Z'),
+            appName: 'Old label',
+            relatedObjectName,
+            relatedObjectNameIsKey,
+            source: UNKNOWN_ENUM_VALUE,
+            totalPoints: 3,
+            list: [],
+            sourceMember: { name: 'Member A', status: TeamMemberStatusEnum.active }
+          }
+        ],
+        total: 1,
+        context: contextFor({ type: 'member', ids: [] }, true)
+      });
 
-    await renderPage();
-    expect(document.body.textContent).toContain('common:UnKnow');
-    expect(document.body.textContent).toContain(expected);
-  });
+      await renderPage();
+      expect(document.body.textContent).not.toContain('Old label');
+      expect(document.body.textContent).toContain(expected);
+    }
+  );
 
   it('deduplicates single-scene categories in the type filter trigger', async () => {
     await renderPage();

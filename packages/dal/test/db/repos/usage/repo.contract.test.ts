@@ -5,7 +5,7 @@ import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -59,6 +59,37 @@ const buildRecentDate = (daysAgo: number, isoTimeSuffix = 'T12:00:00.000Z'): Dat
   return new Date(`${dayStr}${isoTimeSuffix}`);
 };
 
+const appUsage = (source: 'api' | 'fastgpt' = 'api', appId = createEntityId()) =>
+  ({
+    appId,
+    usageCategory: 'appRun',
+    usageScene: 'appUsage',
+    sourceChannel: source === 'api' ? 'api' : 'web',
+    source,
+    relatedObjectId: appId,
+    relatedObjectType: 'app'
+  }) as const;
+const trainingUsage = (datasetId = createEntityId()) =>
+  ({
+    datasetId,
+    usageCategory: 'dataset',
+    usageScene: 'training',
+    sourceChannel: 'internal',
+    source: 'training',
+    relatedObjectId: datasetId,
+    relatedObjectType: 'dataset'
+  }) as const;
+const evaluationUsage = () =>
+  ({
+    appId: createEntityId(),
+    usageCategory: 'evaluation',
+    usageScene: 'evaluation',
+    sourceChannel: 'internal',
+    source: 'evaluation',
+    relatedObjectId: createEntityId(),
+    relatedObjectType: 'evaluation'
+  }) as const;
+
 const buildLegacyUsageSchema = () =>
   new Schema(
     {
@@ -111,12 +142,11 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
     ]);
   });
 
-  it('normalizes historical numeric strings, ObjectId fields, legacy list JSON, narrow views, and timezone validation', () => {
+  it('reads numeric totals and normalized IDs, excludes embedded lists, and validates timezones', () => {
     const id = createEntityId();
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const appId = createEntityId();
-    const modelOid = new Types.ObjectId('507F1F77BCF86CD799439011');
     const time = buildRecentDate(5);
 
     const parsed = UsageDomainReadSchema.parse({
@@ -125,35 +155,12 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
       tmbId: new Types.ObjectId(tmbId),
       source: UsageSourceEnum.api,
       appName: null,
-      totalPoints: '12.5',
+      totalPoints: 12.5,
       time,
       appId: appId.toUpperCase(),
       skillId: null,
       datasetId: undefined,
-      list: [
-        {
-          moduleName: null,
-          amount: '3.25',
-          itemType: 9999,
-          modelId: modelOid,
-          model: '',
-          inputTokens: '100',
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheCreationTokens: '20',
-          duration: 0,
-          sttBilling: 'legacy-extra-stripped'
-        },
-        {
-          moduleName: 'Legacy model name',
-          amount: 1,
-          itemType: UsageItemTypeEnum.training_qa,
-          modelId: 'Text-Embedding-3-Small',
-          tokens: 55
-        },
-        null,
-        'corrupted-list-entry'
-      ]
+      list: [{ moduleName: 'Ignored', amount: 12.5 }]
     });
 
     expect(parsed).toEqual({
@@ -164,60 +171,13 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
       appName: '',
       totalPoints: 12.5,
       time,
-      appId,
-      list: [
-        {
-          moduleName: '',
-          amount: 3.25,
-          modelId: '507f1f77bcf86cd799439011',
-          model: '',
-          inputTokens: 100,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheCreationTokens: 20,
-          duration: 0
-        },
-        {
-          moduleName: 'Legacy model name',
-          amount: 1,
-          itemType: UsageItemTypeEnum.training_qa,
-          modelId: 'Text-Embedding-3-Small',
-          tokens: 55
-        }
-      ]
+      appId
     });
     expect(parsed).not.toHaveProperty('skillId');
     expect(parsed).not.toHaveProperty('datasetId');
 
-    // 首尾空白十进制数字串（含制表符/换行）与负零应正确归一化
-    expect(
-      UsageDomainReadSchema.parse({
-        _id: id,
-        teamId,
-        tmbId,
-        source: UsageSourceEnum.api,
-        appName: 'Trimmed',
-        totalPoints: ' \t12.5\n ',
-        time
-      }).totalPoints
-    ).toBe(12.5);
-    expect(
-      Object.is(
-        UsageDomainReadSchema.parse({
-          _id: id,
-          teamId,
-          tmbId,
-          source: UsageSourceEnum.api,
-          appName: 'NegZero',
-          totalPoints: ' -0.0 ',
-          time
-        }).totalPoints,
-        0
-      )
-    ).toBe(true);
-
-    // 非十进制字面量、非有限数值与溢出十进制串必须被严格拒绝（与 Mongo 聚合对称）
     for (const invalidPoints of [
+      '12.5',
       '0x10',
       '0b10',
       '0o10',
@@ -286,7 +246,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
         source: UsageSourceEnum.api,
         appName: 'Exported',
         time,
-        totalPoints: '4.5',
+        totalPoints: 4.5,
         appId: 'corrupted-ignored-in-narrow-export-view'
       })
     ).toEqual({
@@ -503,7 +463,7 @@ describe('UsageRepository Phase 1A purity, schema & OceanBase guards', () => {
       for (const badTx of [wrongDialect.session, wrongDatasource.session]) {
         await expect(
           repo.create({
-            data: { teamId: validId, tmbId: validId, source: UsageSourceEnum.api, totalPoints: 0 },
+            data: { teamId: validId, tmbId: validId, ...appUsage(), totalPoints: 0 },
             tx: badTx
           })
         ).rejects.toThrow(DbConfigurationError);
@@ -659,9 +619,9 @@ describe('UsageRepository legacy upgrade & index parity', () => {
         teamId: legacyTeamId.toHexString(),
         tmbId: legacyTmbId.toHexString(),
         appName: 'Legacy App',
-        totalPoints: 12.5,
-        list: [{ moduleName: 'Legacy Item', amount: 12.5 }]
+        totalPoints: 12.5
       });
+      expect(page.list[0]).not.toHaveProperty('list');
     } finally {
       await harness.close();
     }
@@ -711,14 +671,13 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         _id: fixedId,
         teamId: teamId.toUpperCase(),
         tmbId: tmbId.toUpperCase(),
-        appId: appId.toUpperCase(),
         appName: 'Created App',
-        source: UsageSourceEnum.api,
+        ...appUsage('api', appId.toUpperCase()),
         totalPoints: 2.5,
         time: explicitTime
       }
     });
-    expect(created).toEqual({
+    expect(created).toMatchObject({
       _id: fixedId,
       teamId,
       tmbId,
@@ -733,7 +692,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     if (ctx.dialect === 'mongo') {
       const rawDoc = await getUsageModel().collection.findOne({ _id: new Types.ObjectId(fixedId) });
       expect(rawDoc?.time).toEqual(explicitTime);
-      expect(rawDoc?.list).toEqual([]);
+      expect(rawDoc).not.toHaveProperty('list');
       expect(rawDoc?.__v).toBe(0);
     } else {
       const rawRow = await getOceanBaseDb()
@@ -752,7 +711,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: fixedId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.api,
+          ...appUsage(),
           totalPoints: 1
         }
       })
@@ -766,7 +725,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         teamId,
         tmbId,
         appName: `Batch ${index}`,
-        source: UsageSourceEnum.training,
+        ...trainingUsage(),
         totalPoints: 0,
         trainingCollectionId: createEntityId(),
         time: explicitTime
@@ -779,64 +738,8 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       const sampleBulkDoc = await getUsageModel().collection.findOne({
         _id: new Types.ObjectId(bulkIds[0])
       });
-      expect(sampleBulkDoc?.list).toEqual([]);
+      expect(sampleBulkDoc).not.toHaveProperty('list');
       expect(sampleBulkDoc?.__v).toBe(0);
-
-      // 对照旧 Mongoose UsageSchema 默认落盘样本：单条与批量写入均保持 list: [] 与 __v: 0 形状一致
-      const legacyModelName = `LegacyShapeProbe_${fixedId}`;
-      const legacyShapeModel = getUsageModel().db.model(
-        legacyModelName,
-        buildLegacyUsageSchema(),
-        UsageCollectionName
-      );
-      const [legacyCreated] = await legacyShapeModel.create([
-        {
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          source: UsageSourceEnum.api,
-          totalPoints: 2.5
-        }
-      ]);
-      const legacyInserted = await legacyShapeModel.insertMany([
-        {
-          teamId: new Types.ObjectId(teamId),
-          tmbId: new Types.ObjectId(tmbId),
-          source: UsageSourceEnum.training,
-          totalPoints: 0
-        }
-      ]);
-      const dalCreated = await repo.create({
-        data: {
-          teamId,
-          tmbId,
-          source: UsageSourceEnum.api,
-          totalPoints: 2.5
-        }
-      });
-      const [dalBulkId] = await repo.createMany({
-        items: [
-          {
-            teamId,
-            tmbId,
-            source: UsageSourceEnum.training,
-            totalPoints: 0
-          }
-        ]
-      });
-      const [rawLegacyCreated, rawLegacyBulk, rawDalCreated, rawDalBulk] = await Promise.all([
-        getUsageModel().collection.findOne({ _id: legacyCreated._id }),
-        getUsageModel().collection.findOne({ _id: legacyInserted[0]._id }),
-        getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalCreated._id) }),
-        getUsageModel().collection.findOne({ _id: new Types.ObjectId(dalBulkId) })
-      ]);
-      expect(Object.keys(rawDalCreated ?? {}).sort()).toEqual(
-        Object.keys(rawLegacyCreated ?? {}).sort()
-      );
-      expect(Object.keys(rawDalBulk ?? {}).sort()).toEqual(Object.keys(rawLegacyBulk ?? {}).sort());
-      expect(rawDalCreated?.list).toEqual(rawLegacyCreated?.list);
-      expect(rawDalBulk?.list).toEqual(rawLegacyBulk?.list);
-      expect(rawDalCreated?.__v).toBe(rawLegacyCreated?.__v);
-      expect(rawDalBulk?.__v).toBe(rawLegacyBulk?.__v);
     } else {
       const sampleRow = await getOceanBaseDb()
         .selectFrom(UsageTableName)
@@ -855,7 +758,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             data: {
               teamId: rollbackTeamId,
               tmbId,
-              source: UsageSourceEnum.evaluation,
+              ...evaluationUsage(),
               totalPoints: 0
             },
             tx
@@ -1097,7 +1000,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: unclaimedId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.training,
+            ...trainingUsage(),
             totalPoints: 0,
             time: initialTime
           }
@@ -1107,7 +1010,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: alreadyClaimedId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.training,
+            ...trainingUsage(),
             trainingCollectionId: createEntityId(),
             totalPoints: 0,
             time: initialTime
@@ -1118,7 +1021,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: nonZeroId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.training,
+            ...trainingUsage(),
             totalPoints: 0.5,
             time: initialTime
           }
@@ -1128,7 +1031,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: wrongSourceId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 0,
             time: initialTime
           }
@@ -1138,8 +1041,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: matchingDatasetId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.training,
-            datasetId,
+            ...trainingUsage(datasetId),
             totalPoints: 0,
             time: initialTime
           }
@@ -1383,7 +1285,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: decimalId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.training,
+            ...trainingUsage(),
             totalPoints: 10.25,
             time: initialTime
           }
@@ -1405,7 +1307,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: idOnlyBillId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 10,
             time: initialTime
           }
@@ -1415,7 +1317,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: occurredAtBillId,
             teamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 5,
             time: initialTime
           }
@@ -1536,7 +1438,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       items: Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 }, () => ({
         teamId,
         tmbId,
-        source: UsageSourceEnum.api,
+        ...appUsage(),
         totalPoints: 1,
         time: initialTime
       }))
@@ -1583,7 +1485,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       items: Array.from({ length: count }, () => ({
         teamId: teamA,
         tmbId,
-        source: UsageSourceEnum.training,
+        ...trainingUsage(),
         totalPoints: 0
       }))
     });
@@ -1591,7 +1493,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       data: {
         teamId: teamB,
         tmbId,
-        source: UsageSourceEnum.training,
+        ...trainingUsage(),
         totalPoints: 0
       }
     });
@@ -1761,7 +1663,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
   );
 
   (backend.dialect === 'mongo' ? it : it.skip)(
-    'intersects categories and legacy sources across team list, count, export and dashboard',
+    'intersects categories and source channels across team list, count, export and dashboard',
     async () => {
       const repo = injectRepo(UsageRepoToken);
       if (!supportsUsageDetails(repo)) throw new Error('Missing usage detail support');
@@ -1779,7 +1681,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       const platformId = createEntityId();
       await repo.createMany({
         items: [
-          { ...team, tmbId, totalPoints: 1 },
+          { ...team, ...appUsage('fastgpt', appId), tmbId, totalPoints: 1, totalTokens: 0 },
           {
             ...team,
             usageCategory: 'appRun',
@@ -1822,7 +1724,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       const classified = repo.withCategoryFilter?.({
         category: 'appRun',
         scenes: ['appUsage'],
-        legacySources: [UsageSourceEnum.fastgpt]
+        sourceChannel: 'web'
       });
       if (!classified) throw new Error('Missing classified usage queries');
       const page = await classified.findTeamPage({ ...filter, limit: 10, offset: 0 });
@@ -1909,6 +1811,23 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       expect(await repo.hasPlatformTitle({ usageId: 'invalid' })).toBe(false);
       expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
       expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
+      // 脏数据即使带着团队 ID，也不能把平台消费暴露给团队或作为可扣费对象。
+      await getUsageModel().collection.updateOne(
+        { _id: new Types.ObjectId(platformId) },
+        { $set: { teamId: new Types.ObjectId(teamId) } }
+      );
+      expect(await repo.findTeamUsage({ teamId, usageId: platformId })).toBeNull();
+      expect(await repo.listOwnersByIds({ usageIds: [platformId] })).toEqual([]);
+      expect((await repo.findTeamPage({ ...filter, limit: 10, offset: 0 })).total).toBe(3);
+      expect((await repo.findTeamExportPage({ ...filter, limit: 10 })).items).toHaveLength(3);
+      expect(
+        await repo.aggregateTeamDashboardPoints({ ...filter, granularity: 'day', timezone: 'UTC' })
+      ).toMatchObject([{ totalPoints: 7 }]);
+      expect(
+        await repo.bulkIncrementPoints({
+          items: [{ usageId: platformId, teamId, totalPointsDelta: 1 }]
+        })
+      ).toBe(0);
       const adminPoints = await repo.aggregateAdminCostPoints({
         startTime: new Date(time.getTime() - 1000),
         timezone: 'UTC',
@@ -1918,7 +1837,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   );
 
-  it('paginates team usages with PaginationPageSizeLimit, legacy list/Decimal128 compat, keyset export cursor resilience, and index explain', async () => {
+  it('paginates team usages with PaginationPageSizeLimit, header-only reads and Decimal128, keyset export cursor resilience, and index explain', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbA = createEntityId();
@@ -1960,7 +1879,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           tmbId: new Types.ObjectId(tmbB),
           source: UsageSourceEnum.fastgpt,
           appName: 'App.[Alpha] Pro',
-          totalPoints: '2.5',
+          totalPoints: 2.5,
           time: insideTime
         },
         {
@@ -2118,9 +2037,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         totalPoints: 3
       });
       expect(pageInTx.list[3].totalPoints).toBe(1.5);
-      expect(pageInTx.list[3].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
-      ]);
+      expect(pageInTx.list[3]).not.toHaveProperty('list');
     } else {
       // SQL DOUBLE NULL 归约为 0，故 corruptedPointsId 在 DomainRead 中也合法，仅 corruptedTmbId 被 Warn & Skip
       expect(pageInTx.list.map((row) => row._id)).toEqual([
@@ -2137,9 +2054,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         totalPoints: 3
       });
       expect(pageInTx.list[4].totalPoints).toBe(1.5);
-      expect(pageInTx.list[4].list).toEqual([
-        { moduleName: 'Legacy Chat', amount: 1.5, inputTokens: 100, cacheReadTokens: 0 }
-      ]);
+      expect(pageInTx.list[4]).not.toHaveProperty('list');
     }
 
     // 验证空来源 [] 与 scope: none 严格短路返回 0
@@ -2243,7 +2158,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       const classified = repo.withCategoryFilter?.({
         category: 'appRun',
         scenes: ['appUsage'],
-        legacySources: [UsageSourceEnum.api]
+        sourceChannel: 'api'
       });
       if (!classified) throw new Error('Missing classified usage queries');
       const categorized = {
@@ -2295,7 +2210,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             _id: claimableTrainingId,
             teamId,
             tmbId: tmbA,
-            source: UsageSourceEnum.training,
+            ...trainingUsage(),
             appName: 'Claimable Training Bill',
             totalPoints: 0,
             time: insideTime
@@ -2303,7 +2218,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           ...Array.from({ length: 20 }, () => ({
             teamId: otherTeamId,
             tmbId: createEntityId(),
-            source: UsageSourceEnum.fastgpt,
+            ...appUsage('fastgpt'),
             appName: 'Other Team',
             totalPoints: 1,
             time: insideTime
@@ -2312,7 +2227,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           ...Array.from({ length: 60 }, () => ({
             teamId: createEntityId(),
             tmbId: createEntityId(),
-            source: UsageSourceEnum.fastgpt,
+            ...appUsage('fastgpt'),
             appName: 'Older Noise',
             totalPoints: 1,
             time: olderNoiseTime
@@ -2588,7 +2503,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             {
               teamId,
               tmbId,
-              source: UsageSourceEnum.api,
+              ...appUsage(),
               appName: 'Dash',
               totalPoints: 10,
               time: prevMonthStartPlus8
@@ -2596,7 +2511,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             {
               teamId,
               tmbId,
-              source: UsageSourceEnum.api,
+              ...appUsage(),
               appName: 'Dash',
               totalPoints: 2.5,
               time: prevMonthDay1EndPlus8
@@ -2604,7 +2519,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             {
               teamId,
               tmbId,
-              source: UsageSourceEnum.fastgpt,
+              ...appUsage('fastgpt'),
               appName: 'Dash',
               totalPoints: 20,
               time: prevMonthDay2StartPlus8
@@ -2612,7 +2527,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             {
               teamId,
               tmbId,
-              source: UsageSourceEnum.fastgpt,
+              ...appUsage('fastgpt'),
               appName: 'Dash',
               totalPoints: 5.9,
               time: prevMonthDay2MidPlus8
@@ -2732,14 +2647,14 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           {
             teamId: dstTeamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 7,
             time: tBeforeDstEnd
           },
           {
             teamId: dstTeamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 11,
             time: tAfterDstEnd
           }
@@ -2783,14 +2698,14 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           {
             teamId: dstTeamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 7,
             time: tBeforeDstStart
           },
           {
             teamId: dstTeamId,
             tmbId,
-            source: UsageSourceEnum.api,
+            ...appUsage(),
             totalPoints: 11,
             time: tAfterDstStart
           }
@@ -2860,7 +2775,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     }
   });
 
-  it('preserves default predicates and nullable source handling (Mongo three-state vs OceanBase two-state)', async () => {
+  it('includes missing fields and preserves nullable source handling (Mongo three-state vs OceanBase two-state)', async () => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
@@ -2871,7 +2786,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const dateEnd = new Date(`${bucketDayStr}T23:59:59.999Z`);
 
     const numThreeId = new Types.ObjectId();
-    const strSevenId = new Types.ObjectId();
+    const zeroId = new Types.ObjectId();
     const numZeroId = new Types.ObjectId();
     const missingAppNameId = new Types.ObjectId();
     const missingSourceId = new Types.ObjectId();
@@ -2889,12 +2804,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           time: bucketTime
         },
         {
-          _id: strSevenId,
+          _id: zeroId,
           teamId: new Types.ObjectId(teamId),
           tmbId: new Types.ObjectId(tmbId),
           source: UsageSourceEnum.api,
-          appName: 'String 7',
-          totalPoints: '7',
+          appName: 'Other zero',
+          totalPoints: 0,
           time: bucketTime
         },
         {
@@ -2958,7 +2873,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         granularity: 'day'
       });
       expect(baselineTeamAgg?.totalPoints).toBe(3);
-      expect(teamBuckets).toEqual([{ date: dateStart, totalPoints: 3 }]);
+      expect(teamBuckets).toEqual([{ date: dateStart, totalPoints: 18 }]);
 
       const [baselineAdminAgg] = await getUsageModel()
         .collection.aggregate([
@@ -2983,14 +2898,14 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateStart,
         dateEnd
       });
-      expect(page.total).toBe(baselineCount);
-      expect(page.list).toHaveLength(baselineCount);
+      expect(page.total).toBe(baselineCount + 2);
+      expect(page.list).toHaveLength(baselineCount + 2);
       expect(page.list[0]).toMatchObject({
         _id: nullSourceId.toHexString(),
         source: UNKNOWN_ENUM_VALUE
       });
-      expect(page.list.map((item) => item._id)).not.toContain(missingAppNameId.toHexString());
-      expect(page.list.map((item) => item._id)).not.toContain(missingSourceId.toHexString());
+      expect(page.list.map((item) => item._id)).toContain(missingAppNameId.toHexString());
+      expect(page.list.map((item) => item._id)).toContain(missingSourceId.toHexString());
 
       const exportPage = await repo.findTeamExportPage({
         teamId,
@@ -2999,11 +2914,13 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         dateEnd,
         limit: 10
       });
-      expect(exportPage.items).toHaveLength(baselineCount);
+      expect(exportPage.items).toHaveLength(baselineCount + 2);
       expect(exportPage.items.map((item) => item._id)).toEqual([
         nullSourceId.toHexString(),
+        missingSourceId.toHexString(),
+        missingAppNameId.toHexString(),
         numZeroId.toHexString(),
-        strSevenId.toHexString(),
+        zeroId.toHexString(),
         numThreeId.toHexString()
       ]);
       expect(exportPage.items[0]).toMatchObject({
@@ -3141,7 +3058,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: billId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.api,
+          ...appUsage(),
           appName: 'Valid Bill',
           totalPoints: 4,
           time: sampleTime
@@ -3150,7 +3067,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: trainingBillId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.training,
+          ...trainingUsage(),
           appName: 'Valid Training',
           totalPoints: 0,
           time: sampleTime
@@ -3436,7 +3353,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
       data: {
         teamId,
         tmbId,
-        source: UsageSourceEnum.fastgpt,
+        ...appUsage('fastgpt'),
         appName: longAppName,
         totalPoints: 1.5,
         time: recentTime
@@ -3466,7 +3383,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         _id: row._id,
         teamId: largeTeamId,
         tmbId: row.tmbId,
-        source: UsageSourceEnum.fastgpt,
+        ...appUsage('fastgpt'),
         appName: 'Large Team',
         totalPoints: row.totalPoints,
         time: row.time
@@ -3554,7 +3471,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           {
             teamId: largeTeamId,
             tmbId: memberIds[0]!,
-            source: UsageSourceEnum.fastgpt,
+            ...appUsage('fastgpt'),
             appName: 'Single Resolve',
             totalPoints: 1,
             time: recentTime
@@ -3588,7 +3505,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: greekUpperId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'greek-Σ',
           totalPoints: 11,
           time: sampleTime
@@ -3597,7 +3514,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: greekFinalId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'greek-ς',
           totalPoints: 13,
           time: sampleTime
@@ -3606,7 +3523,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: greekLowerId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'greek-σ',
           totalPoints: 17,
           time: sampleTime
@@ -3615,7 +3532,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: turkishDottedId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'turkish-İ',
           totalPoints: 41,
           time: sampleTime
@@ -3624,7 +3541,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: turkishCombiningId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'turkish-i\u0307',
           totalPoints: 53,
           time: sampleTime
@@ -3633,7 +3550,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
           _id: specialCharsId,
           teamId,
           tmbId,
-          source: UsageSourceEnum.fastgpt,
+          ...appUsage('fastgpt'),
           appName: 'App.%_!\\End',
           totalPoints: 7,
           time: sampleTime
@@ -3707,7 +3624,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
               data: {
                 teamId,
                 tmbId,
-                source: UsageSourceEnum.fastgpt,
+                ...appUsage('fastgpt'),
                 appName: 'App\\1',
                 totalPoints: 2,
                 time: recentTime
@@ -3719,7 +3636,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
                 {
                   teamId,
                   tmbId,
-                  source: UsageSourceEnum.fastgpt,
+                  ...appUsage('fastgpt'),
                   appName: 'App\\\\1',
                   totalPoints: 3,
                   time: recentTime

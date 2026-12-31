@@ -107,5 +107,16 @@
   "migrations.20261229_cleanup_legacy_data.name": "تنظيف البيانات القديمة غير الصالحة",
   "migrations.20261229_cleanup_legacy_data.description": "أنشئ نسخة احتياطية ثم رقِّ جميع عمليات الكتابة، بما فيها App وPro، وأعد تشغيلها. بعد انتهاء عمليات الكتابة السابقة شغّل الترحيل من ترقية الإصدار. يُقرَّب حجم الملف (MB) وعدد الملفات لكل عملية رفع في إعدادات النظام والخطط واشتراكات الفرق. الحد الأدنى للنظام 1 والصفر يعني التوريث للخطط والاشتراكات.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "معالجة إعدادات حدود رفع الملفات",
-  "migrations.20261229_cleanup_legacy_data.result": "تم فحص {{scanned}} من السجلات وتحديث {{updated}} منها."
+  "migrations.20261229_cleanup_legacy_data.result": "تم فحص {{scanned}} من السجلات وتحديث {{updated}} منها.",
+  "migrations.20261230_migrate_usage_records.name": "ترحيل سجلات الاستخدام",
+  "migrations.20261230_migrate_usage_records.description": "أنشئ نسخة احتياطية وسوِّ الأحداث المعلقة في الإصدار السابق وأكمل التدريب والتقييم والمحادثات المرتبطة بالفواتير القديمة. حدّث App وPro وجميع عمليات الكتابة وأعد تشغيلها وأوقف العقد القديمة، ثم أوقف استعلامات الاستخدام والتصدير مؤقتًا. تبقى النسخ المضمنة ولا تُخصم النقاط مرة أخرى.",
+  "migrations.20261230_migrate_usage_records.result": "تم فحص {{scanned}} فاتورة و{{items}} بندًا مستقلًا وتحديث {{updated}} فاتورة و{{normalized}} بندًا واستخراج {{inserted}} بندًا. وُجد الشكلان في {{mixed}} فاتورة. عادت {{restored}} فاتورة للظهور بقيمة {{restoredPoints}} نقطة.",
+  "migrations.20261230_migrate_usage_records.preflight": "فحص الأحداث المعلقة والفواتير القابلة للاستئناف",
+  "migrations.20261230_migrate_usage_records.items": "فحص البنود المستقلة وتوحيدها",
+  "migrations.20261230_migrate_usage_records.bills": "تحويل الفواتير والبنود المضمنة",
+  "migrations.20261230_migrate_usage_records.validation": "التحقق من الملكية والبنود والفواتير",
+  "migrations.20261230_cleanup_usage_lists.name": "إزالة نسخ الاستخدام المضمنة",
+  "migrations.20261230_cleanup_usage_lists.description": "راجع نتائج الترحيل والفواتير التي تحتوي على كلا الشكلين وتأكد من إمكانية استعادة النسخ الاحتياطية وتحديث جميع عمليات الكتابة وإيقاف العقد القديمة. ستُحذف البنود المضمنة التي تم التحقق منها والمصفوفات الفارغة ولا يمكن التراجع تلقائيًا.",
+  "migrations.20261230_cleanup_usage_lists.result": "تمت إزالة النسخ المضمنة من {{cleaned}} فاتورة.",
+  "migrations.20261230_cleanup_usage_lists.cleanup": "التحقق من النسخ المضمنة وإزالتها"
 }

@@ -86,14 +86,13 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
     ]);
   });
 
-  it('normalizes historical modelId formats, zero cache tokens, unknown itemType, and nullish fields in ReadSchemas', () => {
+  it('reads canonical model keys, zero cache tokens, unknown itemType, and nullish fields in ReadSchemas', () => {
     const id = createEntityId();
     const teamId = createEntityId();
     const usageId = createEntityId();
-    const modelOid = new Types.ObjectId('507F1F77BCF86CD799439011');
     const time = new Date('2026-11-01T10:00:00.000Z');
 
-    const legacyObjectIdRow = UsageItemDomainReadSchema.parse({
+    const canonicalRow = UsageItemDomainReadSchema.parse({
       _id: new Types.ObjectId(id),
       teamId: new Types.ObjectId(teamId),
       usageId: new Types.ObjectId(usageId),
@@ -105,11 +104,11 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       cacheCreationTokens: null,
       inputTokens: 0,
       outputTokens: null,
-      modelId: modelOid,
+      modelId: '507f1f77bcf86cd799439011',
       model: null
     });
 
-    expect(legacyObjectIdRow).toEqual({
+    expect(canonicalRow).toEqual({
       _id: id,
       teamId,
       usageId,
@@ -120,11 +119,11 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       cacheReadTokens: 0,
       modelId: '507f1f77bcf86cd799439011'
     });
-    expect(legacyObjectIdRow).toHaveProperty('cacheReadTokens', 0);
-    expect(legacyObjectIdRow).not.toHaveProperty('cacheCreationTokens');
-    expect(legacyObjectIdRow).not.toHaveProperty('itemType');
-    expect(legacyObjectIdRow).not.toHaveProperty('outputTokens');
-    expect(legacyObjectIdRow).not.toHaveProperty('model');
+    expect(canonicalRow).toHaveProperty('cacheReadTokens', 0);
+    expect(canonicalRow).not.toHaveProperty('cacheCreationTokens');
+    expect(canonicalRow).not.toHaveProperty('itemType');
+    expect(canonicalRow).not.toHaveProperty('outputTokens');
+    expect(canonicalRow).not.toHaveProperty('model');
 
     const nonObjectIdModelRow = UsageItemDomainReadSchema.parse({
       _id: id,
@@ -160,7 +159,7 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
       UsageItemTrainingKeyReadSchema.parse({
         usageId,
         itemType: UsageItemTypeEnum.training_qa,
-        modelId: '507F1F77BCF86CD799439012',
+        modelId: '507f1f77bcf86cd799439012',
         time: 'corrupted-string-ignored-by-narrow-projection'
       })
     ).toEqual({
@@ -188,16 +187,18 @@ describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () =>
     ).toBe(false);
   });
 
-  it('allows missing models for legacy media rows but not for new chat or agent charges', () => {
-    const row = { teamId: createEntityId(), usageId: createEntityId(), name: 'model', amount: 2 };
+  it('requires models on training media and model charges, even at zero cost', () => {
+    const row = { teamId: createEntityId(), usageId: createEntityId(), name: 'model', amount: 0 };
+    expect(CreateUsageItemWriteSchema.safeParse(row).success).toBe(false);
     for (const itemType of [
       UsageItemTypeEnum.training_audioParse,
-      UsageItemTypeEnum.training_videoParse
+      UsageItemTypeEnum.training_videoParse,
+      UsageItemTypeEnum.chat,
+      UsageItemTypeEnum.agentCall
     ]) {
-      expect(CreateUsageItemWriteSchema.parse({ ...row, itemType })).toEqual({ ...row, itemType });
-    }
-    for (const itemType of [UsageItemTypeEnum.chat, UsageItemTypeEnum.agentCall]) {
       expect(CreateUsageItemWriteSchema.safeParse({ ...row, itemType }).success).toBe(false);
+      const valid = { ...row, itemType, modelId: 'm' };
+      expect(CreateUsageItemWriteSchema.parse(valid)).toEqual(valid);
     }
   });
 
@@ -400,7 +401,7 @@ describe('UsageItemRepository contract suite', () => {
           const key = {
             teamId: createEntityId(),
             usageId: createEntityId(),
-            itemType: UsageItemTypeEnum.evaluation_generateAnswer
+            itemType: UsageItemTypeEnum.evaluation_generateAnswer as const
           };
           await repo.createMany({ items: [{ ...key, name: 'generate', amount: 0 }] });
           const read = () => repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
@@ -511,7 +512,7 @@ describe('UsageItemRepository contract suite', () => {
               usageId,
               name: `Item ${index}`,
               amount: index === 0 ? 0 : index,
-              itemType: UsageItemTypeEnum.training_vector,
+              itemType: UsageItemTypeEnum.stt as const,
               inputTokens: 0,
               outputTokens: 0,
               cacheReadTokens: 0,
@@ -523,6 +524,7 @@ describe('UsageItemRepository contract suite', () => {
               teamId: teamB,
               usageId: usageIdB,
               name: 'Foreign Team Item',
+              itemType: UsageItemTypeEnum.workflowSummary,
               amount: 99
             }
           ]
@@ -603,12 +605,28 @@ describe('UsageItemRepository contract suite', () => {
         const fixedId = createEntityId();
         await repo.createMany({
           items: [
-            { _id: fixedId, teamId: teamA, usageId: usageIdsA[0]!, name: 'Unique Check', amount: 1 }
+            {
+              _id: fixedId,
+              teamId: teamA,
+              usageId: usageIdsA[0]!,
+              name: 'Unique Check',
+              itemType: UsageItemTypeEnum.workflowSummary,
+              amount: 1
+            }
           ]
         });
         await expect(
           repo.createMany({
-            items: [{ _id: fixedId, teamId: teamA, usageId: usageIdsA[0]!, name: 'Dup', amount: 1 }]
+            items: [
+              {
+                _id: fixedId,
+                teamId: teamA,
+                usageId: usageIdsA[0]!,
+                name: 'Dup',
+                itemType: UsageItemTypeEnum.workflowSummary,
+                amount: 1
+              }
+            ]
           })
         ).rejects.toThrow(DbUniqueConflictError);
       });
@@ -629,7 +647,7 @@ describe('UsageItemRepository contract suite', () => {
                   name: null,
                   amount: 'corrupted-amount',
                   itemType: UsageItemTypeEnum.training_qa,
-                  modelId: '507F1F77BCF86CD799439033',
+                  modelId: '507f1f77bcf86cd799439033',
                   time: 'not-a-date'
                 }
               }
@@ -642,7 +660,7 @@ describe('UsageItemRepository contract suite', () => {
                   name: null,
                   amount: null,
                   item_type: UsageItemTypeEnum.training_qa,
-                  model_id: '507F1F77BCF86CD799439033',
+                  model_id: '507f1f77bcf86cd799439033',
                   time: null
                 }
               }
@@ -760,7 +778,7 @@ describe('UsageItemRepository contract suite', () => {
                   duration: Decimal128.fromString('3.75'),
                   pages: Long.fromNumber(8),
                   count: Decimal128.fromString('2'),
-                  modelId: '507F1F77BCF86CD799439066'
+                  modelId: '507f1f77bcf86cd799439066'
                 }
               }
             : {
@@ -782,7 +800,7 @@ describe('UsageItemRepository contract suite', () => {
                   duration: 3.75,
                   pages: 8,
                   count: 2,
-                  model_id: '507F1F77BCF86CD799439066'
+                  model_id: '507f1f77bcf86cd799439066'
                 }
               }
         );
@@ -947,7 +965,15 @@ describe('UsageItemRepository contract suite', () => {
         await expect(
           runInTransaction(async (tx) => {
             await repo.createMany({
-              items: [{ teamId, usageId: txUsageId, name: 'Rolled Back', amount: 1 }],
+              items: [
+                {
+                  teamId,
+                  usageId: txUsageId,
+                  name: 'Rolled Back',
+                  itemType: UsageItemTypeEnum.workflowSummary,
+                  amount: 1
+                }
+              ],
               tx
             });
             throw new Error('force rollback');
@@ -1028,7 +1054,7 @@ describe('UsageItemRepository contract suite', () => {
       });
 
       it.each(['incrementOne', 'bulkIncrement'] as const)(
-        '%s matches legacy uppercase/mixed-case/ObjectId 24-hex modelId in place without splitting rows, normalizes upserts, and matches non-ID model names verbatim',
+        '%s matches normalized 24-hex keys in place, normalizes upserts, and matches named models verbatim',
         async (mode) => {
           const repo = injectRepo(UsageItemRepoToken);
           const teamId = createEntityId();
@@ -1048,32 +1074,10 @@ describe('UsageItemRepository contract suite', () => {
 
           const cases: Array<{
             label: string;
-            storedModelId: string | Types.ObjectId;
+            storedModelId: string;
             incomingModelId: string;
             expectedModelId: string;
           }> = [
-            {
-              label: 'legacy uppercase 24-hex string',
-              storedModelId: canonicalModelId.toUpperCase(),
-              incomingModelId: canonicalModelId,
-              expectedModelId: canonicalModelId
-            },
-            {
-              label: 'legacy mixed-case 24-hex string with uppercase incoming',
-              storedModelId: '507f1F77BcF86cd799439051',
-              incomingModelId: canonicalModelId.toUpperCase(),
-              expectedModelId: canonicalModelId
-            },
-            ...(ctx.dialect === 'mongo'
-              ? [
-                  {
-                    label: 'legacy BSON ObjectId',
-                    storedModelId: new Types.ObjectId(canonicalModelId),
-                    incomingModelId: canonicalModelId,
-                    expectedModelId: canonicalModelId
-                  }
-                ]
-              : []),
             {
               label: 'canonical lowercase 24-hex control',
               storedModelId: canonicalModelId,
@@ -1439,12 +1443,9 @@ describe('UsageItemRepository contract suite', () => {
               modelId,
               amount: 0.1,
               inputTokens: 1,
-              outputTokens: 0.5,
-              cacheReadTokens: 0.25,
-              cacheCreationTokens: 0.5,
-              charsLength: 1.5,
-              pages: 0.5,
-              count: 0.25,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreationTokens: 0,
               time: recentTime
             }
           ]
@@ -1470,12 +1471,12 @@ describe('UsageItemRepository contract suite', () => {
         const [fractionalRow] = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
         expect(fractionalRow?.amount).toBeCloseTo(0.4, 6);
         expect(fractionalRow?.inputTokens).toBeCloseTo(2, 6);
-        expect(fractionalRow?.outputTokens).toBeCloseTo(1, 6);
-        expect(fractionalRow?.cacheReadTokens).toBeCloseTo(1.25, 6);
-        expect(fractionalRow?.cacheCreationTokens).toBeCloseTo(1, 6);
-        expect(fractionalRow?.charsLength).toBeCloseTo(3, 6);
-        expect(fractionalRow?.pages).toBeCloseTo(1, 6);
-        expect(fractionalRow?.count).toBeCloseTo(0.75, 6);
+        expect(fractionalRow?.outputTokens).toBeCloseTo(0.5, 6);
+        expect(fractionalRow?.cacheReadTokens).toBeCloseTo(1, 6);
+        expect(fractionalRow?.cacheCreationTokens).toBeCloseTo(0.5, 6);
+        expect(fractionalRow?.charsLength).toBeCloseTo(1.5, 6);
+        expect(fractionalRow?.pages).toBeCloseTo(0.5, 6);
+        expect(fractionalRow?.count).toBeCloseTo(0.5, 6);
 
         // 2. upsertName 命中 name/time 为 null 的旧行时补齐，且不覆盖已有值
         const nullMetaUsageId = createEntityId();
@@ -1663,10 +1664,9 @@ describe('UsageItemRepository contract suite', () => {
             foreignManaged.dispose('aborted');
           }
 
-          // 5. 81,921 字节 name 及 256 字符 modelId/model 写后回读无截断
+          // 5. 81,921 字节 name 及 256 字符 modelId 写后回读无截断
           const longName = '明'.repeat(27_307);
           const longModelId = `model-${'a'.repeat(250)}`;
-          const longModel = `display-${'b'.repeat(248)}`;
           const longUsageId = createEntityId();
           await repo.createMany({
             items: [
@@ -1676,15 +1676,13 @@ describe('UsageItemRepository contract suite', () => {
                 name: longName,
                 amount: 1.25,
                 itemType: UsageItemTypeEnum.training_vector,
-                modelId: longModelId,
-                model: longModel
+                modelId: longModelId
               }
             ]
           });
           const [longRow] = await repo.listByUsageIds({ teamId, usageIds: [longUsageId] });
           expect(longRow?.name).toBe(longName);
           expect(longRow?.modelId).toBe(longModelId);
-          expect(longRow?.model).toBe(longModel);
 
           // 6. 验证 createMany 空与非空调用均仅解析一次执行器
           const activeRuntime = getDbRuntime('oceanbase');
@@ -1699,6 +1697,7 @@ describe('UsageItemRepository contract suite', () => {
                   teamId,
                   usageId: longUsageId,
                   name: 'Single Resolve',
+                  itemType: UsageItemTypeEnum.workflowSummary,
                   amount: 1
                 }
               ]
@@ -1720,7 +1719,8 @@ describe('UsageItemRepository contract suite', () => {
             teamId,
             usageId,
             name: `Explain ${idx}`,
-            itemType: UsageItemTypeEnum.training_vector,
+            itemType: UsageItemTypeEnum.training_vector as const,
+            modelId: 'embed',
             amount: idx
           }))
         });
@@ -1767,14 +1767,16 @@ describe('UsageItemRepository contract suite', () => {
                 teamId,
                 usageId: usageId2,
                 name: `Explain B ${idx}`,
-                itemType: UsageItemTypeEnum.training_vector,
+                itemType: UsageItemTypeEnum.training_vector as const,
+                modelId: 'embed',
                 amount: idx + 1
               })),
               ...Array.from({ length: 40 }, (_, idx) => ({
                 teamId: createEntityId(),
                 usageId: createEntityId(),
                 name: `Noise ${idx}`,
-                itemType: UsageItemTypeEnum.training_vector,
+                itemType: UsageItemTypeEnum.training_vector as const,
+                modelId: 'embed',
                 amount: 1
               }))
             ]
@@ -1852,7 +1854,7 @@ describe('UsageItemRepository contract suite', () => {
           const bulkScopes = Array.from({ length: 21 }, (_, index) => ({
             teamId,
             usageId: createEntityId(),
-            itemType: UsageItemTypeEnum.training_vector,
+            itemType: UsageItemTypeEnum.training_vector as const,
             modelId: index === 0 ? 'model\\a' : index === 1 ? hexModelId : `model-plain-${index}`,
             amount: index + 1
           }));
@@ -1911,7 +1913,7 @@ describe('UsageItemRepository contract suite', () => {
         }
       });
 
-      it('writes and accumulates backslash modelId/name/model losslessly under OceanBase NO_BACKSLASH_ESCAPES from an empty table', async () => {
+      it('writes and accumulates backslash modelId/name losslessly under OceanBase NO_BACKSLASH_ESCAPES from an empty table', async () => {
         if (ctx.dialect !== 'oceanbase') {
           return;
         }
@@ -2007,7 +2009,7 @@ describe('UsageItemRepository contract suite', () => {
                 await repo.bulkIncrement({ items: largeBatch, tx });
                 await repo.bulkIncrement({ items: largeBatch, tx });
 
-                // 4. createMany 写入含反斜杠 name/modelId/model，随后 incrementOne 精确累加
+                // 4. createMany 写入含反斜杠 name/modelId，随后 incrementOne 精确累加
                 await repo.createMany({
                   items: [
                     {
@@ -2016,14 +2018,13 @@ describe('UsageItemRepository contract suite', () => {
                       name: 'Created\\Name',
                       itemType: UsageItemTypeEnum.training_qa,
                       modelId: 'd\\e',
-                      model: 'Model\\Display',
                       amount: 2
                     },
                     {
                       teamId,
                       usageId: nullModelUsageId,
                       name: 'NullModel\\Row',
-                      itemType: UsageItemTypeEnum.training_vector,
+                      itemType: UsageItemTypeEnum.workflowSummary,
                       amount: 5
                     }
                   ],
@@ -2111,7 +2112,6 @@ describe('UsageItemRepository contract suite', () => {
         expect(createdRows[0]).toMatchObject({
           modelId: 'd\\e',
           name: 'Created\\Name',
-          model: 'Model\\Display',
           amount: 6
         });
 

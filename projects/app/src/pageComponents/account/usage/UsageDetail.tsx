@@ -4,17 +4,16 @@ import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
 import {
   MULTIPLE_USAGE_MODELS,
-  UsageItemTypeEnum,
   isUsageSummary,
   formatUsageType,
   channelLabels,
   chargeLabels,
-  getUsageSourceLabel
+  usageLabels
 } from '@fastgpt/global/support/wallet/usage/constants';
-import { usageTokens, getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { formatUsageObject } from './usageObject';
+import { formatUsageObject } from '@fastgpt/global/support/wallet/usage/display';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 
@@ -39,7 +38,7 @@ const ChargeCell = ({ item }: { item: Charge }) => {
     if (modelId === MULTIPLE_USAGE_MODELS && isUsageSummary(itemType))
       return t('account_usage:multiple_models');
     if (model === 'account_usage:model_unavailable') return t('account_usage:model_unavailable');
-    return model || modelId;
+    return model;
   })();
 
   return (
@@ -59,23 +58,6 @@ const ChargeCell = ({ item }: { item: Charge }) => {
   );
 };
 
-const detailTokens = (item: Charge) => {
-  const stored = item.totalTokens ?? item.tokens;
-  if (stored !== undefined) return stored;
-
-  // 已编号明细可能跨次累加，缺总量时只还原单向计量的训练向量。
-  if (item.itemType !== undefined) {
-    return item.itemType === UsageItemTypeEnum.training_vector ? usageTokens(item) : undefined;
-  }
-  // 旧明细也会补上扣费项名称，按可识别的单次调用类型计算。
-  const { chargeItem } = item;
-  return usageTokens(
-    chargeItem && isChargeKey(chargeItem)
-      ? { ...item, itemType: UsageItemTypeEnum[chargeItem] }
-      : item
-  );
-};
-
 const UsageDetail = ({
   usage,
   onClose
@@ -86,26 +68,21 @@ const UsageDetail = ({
   const { t } = useSafeTranslation();
   const fields = [
     [t('account_usage:record_id'), usage.id],
-    [t('account_usage:user_type'), formatUsageType(usage, t)],
+    [t('account_usage:user_type'), formatUsageType(usage, (key) => t(usageLabels[key]))],
     [t('account_usage:related_object'), formatUsageObject(usage, t)],
-    [
-      t('account_usage:source'),
-      usage.sourceChannel
-        ? t(channelLabels[usage.sourceChannel])
-        : t(getUsageSourceLabel(usage.source))
-    ],
+    [t('account_usage:source'), usage.sourceChannel ? t(channelLabels[usage.sourceChannel]) : '—'],
     [t('account_usage:token_length'), usage.totalTokens?.toLocaleString() ?? '—'],
     [t('account_info:ai_points'), formatNumber(usage.totalPoints)]
   ];
 
-  // 第二列按整笔记录决定。旧记录没有主单总量时，只用明细判断是否有 Token。
+  // 第二列按整笔记录决定。主单总量缺省时，只用明细决定列名。
   const showTokens =
     usage.totalPoints === 0 &&
     (usage.totalTokens !== undefined
       ? usage.totalTokens > 0
-      : usage.list.some((item) => (detailTokens(item) ?? 0) > 0));
+      : usage.list.some((item) => (item.totalTokens ?? 0) > 0));
   const secondColumn: Column = showTokens
-    ? { label: t('account_usage:token'), value: (item) => detailTokens(item)?.toLocaleString() }
+    ? { label: t('account_usage:token'), value: (item) => item.totalTokens?.toLocaleString() }
     : { label: t('account_info:ai_points'), value: (item) => formatNumber(item.amount) };
   const optionalColumns: Column[] = [
     { label: t('account_usage:input_token_length'), value: (item) => item.inputTokens },

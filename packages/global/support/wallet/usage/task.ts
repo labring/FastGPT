@@ -7,14 +7,13 @@ import {
   isUsageSummary,
   type UsageCategory,
   type UsageScene,
-  UsageItemTypeEnum as Item,
-  UsageSourceEnum
+  UsageItemTypeEnum as Item
 } from './constants';
 
 const value = z.number().nonnegative();
 const quantity = value.int();
 const modelId = z.string().trim().min(1).transform(normalizeEntityId);
-export const usageMetrics = {
+const usageMetrics = {
   amount: value,
   totalTokens: quantity.optional(),
   inputTokens: quantity.optional(),
@@ -156,9 +155,7 @@ export const PlatformUsageMeterSchema = z
     'Title requires usage'
   );
 
-/** 旧协议只覆盖已发布的 1–10 号训练和评测项，登记和结算沿用同一范围。 */
-export const isLegacyUsageItemType = (type: Item) => type <= Item.training_videoParse;
-
+// 已登记事件按序列化结果防重，追加明细保持字段顺序，避免升级后重试产生不同摘要。
 const detail = z
   .object({
     usageCategory: none,
@@ -168,8 +165,8 @@ const detail = z
     summaryId: EntityIdStringSchema.optional(),
     moduleName: z.string().min(1),
     modelId: modelId.optional(),
-    model: z.string().optional(),
-    itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' }).optional()
+    model: none,
+    itemType: strictEnum(Item, { reason: '消费写入只接受已知计费项' })
   })
   .refine(
     (row) =>
@@ -180,20 +177,20 @@ const detail = z
     'Invalid parent charge'
   )
   .transform((row, ctx) => {
-    // 直接复用已校验的明细类型，避免结算时再次解析整行。旧协议不允许携带关联对象。
-    if (row.itemType === undefined || isLegacyUsageItemType(row.itemType)) {
-      const { relatedObjectId, relatedObjectType, ...legacy } = row;
-      if (!relatedObjectId && !relatedObjectType && row.modelId !== MULTIPLE_USAGE_MODELS) {
-        const item: typeof legacy & { relatedObjectId?: never; relatedObjectType?: never } = legacy;
-        return item;
-      }
-    } else {
-      const meter = UsageMeterWriteSchema.safeParse(row);
-      if (meter.success) return Object.assign(row, meter.data);
-    }
+    const meter = UsageMeterWriteSchema.safeParse(row);
+    if (meter.success) return Object.assign(row, meter.data);
     ctx.addIssue({ code: 'custom', message: 'Invalid usage meter' });
     return z.NEVER;
   });
+
+export type UsageItemIncrement = Pick<
+  z.infer<typeof detail>,
+  Exclude<keyof typeof usageMetrics, 'amount'> | 'itemType' | 'modelId'
+> & {
+  teamId: string;
+  usageId: string;
+  totalPoints: number;
+};
 
 const aggregateItem = z
   .union([
@@ -214,22 +211,9 @@ const aggregateItem = z
   ])
   .refine((row) => UsageMeterWriteSchema.safeParse(row).success, 'Invalid aggregate meter');
 
-const usageBase = z.object({ appName: z.string(), totalPoints: value });
-const legacyUsage = usageBase.extend({
-  usageCategory: none,
-  usageScene: none,
-  relatedObjectType: none,
-  relatedObjectId: none,
-  relatedObjectName: none,
-  sourceChannel: none,
-  tmbId: EntityIdStringSchema,
-  source: strictEnum(UsageSourceEnum, { reason: '旧版消费登记仍须校验来源' }),
-  appId: EntityIdStringSchema.optional(),
-  skillId: EntityIdStringSchema.optional(),
-  datasetId: EntityIdStringSchema.optional(),
-  list: z.array(detail).optional()
-});
-// 新单不能接收不属于该业务的事件。历史单仍由旧任务协议校验。
+export const isEvaluationUsageItem = (item: Item) =>
+  item === Item.evaluation_generateAnswer || item === Item.evaluation_answerAccuracy;
+
 export const acceptsUsageItem = (
   {
     usageCategory: category,
@@ -241,8 +225,7 @@ export const acceptsUsageItem = (
   if (category === 'tts' || item === Item.tts) return category === 'tts' && item === Item.tts;
   if (category === 'stt' || item === Item.stt) return category === 'stt' && item === Item.stt;
   if (category === 'evaluation') return false;
-  if (item === Item.evaluation_generateAnswer || item === Item.evaluation_answerAccuracy)
-    return false;
+  if (isEvaluationUsageItem(item)) return false;
   // 6 复用图片解析的已发布编号。应用内按次记录，训练仍按模型聚合。
   if (item === Item.training_imageParse)
     return (
@@ -255,6 +238,20 @@ export const acceptsUsageItem = (
   return category === 'debug' || category === 'appRun';
 };
 
+/** 结算与迁移预检使用同一归属约束，累计项只能写入对应的训练或评测主单。 */
+export const acceptsUsageUpdate = (
+  owner: { usageCategory?: UsageCategory; usageScene?: UsageScene },
+  event: Exclude<SubmitUsageInput, { detailMode: 'create' }>
+) => {
+  const { usageCategory, usageScene } = owner;
+  if (!usageCategory) return false;
+  return event.items.every(({ itemType }) =>
+    event.detailMode === 'append'
+      ? acceptsUsageItem({ usageCategory, usageScene }, itemType)
+      : usageCategory === (isEvaluationUsageItem(itemType) ? 'evaluation' : 'dataset')
+  );
+};
+
 const matchesUsageTotal = ({
   list,
   totalPoints
@@ -265,26 +262,22 @@ const matchesUsageTotal = ({
   !list?.length || Math.abs(list.reduce((sum, item) => sum + item.amount, 0) - totalPoints) <= 1e-8;
 
 const usage = z
-  .union([
-    usageBase
-      .extend({
-        tmbId: EntityIdStringSchema.optional(),
-        list: z
-          .array(
-            z.object({ moduleName: z.string().min(1), amount: value }).and(UsageMeterWriteSchema)
-          )
-          .optional()
-      })
-      .and(TeamUsageOriginSchema)
-      .refine(
-        (row) => row.list?.every((item) => acceptsUsageItem(row, item.itemType)) ?? true,
-        'Invalid billing category'
-      ),
-    legacyUsage
-  ])
+  .object({
+    appName: z.string(),
+    totalPoints: value,
+    tmbId: EntityIdStringSchema.optional(),
+    list: z
+      .array(z.object({ moduleName: z.string().min(1), amount: value }).and(UsageMeterWriteSchema))
+      .optional()
+  })
+  .and(TeamUsageOriginSchema)
+  .refine(
+    (row) => row.list?.every((item) => acceptsUsageItem(row, item.itemType)) ?? true,
+    'Invalid billing category'
+  )
   .refine(matchesUsageTotal, 'Usage total does not match details');
 
-export const usageEvent = {
+const usageEvent = {
   eventId: EntityIdStringSchema,
   teamId: EntityIdStringSchema,
   occurredAt: z.date(),
@@ -316,21 +309,3 @@ export const SubmitUsageSchema = z.discriminatedUnion('detailMode', [
   })
 ]);
 export type SubmitUsageInput = z.input<typeof SubmitUsageSchema>;
-
-/** 滚动升级期间的内部上报协议。允许历史展示字段及无模型的归集请求。 */
-export const CreateUsageRequestSchema = legacyUsage
-  .extend({ teamId: EntityIdStringSchema })
-  .refine(matchesUsageTotal, 'Usage total does not match details');
-export const PushUsageItemsRequestSchema = z.object({
-  teamId: EntityIdStringSchema,
-  usageId: EntityIdStringSchema,
-  list: z.array(detail.refine((row) => !row.summaryId, 'Internal summary only'))
-});
-export const ConcatUsageRequestSchema = z.object({
-  ...z.object(usageMetrics).omit({ amount: true }).shape,
-  teamId: EntityIdStringSchema,
-  usageId: z.string(),
-  totalPoints: value,
-  itemType: strictEnum(Item, { reason: '只接受已知计费项' }),
-  modelId: z.string().optional()
-});

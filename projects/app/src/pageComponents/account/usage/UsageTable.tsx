@@ -3,7 +3,11 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { Box, Button, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import type { UsageListItemResponseType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import { formatUsageType, usageTimeFormat } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  formatUsageType,
+  usageTimeFormat,
+  usageLabels
+} from '@fastgpt/global/support/wallet/usage/constants';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -15,7 +19,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import type { UsageFilterController } from './useUsageFilterController';
 import UsageExportButton, { usageColumns } from './UsageExportButton';
-import { formatUsageObject } from './usageObject';
+import { formatUsageObject } from '@fastgpt/global/support/wallet/usage/display';
 import { UsageMember } from './UsageMember';
 
 const UsageDetail = dynamic(() => import('./UsageDetail'));
@@ -137,7 +141,7 @@ const UsageTableList = ({
                   <Td>
                     <UsageMember member={item.sourceMember} />
                   </Td>
-                  <Td>{formatUsageType(item, t)}</Td>
+                  <Td>{formatUsageType(item, (key) => t(usageLabels[key]))}</Td>
                   <Td>
                     <MyTooltip label={objectName} showOnlyWhenOverflow>
                       <Box className="textEllipsis">{objectName}</Box>

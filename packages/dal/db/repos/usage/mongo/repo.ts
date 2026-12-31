@@ -1,3 +1,4 @@
+import { usageObjectSnapshot } from '@fastgpt/global/support/wallet/usage/display';
 import type { FilterQuery, mongo, PipelineStage, ProjectionType, Types } from 'mongoose';
 import z from 'zod';
 import {
@@ -6,7 +7,6 @@ import {
   EntityIdStringSchema
 } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import {
@@ -52,6 +52,8 @@ import {
 } from '../repo.type';
 import { usageMongoCollection, type UsageMongoDoc } from './schema';
 
+// 仅凭 teamId 不能开放平台单。列表、导出、详情和结算必须遵守相同的归属边界。
+const teamUsageOnly = { usageCategory: { $ne: 'platform' } } as const;
 const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
   tmbId: 1,
@@ -65,6 +67,7 @@ const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
   relatedObjectType: 1,
   relatedObjectId: 1,
   relatedObjectName: 1,
+  relatedObjectNameIsKey: 1,
   appId: 1,
   skillId: 1,
   datasetId: 1,
@@ -75,10 +78,6 @@ const USAGE_HEADER_PROJECTION: ProjectionType<UsageMongoDoc> = {
   ...USAGE_EXPORT_PROJECTION,
   teamId: 1
 };
-const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
-  ...USAGE_HEADER_PROJECTION,
-  list: 1
-};
 
 const USAGE_OWNER_PROJECTION: ProjectionType<UsageMongoDoc> = {
   _id: 1,
@@ -86,20 +85,6 @@ const USAGE_OWNER_PROJECTION: ProjectionType<UsageMongoDoc> = {
   usageCategory: 1,
   usageScene: 1
 };
-
-const LEGACY_USAGE_LIST_NUMERIC_FIELDS = [
-  'amount',
-  'inputTokens',
-  'outputTokens',
-  'totalTokens',
-  'cacheReadTokens',
-  'cacheCreationTokens',
-  'charsLength',
-  'duration',
-  'pages',
-  'count',
-  'tokens'
-] as const;
 
 const UsageExportCursorRawSchema = z.object({ _id: EntityIdSchema }).transform((doc) => doc._id);
 
@@ -115,23 +100,8 @@ const AggregateAdminCostArgsSchema = z.object({
   granularity: UsageDashboardGranularitySchema.default('day')
 });
 
-const normalizeRawUsageDoc = (raw: unknown): unknown => {
-  const numericNormalized = normalizeMongoNumericFields(raw, ['totalPoints', 'totalTokens']);
-  if (!isPlainRecord(numericNormalized) || !Array.isArray(numericNormalized.list)) {
-    return numericNormalized;
-  }
-
-  let listChanged = false;
-  const normalizedList = numericNormalized.list.map((entry) => {
-    const nextEntry = normalizeMongoNumericFields(entry, LEGACY_USAGE_LIST_NUMERIC_FIELDS);
-    if (nextEntry !== entry) {
-      listChanged = true;
-    }
-    return nextEntry;
-  });
-
-  return listChanged ? { ...numericNormalized, list: normalizedList } : numericNormalized;
-};
+const normalizeRawUsageDoc = (raw: unknown) =>
+  normalizeMongoNumericFields(raw, ['totalPoints', 'totalTokens']);
 
 const buildBucketDateExpr = ({
   timezone,
@@ -219,6 +189,7 @@ export class UsageMongoRepository
     return {
       filter: {
         _id: this.oid(parsed.usageId),
+        ...teamUsageOnly,
         ...(parsed.teamId !== undefined ? { teamId: this.oid(parsed.teamId) } : {})
       },
       update
@@ -274,59 +245,20 @@ export class UsageMongoRepository
       sourceFilter = buildEqOrInFilter(uniqueSources);
     }
 
-    // 保留基线默认筛选语义：未指定来源或应用名时要求字段存在（匹配复合索引前缀且排除缺键文档）。
+    const { category, scenes, sourceChannel } = this.categoryFilter ?? {};
+    if (category === 'platform') return null;
     const filter: FilterQuery<UsageMongoDoc> = {
       teamId: teamOid,
       ...(tmbFilter !== undefined ? { tmbId: tmbFilter } : {}),
-      source: sourceFilter !== undefined ? sourceFilter : { $exists: true },
-      time: {
-        $gte: validDateStart,
-        $lte: validDateEnd
-      },
-      appName:
-        projectName !== undefined && projectName.length > 0
-          ? { $regex: new RegExp(replaceRegChars(projectName), 'i') }
-          : { $exists: true }
+      ...(sourceFilter !== undefined ? { source: sourceFilter } : {}),
+      time: { $gte: validDateStart, $lte: validDateEnd },
+      ...(projectName
+        ? { appName: { $regex: new RegExp(replaceRegChars(projectName), 'i') } }
+        : {}),
+      ...(category ? { usageCategory: category } : teamUsageOnly),
+      ...(sourceChannel ? { sourceChannel } : {}),
+      ...(scenes?.length ? { usageScene: { $in: scenes } } : {})
     };
-
-    if (this.categoryFilter) {
-      const {
-        category,
-        scenes,
-        sourceChannel,
-        legacySources,
-        legacyNames = [],
-        excludedNames = []
-      } = this.categoryFilter;
-      const current = {
-        usageCategory: category ?? { $exists: true },
-        ...(sourceChannel ? { sourceChannel } : {}),
-        ...(scenes.length ? { usageScene: { $in: scenes } } : {})
-      };
-      const legacy = { usageCategory: { $exists: false } };
-      const choices: FilterQuery<UsageMongoDoc>[] = [current];
-      if (legacyNames.length)
-        choices.push({ ...legacy, appId: null, skillId: null, appName: { $in: legacyNames } });
-      if (legacySources.length) {
-        const conditions: FilterQuery<UsageMongoDoc>[] = [];
-        if (excludedNames.length)
-          conditions.push({
-            $or: [
-              { appId: { $ne: null } },
-              { skillId: { $ne: null } },
-              { appName: { $nin: excludedNames } }
-            ]
-          });
-        if (category && legacySources.includes('fastgpt'))
-          conditions.push({ $or: [{ source: { $ne: 'fastgpt' } }, { appId: { $ne: null } }] });
-        choices.push({
-          ...legacy,
-          source: { $in: legacySources },
-          ...(conditions.length ? { $and: conditions } : {})
-        });
-      }
-      filter.$or = choices;
-    }
     return filter;
   }
 
@@ -387,16 +319,20 @@ export class UsageMongoRepository
       appName: parsed.appName,
       ...(parsed.totalPoints !== undefined ? { totalPoints: parsed.totalPoints } : {}),
       ...(parsed.totalTokens !== undefined ? { totalTokens: parsed.totalTokens } : {}),
-      ...(parsed.usageCategory ? { usageCategory: parsed.usageCategory } : {}),
-      ...(parsed.usageScene ? { usageScene: parsed.usageScene } : {}),
-      ...(parsed.sourceChannel ? { sourceChannel: parsed.sourceChannel } : {}),
+      usageCategory: parsed.usageCategory,
+      usageScene: parsed.usageScene,
+      sourceChannel: parsed.sourceChannel,
       ...(parsed.time ? { time: parsed.time, createdAt: parsed.time } : {}),
       ...(parsed.appId ? { appId: this.oid(parsed.appId) } : {}),
       ...(parsed.skillId ? { skillId: this.oid(parsed.skillId) } : {}),
       ...(parsed.datasetId ? { datasetId: this.oid(parsed.datasetId) } : {}),
       ...(parsed.relatedObjectType ? { relatedObjectType: parsed.relatedObjectType } : {}),
       ...(parsed.relatedObjectId ? { relatedObjectId: parsed.relatedObjectId } : {}),
-      ...(parsed.relatedObjectName ? { relatedObjectName: parsed.relatedObjectName } : {}),
+      ...(parsed.relatedObjectName
+        ? { relatedObjectName: parsed.relatedObjectName }
+        : !parsed.relatedObjectType && parsed.appName
+          ? usageObjectSnapshot(parsed.appName)
+          : {}),
       ...(parsed.trainingCollectionId
         ? { trainingCollectionId: this.oid(parsed.trainingCollectionId) }
         : {})
@@ -444,7 +380,6 @@ export class UsageMongoRepository
         ...this.buildDocument(parsed),
         time: docTime,
         createdAt: docTime,
-        list: [],
         __v: 0
       };
     });
@@ -478,6 +413,7 @@ export class UsageMongoRepository
       {
         _id: this.oid(parsed.usageId),
         teamId: this.oid(parsed.teamId),
+        ...teamUsageOnly,
         source: UsageSourceEnum.training,
         totalPoints: 0,
         trainingCollectionId: { $exists: false },
@@ -558,7 +494,11 @@ export class UsageMongoRepository
 
     const rows = await this.findManyByInChunks({
       values: uniqueUsageOids,
-      buildFilter: (usageIdFilter) => ({ _id: usageIdFilter, teamId: { $exists: true } }),
+      buildFilter: (usageIdFilter) => ({
+        _id: usageIdFilter,
+        teamId: { $exists: true },
+        ...teamUsageOnly
+      }),
       projection: USAGE_OWNER_PROJECTION,
       readSchema: UsageOwnerReadSchema,
       readOpts
@@ -597,7 +537,7 @@ export class UsageMongoRepository
       id = this.tryOid(usageId);
     if (!team || !id) return null;
     const row = await this.model
-      .findOne({ _id: id, teamId: team }, USAGE_LIST_PROJECTION, opts)
+      .findOne({ _id: id, teamId: team, ...teamUsageOnly }, USAGE_HEADER_PROJECTION, opts)
       .lean();
     return row ? this.parseRow(normalizeRawUsageDoc(row)) : null;
   }
@@ -609,13 +549,11 @@ export class UsageMongoRepository
     dateEnd,
     sources,
     projectName,
-    summaryOnly,
     offset,
     limit,
     tx,
     useReadReplica
   }: UsageTeamQueryFilter & {
-    summaryOnly?: boolean;
     offset?: number;
     limit?: number;
   } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
@@ -643,7 +581,7 @@ export class UsageMongoRepository
       runFirst: () => this.model.countDocuments(filter, readOpts),
       runSecond: () =>
         this.model
-          .find(filter, summaryOnly ? USAGE_HEADER_PROJECTION : USAGE_LIST_PROJECTION, {
+          .find(filter, USAGE_HEADER_PROJECTION, {
             ...readOpts,
             sort: { _id: -1 },
             skip: safeOffset,
@@ -776,7 +714,7 @@ export class UsageMongoRepository
 
     const match: FilterQuery<UsageMongoDoc> = {
       ...(sourceFilter !== undefined ? { source: sourceFilter } : {}),
-      usageCategory: { $ne: 'platform' },
+      ...teamUsageOnly,
       time: { $gte: parsedArgs.startTime }
     };
 

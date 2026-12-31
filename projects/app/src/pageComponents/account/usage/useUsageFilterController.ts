@@ -320,7 +320,6 @@ export const useUsageFilterController = ({
       const isCurrent = captureSnapshot({ filters: true, subject: true });
       const response = await getUserUsages({
         ...params,
-        summaryOnly: true,
         subjectFilter: stateRef.current.subject,
         expectedScope: stateRef.current.scope
       });
@@ -338,11 +337,8 @@ export const useUsageFilterController = ({
       subjectFilter: stateRef.current.subject,
       expectedScope: stateRef.current.scope
     });
-    const items = Array.isArray(response) ? response : response.list;
-    if (!Array.isArray(response) && isCurrent()) {
-      syncQueryContext(response.context);
-    }
-    return items.map((item) => ({
+    if (isCurrent()) syncQueryContext(response.context);
+    return response.list.map((item) => ({
       ...item,
       date: dayjs(item.date).format('YYYY-MM-DD')
     }));
@@ -351,9 +347,7 @@ export const useUsageFilterController = ({
   /** 签票同时校验范围与权限，只有 409 冲突时才刷新筛选状态。 */
   const download = useExportDownload(exportPaths.exportUsage);
   const exportUsage = useMemoizedFn(
-    async (
-      mapping: Pick<ExportUsageBodyType, 'appNameMap' | 'sourcesMap' | 'categoryMap' | 'title'>
-    ) => {
+    async (mapping: Pick<ExportUsageBodyType, 'objectMap' | 'categoryMap' | 'title'>) => {
       if (exportRef.current?.pending && exportRef.current.isCurrent()) return;
       const submission = {
         isCurrent: captureSnapshot({ filters: true, subject: true }),

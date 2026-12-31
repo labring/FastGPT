@@ -64,6 +64,18 @@ const buildCanonicalHash = (value: unknown): string => {
   return createHash('sha256').update(stringifySorted(value)).digest('hex');
 };
 
+const chat = { itemType: UsageItemTypeEnum.chat, modelId: 'model' } as const;
+const application = (appId = createEntityId()) =>
+  ({
+    source: UsageSourceEnum.api,
+    sourceChannel: 'api',
+    usageCategory: 'appRun',
+    usageScene: 'appUsage',
+    appId,
+    relatedObjectId: appId,
+    relatedObjectType: 'app'
+  }) as const;
+
 const makeAppendEvent = (overrides: Partial<StoredUsage> = {}): StoredUsage =>
   ({
     eventId: createEntityId(),
@@ -71,7 +83,7 @@ const makeAppendEvent = (overrides: Partial<StoredUsage> = {}): StoredUsage =>
     usageId: createEntityId(),
     occurredAt: new Date('2026-12-10T08:00:00.000Z'),
     detailMode: 'append',
-    items: [{ moduleName: 'Chat', amount: 1.5, inputTokens: 100 }],
+    items: [{ ...chat, moduleName: 'Chat', amount: 1.5, inputTokens: 100 }],
     ...overrides
   }) as StoredUsage;
 
@@ -306,7 +318,7 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
       await backend.teardown();
     }, 60_000);
 
-    it('round-trips historical training tasks that combine media duration and tokens', async () => {
+    it('rejects mixed training meters before registration and accepts both numbered media charges', async () => {
       const event: StoredUsage = {
         eventId: createEntityId(),
         teamId: createEntityId(),
@@ -318,23 +330,60 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
             itemType: UsageItemTypeEnum.training_audioParse,
             modelId: 'audio',
             amount: 1,
-            duration: 2,
             inputTokens: 3
           },
           {
             itemType: UsageItemTypeEnum.training_videoParse,
             modelId: 'video',
             amount: 4,
-            duration: 5,
             inputTokens: 6
           }
         ]
       };
+      await expect(
+        repo.register({ ...event, items: [{ ...event.items[0], duration: 2 }] })
+      ).rejects.toThrow();
       await repo.register(event);
       const batch = await runInTransaction((tx) => repo.readBatch(event.teamId, 1, tx), {
         repos: [UsageTaskRepoToken]
       });
       expect(batch.events).toEqual([event]);
+    });
+
+    it('recognizes an already settled #9231 append receipt without re-registering it', async () => {
+      if (ctx.dialect !== 'mongo') return;
+      const event: StoredUsage = {
+        teamId: '6b34abeca201fb5c759d9cdb',
+        usageId: '690000012345678901234567',
+        eventId: '690000012345678901234572',
+        occurredAt: new Date('2026-11-01T06:00:00Z'),
+        detailMode: 'append',
+        items: [
+          {
+            moduleName: 'next',
+            itemType: UsageItemTypeEnum.chat,
+            modelId: '690000012345678901234570',
+            totalTokens: 20,
+            amount: 2
+          }
+        ]
+      };
+      await ctx.insertRawRow({
+        table: 'usage_tasks',
+        row: {
+          _id: new Types.ObjectId(event.eventId),
+          teamId: event.teamId,
+          createdAt: event.occurredAt,
+          status: 'settled',
+          usageId: event.usageId,
+          settledAt: event.occurredAt,
+          payloadHash: 'be0b46a43a8c3a29f6cbb768a5b64b313775c39bf093454f320938fff2c81777'
+        }
+      });
+      expect(await repo.register(event)).toBe(false);
+      await expect(
+        repo.register({ ...event, items: [{ ...event.items[0], amount: 3 }] })
+      ).rejects.toThrow('Usage event ID conflict');
     });
 
     it('registers idempotently regardless of key order, detects ID conflicts, and handles create/append/aggregate modes', async () => {
@@ -351,10 +400,10 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
         detailMode: 'create',
         usage: {
           tmbId: createEntityId(),
-          source: UsageSourceEnum.api,
+          ...application(),
           appName: 'Billing App',
           totalPoints: 5,
-          list: [{ moduleName: 'LLM', amount: 5, inputTokens: 200 }]
+          list: [{ ...chat, moduleName: 'LLM', amount: 5, inputTokens: 200 }]
         }
       };
 
@@ -378,7 +427,7 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
           makeAppendEvent({
             eventId: appendEvent.eventId,
             teamId,
-            items: [{ moduleName: 'Tampered', amount: 99 }]
+            items: [{ ...chat, moduleName: 'Tampered', amount: 99 }]
           })
         )
       ).rejects.toThrow('Usage event ID conflict');
@@ -450,11 +499,11 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
         usageId: createEntityId(),
         occurredAt: new Date('2026-12-10T08:02:00.000Z').toISOString(),
         detailMode: 'append',
-        items: [{ moduleName: 'Modified', amount: 10 }]
+        items: [{ ...chat, moduleName: 'Modified', amount: 10 }]
       };
       const originalHash = buildCanonicalHash({
         ...tamperedPayload,
-        items: [{ moduleName: 'Original', amount: 1 }]
+        items: [{ ...chat, moduleName: 'Original', amount: 1 }]
       });
 
       const badSchemaPayload = {
@@ -463,7 +512,7 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
         usageId: createEntityId(),
         occurredAt: 'not-a-date',
         detailMode: 'append',
-        items: [{ moduleName: 'BadDate', amount: 1 }]
+        items: [{ ...chat, moduleName: 'BadDate', amount: 1 }]
       };
       const badSchemaHash = buildCanonicalHash(badSchemaPayload);
 
@@ -567,10 +616,12 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
       // 验证超过 1000 条明细上限的同批截断与 hasMore
       const limitTeam = createEntityId();
       const [firstA, ...restA] = Array.from({ length: 600 }, (_, i) => ({
+        ...chat,
         moduleName: `M${i}`,
         amount: 1
       }));
       const [firstB, ...restB] = Array.from({ length: 500 }, (_, i) => ({
+        ...chat,
         moduleName: `N${i}`,
         amount: 1
       }));
@@ -930,16 +981,15 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
           detailMode: 'create',
           usage: {
             tmbId: createEntityId(),
-            source: UsageSourceEnum.fastgpt,
+            ...application(),
             appName: '用'.repeat(27_307),
             totalPoints: 2,
             list: [
               {
                 moduleName: '明'.repeat(27_307),
                 amount: 2,
-                itemType: UsageItemTypeEnum.training_vector,
-                modelId: `model-${'a'.repeat(250)}`,
-                model: `display-${'b'.repeat(248)}`
+                itemType: UsageItemTypeEnum.chat,
+                modelId: `model-${'a'.repeat(250)}`
               }
             ]
           }
@@ -1010,16 +1060,15 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
         detailMode: 'create',
         usage: {
           tmbId: createEntityId(),
-          source: UsageSourceEnum.fastgpt,
+          ...application(),
           appName: 'App\\"1\\end',
           totalPoints: 3,
           list: [
             {
               moduleName: 'Mod\\"a\\b',
               amount: 3,
-              itemType: UsageItemTypeEnum.training_vector,
-              modelId: 'm\\id',
-              model: 'm\\"disp'
+              itemType: UsageItemTypeEnum.chat,
+              modelId: 'm\\id'
             }
           ]
         }
@@ -1058,7 +1107,7 @@ describe('UsageTaskRepository dual-engine contract suite', () => {
                   makeAppendEvent({
                     eventId: backslashEvent.eventId,
                     teamId,
-                    items: [{ moduleName: 'Other', amount: 1 }]
+                    items: [{ ...chat, moduleName: 'Other', amount: 1 }]
                   }),
                   tx
                 )

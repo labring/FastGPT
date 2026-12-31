@@ -1,9 +1,3 @@
-import {
-  runChannels,
-  UsageSourceEnum,
-  type UsageCategory,
-  type UsageScene
-} from '@fastgpt/global/support/wallet/usage/constants';
 import type {
   UsageCategoryFilter,
   UsageTeamQueryFilter
@@ -70,122 +64,28 @@ export const getUsageDepartmentSubtreeIds = ({
   return subtreeIds;
 };
 
-type LegacyOrigin = {
-  usageCategory?: UsageCategory;
-  usageScene?: UsageScene;
-  sourceChannel: UsageCommonFilters['sourceChannel'];
-};
-
-/** 已发布的固定项目键。只匹配没有应用或 Skill 目标的独立账单。 */
-const internalNames = new Map<string, LegacyOrigin>([
-  [
-    'common:support.wallet.usage.Audio Speech',
-    { usageCategory: 'tts', usageScene: 'tts', sourceChannel: 'internal' }
-  ],
-  [
-    'common:support.wallet.usage.Whisper',
-    { usageCategory: 'stt', usageScene: 'stt', sourceChannel: 'internal' }
-  ],
-  ...['account_usage:dataset_search', 'account_usage:search_test'].map(
-    (name) =>
-      [
-        name,
-        { usageCategory: 'dataset', usageScene: 'searchTest', sourceChannel: 'internal' }
-      ] as const
-  )
-]);
-const channels: Partial<Record<UsageSourceEnum, LegacyOrigin['sourceChannel']>> = runChannels;
-const bySource = (source: UsageSourceEnum): LegacyOrigin => {
-  switch (source) {
-    case UsageSourceEnum.training:
-      return { usageCategory: 'dataset', usageScene: 'training', sourceChannel: 'internal' };
-    case UsageSourceEnum.pdfParse:
-      return { usageCategory: 'dataset', usageScene: 'fileParse', sourceChannel: 'internal' };
-    case UsageSourceEnum.evaluation:
-      return { usageCategory: 'evaluation', usageScene: 'evaluation', sourceChannel: 'internal' };
-    case UsageSourceEnum.code_copilot:
-      return { usageCategory: 'buildAssist', usageScene: 'codeCopilot', sourceChannel: 'internal' };
-    case UsageSourceEnum.optimize_prompt:
-      return {
-        usageCategory: 'buildAssist',
-        usageScene: 'promptOptimization',
-        sourceChannel: 'internal'
-      };
-    case UsageSourceEnum.assist_generate_skill:
-      return {
-        usageCategory: 'buildAssist',
-        usageScene: 'skillGenerate',
-        sourceChannel: 'internal'
-      };
-    default:
-      return { usageCategory: 'appRun', usageScene: 'appUsage', sourceChannel: channels[source] };
-  }
-};
-const sources = Object.values(UsageSourceEnum);
-
-/** 历史查询与投影复用同一字典。仅来源为 fastgpt 时无法区分无目标的平台操作。 */
-export const resolveUsageOrigin = (row: {
-  usageCategory?: UsageCategory;
-  usageScene?: UsageScene;
-  sourceChannel?: LegacyOrigin['sourceChannel'];
-  appId?: string;
-  skillId?: string;
-  appName: string;
-  source: string;
-}): Partial<LegacyOrigin> => {
-  if (row.usageCategory)
-    return {
-      usageCategory: row.usageCategory,
-      usageScene: row.usageScene,
-      sourceChannel: row.sourceChannel
-    };
-  const named = !row.appId && !row.skillId ? internalNames.get(row.appName) : undefined;
-  if (named) return named;
-  if (row.source === 'fastgpt' && !row.appId) return { sourceChannel: 'web' };
-  const source = sources.find((value) => value === row.source);
-  return source ? bySource(source) : {};
-};
-
-const usageFilter = (filters: UsageCommonFilters): UsageCategoryFilter | undefined => {
-  const { usageCategory: category, usageScenes: scenes = [], sourceChannel } = filters;
-  if (!category && !sourceChannel) return;
-  const matches = (origin: LegacyOrigin) =>
-    (!category || origin.usageCategory === category) &&
-    (!scenes.length ||
-      (origin.usageScene && scenes.some((scene) => scene === origin.usageScene))) &&
-    (!sourceChannel || origin.sourceChannel === sourceChannel);
-  return {
-    category,
-    scenes,
-    sourceChannel,
-    legacySources: sources.filter((source) => matches(bySource(source))),
-    legacyNames: [...internalNames].filter(([, origin]) => matches(origin)).map(([name]) => name),
-    excludedNames: [...internalNames.keys()]
-  };
-};
-
 export const buildUsageTeamFilter = ({
   teamId,
   scope,
-  filters,
-  legacy = false
+  filters
 }: {
   teamId: string;
   scope: ResolvedUsageScope;
   filters: UsageCommonFilters;
-  legacy?: boolean;
 }): { filter: UsageTeamQueryFilter; categoryFilter?: UsageCategoryFilter } => ({
-  categoryFilter: usageFilter(filters),
+  categoryFilter:
+    filters.usageCategory || filters.sourceChannel
+      ? {
+          category: filters.usageCategory,
+          scenes: filters.usageScenes ?? [],
+          sourceChannel: filters.sourceChannel
+        }
+      : undefined,
   filter: {
     teamId: String(teamId),
     scope,
     dateStart: new Date(filters.dateStart ?? 0),
     dateEnd: new Date(filters.dateEnd ?? Date.now()),
-    ...(filters.sources?.length
-      ? { sources: filters.sources }
-      : legacy && filters.sources !== undefined
-        ? { sources: [] }
-        : {}),
     ...(filters.projectName ? { projectName: filters.projectName } : {})
   }
 });

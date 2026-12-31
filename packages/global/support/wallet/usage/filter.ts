@@ -3,14 +3,7 @@ import { ObjectIdSchema } from '../../../common/type/mongo';
 import { BoolSchema, DateSchema } from '../../../common/zod';
 import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
 import { SourceMemberSchema } from '../../user/type';
-import {
-  teamUsageCategories,
-  teamUsageScenes,
-  usageChannels,
-  usageScenes,
-  UsageSourceEnum
-} from './constants';
-import { UsageSourceWriteSchema } from './type';
+import { teamUsageCategories, teamUsageScenes, usageChannels, usageScenes } from './constants';
 
 const UsageIdsSchema = z.array(ObjectIdSchema).overwrite((ids) => [...new Set(ids)]);
 
@@ -53,13 +46,6 @@ export const UsageCommonFiltersSchema = z.object({
     example: '2026-01-08T00:00:00+08:00',
     description: '查询结束时间（包含），按自带偏移解释；无偏移时按服务器时区'
   }),
-  sources: z
-    .array(UsageSourceWriteSchema)
-    .optional()
-    .meta({
-      example: [UsageSourceEnum.fastgpt, UsageSourceEnum.api],
-      description: '使用来源筛选'
-    }),
   projectName: z.string().optional().meta({ example: '客服助手', description: '应用名称筛选' })
 });
 export type UsageCommonFilters = z.infer<typeof UsageCommonFiltersSchema>;

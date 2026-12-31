@@ -107,5 +107,16 @@
   "migrations.20261229_cleanup_legacy_data.name": "旧脏数据清理",
   "migrations.20261229_cleanup_legacy_data.description": "备份后，确认所有 App、Pro 和其他写入进程已升级重启，旧写入全部结束，再在「版本升级」点击「执行迁移」。对系统配置、标准套餐和团队订阅的单文件大小（MB）与单次上传数量四舍五入。系统最低为 1，套餐和订阅的 0 表示继承。",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "文件上传限制配置处理",
-  "migrations.20261229_cleanup_legacy_data.result": "已检查 {{scanned}} 条记录，更新 {{updated}} 条。"
+  "migrations.20261229_cleanup_legacy_data.result": "已检查 {{scanned}} 条记录，更新 {{updated}} 条。",
+  "migrations.20261230_migrate_usage_records.name": "迁移使用记录",
+  "migrations.20261230_migrate_usage_records.description": "备份后用旧版本结清旧事件，完成仍引用旧单的训练、评测和会话。确认所有 App、Pro 和写入进程升级重启、旧节点退出，暂停用量查询和导出后执行。保留原副本，不重新扣费。",
+  "migrations.20261230_migrate_usage_records.result": "已检查 {{scanned}} 张主单和 {{items}} 条独立明细，更新 {{updated}} 张主单、{{normalized}} 条明细，拆出 {{inserted}} 条明细。两套明细并存 {{mixed}} 张，恢复可见 {{restored}} 张，共 {{restoredPoints}} 积分。",
+  "migrations.20261230_migrate_usage_records.preflight": "排查未结清事件和可续写旧单",
+  "migrations.20261230_migrate_usage_records.items": "核对并规范化独立明细",
+  "migrations.20261230_migrate_usage_records.bills": "转换主单和内嵌明细",
+  "migrations.20261230_migrate_usage_records.validation": "复核归属、明细与主单",
+  "migrations.20261230_cleanup_usage_lists.name": "清理使用记录内嵌副本",
+  "migrations.20261230_cleanup_usage_lists.description": "请先核对迁移结果与两套明细并存的账单，确认备份可恢复、所有写入进程已升级且旧节点退出。执行后将删除已验证的内嵌明细和空数组，无法自动恢复。",
+  "migrations.20261230_cleanup_usage_lists.result": "已清理 {{cleaned}} 张主单的内嵌副本。",
+  "migrations.20261230_cleanup_usage_lists.cleanup": "复核并清理内嵌副本"
 }

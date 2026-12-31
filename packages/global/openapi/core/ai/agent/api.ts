@@ -1,3 +1,4 @@
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import { z } from 'zod';
 import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
@@ -14,6 +15,9 @@ import { createOutLinkChatTargetInputSchema, transformChatAuthTargetInput } from
  * ============================================================================ */
 
 export const CreateQuestionGuideBodySchema = z.object({
+  appId: EntityIdStringSchema.optional().meta({
+    description: '应用 ID。登录用户和团队 API Key 必传，外链由鉴权结果确定。'
+  }),
   outLinkAuthData: OutLinkChatAuthSchema.optional().meta({
     description: '外链鉴权数据。share 模式传 shareId/outLinkUid。'
   }),

@@ -17,6 +17,8 @@ import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
 import { cleanupLegacyData } from './tasks/4190/20261229_cleanup_legacy_data';
+import { migrateUsageRecords } from './tasks/4190/20261230_migrate_usage_records';
+import { cleanupUsageLists } from './tasks/4190/20261230_cleanup_usage_lists';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -268,6 +270,51 @@ export const systemMigrations = [
       }
     ],
     run: cleanupLegacyData
+  },
+  {
+    id: '20261230_migrate_usage_records',
+    version: '4.19.0',
+    manual: true,
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.description'),
+    resultKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.result'),
+    progressSteps: [
+      {
+        key: 'preflight',
+        labelKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.preflight')
+      },
+      {
+        key: 'items',
+        labelKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.items')
+      },
+      {
+        key: 'bills',
+        labelKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.bills')
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT('system_migration:migrations.20261230_migrate_usage_records.validation')
+      }
+    ],
+    run: migrateUsageRecords
+  },
+  {
+    id: '20261230_cleanup_usage_lists',
+    version: '4.19.0',
+    manual: true,
+    requiresLegacyMongo: true,
+    dependsOn: ['20261230_migrate_usage_records'],
+    nameKey: i18nT('system_migration:migrations.20261230_cleanup_usage_lists.name'),
+    descriptionKey: i18nT('system_migration:migrations.20261230_cleanup_usage_lists.description'),
+    resultKey: i18nT('system_migration:migrations.20261230_cleanup_usage_lists.result'),
+    progressSteps: [
+      {
+        key: 'cleanup',
+        labelKey: i18nT('system_migration:migrations.20261230_cleanup_usage_lists.cleanup')
+      }
+    ],
+    run: cleanupUsageLists
   }
 ] as const satisfies readonly SystemMigration[];
 

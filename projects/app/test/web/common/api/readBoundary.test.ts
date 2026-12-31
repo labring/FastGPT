@@ -7,10 +7,7 @@ import {
   ModerationRiskActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import {
-  getUsageSourceLabel,
-  UsageSourceEnum
-} from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 
 const mocks = vi.hoisted(() => ({
@@ -189,13 +186,24 @@ describe('frontend HTTP read boundary helpers', () => {
     expect(checked.verdict).toBe(UNKNOWN_ENUM_VALUE);
   });
 
-  it('normalizes usage sources at client read boundary and maps labels uniformly', async () => {
+  it('normalizes usage sources and channels at the client read boundary', async () => {
     mocks.POST.mockResolvedValueOnce({
       total: 2,
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      },
       list: [
         {
           id: 'u1',
           source: UsageSourceEnum.fastgpt,
+          sourceChannel: 'web',
           appName: 'A',
           totalPoints: 1,
           list: [],
@@ -204,6 +212,7 @@ describe('frontend HTTP read boundary helpers', () => {
         {
           id: 'u2',
           source: 'future_channel',
+          sourceChannel: 'future_channel',
           appName: 'B',
           totalPoints: 2,
           list: [
@@ -219,6 +228,7 @@ describe('frontend HTTP read boundary helpers', () => {
     });
 
     const res = await getUserUsages({
+      subjectFilter: { type: 'member', ids: [] },
       dateStart: '2026-01-01T00:00:00.000Z',
       dateEnd: '2026-01-02T00:00:00.000Z',
       pageNum: 1,
@@ -234,11 +244,7 @@ describe('frontend HTTP read boundary helpers', () => {
       UNKNOWN_ENUM_VALUE
     ]);
 
-    expect(getUsageSourceLabel(UsageSourceEnum.api)).toBe('API');
-    expect(getUsageSourceLabel(UNKNOWN_ENUM_VALUE)).toBe('common:UnKnow');
-    expect(getUsageSourceLabel('future_channel')).toBe('common:UnKnow');
-    expect(getUsageSourceLabel('toString')).toBe('common:UnKnow');
-    expect(getUsageSourceLabel(undefined)).toBe('common:UnKnow');
+    expect(res.list.map((item) => item.sourceChannel)).toEqual(['web', undefined]);
   });
 
   it('normalizes OpenAPI tag types to unknown for cross-version tags on list, create, and key list', async () => {

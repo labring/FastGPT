@@ -107,5 +107,16 @@
   "migrations.20261229_cleanup_legacy_data.name": "잘못된 기존 데이터 정리",
   "migrations.20261229_cleanup_legacy_data.description": "백업 후 App, Pro 및 모든 쓰기 프로세스를 업그레이드하고 다시 시작하세요. 이전 쓰기가 끝나면 버전 업그레이드에서 마이그레이션을 실행하세요. 시스템 설정, 요금제 및 팀 구독의 파일 크기(MB)와 업로드당 파일 수를 반올림합니다. 시스템 최솟값은 1이고 요금제와 구독에서 0은 상위 한도를 상속합니다.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "파일 업로드 제한 설정 처리",
-  "migrations.20261229_cleanup_legacy_data.result": "기록 {{scanned}}건을 확인하고 {{updated}}건을 업데이트했습니다."
+  "migrations.20261229_cleanup_legacy_data.result": "기록 {{scanned}}건을 확인하고 {{updated}}건을 업데이트했습니다.",
+  "migrations.20261230_migrate_usage_records.name": "사용 기록 마이그레이션",
+  "migrations.20261230_migrate_usage_records.description": "데이터를 백업하고 이전 버전에서 미정산 이벤트를 처리한 후 기존 청구서를 사용하는 학습, 평가 및 대화를 완료하세요. 모든 App, Pro 및 쓰기 프로세스를 업그레이드하고 재시작한 후 이전 노드를 종료하고 사용량 조회와 내보내기를 일시 중지하세요. 원본을 보존하며 다시 청구하지 않습니다.",
+  "migrations.20261230_migrate_usage_records.result": "청구서 {{scanned}}건과 개별 항목 {{items}}건을 확인했습니다. 청구서 {{updated}}건과 항목 {{normalized}}건을 갱신하고 {{inserted}}건을 추출했습니다. 두 형식이 함께 있는 청구서는 {{mixed}}건입니다. {{restoredPoints}}포인트에 해당하는 청구서 {{restored}}건을 다시 표시합니다.",
+  "migrations.20261230_migrate_usage_records.preflight": "미정산 이벤트 및 재개 가능한 청구서 확인",
+  "migrations.20261230_migrate_usage_records.items": "개별 항목 확인 및 표준화",
+  "migrations.20261230_migrate_usage_records.bills": "청구서 및 내장 항목 변환",
+  "migrations.20261230_migrate_usage_records.validation": "소유권, 항목 및 청구서 검증",
+  "migrations.20261230_cleanup_usage_lists.name": "사용 기록의 내장 사본 삭제",
+  "migrations.20261230_cleanup_usage_lists.description": "마이그레이션 결과와 두 형식이 공존하는 청구서를 확인하세요. 백업 복원이 가능한지, 모든 쓰기 프로세스의 업그레이드와 이전 노드 종료가 완료됐는지 확인하세요. 검증된 내장 항목과 빈 배열을 삭제하며 자동 복구할 수 없습니다.",
+  "migrations.20261230_cleanup_usage_lists.result": "청구서 {{cleaned}}건에서 내장 사본을 삭제했습니다.",
+  "migrations.20261230_cleanup_usage_lists.cleanup": "내장 사본 검증 및 삭제"
 }

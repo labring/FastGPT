@@ -1201,6 +1201,16 @@ describe('support user OpenAPI contracts', () => {
 
     // 用量、Skill 列表与应用引用列表经 SourceMemberSchema 复用成员状态读契约：保留历史 waiting，未知状态降级为 unknown 而不中断整页
     const usagePage = GetUsageResponseSchema.parse({
+      context: {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      },
       total: 3,
       list: [
         {
@@ -1232,7 +1242,7 @@ describe('support user OpenAPI contracts', () => {
         }
       ]
     });
-    expect(usagePage.list.map((item) => item.sourceMember.status)).toEqual([
+    expect(usagePage.list.map((item) => item.sourceMember?.status)).toEqual([
       'waiting',
       'unknown',
       TeamMemberStatusEnum.active

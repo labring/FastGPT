@@ -104,7 +104,7 @@ export const pushQuestionGuideUsage = ({
   teamId,
   tmbId
 }: {
-  origin?: TeamUsageOrigin;
+  origin: TeamUsageOrigin;
   calls?: ModelCallUsage[];
   model: AIModelDataType;
   inputTokens: number;
@@ -127,7 +127,7 @@ export const pushQuestionGuideUsage = ({
     tmbId,
     appName: i18nT('common:core.app.Question Guide'),
     totalPoints,
-    ...(origin ?? { source: UsageSourceEnum.fastgpt }),
+    ...origin,
     list: modelCallCharges(
       { calls, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens },
       totalPoints

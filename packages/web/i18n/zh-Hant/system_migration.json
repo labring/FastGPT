@@ -107,5 +107,16 @@
   "migrations.20261229_cleanup_legacy_data.name": "舊髒資料清理",
   "migrations.20261229_cleanup_legacy_data.description": "備份後，確認所有 App、Pro 和其他寫入程序已升級重啟，舊寫入全部結束，再到「版本升級」點選「執行遷移」。系統設定、標準方案和團隊訂閱的單一檔案大小（MB）與每次上傳數量四捨五入。系統最低為 1，方案和訂閱的 0 表示繼承。",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "檔案上傳限制設定處理",
-  "migrations.20261229_cleanup_legacy_data.result": "已檢查 {{scanned}} 筆記錄，更新 {{updated}} 筆。"
+  "migrations.20261229_cleanup_legacy_data.result": "已檢查 {{scanned}} 筆記錄，更新 {{updated}} 筆。",
+  "migrations.20261230_migrate_usage_records.name": "遷移使用紀錄",
+  "migrations.20261230_migrate_usage_records.description": "備份後使用舊版結清舊事件，完成仍引用舊單的訓練、評測與對話。確認所有 App、Pro 和寫入程序已升級重啟、舊節點退出，暫停用量查詢與匯出後執行。保留原副本，不重複扣費。",
+  "migrations.20261230_migrate_usage_records.result": "已檢查 {{scanned}} 張主單和 {{items}} 筆獨立明細，更新 {{updated}} 張主單、{{normalized}} 筆明細，拆出 {{inserted}} 筆明細。兩套明細並存 {{mixed}} 張，恢復可見 {{restored}} 張，共 {{restoredPoints}} 點。",
+  "migrations.20261230_migrate_usage_records.preflight": "檢查未結清事件和可續寫舊單",
+  "migrations.20261230_migrate_usage_records.items": "核對並規範獨立明細",
+  "migrations.20261230_migrate_usage_records.bills": "轉換主單與內嵌明細",
+  "migrations.20261230_migrate_usage_records.validation": "複核歸屬、明細與主單",
+  "migrations.20261230_cleanup_usage_lists.name": "清理使用紀錄內嵌副本",
+  "migrations.20261230_cleanup_usage_lists.description": "請先核對遷移結果與兩套明細並存的帳單，確認備份可還原、所有寫入程序已升級且舊節點退出。執行後將刪除已驗證的內嵌明細與空陣列，無法自動還原。",
+  "migrations.20261230_cleanup_usage_lists.result": "已清理 {{cleaned}} 張主單的內嵌副本。",
+  "migrations.20261230_cleanup_usage_lists.cleanup": "複核並清理內嵌副本"
 }

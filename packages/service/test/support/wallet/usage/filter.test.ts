@@ -523,7 +523,7 @@ describe('usage scope resolution', () => {
 });
 
 describe('usage common filter', () => {
-  it('builds DB-agnostic filter with closed date bounds, legacy empty sources, and raw projectName', () => {
+  it('builds DB-agnostic filter with closed date bounds and raw projectName', () => {
     const teamId = id();
     const { filter } = buildUsageTeamFilter({
       teamId,
@@ -542,28 +542,15 @@ describe('usage common filter', () => {
       projectName: 'App.[a]'
     });
 
-    const { filter: modernEmptySources } = buildUsageTeamFilter({
-      teamId,
-      scope: { kind: 'all' },
-      filters: {
-        dateStart: '2026-11-01T00:00:00Z',
-        dateEnd: '2026-11-02T00:00:00Z',
-        sources: []
-      }
+    expect(
+      buildUsageTeamFilter({
+        teamId,
+        scope: { kind: 'none' },
+        filters: { sourceChannel: 'web' }
+      })
+    ).toMatchObject({
+      filter: { scope: { kind: 'none' } },
+      categoryFilter: { sourceChannel: 'web', scenes: [] }
     });
-    expect(modernEmptySources.sources).toBeUndefined();
-
-    const { filter: legacyEmptySources } = buildUsageTeamFilter({
-      teamId,
-      scope: { kind: 'none' },
-      filters: {
-        dateStart: '2026-11-01T00:00:00Z',
-        dateEnd: '2026-11-02T00:00:00Z',
-        sources: []
-      },
-      legacy: true
-    });
-    expect(legacyEmptySources.scope).toEqual({ kind: 'none' });
-    expect(legacyEmptySources.sources).toEqual([]);
   });
 });

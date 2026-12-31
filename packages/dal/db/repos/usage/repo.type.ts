@@ -7,16 +7,11 @@ import {
   PlatformUsageOriginSchema
 } from '@fastgpt/global/support/wallet/usage/origin';
 import z from 'zod';
-import {
-  EntityIdSchema,
-  EntityIdStringSchema,
-  normalizeEntityId
-} from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { UsageSourceReadSchema } from '@fastgpt/global/support/wallet/usage/type';
 import { nullishToDefault, omitUndefinedFields, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -73,136 +68,26 @@ export const UsageTimezoneSchema = z
   .min(1)
   .refine(isValidUsageTimezone, { message: 'Invalid IANA timezone or UTC offset' });
 
-// 兼容历史字符串形态数值字段的十进制有限数字串正则，
-// 拒绝空串、非十进制字面量（`0x10`/`0b10`/`0o10`）及非有限字面量（`NaN`/`Infinity`）。
-const LEGACY_DECIMAL_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-
-/**
- * 历史数值读归约 Schema：兼容有限数字与历史十进制数字串（允许首尾空白，如 `' 12.5 '`），
- * 拒绝空串、非十进制/非数字串、`NaN`/`Infinity` 与布尔值，并将 `-0` 规整为 `0`。
- */
-const FiniteNumericReadSchema = z.preprocess((val) => {
-  if (typeof val === 'number') {
-    return val === 0 ? 0 : val;
-  }
-  if (typeof val === 'string') {
-    const trimmed = val.trim();
-    if (!LEGACY_DECIMAL_NUMBER_RE.test(trimmed)) {
-      return val;
-    }
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed)) {
-      return parsed === 0 ? 0 : parsed;
-    }
-  }
-  return val;
-}, z.number().finite());
-
-const OptionalUsageItemTypeReadSchema = z
-  .number()
-  .int()
-  .nullish()
-  .pipe(optionalFallbackEnum(UsageItemTypeEnum));
-
-/**
- * 兼容历史 `usages.list[].modelId` 三类形态：
- * BSON ObjectId 对象、大小写 24-hex 字符串及历史非 ObjectId 模型名。
- */
-const OptionalUsageModelIdReadSchema = z.preprocess((val) => {
-  if (val === null || val === undefined) {
-    return undefined;
-  }
-  if (typeof val === 'string') {
-    return normalizeEntityId(val);
-  }
-  if (typeof val === 'object' && 'toHexString' in val && typeof val.toHexString === 'function') {
-    return normalizeEntityId(String(val.toHexString()));
-  }
-  return val;
-}, z.string().optional());
-
-const OptionalUsedCacheTokensReadSchema = FiniteNumericReadSchema.nullish().transform((val) =>
-  val === null || val === undefined ? undefined : getUsedCacheTokens(val)
-);
-
-/** 历史内嵌 `usages.list[]` 单条只读兼容契约（新写统一落 `usage_items`）。 */
-const LegacyUsageListItemReadSchema = z
-  .object({
-    moduleName: nullishToDefault(z.string(), ''),
-    amount: nullishToDefault(FiniteNumericReadSchema, 0),
-    itemType: OptionalUsageItemTypeReadSchema,
-    modelId: OptionalUsageModelIdReadSchema,
-    model: optionalNullToUndefined(z.string()),
-    inputTokens: optionalNullToUndefined(FiniteNumericReadSchema),
-    outputTokens: optionalNullToUndefined(FiniteNumericReadSchema),
-    totalTokens: optionalNullToUndefined(FiniteNumericReadSchema),
-    cacheReadTokens: OptionalUsedCacheTokensReadSchema,
-    cacheCreationTokens: OptionalUsedCacheTokensReadSchema,
-    charsLength: optionalNullToUndefined(FiniteNumericReadSchema),
-    duration: optionalNullToUndefined(FiniteNumericReadSchema),
-    pages: optionalNullToUndefined(FiniteNumericReadSchema),
-    count: optionalNullToUndefined(FiniteNumericReadSchema),
-    tokens: optionalNullToUndefined(FiniteNumericReadSchema)
-  })
-  .transform((item) => ({
-    moduleName: item.moduleName,
-    amount: item.amount,
-    ...omitUndefinedFields({
-      itemType: item.itemType,
-      modelId: item.modelId,
-      model: item.model,
-      inputTokens: item.inputTokens,
-      outputTokens: item.outputTokens,
-      totalTokens: item.totalTokens,
-      cacheReadTokens: item.cacheReadTokens,
-      cacheCreationTokens: item.cacheCreationTokens,
-      charsLength: item.charsLength,
-      duration: item.duration,
-      pages: item.pages,
-      count: item.count,
-      tokens: item.tokens
-    })
-  }));
-export type LegacyUsageListItemDTO = z.infer<typeof LegacyUsageListItemReadSchema>;
-
-/** 历史内嵌 `usages.list` 只读数组归约：隔离坏元素，空数组/缺失归约为 `undefined`。 */
-const OptionalLegacyUsageListReadSchema = z
-  .array(z.unknown())
-  .nullish()
-  .transform((items): LegacyUsageListItemDTO[] | undefined => {
-    if (!items || items.length === 0) {
-      return undefined;
-    }
-    const parsedItems: LegacyUsageListItemDTO[] = [];
-    for (const rawItem of items) {
-      const parsed = LegacyUsageListItemReadSchema.safeParse(rawItem);
-      if (parsed.success) {
-        parsedItems.push(parsed.data);
-      }
-    }
-    return parsedItems.length > 0 ? parsedItems : undefined;
-  });
-
 const UsageDomainBaseReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: optionalNullToUndefined(EntityIdSchema),
   usageCategory: UsageCategoryReadSchema,
   usageScene: UsageSceneReadSchema,
-  totalTokens: optionalNullToUndefined(FiniteNumericReadSchema),
+  totalTokens: optionalNullToUndefined(z.number().finite()),
   relatedObjectType: UsageObjectReadSchema,
   relatedObjectId: optionalNullToUndefined(z.string()),
   relatedObjectName: optionalNullToUndefined(z.string()),
+  relatedObjectNameIsKey: optionalNullToUndefined(z.boolean()),
   sourceChannel: UsageChannelReadSchema,
   // 复用共享用量来源读契约，存量或滚动升级期间的未知来源统一回退为 'unknown'，避免列表页静默丢行并与 total 口径漂移。
   source: UsageSourceReadSchema,
   appName: nullishToDefault(z.string(), ''),
-  totalPoints: nullishToDefault(FiniteNumericReadSchema, 0),
+  totalPoints: nullishToDefault(z.number().finite(), 0),
   time: PersistedDateSchema,
   appId: optionalNullToUndefined(EntityIdSchema),
   skillId: optionalNullToUndefined(EntityIdSchema),
-  datasetId: optionalNullToUndefined(EntityIdSchema),
-  list: OptionalLegacyUsageListReadSchema
+  datasetId: optionalNullToUndefined(EntityIdSchema)
 });
 
 export const UsageDomainReadSchema = UsageDomainBaseReadSchema.transform((doc) => ({
@@ -221,11 +106,11 @@ export const UsageDomainReadSchema = UsageDomainBaseReadSchema.transform((doc) =
     relatedObjectType: doc.relatedObjectType,
     relatedObjectId: doc.relatedObjectId,
     relatedObjectName: doc.relatedObjectName,
+    relatedObjectNameIsKey: doc.relatedObjectNameIsKey,
     sourceChannel: doc.sourceChannel,
     appId: doc.appId,
     skillId: doc.skillId,
-    datasetId: doc.datasetId,
-    list: doc.list
+    datasetId: doc.datasetId
   })
 }));
 export type UsageDomainDTO = z.infer<typeof UsageDomainReadSchema>;
@@ -248,12 +133,12 @@ const ExportTmbIdReadSchema = z.unknown().transform((val): string | undefined =>
 /**
  * 导出窄视图 `totalPoints` 只读容错归约：
  * 与基线 Mongoose 游标水合 + `String(doc.totalPoints ?? '')` 保持一致：
- * 合法有限数值（含十进制数字串与 `Decimal128` 规整结果）保留数值；
+ * 合法有限数值（含 `Decimal128` 规整结果）保留数值；
  * `null`、缺失或无法转为有限数字的历史脏值（如非数字串、空串、`NaN`、非标对象）归约为 `undefined`，
  * 避免因单个坏积分字段在 `parseList` 丢弃整条历史账单，使导出器按基线将积分单元格留空。
  */
 const ExportTotalPointsReadSchema = z.unknown().transform((val): number | undefined => {
-  const parsed = FiniteNumericReadSchema.safeParse(val);
+  const parsed = z.number().finite().safeParse(val);
   return parsed.success ? parsed.data : undefined;
 });
 
@@ -265,6 +150,7 @@ export const UsageExportRowReadSchema = UsageDomainBaseReadSchema.pick({
   sourceChannel: true,
   relatedObjectType: true,
   relatedObjectName: true,
+  relatedObjectNameIsKey: true,
   relatedObjectId: true,
   appId: true,
   skillId: true,
@@ -320,25 +206,14 @@ const legacyTeamColumns = usageBase.extend({
   datasetId: EntityIdStringSchema.optional(),
   trainingCollectionId: EntityIdStringSchema.optional()
 });
-export const CreateTeamUsageWriteSchema = z.union([
-  usageBase
-    .extend({
-      teamId: EntityIdStringSchema,
-      tmbId: EntityIdStringSchema.optional(),
-      totalPoints: z.number().nonnegative(),
-      totalTokens: z.number().nonnegative().optional()
-    })
-    .and(TeamUsageOriginSchema),
-  legacyTeamColumns.extend({
-    usageCategory: z.never().optional(),
-    usageScene: z.never().optional(),
-    relatedObjectType: z.never().optional(),
-    relatedObjectId: z.never().optional(),
-    relatedObjectName: z.never().optional(),
-    sourceChannel: z.never().optional(),
-    totalTokens: z.never().optional()
+export const CreateTeamUsageWriteSchema = usageBase
+  .extend({
+    teamId: EntityIdStringSchema,
+    tmbId: EntityIdStringSchema.optional(),
+    totalPoints: z.number().nonnegative(),
+    totalTokens: z.number().nonnegative().optional()
   })
-]);
+  .and(TeamUsageOriginSchema);
 // 旧仓储只持久化已有列。同时验证完整分类、关联对象和旧表必填列，不能把非法新单当成旧单。
 export const CreateUsageWriteSchema = CreateTeamUsageWriteSchema.and(legacyTeamColumns);
 export const CreateUsageBatchWriteSchema = z.union([
@@ -391,14 +266,11 @@ export type UsageQueryScope =
   | { kind: 'members'; ids: readonly string[] }
   | { kind: 'none' };
 
-/** 分类、场景和渠道与历史来源的对应关系。旧仓储不能忽略这些条件。 */
+/** 分类、场景与渠道独立于原始统计来源。 */
 export type UsageCategoryFilter = {
   category?: string;
   sourceChannel?: string;
   scenes: string[];
-  legacySources: UsageSource[];
-  legacyNames?: string[];
-  excludedNames?: string[];
 };
 
 /** 团队用量列表、导出与趋势看板共用的 DB 无关筛选参数。 */
@@ -454,17 +326,15 @@ export type UsageRepository = {
     UsageRepository,
     'findTeamPage' | 'findTeamExportPage' | 'aggregateTeamDashboardPoints'
   >;
-  /** @ob-pending [findTeamPage.origin] 主单投影补分类、场景、渠道、关联对象及总 Token */
+  /** @ob-pending [findTeamPage.origin] 主单投影补分类、场景、渠道、关联对象、名称翻译标志及总 Token，移除内嵌明细投影 */
   findTeamPage: (
     params: UsageTeamQueryFilter & {
-      /** @ob-pending [findTeamPage.summaryOnly] 摘要省略历史内嵌明细 */
-      summaryOnly?: boolean;
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: UsageDomainDTO[] }>;
 
-  /** @ob-pending [findTeamExportPage.origin] 导出补分类、场景、渠道、关联对象、应用和数据集等旧目标及总 Token */
+  /** @ob-pending [findTeamExportPage.origin] 导出补分类、场景、渠道、关联对象、名称翻译标志及总 Token */
   findTeamExportPage: (
     params: UsageTeamQueryFilter & {
       cursor?: string;

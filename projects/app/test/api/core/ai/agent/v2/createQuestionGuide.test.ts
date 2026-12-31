@@ -48,6 +48,7 @@ vi.mock('@/service/support/wallet/usage/push', () => ({
 }));
 
 import handler from '@/pages/api/core/ai/agent/v2/createQuestionGuide';
+import genericHandler from '@/pages/api/core/ai/agent/createQuestionGuide';
 
 const createHttpContext = (body: unknown) =>
   createNextHttpContext({
@@ -108,6 +109,78 @@ describe('createQuestionGuide model resource permission', () => {
       );
     }
   );
+
+  it.each([
+    [AuthUserTypeEnum.token, 'web'],
+    [AuthUserTypeEnum.apikey, 'api'],
+    [AuthUserTypeEnum.outLink, 'share']
+  ])(
+    'charges the authorized application exactly once for a generic %s request',
+    async (authType, sourceChannel) => {
+      const sourceId = '65f000000000000000000071';
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        teamId: 'team-id',
+        tmbId: 'tmb-id',
+        authType,
+        sourceId,
+        app: { name: 'Trusted' }
+      });
+      mocks.getDefaultModelData.mockReturnValueOnce({ modelId: 'default-llm' });
+      mocks.createQuestionGuide.mockResolvedValueOnce({
+        result: ['q1'],
+        inputTokens: 2,
+        outputTokens: 1
+      });
+      const auth =
+        authType === AuthUserTypeEnum.outLink
+          ? { outLinkAuthData: { shareId: 'link', outLinkUid: 'guest' } }
+          : { appId: sourceId };
+      const { req, res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/core/ai/agent/createQuestionGuide',
+        body: {
+          ...auth,
+          messages: [{ role: 'user', content: 'Hello' }],
+          relatedObjectName: 'Spoofed'
+        }
+      });
+      await expect(genericHandler(req, res)).resolves.toEqual(['q1']);
+      expect(mocks.authChatTargetCrud).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          authAppApiKey: false,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: auth.appId,
+          outLinkAuthData: auth.outLinkAuthData
+        })
+      );
+      expect(mocks.createQuestionGuide).toHaveBeenCalledOnce();
+      expect(mocks.pushQuestionGuideUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          inputTokens: 2,
+          outputTokens: 1,
+          origin: expect.objectContaining({
+            usageCategory: 'appRun',
+            usageScene: 'appUsage',
+            sourceChannel,
+            appId: sourceId,
+            relatedObjectName: 'Trusted'
+          })
+        })
+      );
+    }
+  );
+
+  it('stops before generation and billing if the generic entry has no authorized application', async () => {
+    mocks.authChatTargetCrud.mockRejectedValueOnce(new Error('Denied'));
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/core/ai/agent/createQuestionGuide',
+      body: { messages: [] }
+    });
+    await expect(genericHandler(req, res)).rejects.toThrow('Denied');
+    expect(mocks.createQuestionGuide).not.toHaveBeenCalled();
+    expect(mocks.pushQuestionGuideUsage).not.toHaveBeenCalled();
+  });
 
   it('rejects a model that is not declared by the published App version', async () => {
     const { req, res } = createHttpContext({

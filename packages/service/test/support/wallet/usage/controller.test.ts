@@ -154,26 +154,18 @@ describe('buildUsageItemIncrementInput', () => {
     });
   });
 
-  it('omits upsertName and modelId for legacy training calls without modelId and updates evaluation rows by type', () => {
-    const legacyTraining = buildUsageItemIncrementInput({
-      teamId: TEAM_ID,
-      usageId: USAGE_ID,
-      itemType: UsageItemTypeEnum.training_vector,
-      totalPoints: 3,
-      cacheReadTokens: 20,
-      cacheCreationTokens: 10,
-      charsLength: 100
-    });
-    expect(legacyTraining).toEqual({
-      teamId: TEAM_ID,
-      usageId: USAGE_ID,
-      itemType: UsageItemTypeEnum.training_vector,
-      amountDelta: 3,
-      cacheReadTokensDelta: 20,
-      cacheCreationTokensDelta: 10,
-      charsLengthDelta: 100
-    });
+  it('rejects an ambiguous training increment without a model key', () => {
+    expect(() =>
+      buildUsageItemIncrementInput({
+        teamId: TEAM_ID,
+        usageId: USAGE_ID,
+        itemType: UsageItemTypeEnum.training_vector,
+        totalPoints: 3
+      })
+    ).toThrow('Missing training model');
+  });
 
+  it('updates evaluation rows by type', () => {
     const evalItem = buildUsageItemIncrementInput({
       teamId: TEAM_ID,
       usageId: USAGE_ID,
@@ -191,13 +183,25 @@ describe('buildUsageItemIncrementInput', () => {
 });
 
 describe('pushChatItemUsage', () => {
-  it('preserves PDF page counts when workflow usage is persisted', () => {
-    pushChatItemUsage({
+  it('rejects an untyped workflow charge before registering it', async () => {
+    await expect(
+      pushChatItemUsage({
+        teamId: createEntityId(),
+        usageId: createEntityId(),
+        nodeUsages: [{ moduleName: 'unknown', totalPoints: 2 }]
+      })
+    ).rejects.toThrow('Missing usage charge type');
+    expect(submitUsage).not.toHaveBeenCalled();
+  });
+
+  it('preserves PDF page counts when workflow usage is persisted', async () => {
+    await pushChatItemUsage({
       teamId: 'team_1',
       usageId: 'usage_1',
       nodeUsages: [
         {
           moduleName: 'PDF enhanced parse',
+          itemType: UsageItemTypeEnum.pdfParse,
           totalPoints: 12,
           pages: 3
         }
@@ -211,8 +215,8 @@ describe('pushChatItemUsage', () => {
       items: [
         {
           moduleName: 'PDF enhanced parse',
+          itemType: UsageItemTypeEnum.pdfParse,
           amount: 12,
-          model: undefined,
           inputTokens: undefined,
           outputTokens: undefined,
           pages: 3
@@ -221,7 +225,7 @@ describe('pushChatItemUsage', () => {
     });
   });
 
-  it('returns the underlying pushUsageItems promise so callers can await settlement dispatch', async () => {
+  it('lets callers await usage registration', async () => {
     let resolved = false;
     vi.mocked(submitUsage).mockImplementationOnce(async () => {
       await Promise.resolve();
@@ -234,6 +238,7 @@ describe('pushChatItemUsage', () => {
       nodeUsages: [
         {
           moduleName: 'Plugin model invoke',
+          itemType: UsageItemTypeEnum.chat,
           modelId: 'model_1',
           totalPoints: 1.5,
           inputTokens: 100,
@@ -252,6 +257,7 @@ describe('pushChatItemUsage', () => {
       items: [
         {
           moduleName: 'Plugin model invoke',
+          itemType: UsageItemTypeEnum.chat,
           amount: 1.5,
           totalTokens: 150,
           modelId: 'model_1',
@@ -267,6 +273,16 @@ describe('pushChatItemUsage', () => {
 });
 
 describe('ensureTrainingUsageItems', () => {
+  const datasetId = createEntityId();
+  const training = {
+    source: UsageSourceEnum.training,
+    usageCategory: 'dataset',
+    usageScene: 'training',
+    sourceChannel: 'internal',
+    datasetId,
+    relatedObjectType: 'dataset',
+    relatedObjectId: datasetId
+  } as const;
   it('reuses matching lines and reserves only missing models once per bill, including retries', async () => {
     const teamId = createEntityId();
     const time = new Date(Date.now() - 60000);
@@ -274,7 +290,7 @@ describe('ensureTrainingUsageItems', () => {
       teamId,
       time,
       tmbId: createEntityId(),
-      source: UsageSourceEnum.training,
+      ...training,
       totalPoints: 12
     };
     const [full, partial] = await injectRepo(UsageRepoToken).createMany({ items: [bill, bill] });
@@ -284,7 +300,7 @@ describe('ensureTrainingUsageItems', () => {
       name: 'Vector',
       itemType: UsageItemTypeEnum.training_vector,
       amount: 12
-    };
+    } as const;
     await repo.createMany({
       items: [
         { ...line, usageId: full, modelId: MODEL_ID },
@@ -324,7 +340,7 @@ describe('ensureTrainingUsageItems', () => {
     const bill = {
       teamId,
       tmbId: createEntityId(),
-      source: UsageSourceEnum.training,
+      ...training,
       totalPoints: 0
     };
     const usageIds = await injectRepo(UsageRepoToken).createMany({

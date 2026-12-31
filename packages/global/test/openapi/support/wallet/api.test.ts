@@ -1,5 +1,6 @@
 import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import {
+  ExportUsageBodySchema,
   GetUsageBodySchema,
   GetUsageDashboardBodySchema,
   UsageFilterOptionsBodySchema,
@@ -99,6 +100,25 @@ describe('wallet OpenAPI contracts', () => {
     }
   );
 
+  it('requires an explicit selection and six translated columns for usage exports', () => {
+    const dates = { dateStart: '2026-11-01T00:00:00Z', dateEnd: '2026-11-02T00:00:00Z' };
+    const body = {
+      ...dates,
+      subjectFilter: { type: 'member', ids: [] },
+      categoryMap: {},
+      objectMap: {},
+      title: 'Time,Member,Type,Object,Tokens,Points'
+    };
+    expect(ExportUsageBodySchema.safeParse(body).success).toBe(true);
+    expect(
+      ExportUsageBodySchema.safeParse({ ...body, title: 'Time,Member,Source,App,Points' }).success
+    ).toBe(false);
+    expect(GetUsageBodySchema.safeParse({ ...dates, teamMemberIds: [] }).success).toBe(false);
+    expect(
+      GetUsageBodySchema.safeParse({ ...dates, subjectFilter: body.subjectFilter }).success
+    ).toBe(true);
+  });
+
   it('degrades unknown usage source in response while keeping request enum filters strict', () => {
     expect(UsageSourceReadSchema.parse(UsageSourceEnum.fastgpt)).toBe(UsageSourceEnum.fastgpt);
     expect(UsageSourceReadSchema.parse('legacy_custom_source')).toBe(UNKNOWN_ENUM_VALUE);
@@ -115,9 +135,13 @@ describe('wallet OpenAPI contracts', () => {
     });
     expect(parsedItem.source).toBe(UNKNOWN_ENUM_VALUE);
 
-    expect(GetUsageBodySchema.safeParse({ expectedScope: 'invalid' }).success).toBe(false);
+    const subjectFilter = { type: 'member', ids: [] };
+    expect(GetUsageBodySchema.safeParse({ expectedScope: 'invalid', subjectFilter }).success).toBe(
+      false
+    );
     expect(
       GetUsageDashboardBodySchema.safeParse({
+        subjectFilter,
         dateStart: '2026-01-01T00:00:00+08:00',
         dateEnd: '2026-01-02T00:00:00+08:00',
         unit: 'year'
@@ -148,16 +172,9 @@ describe('wallet OpenAPI contracts', () => {
       }).success
     ).toBe(false);
 
-    // UsageCommonFiltersSchema.sources 强校验拒绝未知来源
-    expect(
-      UsageCommonFiltersSchema.parse({
-        sources: [UsageSourceEnum.fastgpt, UsageSourceEnum.api]
-      }).sources
-    ).toEqual([UsageSourceEnum.fastgpt, UsageSourceEnum.api]);
-    expect(UsageCommonFiltersSchema.safeParse({ sources: ['future_source'] }).success).toBe(false);
-    expect(UsageCommonFiltersSchema.safeParse({ sources: [UNKNOWN_ENUM_VALUE] }).success).toBe(
-      false
-    );
+    expect(UsageCommonFiltersSchema.parse({ sourceChannel: 'web' }).sourceChannel).toBe('web');
+    for (const sourceChannel of ['future_source', UNKNOWN_ENUM_VALUE])
+      expect(UsageCommonFiltersSchema.safeParse({ sourceChannel }).success).toBe(false);
 
     // UsageFilterContextSchema 在读路径将未知 notices 降级为 'unknown'、未知 scope 安全收敛为 'self'
     const parsedContext = UsageFilterContextSchema.parse({
