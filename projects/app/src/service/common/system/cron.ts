@@ -10,7 +10,7 @@ import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
 import { timerLockService } from '@fastgpt/service/common/system/timerLock/service';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { addHours } from 'date-fns';
-import { getScheduleTriggerApp } from '@/service/core/app/utils';
+import { getDueScheduledTasks, getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
@@ -103,6 +103,37 @@ const scheduleTriggerAppCron = () => {
   }
 };
 
+/**
+ * 多任务定时任务：每分钟扫描一次到期任务（按 `isPublished && enabled && nextRunAt`），
+ * 先抢 timer lock 再进入服务层扫描与原子推进，多副本下同一分钟只有一个实例执行。
+ */
+const scheduledTaskCron = () => {
+  const runWithTimerLock = async () => {
+    if (
+      await checkTimerLock({
+        timerId: TimerIdEnum.scheduleScheduledTask,
+        lockMinuted: 1
+      })
+    ) {
+      await getDueScheduledTasks();
+    }
+  };
+
+  setCron({
+    time: '*/1 * * * *',
+    cb: async () => {
+      await runWithTimerLock().catch((error) => {
+        logger.error('Scheduled task scan failed', { error });
+      });
+    }
+  });
+
+  // 启动期补扫一次，避免重启后等待下一个整分钟
+  void runWithTimerLock().catch((error) => {
+    logger.error('Startup scheduled task scan failed', { error });
+  });
+};
+
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */
 const modelStatusProbeCron = () => {
   setCron({
@@ -138,6 +169,7 @@ export const startCron = () => {
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
   scheduleTriggerAppCron();
+  scheduledTaskCron();
   setVectorCleanupCron();
   activeOceanBaseTtlCron?.stop();
   activeOceanBaseTtlCron = startCoreOceanBaseTtlCron();

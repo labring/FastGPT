@@ -18,7 +18,10 @@ import { initDatasetVectorIndexWorker } from '@fastgpt/service/core/dataset/vect
 import { initDatasetPermissionSyncWorker } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { scanModelIssues } from '@/service/core/ai/model/references/scanIssues';
-import { initWorkflowAsyncWorker } from '@/service/core/workflow/asyncWorker';
+import {
+  initWorkflowAsyncWorker,
+  initWorkflowScheduledTaskWorker
+} from '@/service/core/workflow/asyncWorker';
 import { initWorkflowRealtimeWorker } from '@/service/core/workflow/realtimeWorker';
 
 const logger = getLogger(LogCategories.INFRA.QUEUE);
@@ -51,6 +54,7 @@ export const initBullMQWorkers = () => {
     initDatasetVectorIndexWorker(),
     initDatasetTrainingWorker(),
     initWorkflowAsyncWorker(),
+    initWorkflowScheduledTaskWorker(),
     initWorkflowRealtimeWorker(),
     initAgentSkillCreateWorker(),
     initAgentSkillDeleteWorker(),

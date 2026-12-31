@@ -26,6 +26,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
+import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { type ApiRequestProps } from '@fastgpt/next/type';
@@ -62,6 +63,14 @@ import {
   assertNodesTeamSecretAccess,
   type TeamSecretInspectableNode
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
+import {
+  assertPublishScheduledTasks,
+  getScheduledTaskClientItems,
+  hasEffectivePublishedScheduledTasks,
+  parseScheduledTasksPayload,
+  resolveLegacyTriggerHandover,
+  resolveVersionScheduledTasks
+} from '@/service/core/app/scheduledTask';
 
 /** 保存或发布应用版本，资源归属和模型目录以目标应用团队为边界，ACL 保留实际操作者身份。 */
 async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<PublishAppResponseType> {
@@ -89,7 +98,8 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       versionName,
       autoSave,
       returnWorkflow,
-      sourceVersionId
+      sourceVersionId,
+      scheduledTasks
     }
   } = parseApiInput({
     req,
@@ -145,11 +155,21 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
   });
 
   // App / AppVersion / Dataset（引用技能时含 AgentSkill）及正式发布声明的 AIModel 仓储均已适配 OceanBase；
-  // 通过 withMongoCommitTimeout 统一生成事务选项（Mongo 保留 commit 超时，OceanBase 省略）。
+  // ScheduledTask 行按版本随保存/发布同事务整体替换；通过 withMongoCommitTimeout 统一生成事务选项
+  // （Mongo 保留 commit 超时，OceanBase 省略）。
   const hasSkillReference = extracted.some((resource) => resource.type === 'skill');
-  const saveTxRepos = hasSkillReference
-    ? [AppRepoToken, AppVersionRepoToken, DatasetRepoToken, AgentSkillRepoToken]
-    : [AppRepoToken, AppVersionRepoToken, DatasetRepoToken];
+  const saveTxRepos = [
+    AppRepoToken,
+    AppVersionRepoToken,
+    DatasetRepoToken,
+    ScheduledTaskRepoToken,
+    ...(hasSkillReference ? [AgentSkillRepoToken] : [])
+  ];
+
+  // 客户端 ID 唯一性与数量上限（字段形状已由 body schema 校验）。
+  if (scheduledTasks !== undefined) {
+    parseScheduledTasksPayload(scheduledTasks);
+  }
 
   /** 事务重试时读取同一草稿供快照继承和资源鉴权；显式空数组仍表示清除快照。 */
   const resolveSaveMetadata = async (tx: DbSession) => {
@@ -225,7 +245,14 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
       lang: getLocale(req),
       resources: workflow.resources
     });
-    return PublishAppResponseSchema.parse({ versionId, workflow });
+    const scheduledTasksOfVersion = await getScheduledTaskClientItems({
+      appId,
+      versionId: String(savedVersion._id)
+    });
+    return PublishAppResponseSchema.parse({
+      versionId,
+      workflow: { ...workflow, scheduledTasks: scheduledTasksOfVersion }
+    });
   };
 
   if (autoSave) {
@@ -240,6 +267,21 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
           time: new Date(),
           ...metadata
         },
+        tx
+      });
+
+      // 定时任务跟随版本记录写入（继承顺序见 resolveVersionScheduledTasks）。
+      const versionTasks = await resolveVersionScheduledTasks({
+        appId,
+        scheduledTasks,
+        sourceVersionId,
+        tx
+      });
+      await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+        appId,
+        teamId,
+        versionId: String(version._id),
+        tasks: versionTasks,
         tx
       });
 
@@ -284,6 +326,17 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
         });
       }
 
+      // 定时任务继承决策在写版本记录前完成；发布时启用任务必须通过完整语义校验（错误命名任务与字段）。
+      const versionTasks = await resolveVersionScheduledTasks({
+        appId,
+        scheduledTasks,
+        sourceVersionId,
+        tx
+      });
+      if (isPublish) {
+        assertPublishScheduledTasks(versionTasks);
+      }
+
       // create version histories
       const version = await injectRepo(AppVersionRepoToken).create({
         data: {
@@ -299,7 +352,25 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
 
       // update app
       const scheduledConfig = normalizedWorkflow.chatConfig.scheduledTriggerConfig;
-      const hasScheduledTrigger = Boolean(isPublish && scheduledConfig?.cronString);
+      // 旧的应用级单定时器（scheduleTrigger）与新版任务并存时，同一条规则会被两条调度路径重复触发。
+      // 权威来源统一为新版任务：旧单定时器只在「本次提交仍带旧配置、且新版任务尚未接管该应用」
+      // 时继续生效——未迁移的纯旧应用保留存量调度（哪怕它只有未发布的草稿任务），直到迁移把旧
+      // 配置转成任务行为止；新版任务一旦接管，或本次发布带出启用任务，旧单定时器一律清除，
+      // 已清除的旧配置也不会被 chatConfig 里残留的旧值复活。
+      const legacyHandover = resolveLegacyTriggerHandover({
+        isPublish,
+        legacyConfigExists: Boolean(app.scheduledTriggerConfig?.cronString),
+        legacyConfigInRequest: Boolean(scheduledConfig?.cronString),
+        newTaskSystemEffective:
+          (await hasEffectivePublishedScheduledTasks({
+            appId,
+            publishedVersionId: app.publishedVersionId,
+            tx
+          })) || versionTasks.some((task) => task.enabled)
+      });
+      const hasScheduledTrigger = Boolean(
+        legacyHandover.useLegacyTrigger && scheduledConfig?.cronString
+      );
       const modelIssues = isPublish
         ? await computeCurrentAppModelIssues({
             teamId,
@@ -320,11 +391,29 @@ async function handler(req: ApiRequestProps<PublishAppBodyType>): Promise<Publis
               scheduledTriggerNextTime: getNextTimeByCronStringAndTimezone(scheduledConfig)
             }
           : {}),
-        ...(isPublish && !scheduledConfig?.cronString ? { clearScheduledTrigger: true } : {}),
+        ...(legacyHandover.clearLegacyTrigger ? { clearScheduledTrigger: true } : {}),
         nodeVersionId: version._id,
         tx
       });
       if (!updated) throw AppErrEnum.unExist;
+
+      // 定时任务写入新版本记录；发布成功后同事务按发布语义生效（其余版本退回未发布）。
+      const scheduledTaskRepo = injectRepo(ScheduledTaskRepoToken);
+      await scheduledTaskRepo.replaceByVersion({
+        appId,
+        teamId,
+        versionId: String(version._id),
+        tasks: versionTasks,
+        tx
+      });
+      if (isPublish) {
+        await scheduledTaskRepo.markVersionPublished({
+          appId,
+          versionId: String(version._id),
+          now: new Date(),
+          tx
+        });
+      }
       return version;
     },
     // isPublish 会在事务内调用 computeCurrentAppModelIssues → AIModelRepoToken.listDeletedSummaries，

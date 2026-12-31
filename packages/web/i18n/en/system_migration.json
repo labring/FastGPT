@@ -107,5 +107,10 @@
   "migrations.20261229_cleanup_legacy_data.name": "Clean up invalid legacy data",
   "migrations.20261229_cleanup_legacy_data.description": "Back up the database, upgrade and restart all App, Pro and other writers, then wait for previous writes to finish. Run the migration under Version Upgrade. Round file size (MB) and file count per upload in system settings, plans and team subscriptions. The system minimum is 1. Plans and subscriptions inherit limits at 0.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "Update file upload limits",
-  "migrations.20261229_cleanup_legacy_data.result": "Checked {{scanned}} records and updated {{updated}}."
+  "migrations.20261229_cleanup_legacy_data.result": "Checked {{scanned}} records and updated {{updated}}.",
+  "migrations.20261225_backfill_scheduled_task_versions.name": "Scheduled task version binding & legacy trigger migration",
+  "migrations.20261225_backfill_scheduled_task_versions.description": "Runs automatically in the background after upgrade: migrates the legacy per-app single schedule trigger into an independent scheduled task and clears the legacy field, then backfills each existing scheduled task with the app published version bound at creation time (apps without a published version keep following the latest published version). Idempotent and resumable.",
+  "migrations.20261225_backfill_scheduled_task_versions.result": "Scanned {{scannedApps}} apps, migrated {{legacyMigratedCount}} legacy triggers, backfilled version binding for {{backfilledCount}} tasks.",
+  "migrations.20261225_backfill_scheduled_task_versions.apps": "Scan apps and migrate",
+  "migrations.20261225_backfill_scheduled_task_versions.validation": "Validate migration results"
 }

@@ -30,6 +30,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { AppChatConfigTypeSchema } from '@fastgpt/global/core/app/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import { LoopRunBreakNode } from '@fastgpt/global/core/workflow/template/system/loopRun/loopRunBreak';
 import { hasDebugToolInNodes } from '@fastgpt/global/core/app/utils';
 import { type StoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
@@ -178,11 +179,21 @@ export const mergeViewOverlayPatches = ({
   return { overlays, changed };
 };
 
-/** 草稿读自 JSON，比较前按相同规则省略可选字段，保持对象键顺序无关。 */
-const matchesLocalDraft = (data: StoreWorkflow | undefined, draft: WorkflowLocalDraft) => {
+/**
+ * 草稿读自 JSON，比较前按相同规则省略可选字段，保持对象键顺序无关。
+ * 定时任务单独比较：草稿没有该字段表示写入草稿时还没有任务编辑，不参与匹配。
+ */
+const matchesLocalDraft = (
+  data: StoreWorkflow | undefined,
+  draft: WorkflowLocalDraft,
+  scheduledTasks?: ScheduledTaskClientItemType[]
+) => {
   if (!data) return false;
   try {
-    return isEqual(JSON.parse(JSON.stringify(data)), draft.data);
+    const { scheduledTasks: draftTasks, ...draftWorkflow } = draft.data;
+    if (!isEqual(JSON.parse(JSON.stringify(data)), draftWorkflow)) return false;
+    if (draftTasks === undefined) return true;
+    return isEqual(scheduledTasks ?? [], draftTasks);
   } catch {
     return false;
   }
@@ -403,6 +414,9 @@ export const WorkflowSessionProvider = ({
     AppContext,
     (value) => value.setDocumentSourceVersion
   );
+  const getScheduledTasks = useContextSelector(AppContext, (value) => value.getScheduledTasks);
+  const scheduledTasksDirty = useContextSelector(AppContext, (value) => value.scheduledTasksDirty);
+  const setScheduledTasks = useContextSelector(AppContext, (value) => value.setScheduledTasks);
   const showSandbox = feConfigs?.show_agent_sandbox;
   const enableSandbox = !teamPlanStatus?.standard || !!teamPlanStatus?.standard?.enableSandbox;
 
@@ -683,7 +697,8 @@ export const WorkflowSessionProvider = ({
   }, [appDetailChatConfig]);
 
   const isDirty = useRuntimeSavepoint(runtime, savepointTick);
-  const isSaved = !isDirty && (!runtime || !recoveryNeedsSave);
+  // 定时任务不在 Runtime 快照里：仅任务改动同样是未保存工作。
+  const isSaved = !isDirty && !scheduledTasksDirty && (!runtime || !recoveryNeedsSave);
 
   const serializeWorkflow = useMemoizedFn(() =>
     serializeWorkflowData({
@@ -729,6 +744,8 @@ export const WorkflowSessionProvider = ({
         appId: requestAppId,
         contentRevision,
         data,
+        // 定时任务随保存请求一起快照，回执据此判断请求发出后是否又被编辑。
+        scheduledTasks: getScheduledTasks(),
         localDraft,
         sourceVersionId: capturedSourceVersionId,
         onSourceVersionAdvanced: (nextVersionId, submittedSourceVersionId) => {
@@ -981,7 +998,10 @@ export const WorkflowSessionProvider = ({
       try {
         const sameSourceVersion =
           draft.sourceVersionId === undefined || draft.sourceVersionId === cloudSourceVersionId;
-        if (matchesLocalDraft(serializeWorkflow(), draft) && sameSourceVersion) {
+        if (
+          matchesLocalDraft(serializeWorkflow(), draft, getScheduledTasks()) &&
+          sameSourceVersion
+        ) {
           removeWorkflowLocalDraft(draft);
           return;
         }
@@ -1008,6 +1028,10 @@ export const WorkflowSessionProvider = ({
         }
         if (!hadRuntime) {
           onChatConfigChangeRef.current?.(AppChatConfigTypeSchema.parse(content.chatConfig));
+        }
+        // 草稿里的定时任务也是工作副本的一部分：恢复后仍是未保存状态，等待显式保存。
+        if (draft.data.scheduledTasks !== undefined) {
+          setScheduledTasks(draft.data.scheduledTasks);
         }
         recoveredLocalDraftRef.current = draft;
         setRecoveryNeedsSave(true);

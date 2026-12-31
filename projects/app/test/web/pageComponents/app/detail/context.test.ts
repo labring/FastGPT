@@ -9,6 +9,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppDetailType } from '@fastgpt/global/core/app/type';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import type { PostPublishAppProps } from '@/global/core/app/api';
 import type { WorkflowSaveRequest } from '@/web/core/workflow/editor/session/workflowPersistence';
 import { serializeWorkflowData } from '@/web/core/workflow/editor/session/workflowPersistence';
@@ -100,6 +101,19 @@ const saveData: PostPublishAppProps = {
   ]
 };
 
+const makeTask = (
+  overrides: Partial<ScheduledTaskClientItemType> = {}
+): ScheduledTaskClientItemType => ({
+  id: 'task-1',
+  name: '每日巡检',
+  enabled: true,
+  rule: { type: 'daily', timezone: 'UTC', time: '08:00' },
+  globalVariables: [],
+  presetText: '',
+  files: [],
+  ...overrides
+});
+
 const createDeferred = <T>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (error: unknown) => void;
@@ -125,6 +139,9 @@ const renderProvider = async ({
   let appDetail: AppDetailType;
   let setAppDetail: React.Dispatch<React.SetStateAction<AppDetailType>>;
   let setDocumentSourceVersion: ((versionId: string | undefined) => void) | undefined;
+  let setScheduledTasks: ((tasks: ScheduledTaskClientItemType[]) => void) | undefined;
+  let switchVersionScheduledTasks: ((tasks: ScheduledTaskClientItemType[]) => void) | undefined;
+  let scheduledTasksDirty: boolean | undefined;
 
   const Capture = () => {
     onSaveApp = useContextSelector(AppContext, (value) => value.onSaveApp);
@@ -134,6 +151,12 @@ const renderProvider = async ({
       AppContext,
       (value) => value.setDocumentSourceVersion
     );
+    setScheduledTasks = useContextSelector(AppContext, (value) => value.setScheduledTasks);
+    switchVersionScheduledTasks = useContextSelector(
+      AppContext,
+      (value) => value.switchVersionScheduledTasks
+    );
+    scheduledTasksDirty = useContextSelector(AppContext, (value) => value.scheduledTasksDirty);
     return null;
   };
 
@@ -166,7 +189,10 @@ const renderProvider = async ({
     getSaveApp: () => onSaveApp!,
     getAppDetail: () => appDetail!,
     getSetAppDetail: () => setAppDetail!,
-    getSetDocumentSourceVersion: () => setDocumentSourceVersion!
+    getSetDocumentSourceVersion: () => setDocumentSourceVersion!,
+    getSetScheduledTasks: () => setScheduledTasks!,
+    getSwitchVersionScheduledTasks: () => switchVersionScheduledTasks!,
+    getScheduledTasksDirty: () => scheduledTasksDirty!
   };
 };
 
@@ -358,7 +384,10 @@ describe('AppContextProvider', () => {
       await act(async () => root.unmount());
 
       expect(mocks.postPublishApp).not.toHaveBeenCalled();
-      expect(readWorkflowLocalDraft({ appId: 'app-1', tmbId: 'team-member' })?.data).toEqual(data);
+      // 未保存时由编辑器写入草稿（含任务工作副本）；已保存时保留测试自己写的草稿。
+      expect(readWorkflowLocalDraft({ appId: 'app-1', tmbId: 'team-member' })?.data).toEqual(
+        isSaved ? data : { ...data, scheduledTasks: [] }
+      );
     }
   );
 
@@ -992,6 +1021,135 @@ describe('AppContextProvider', () => {
     await expect(unknownSave!(saveData)).resolves.toBe(false);
     expect(mocks.postPublishApp).not.toHaveBeenCalled();
     expect(mocks.putAppById).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it('preserves scheduled task edits made after the save request snapshot', async () => {
+    const saveResponse = createDeferred<void>();
+    mocks.postPublishApp.mockImplementationOnce(() => saveResponse.promise);
+    const { root, getSaveApp, getAppDetail, getSetScheduledTasks, getScheduledTasksDirty } =
+      await renderProvider({ hasWritePer: true });
+
+    const runtime = hydrateRuntime({
+      input: { nodes: saveData.nodes, edges: saveData.edges },
+      chatConfig: saveData.chatConfig,
+      t: ((key: string) => key) as TFunction
+    });
+    const request: WorkflowSaveRequest = {
+      runtime,
+      sessionId: 'session-1',
+      appId: 'app-1',
+      contentRevision: 1,
+      requestToken: 1,
+      data: {
+        nodes: saveData.nodes ?? [],
+        edges: saveData.edges ?? [],
+        chatConfig: saveData.chatConfig ?? {},
+        referenceSnapshots: []
+      },
+      // 请求发出时的工作副本快照：此时任务列表为空
+      scheduledTasks: []
+    };
+
+    const save = getSaveApp()({ ...saveData, scheduledTasks: [] }, request);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 请求飞行中用户又编辑了任务
+    const edited = [makeTask({ name: '新编辑的任务' })];
+    await act(async () => {
+      getSetScheduledTasks()(edited);
+    });
+    expect(getScheduledTasksDirty()).toBe(true);
+
+    await act(async () => {
+      saveResponse.resolve();
+      await expect(save).resolves.toBe(true);
+    });
+
+    // 迟到回执不得覆盖请求发出后的新编辑，已保存基线也不推进
+    expect(getAppDetail().scheduledTasks).toEqual(edited);
+    expect(getScheduledTasksDirty()).toBe(true);
+
+    runtime.dispose();
+    act(() => root.unmount());
+  });
+
+  it('applies the saved scheduled task list when no task edit happened after the request', async () => {
+    const saveResponse = createDeferred<void>();
+    mocks.postPublishApp.mockImplementationOnce(() => saveResponse.promise);
+    const { root, getSaveApp, getAppDetail, getSetScheduledTasks, getScheduledTasksDirty } =
+      await renderProvider({ hasWritePer: true });
+
+    const tasks = [makeTask()];
+    await act(async () => {
+      getSetScheduledTasks()(tasks);
+    });
+    // 相对服务端已保存基线（空列表）是脏的
+    expect(getScheduledTasksDirty()).toBe(true);
+
+    const runtime = hydrateRuntime({
+      input: { nodes: saveData.nodes, edges: saveData.edges },
+      chatConfig: saveData.chatConfig,
+      t: ((key: string) => key) as TFunction
+    });
+    const request: WorkflowSaveRequest = {
+      runtime,
+      sessionId: 'session-1',
+      appId: 'app-1',
+      contentRevision: 1,
+      requestToken: 1,
+      data: {
+        nodes: saveData.nodes ?? [],
+        edges: saveData.edges ?? [],
+        chatConfig: saveData.chatConfig ?? {},
+        referenceSnapshots: []
+      },
+      scheduledTasks: tasks
+    };
+
+    const save = getSaveApp()({ ...saveData, scheduledTasks: tasks }, request);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      saveResponse.resolve();
+      await expect(save).resolves.toBe(true);
+    });
+
+    expect(getAppDetail().scheduledTasks).toEqual(tasks);
+    // 回执推进已保存基线：仅任务改动不再是未保存状态
+    expect(getScheduledTasksDirty()).toBe(false);
+
+    runtime.dispose();
+    act(() => root.unmount());
+  });
+
+  it('switches the task working copy and saved baseline together when switching cloud versions', async () => {
+    const {
+      root,
+      getAppDetail,
+      getSetScheduledTasks,
+      getSwitchVersionScheduledTasks,
+      getScheduledTasksDirty
+    } = await renderProvider({ hasWritePer: true });
+
+    await act(async () => {
+      getSetScheduledTasks()([makeTask({ id: 'task-a' })]);
+    });
+    expect(getScheduledTasksDirty()).toBe(true);
+
+    const versionTasks = [makeTask({ id: 'task-b', name: '版本任务' })];
+    await act(async () => {
+      getSwitchVersionScheduledTasks()(versionTasks);
+    });
+    // 切到任意版本都显示该版本的任务配置，且切换后不算未保存
+    expect(getAppDetail().scheduledTasks).toEqual(versionTasks);
+    expect(getScheduledTasksDirty()).toBe(false);
+
     act(() => root.unmount());
   });
 });

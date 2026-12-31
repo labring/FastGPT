@@ -107,5 +107,10 @@
   "migrations.20261229_cleanup_legacy_data.name": "旧脏数据清理",
   "migrations.20261229_cleanup_legacy_data.description": "备份后，确认所有 App、Pro 和其他写入进程已升级重启，旧写入全部结束，再在「版本升级」点击「执行迁移」。对系统配置、标准套餐和团队订阅的单文件大小（MB）与单次上传数量四舍五入。系统最低为 1，套餐和订阅的 0 表示继承。",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "文件上传限制配置处理",
-  "migrations.20261229_cleanup_legacy_data.result": "已检查 {{scanned}} 条记录，更新 {{updated}} 条。"
+  "migrations.20261229_cleanup_legacy_data.result": "已检查 {{scanned}} 条记录，更新 {{updated}} 条。",
+  "migrations.20261225_backfill_scheduled_task_versions.name": "定时任务版本绑定与旧定时配置迁移",
+  "migrations.20261225_backfill_scheduled_task_versions.description": "升级后自动在后台执行：将旧版应用的单定时执行配置迁移为独立的定时任务并清空旧字段，并为存量定时任务回填创建时绑定的应用已发布版本（未发布过的应用保持跟随最新已发布版本）。任务幂等、支持断点续跑，无需人工确认。",
+  "migrations.20261225_backfill_scheduled_task_versions.result": "扫描 {{scannedApps}} 个应用，迁移旧定时配置 {{legacyMigratedCount}} 个，回填版本绑定 {{backfilledCount}} 个任务。",
+  "migrations.20261225_backfill_scheduled_task_versions.apps": "扫描应用并迁移",
+  "migrations.20261225_backfill_scheduled_task_versions.validation": "校验迁移结果"
 }

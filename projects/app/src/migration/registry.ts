@@ -17,6 +17,10 @@ import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
 import { cleanupLegacyData } from './tasks/4190/20261229_cleanup_legacy_data';
+import {
+  backfillScheduledTaskVersions,
+  SCHEDULED_TASK_VERSION_MIGRATION_ID
+} from './tasks/4190/20261225_backfill_scheduled_task_versions';
 
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
@@ -268,6 +272,41 @@ export const systemMigrations = [
       }
     ],
     run: cleanupLegacyData
+  },
+  {
+    id: SCHEDULED_TASK_VERSION_MIGRATION_ID,
+    version: '4.19.0',
+    // 手动切换（滚动升级安全）：旧节点仍能回写已扫过的旧字段，自动执行会造成多节点数据不一致。
+    // 执行前提：所有相关节点（App / Pro / 其他写入进程）升级到本版本并完成重启，旧节点已退出且在途写入已结束。
+    // 执行顺序：确认前提 → 在「版本升级」页手动执行本迁移 → 迁移成功后旧单定时器已转为版本任务行并清空旧字段。
+    // 回滚边界：迁移前旧字段与旧行原样保留，可直接回滚到旧版本；迁移成功后旧单定时器已转为任务行，
+    // 回滚到不支持多任务的版本前需先把任务内容写回 apps.scheduledTriggerConfig，否则旧单定时器不会自动恢复。
+    manual: true,
+    // 任务脚本直接读写 Mongo 原生集合（apps / app_versions / app_scheduled_tasks），
+    // 纯 OceanBase 部署没有旧 Mongo 数据源，必须按方言门控跳过而不是在启动期报错。
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261225_backfill_scheduled_task_versions.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261225_backfill_scheduled_task_versions.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261225_backfill_scheduled_task_versions.result'
+    ),
+    progressSteps: [
+      {
+        key: 'apps',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_backfill_scheduled_task_versions.apps'
+        )
+      },
+      {
+        key: 'validation',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_backfill_scheduled_task_versions.validation'
+        )
+      }
+    ],
+    run: backfillScheduledTaskVersions
   }
 ] as const satisfies readonly SystemMigration[];
 

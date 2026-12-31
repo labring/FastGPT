@@ -15,6 +15,8 @@ export enum QueueNames {
   // Workflow
   workflowRealtime = 'workflowRealtime',
   workflowAsync = 'workflowAsync',
+  /** 多定时任务独立队列：旧版 Worker 只消费 workflowAsync，避免静默吞掉多定时任务。 */
+  workflowScheduledTask = 'workflowScheduledTask',
 
   // Delete Queue
   collectionDelete = 'collectionDelete',
@@ -38,7 +40,8 @@ export enum QueueNames {
 /** 工作流双车道队列清单（在线实时对话与后台定时/异步调度物理隔离）。 */
 export const WORKFLOW_QUEUE_NAMES = [
   QueueNames.workflowRealtime,
-  QueueNames.workflowAsync
+  QueueNames.workflowAsync,
+  QueueNames.workflowScheduledTask
 ] as const;
 
 const WORKFLOW_QUEUE_NAME_SET: ReadonlySet<string> = new Set(WORKFLOW_QUEUE_NAMES);

@@ -1,4 +1,5 @@
 import { AppResourcesSchema, AppChatConfigTypeSchema } from '../type';
+import { ScheduledTaskClientItemSchema } from '../scheduledTask/type';
 import { StoreNodeItemTypeSchema } from '../../workflow/type/node';
 import { StoreEdgeItemTypeSchema } from '../../workflow/type/edge';
 import { WorkflowReferenceSnapshotsSchema } from '../../workflow/type/io';
@@ -15,6 +16,8 @@ export const AppVersionSchema = z.object({
   edges: z.array(StoreEdgeItemTypeSchema),
   chatConfig: AppChatConfigTypeSchema,
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional(),
+  /** 该版本记录的定时任务（编辑器切版本时灌入工作副本）。 */
+  scheduledTasks: z.array(ScheduledTaskClientItemSchema).optional(),
   isPublish: z.boolean().optional(),
   isAutoSave: z.boolean().optional(),
   versionName: z.string(),

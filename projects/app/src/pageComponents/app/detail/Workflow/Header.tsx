@@ -49,6 +49,10 @@ const Header = () => {
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const currentTab = useContextSelector(AppContext, (v) => v.currentTab);
   const parentId = useContextSelector(AppContext, (v) => v.appDetail.parentId);
+  const switchVersionScheduledTasks = useContextSelector(
+    AppContext,
+    (v) => v.switchVersionScheduledTasks
+  );
   const {
     isOpen: isOpenBackConfirm,
     onOpen: onOpenBackConfirm,
@@ -57,6 +61,20 @@ const Header = () => {
 
   const openWorkflowTest = useWorkflowModalValue((v) => v.openWorkflowTest);
   const { versions, switchVersion, switchCloudVersion } = useWorkflowHistory();
+
+  // Scheduled tasks are part of a version: loading a cloud version must load its tasks too,
+  // otherwise the next save would carry the previous task list onto the new version.
+  const onSwitchCloudVersion = useCallback(
+    (appVersion: Parameters<typeof switchCloudVersion>[0]) => {
+      const switched = switchCloudVersion(appVersion);
+      if (switched) {
+        // 切到任意版本都显示该版本的任务配置，并把它作为该版本的已保存基线。
+        switchVersionScheduledTasks(appVersion.scheduledTasks ?? []);
+      }
+      return switched;
+    },
+    [switchCloudVersion, switchVersionScheduledTasks]
+  );
   const {
     isSaved,
     leaveSaveSign,
@@ -66,6 +84,7 @@ const Header = () => {
     serializeWorkflowAndCheck: flowData2StoreDataAndCheck,
     checkWorkflowForPublish
   } = useWorkflowPersistence();
+  // 定时任务不在 Runtime 快照里，会话的 isSaved 已合入仅任务改动的脏状态。
   const leaveSaveSignRef = leaveSaveSign;
 
   const activePanel = useWorkflowModalValue((v) => v.activePanel);
@@ -89,6 +108,8 @@ const Header = () => {
       const saved = await onSaveApp(
         {
           ...request.data,
+          // 定时任务的工作副本独立于工作流 Runtime，随保存请求的快照整体提交。
+          scheduledTasks: request.scheduledTasks ?? [],
           isPublish,
           versionName
         },
@@ -225,7 +246,7 @@ const Header = () => {
             closePanel();
           }}
           past={versions}
-          onSwitchCloudVersion={switchCloudVersion}
+          onSwitchCloudVersion={onSwitchCloudVersion}
           onSwitchTmpVersion={switchVersion}
         />
       )}

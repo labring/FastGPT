@@ -107,5 +107,10 @@
   "migrations.20261229_cleanup_legacy_data.name": "تنظيف البيانات القديمة غير الصالحة",
   "migrations.20261229_cleanup_legacy_data.description": "أنشئ نسخة احتياطية ثم رقِّ جميع عمليات الكتابة، بما فيها App وPro، وأعد تشغيلها. بعد انتهاء عمليات الكتابة السابقة شغّل الترحيل من ترقية الإصدار. يُقرَّب حجم الملف (MB) وعدد الملفات لكل عملية رفع في إعدادات النظام والخطط واشتراكات الفرق. الحد الأدنى للنظام 1 والصفر يعني التوريث للخطط والاشتراكات.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "معالجة إعدادات حدود رفع الملفات",
-  "migrations.20261229_cleanup_legacy_data.result": "تم فحص {{scanned}} من السجلات وتحديث {{updated}} منها."
+  "migrations.20261229_cleanup_legacy_data.result": "تم فحص {{scanned}} من السجلات وتحديث {{updated}} منها.",
+  "migrations.20261225_backfill_scheduled_task_versions.name": "Scheduled task version binding & legacy trigger migration",
+  "migrations.20261225_backfill_scheduled_task_versions.description": "Runs automatically in the background after upgrade: migrates the legacy per-app single schedule trigger into an independent scheduled task and clears the legacy field, then backfills each existing scheduled task with the app published version bound at creation time (apps without a published version keep following the latest published version). Idempotent and resumable.",
+  "migrations.20261225_backfill_scheduled_task_versions.result": "Scanned {{scannedApps}} apps, migrated {{legacyMigratedCount}} legacy triggers, backfilled version binding for {{backfilledCount}} tasks.",
+  "migrations.20261225_backfill_scheduled_task_versions.apps": "Scan apps and migrate",
+  "migrations.20261225_backfill_scheduled_task_versions.validation": "Validate migration results"
 }

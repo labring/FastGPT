@@ -1,5 +1,6 @@
 import { SelectedDatasetSchema, type FlowNodeInputItemType } from '../../workflow/type/io';
 import z from 'zod';
+import type { ScheduledTaskClientItemType } from '../scheduledTask/type';
 import { AppChatConfigTypeSchema, AppDatasetSearchParamsTypeSchema } from '../type';
 import { FlowNodeTemplateTypeSchema } from '../../workflow/type/node';
 import { NodeInputKeyEnum } from '../../workflow/constants';
@@ -79,6 +80,8 @@ export type AppFormEditFormType = z.infer<typeof AppFormEditFormV1TypeSchema> & 
     /** 仅保留已存工作流中简易应用无法编辑的引用设置。 */
     rawQuoteInputs?: FlowNodeInputItemType[];
   };
+  /** 编辑器工作副本中的定时任务（随保存/发布整体写入目标版本记录）。 */
+  scheduledTasks?: ScheduledTaskClientItemType[];
 };
 
 /** 历史或跨版本简单应用表单读契约：未知思考等级降级为 `undefined`，保留 `null`（跟随模型默认）与合法等级。 */

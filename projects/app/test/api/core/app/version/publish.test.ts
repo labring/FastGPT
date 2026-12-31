@@ -66,6 +66,7 @@ import {
 } from '@test/utils/appVersionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
@@ -2191,5 +2192,152 @@ describe('publish optional model defaults', () => {
     } finally {
       txSpy.mockRestore();
     }
+  });
+});
+
+describe('legacy single trigger handover on publish', () => {
+  const legacyConfig = {
+    cronString: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    defaultPrompt: ''
+  };
+
+  const makeTask = (overrides: Record<string, unknown> = {}) => ({
+    id: 'handover-task',
+    name: '每日巡检',
+    enabled: true,
+    rule: { type: 'daily' as const, timezone: 'UTC', time: '08:00' },
+    globalVariables: [],
+    presetText: '',
+    files: [],
+    ...overrides
+  });
+
+  /** 建一个仍在用旧单定时器的应用，并让发布请求带上残留的旧配置。 */
+  const setupLegacyApp = async () => {
+    const auth = await getRootUser();
+    const app = await insertAppDoc({
+      teamId: auth.teamId,
+      tmbId: auth.tmbId,
+      type: AppTypeEnum.workflow,
+      name: 'Legacy trigger handover'
+    });
+    const appId = String(app._id);
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { scheduledTriggerConfig: legacyConfig } }
+    });
+
+    const save = (body: Partial<PublishAppBodyType> = {}) =>
+      Call<PublishAppBodyType, { appId: string }, PublishAppResponseType>(handler, {
+        auth,
+        query: { appId },
+        body: {
+          ...answerGraph(),
+          chatConfig: { scheduledTriggerConfig: legacyConfig },
+          isPublish: true,
+          ...body
+        }
+      });
+    const readLegacy = async () => (await findAppById(appId))?.scheduledTriggerConfig;
+
+    return { auth, app, appId, save, readLegacy };
+  };
+
+  it('keeps the legacy trigger for an unmigrated app without any task row', async () => {
+    const { save, readLegacy } = await setupLegacyApp();
+    const result = await save({ scheduledTasks: [] });
+    expect(result.code, JSON.stringify(result)).toBe(200);
+    expect(await readLegacy()).toMatchObject({ cronString: '0 9 * * *' });
+  });
+
+  it('keeps the legacy trigger for an unmigrated app that only has an unpublished draft task', async () => {
+    const { auth, app, appId, save, readLegacy } = await setupLegacyApp();
+    const draft = await createAppVersionDoc({
+      appId: app._id,
+      tmbId: auth.tmbId,
+      time: new Date('2026-01-01T00:00:00.000Z'),
+      isAutoSave: true,
+      versionName: 'handover-draft'
+    });
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId: String(auth.teamId),
+      versionId: String(draft._id),
+      tasks: [makeTask()]
+    });
+
+    const result = await save({ scheduledTasks: [] });
+    expect(result.code, JSON.stringify(result)).toBe(200);
+    expect(await readLegacy()).toMatchObject({ cronString: '0 9 * * *' });
+  });
+
+  it('clears the legacy trigger once the new task system takes effect on publish', async () => {
+    const { save, readLegacy } = await setupLegacyApp();
+    const result = await save({ scheduledTasks: [makeTask({ enabled: true })] });
+    expect(result.code, JSON.stringify(result)).toBe(200);
+    expect(await readLegacy()).toBeUndefined();
+  });
+
+  it('clears a leftover legacy trigger when the app already runs on the new task system', async () => {
+    const { auth, app, appId, save, readLegacy } = await setupLegacyApp();
+    const published = await createAppVersionDoc({
+      appId: app._id,
+      tmbId: auth.tmbId,
+      isPublish: true,
+      versionName: 'migrated'
+    });
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId: String(auth.teamId),
+      versionId: String(published._id),
+      tasks: [makeTask({ enabled: true })]
+    });
+    await injectRepo(ScheduledTaskRepoToken).markVersionPublished({
+      appId,
+      versionId: String(published._id),
+      now: new Date()
+    });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: { $set: { publishedVersionId: published._id } }
+    });
+
+    const result = await save({ scheduledTasks: [] });
+    expect(result.code, JSON.stringify(result)).toBe(200);
+    expect(await readLegacy()).toBeUndefined();
+  });
+
+  it('never revives a cleared legacy trigger from the request after migration', async () => {
+    const { auth, app, appId, save, readLegacy } = await setupLegacyApp();
+    // 迁移后的状态：旧配置已从应用记录清除，新版任务在已发布版本生效。
+    const published = await createAppVersionDoc({
+      appId: app._id,
+      tmbId: auth.tmbId,
+      isPublish: true,
+      versionName: 'migrated'
+    });
+    await injectRepo(ScheduledTaskRepoToken).replaceByVersion({
+      appId,
+      teamId: String(auth.teamId),
+      versionId: String(published._id),
+      tasks: [makeTask({ enabled: true })]
+    });
+    await injectRepo(ScheduledTaskRepoToken).markVersionPublished({
+      appId,
+      versionId: String(published._id),
+      now: new Date()
+    });
+    await updateOneAppDoc({
+      filter: { _id: app._id },
+      update: {
+        $set: { publishedVersionId: published._id },
+        $unset: { scheduledTriggerConfig: '' }
+      }
+    });
+
+    const result = await save({ scheduledTasks: [] });
+    expect(result.code, JSON.stringify(result)).toBe(200);
+    expect(await readLegacy()).toBeUndefined();
   });
 });

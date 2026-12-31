@@ -232,7 +232,8 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
     ).not.toThrow();
     expect(coreOceanBaseDdlMigrations.map((migration) => migration.id)).toEqual([
       '20261230_0001_baseline_main',
-      '20261230_0002_baseline_log'
+      '20261230_0002_baseline_log',
+      '20261231_0003_app_scheduled_tasks'
     ]);
     const mainBaselineMigration = coreOceanBaseDdlMigrations.find(
       (migration) => migration.id === '20261230_0001_baseline_main'
@@ -270,9 +271,11 @@ describe('@fastgpt/dal OceanBase versioned DDL migrator (L0)', () => {
     const allRegisteredTables = coreOceanBaseDdls.flatMap((ddl) =>
       extractOceanBaseCreateTableNames(ddl)
     );
-    expect([...mainBaselineTables, ...logBaselineTables].sort()).toEqual(
-      [...allRegisteredTables].sort()
+    // 所有版本化迁移（含增量迁移）创建的表必须与注册的建表 DDL 一一对应。
+    const allMigrationTables = coreOceanBaseDdlMigrations.flatMap((migration) =>
+      migration.up.flatMap((ddl) => extractOceanBaseCreateTableNames(ddl))
     );
+    expect([...allMigrationTables].sort()).toEqual([...allRegisteredTables].sort());
 
     // 校验和忽略 CRLF 与首尾空白，且不受 description 或 down 变动影响；up 变更立即改变校验和
     const baseMigration: OceanBaseDdlMigration = {

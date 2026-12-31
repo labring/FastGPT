@@ -25,6 +25,12 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import type { ChatGenerationEpochGuard } from '@fastgpt/dal/db/repos/chat/repo.type';
+import { ScheduledTaskRepoToken } from '@fastgpt/dal/db/repos/scheduledTask/repo';
+import type {
+  ScheduledTaskRecordDTO,
+  ScheduledTaskRepository
+} from '@fastgpt/dal/db/repos/scheduledTask/repo.type';
+import { nextRunAt } from '@fastgpt/global/core/app/scheduledTask/schedule';
 import { workflowAsyncMQService } from '@fastgpt/dal/redis/bullmq/services/workflowAsync';
 import {
   MAX_WORKFLOW_RECOVERY_EPOCHS,
@@ -176,14 +182,90 @@ export const getScheduleTriggerApp = async () => {
   });
 };
 
-/** 构造定时触发工作流的确定性 runId，供多代次 CAS、备忘预加载与硬崩 stall 接管共享。 */
+/**
+ * 构造定时触发工作流的确定性 runId，供多代次 CAS、备忘预加载与硬崩 stall 接管共享。
+ * 多定时任务路径按 `(应用, 任务, 触发时刻)` 隔离：同一应用同一槽位的不同任务不得共用运行状态，
+ * 否则一个任务的接管 / 结算会互相干扰。
+ */
 export const buildScheduledTriggerRunId = ({
   appId,
+  taskId,
   slotTime
 }: {
   appId: string;
+  taskId?: string;
   slotTime: number;
-}): string => `sched-${appId}-${slotTime}`;
+}): string => (taskId ? `sched-${appId}-${taskId}-${slotTime}` : `sched-${appId}-${slotTime}`);
+
+/**
+ * 扫描到期定时任务（多任务）：按 `enabled && nextRunAt <= now` 捞取任务，
+ * 先 CAS 推进下一次执行时间（到期后无下一次则停用），胜出者向 workflowAsync 队列投递任务。
+ */
+export const getDueScheduledTasks = async () => {
+  const startAt = new Date();
+  const taskRepo: ScheduledTaskRepository = injectRepo(ScheduledTaskRepoToken);
+  const tasks = await retryFn(() => taskRepo.listDueForDispatch({ now: new Date(), limit: 100 }));
+  logger.info('Scheduled task scan completed', { dueCount: tasks.length, startAt });
+
+  await batchRun({
+    arr: tasks,
+    fn: async (task) => {
+      const expectedNextTime = task.nextRunAt;
+      if (!expectedNextTime) return;
+      const slotTime = expectedNextTime.getTime();
+      const now = new Date();
+      // 以刚领取的时间槽为基准整周期推进：扫描延迟时跳过已错过的槽位，执行时刻不再漂移。
+      const next = nextRunAt(task.rule, { from: now, previousRunAt: expectedNextTime });
+      const disable = next === null;
+
+      if (!next) {
+        logger.info('Scheduled task has no next run, disabling', {
+          appId: task.appId,
+          taskId: task._id,
+          ruleType: task.rule.type,
+          slotTime
+        });
+      }
+
+      let claimed = false;
+      try {
+        claimed = await taskRepo.claimDue({
+          id: task._id,
+          expectedNextTime,
+          nextRunAt: next,
+          disable
+        });
+      } catch (error) {
+        logger.error('Scheduled task advance next time failed', {
+          error,
+          appId: task.appId,
+          taskId: task._id,
+          slotTime,
+          nextRunAt: next
+        });
+        return;
+      }
+      if (!claimed) return;
+
+      try {
+        await workflowAsyncMQService.enqueueScheduledTask({
+          appId: task.appId,
+          taskId: task._id,
+          slotTime
+        });
+      } catch (error) {
+        logger.error('Scheduled task enqueue failed, skipping current slot', {
+          error,
+          appId: task.appId,
+          taskId: task._id,
+          slotTime,
+          nextRunAt: next
+        });
+      }
+    },
+    batchSize: 50
+  });
+};
 
 /**
  * 执行单次定时触发应用的工作流（供 `workflowAsync` Worker 与单测直接调用）。
@@ -197,6 +279,7 @@ export const runScheduledTriggerApp = async ({
   appId,
   slotTime,
   publishedVersionId,
+  taskId,
   epoch = 1,
   attemptsStarted = 1,
   enableRecovery = false
@@ -204,6 +287,7 @@ export const runScheduledTriggerApp = async ({
   appId: string;
   slotTime: number;
   publishedVersionId?: string;
+  taskId?: string;
   epoch?: number;
   attemptsStarted?: number;
   enableRecovery?: boolean;
@@ -212,27 +296,67 @@ export const runScheduledTriggerApp = async ({
 
   // 1. 实时读取应用最新活跃状态；若入队后应用已删除、定时触发已关闭或已重新发布新版本，记录日志后安全跳过。
   const app = await appRepo.findActiveById({ id: appId });
-  if (!app || !app.scheduledTriggerConfig?.cronString?.trim()) {
+  if (!app) {
+    logger.info('Schedule trigger app deleted, skipping run', { appId, taskId, slotTime });
+    return;
+  }
+  let scheduledTask: ScheduledTaskRecordDTO | null = null;
+  if (taskId) {
+    const taskRepo: ScheduledTaskRepository = injectRepo(ScheduledTaskRepoToken);
+    const task = await taskRepo.getById({ appId, id: taskId });
+    const currentPublishedVersionId = app.publishedVersionId
+      ? String(app.publishedVersionId)
+      : undefined;
+    // 任务在到期 claim 时若无下一次执行会被置为 disabled（防重复领取），该任务不会被 scan 再次领取；
+    // 用户主动 disable 的任务不会被 scan 领取，不会产生 job。
+    // 仅发布语义生效的任务（isPublished 且归属当前已发布版本）允许执行；其余（版本已更替/未发布）跳过。
+    const taskVersionId = task?.versionId || currentPublishedVersionId;
+    const skipReason = !task
+      ? 'task_not_found'
+      : !task.isPublished
+        ? 'task_not_published'
+        : !task.enabled
+          ? 'task_disabled'
+          : taskVersionId !== currentPublishedVersionId
+            ? 'task_version_not_published'
+            : undefined;
+    if (skipReason) {
+      logger.info('Scheduled task deleted or disabled, skipping run', {
+        appId,
+        taskId,
+        slotTime,
+        reason: skipReason
+      });
+      return;
+    }
+    scheduledTask = task;
+  } else if (!app.scheduledTriggerConfig?.cronString?.trim()) {
     logger.info('Schedule trigger app deleted or disabled, skipping run', {
       appId,
       slotTime,
-      reason: !app ? 'app_not_found' : 'schedule_disabled'
+      reason: 'schedule_disabled'
     });
     return;
   }
 
-  // 在加载版本、创建计费记录与预置会话前校验版本指针，避免排队期间重发布导致旧槽位提前按新配置执行并计费。
-  const currentPublishedVersionId = app.publishedVersionId ?? undefined;
-  const expectedPublishedVersionId = publishedVersionId ?? undefined;
-  if (currentPublishedVersionId !== expectedPublishedVersionId) {
-    logger.info('Schedule trigger app republished after enqueue, skipping stale slot', {
-      appId,
-      slotTime,
-      expectedPublishedVersionId,
-      currentPublishedVersionId
-    });
-    return;
+  // 旧单定时器路径：校验发布版本指针；多任务路径绑定创建时刻的已发布版本（见设计方案）。
+  if (!taskId) {
+    const currentPublishedVersionId = app.publishedVersionId ?? undefined;
+    const expectedPublishedVersionId = publishedVersionId ?? undefined;
+    if (currentPublishedVersionId !== expectedPublishedVersionId) {
+      logger.info('Schedule trigger app republished after enqueue, skipping stale slot', {
+        appId,
+        slotTime,
+        expectedPublishedVersionId,
+        currentPublishedVersionId
+      });
+      return;
+    }
   }
+
+  const variables: Record<string, any> = scheduledTask
+    ? Object.fromEntries(scheduledTask.globalVariables.map((item) => [item.key, item.value]))
+    : {};
 
   const chatSource = {
     sourceType: ChatSourceTypeEnum.app,
@@ -240,7 +364,7 @@ export const runScheduledTriggerApp = async ({
   };
   const chatEpochSupported = supportsChatGenerationEpoch();
   const maxRecoveryEpochs = chatEpochSupported ? MAX_WORKFLOW_RECOVERY_EPOCHS : 1;
-  const runId = buildScheduledTriggerRunId({ appId: String(app._id), slotTime });
+  const runId = buildScheduledTriggerRunId({ appId: String(app._id), taskId, slotTime });
   let effectiveEpoch = epoch;
   let recoveryState: WorkflowRunState | undefined;
   let ownsRunState = false;
@@ -340,19 +464,34 @@ export const runScheduledTriggerApp = async ({
           }).catch(() => undefined);
         }
       },
+      // 交接时保留任务身份：多定时任务按 (应用, 任务, 槽位, 代次) 投递，旧单定时器沿用原口径。
       enqueueNextEpoch: (nextEpoch) =>
-        workflowAsyncMQService.enqueueScheduleTrigger({
-          appId: String(app._id),
-          slotTime,
-          publishedVersionId: app.publishedVersionId,
-          epoch: nextEpoch
-        }),
+        taskId
+          ? workflowAsyncMQService.enqueueScheduledTask({
+              appId: String(app._id),
+              taskId,
+              slotTime,
+              epoch: nextEpoch
+            })
+          : workflowAsyncMQService.enqueueScheduleTrigger({
+              appId: String(app._id),
+              slotTime,
+              publishedVersionId: app.publishedVersionId,
+              epoch: nextEpoch
+            }),
       hasNextJob: (nextEpoch) =>
-        workflowAsyncMQService.hasScheduleJob({
-          appId: String(app._id),
-          slotTime,
-          epoch: nextEpoch
-        })
+        taskId
+          ? workflowAsyncMQService.hasScheduledTaskJob({
+              appId: String(app._id),
+              taskId,
+              slotTime,
+              epoch: nextEpoch
+            })
+          : workflowAsyncMQService.hasScheduleJob({
+              appId: String(app._id),
+              slotTime,
+              epoch: nextEpoch
+            })
     });
 
     if (entry.action === 'skip') {
@@ -415,15 +554,16 @@ export const runScheduledTriggerApp = async ({
     const workflowVersion = await retryFn(() =>
       getAppLatestVersion(app._id, {
         _id: app._id,
-        publishedVersionId: app.publishedVersionId
+        publishedVersionId: scheduledTask?.versionId ?? app.publishedVersionId
       })
     );
     const { versionId, nodes, edges, chatConfig, resources } = workflowVersion;
     const userQuery: UserChatItemValueItemType[] = [
       {
         text: {
-          content:
-            typeof app.scheduledTriggerConfig.defaultPrompt === 'string'
+          content: scheduledTask
+            ? scheduledTask.presetText
+            : typeof app.scheduledTriggerConfig?.defaultPrompt === 'string'
               ? app.scheduledTriggerConfig.defaultPrompt
               : ''
         }
@@ -595,7 +735,7 @@ export const runScheduledTriggerApp = async ({
         tmbId: String(app.tmbId),
         nodes,
         appChatConfig: chatConfig,
-        variables: {},
+        variables,
         source: ChatSourceEnum.cronJob,
         userContent,
         aiContent: {
@@ -680,7 +820,7 @@ export const runScheduledTriggerApp = async ({
         resources,
         teamId: app.teamId
       }),
-      variables: {},
+      variables,
       query: workflowQuery,
       maxFileAmount,
       maxBytesPerFile,
@@ -718,19 +858,34 @@ export const runScheduledTriggerApp = async ({
               }).catch(() => undefined);
             }
           : undefined,
+        // 停机交接同样保留任务身份：多定时任务接力投递给同一个任务的下一代次。
         enqueueNextEpoch: (nextEpoch) =>
-          workflowAsyncMQService.enqueueScheduleTrigger({
-            appId: String(app._id),
-            slotTime,
-            publishedVersionId: app.publishedVersionId,
-            epoch: nextEpoch
-          }),
+          taskId
+            ? workflowAsyncMQService.enqueueScheduledTask({
+                appId: String(app._id),
+                taskId,
+                slotTime,
+                epoch: nextEpoch
+              })
+            : workflowAsyncMQService.enqueueScheduleTrigger({
+                appId: String(app._id),
+                slotTime,
+                publishedVersionId: app.publishedVersionId,
+                epoch: nextEpoch
+              }),
         hasNextJob: (nextEpoch) =>
-          workflowAsyncMQService.hasScheduleJob({
-            appId: String(app._id),
-            slotTime,
-            epoch: nextEpoch
-          })
+          taskId
+            ? workflowAsyncMQService.hasScheduledTaskJob({
+                appId: String(app._id),
+                taskId,
+                slotTime,
+                epoch: nextEpoch
+              })
+            : workflowAsyncMQService.hasScheduleJob({
+                appId: String(app._id),
+                slotTime,
+                epoch: nextEpoch
+              })
       });
       if (handoffOutcome.status !== 'rejected') {
         return;

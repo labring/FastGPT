@@ -35,7 +35,8 @@ const AgentEdit = () => {
             ...defaultAppSelectFileConfig,
             canSelectFile: true
           }
-        }
+        },
+        scheduledTasks: appDetail.scheduledTasks
       });
     }
 

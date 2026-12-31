@@ -2,6 +2,7 @@ import { useCallback, useEffect, type MutableRefObject } from 'react';
 import { useTranslation } from 'next-i18next';
 import { useUnmount } from 'ahooks';
 import type { StoreWorkflow } from '@fastgpt/global/common/workflow/editor/protocol';
+import type { ScheduledTaskClientItemType } from '@fastgpt/global/core/app/scheduledTask/type';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import { useUserStore } from '@/web/support/user/useUserStore';
@@ -63,6 +64,7 @@ export const useWorkflowDraftLifecycle = ({
   const loadedVersionId = useContextSelector(AppContext, (v) =>
     v.appDetail._id === appId ? v.appDetail.versionId : undefined
   );
+  const getScheduledTasks = useContextSelector(AppContext, (v) => v.getScheduledTasks);
   const { userInfo } = useUserStore();
   const loginTmbId = userInfo?.team?.tmbId;
   const leavePageTip = t('common:core.tip.leave page');
@@ -72,20 +74,29 @@ export const useWorkflowDraftLifecycle = ({
     [isSaved, runtime]
   );
   const writeLocalDraft = useCallback(
-    (data: StoreWorkflow | undefined, restoreAfterLogin = false) => {
+    ({
+      data,
+      restoreAfterLogin = false,
+      scheduledTasks
+    }: {
+      data: StoreWorkflow | undefined;
+      restoreAfterLogin?: boolean;
+      scheduledTasks?: ScheduledTaskClientItemType[];
+    }) => {
       if (!data || !loginTmbId) return;
       const sourceVersionId = getSourceVersionId ? getSourceVersionId() : loadedVersionId;
       const draft = saveWorkflowLocalDraft({
         appId,
         tmbId: loginTmbId,
-        data,
+        // 定时任务同样是工作副本：草稿一起落盘，刷新后仅任务的编辑不丢。
+        data: { ...data, scheduledTasks: scheduledTasks ?? getScheduledTasks() },
         restoreAfterLogin,
         sourceVersionId
       });
       if (draft) writtenDraftRef.current = draft;
       return draft;
     },
-    [appId, getSourceVersionId, loadedVersionId, loginTmbId, writtenDraftRef]
+    [appId, getScheduledTasks, getSourceVersionId, loadedVersionId, loginTmbId, writtenDraftRef]
   );
   /** 取消浏览器离开提示后，仍可按精确版本丢弃本页刚写下的备份。 */
   const discardWrittenDraft = useCallback(() => {
@@ -95,7 +106,10 @@ export const useWorkflowDraftLifecycle = ({
     writtenDraftRef.current = undefined;
   }, [appId, loginTmbId, writtenDraftRef]);
   const saveAuthExpiredDraft = useCallback(
-    () => canSaveDraft && isDirty() && !!writeLocalDraft(serializeWorkflow(), allowLoginRestore),
+    () =>
+      canSaveDraft &&
+      isDirty() &&
+      !!writeLocalDraft({ data: serializeWorkflow(), restoreAfterLogin: allowLoginRestore }),
     [allowLoginRestore, canSaveDraft, isDirty, serializeWorkflow, writeLocalDraft]
   );
 
@@ -115,7 +129,10 @@ export const useWorkflowDraftLifecycle = ({
       if (!isDirty() || !leaveSaveSign.current || !canSaveDraft) return;
 
       const request = createSaveRequest(appId);
-      const localDraft = writeLocalDraft(request?.data ?? serializeWorkflow());
+      const localDraft = writeLocalDraft({
+        data: request?.data ?? serializeWorkflow(),
+        scheduledTasks: request?.scheduledTasks
+      });
       if (!request || request.data.nodes.length === 0) return;
 
       if (fromBeforeUnload) {
@@ -126,6 +143,8 @@ export const useWorkflowDraftLifecycle = ({
         const saved = await onSaveApp(
           {
             ...request.data,
+            // 定时任务随自动保存一起提交：混改不会继承旧版本的任务列表。
+            scheduledTasks: request.scheduledTasks ?? [],
             isPublish: false,
             autoSave: true
           },

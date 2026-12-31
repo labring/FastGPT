@@ -135,6 +135,37 @@ export const parseCronNextTime = (config?: {
   }
 };
 
+/**
+ * 按指定基准时间与时区计算 Cron 下一次触发时间。
+ * 复用统一的 `parseCronExpression`（拒绝 H 哈希语法，避免同一表达式反复解析产生随机时间漂移）；
+ * 表达式非法或时区非法时返回 null。
+ */
+export const parseCronNextTimeFrom = ({
+  cronString,
+  timezone,
+  from
+}: {
+  cronString: string;
+  timezone: string;
+  from: Date;
+}): Date | null => {
+  const trimmedCron = cronString.trim();
+  const trimmedTimezone = timezone.trim();
+  if (!trimmedCron || !trimmedTimezone) return null;
+
+  try {
+    const nextDate = parseCronExpression(trimmedCron, {
+      currentDate: from,
+      tz: trimmedTimezone
+    })
+      .next()
+      .toDate();
+    return Number.isNaN(nextDate.getTime()) ? null : nextDate;
+  } catch {
+    return null;
+  }
+};
+
 // 根据cron表达式和时区获取下一个时间
 export const getNextTimeByCronStringAndTimezone = ({
   cronString,

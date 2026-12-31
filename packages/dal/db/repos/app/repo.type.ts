@@ -1064,6 +1064,9 @@ export type AppRepository = {
     } & DbWriteOptions
   ) => Promise<boolean>;
 
+  /** 迁移用：摘除旧版单定时器配置与下次触发时间（多定时任务迁移完成后清理遗留字段）。 */
+  clearLegacyScheduledTrigger: (params: { appId: string } & DbWriteOptions) => Promise<boolean>;
+
   /** 更新置顶状态（置顶时幂等保留首次 `pinnedAt`，取消置顶时清除 `pinnedAt`）。 */
   updatePin: (
     params: {

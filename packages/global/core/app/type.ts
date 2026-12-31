@@ -36,6 +36,7 @@ import {
   strictEnum
 } from '../../common/zod/enum';
 import { VariableItemTypeSchema } from './variable/type';
+import type { ScheduledTaskClientItemType } from './scheduledTask/type';
 import type { AppVersionSchemaType } from './version/type';
 import type { StoreNodeItemReadType } from '../workflow/type/node';
 
@@ -557,6 +558,8 @@ export type AppDetailType = Omit<AppSchemaType, 'type' | 'version'> & {
   edges: AppVersionSchemaType['edges'];
   chatConfig: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
+  /** 本次载入版本的定时任务（编辑器工作副本初始值）。 */
+  scheduledTasks?: ScheduledTaskClientItemType[];
   permission: AppPermission;
 };
 

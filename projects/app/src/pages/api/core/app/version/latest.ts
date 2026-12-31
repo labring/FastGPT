@@ -3,6 +3,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
+import { getScheduledTaskClientItems } from '@/service/core/app/scheduledTask';
 import { rewriteAppWorkflowToDetail } from '@fastgpt/service/core/app/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
@@ -41,7 +42,11 @@ async function handler(
     resources: version.resources
   });
 
-  return GetLatestAppVersionResponseSchema.parse(version);
+  const scheduledTasks = version.versionId
+    ? await getScheduledTaskClientItems({ appId, versionId: version.versionId })
+    : [];
+
+  return GetLatestAppVersionResponseSchema.parse({ ...version, scheduledTasks });
 }
 
 export default NextAPI(handler);

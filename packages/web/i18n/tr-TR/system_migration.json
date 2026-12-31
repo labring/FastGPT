@@ -107,5 +107,10 @@
   "migrations.20261229_cleanup_legacy_data.name": "Eski hatalı verileri temizle",
   "migrations.20261229_cleanup_legacy_data.description": "Yedek alın, App, Pro ve diğer tüm yazma süreçlerini yükseltip yeniden başlatın. Önceki yazma işlemleri bitince Sürüm Yükseltme bölümünden geçişi çalıştırın. Sistem ayarlarında, planlarda ve ekip aboneliklerinde dosya boyutu (MB) ve yükleme başına dosya sayısı yuvarlanır. Sistem alt sınırı 1’dir. Plan ve aboneliklerde 0 üst sınırı devralır.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "Dosya yükleme sınırlarını düzenle",
-  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi."
+  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi.",
+  "migrations.20261225_backfill_scheduled_task_versions.name": "Scheduled task version binding & legacy trigger migration",
+  "migrations.20261225_backfill_scheduled_task_versions.description": "Runs automatically in the background after upgrade: migrates the legacy per-app single schedule trigger into an independent scheduled task and clears the legacy field, then backfills each existing scheduled task with the app published version bound at creation time (apps without a published version keep following the latest published version). Idempotent and resumable.",
+  "migrations.20261225_backfill_scheduled_task_versions.result": "Scanned {{scannedApps}} apps, migrated {{legacyMigratedCount}} legacy triggers, backfilled version binding for {{backfilledCount}} tasks.",
+  "migrations.20261225_backfill_scheduled_task_versions.apps": "Scan apps and migrate",
+  "migrations.20261225_backfill_scheduled_task_versions.validation": "Validate migration results"
 }

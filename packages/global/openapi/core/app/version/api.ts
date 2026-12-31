@@ -11,6 +11,7 @@ import { AppResourcesSchema } from '../../../../core/app/type';
 import { StoreEdgeItemTypeSchema } from '../../../../core/workflow/type/edge';
 import { WorkflowReferenceSnapshotsSchema } from '../../../../core/workflow/type/io';
 import { AppChatConfigInputSchema, OpenAPIAppChatConfigSchema } from '../common/api';
+import { ScheduledTaskClientItemSchema } from '../../../../core/app/scheduledTask/type';
 import { BoolSchema, NumSchema } from '../../../../common/zod';
 import {
   HttpToolSetRuntimeConfigSchema,
@@ -42,6 +43,15 @@ const AppVersionChatConfigSchema = OpenAPIAppChatConfigSchema.default({}).meta({
 const AppVersionChatConfigInputSchema = AppChatConfigInputSchema.default({}).meta({
   description: '本次写入的应用对话配置'
 });
+/** 编辑器工作副本中的定时任务（按版本整体替换写入；未传时按继承规则克隆）。 */
+const ScheduledTasksInputSchema = z
+  .array(ScheduledTaskClientItemSchema)
+  .max(20)
+  .meta({ description: '本次保存的应用定时任务列表；未传时按继承规则保留' });
+const ScheduledTasksReadSchema = z
+  .array(ScheduledTaskClientItemSchema)
+  .default([])
+  .meta({ description: '该版本内保存的应用定时任务列表' });
 const PublishAppBodyCommonShape = {
   edges: AppVersionEdgesSchema.optional().meta({
     description: '本次保存的应用连线配置；未传时按空连线保存'
@@ -76,7 +86,8 @@ const PublishAppBodyCommonShape = {
     example: '68ad85a7463006c963799a05',
     description:
       '编辑器本次载入的来源版本 ID；用于跨版本保护未登记语音配置，避免草稿与正式版串味或覆盖'
-  })
+  }),
+  scheduledTasks: ScheduledTasksInputSchema.optional()
 };
 
 const PublishAppNodesDescription = '本次保存的应用节点配置；未传时按空节点保存';
@@ -218,6 +229,7 @@ export const PublishAppResponseSchema = z
         nodes: AppVersionNodesSchema,
         edges: AppVersionEdgesSchema,
         chatConfig: AppVersionChatConfigSchema,
+        scheduledTasks: ScheduledTasksReadSchema,
         referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional().meta({
           description: '该版本内已删除引用来源的历史展示元数据'
         })
@@ -303,6 +315,7 @@ export const GetAppVersionDetailResponseSchema = z.object({
   }),
   edges: AppVersionEdgesSchema,
   chatConfig: AppVersionChatConfigSchema,
+  scheduledTasks: ScheduledTasksReadSchema,
   isPublish: BoolSchema.optional().meta({
     description: '是否为已发布版本'
   }),
@@ -352,6 +365,7 @@ export const GetLatestAppVersionResponseSchema = z.object({
   }),
   edges: AppVersionEdgesSchema,
   chatConfig: AppVersionChatConfigSchema,
+  scheduledTasks: ScheduledTasksReadSchema,
   referenceSnapshots: AppVersionReferenceSnapshotsSchema,
   resources: AppVersionResourcesSchema
 });

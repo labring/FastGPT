@@ -6,7 +6,7 @@ import TTSSelect from '@/components/core/app/TTSSelect';
 import WhisperConfig from '@/components/core/app/WhisperConfig';
 import InputGuideConfig from '@/components/core/app/InputGuideConfig';
 import { TTSTypeEnum } from '@/web/core/app/constants';
-import ScheduledTriggerConfig from '@/components/core/app/ScheduledTriggerConfig';
+import ScheduledTaskEntry from '@/components/core/app/ScheduledTask/entry';
 import { useContextSelector } from 'use-context-selector';
 import { AppChatConfigTypeSchema, type AppDetailType } from '@fastgpt/global/core/app/type';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
@@ -369,24 +369,16 @@ function WhisperGuide({ setAppDetail }: ComponentProps) {
 }
 
 function ScheduledTrigger({ setAppDetail }: ComponentProps) {
-  const scheduledTriggerConfig = useContextSelector(
-    AppContext,
-    (v) => v.appDetail.chatConfig?.scheduledTriggerConfig
-  );
-  return (
-    <ScheduledTriggerConfig
-      value={scheduledTriggerConfig}
-      onChange={(e) => {
-        setAppDetail((state) => ({
-          ...state,
-          chatConfig: {
-            ...state.chatConfig,
-            scheduledTriggerConfig: e
-          }
-        }));
-      }}
+  const appId = useContextSelector(AppContext, (v) => v.appDetail._id);
+  const variables = useContextSelector(AppContext, (v) => v.appDetail.chatConfig?.variables ?? []);
+  const scheduledTasks = useContextSelector(AppContext, (v) => v.appDetail.scheduledTasks ?? []);
+  return appId ? (
+    <ScheduledTaskEntry
+      tasks={scheduledTasks}
+      onChangeTasks={(tasks) => setAppDetail((state) => ({ ...state, scheduledTasks: tasks }))}
+      appVariables={variables}
     />
-  );
+  ) : null;
 }
 
 function QuestionInputGuide({ setAppDetail }: ComponentProps) {

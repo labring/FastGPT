@@ -14,6 +14,7 @@ import {
   getAppDraftWorkflow,
   getAppLatestVersion
 } from '@fastgpt/service/core/app/version/controller';
+import { getScheduledTaskClientItems } from '@/service/core/app/scheduledTask';
 
 /* 获取应用详情 */
 async function handler(req: NextApiRequest): Promise<GetAppDetailResponseType> {
@@ -38,7 +39,8 @@ async function handler(req: NextApiRequest): Promise<GetAppDetailResponseType> {
       nodes: [],
       edges: [],
       chatConfig: undefined,
-      referenceSnapshots: undefined
+      referenceSnapshots: undefined,
+      scheduledTasks: []
     });
   }
 
@@ -54,6 +56,10 @@ async function handler(req: NextApiRequest): Promise<GetAppDetailResponseType> {
     lang: getLocale(req),
     resources: workflow.resources
   });
+  // 编辑器工作副本初始任务：取本次载入版本记录的定时任务行。
+  const scheduledTasks = workflow.versionId
+    ? await getScheduledTaskClientItems({ appId, versionId: workflow.versionId })
+    : [];
 
   return GetAppDetailResponseSchema.parse({
     ...app,
@@ -63,7 +69,8 @@ async function handler(req: NextApiRequest): Promise<GetAppDetailResponseType> {
     nodes: workflow.nodes,
     edges: workflow.edges,
     chatConfig: workflow.chatConfig,
-    referenceSnapshots: workflow.referenceSnapshots
+    referenceSnapshots: workflow.referenceSnapshots,
+    scheduledTasks
   });
 }
 

@@ -37,6 +37,7 @@ import {
 } from '../../workflow/node';
 import { StoreEdgeItemTypeSchema } from '../../../../core/workflow/type/edge';
 import { WorkflowReferenceSnapshotsSchema } from '../../../../core/workflow/type/io';
+import { ScheduledTaskClientItemSchema } from '../../../../core/app/scheduledTask/type';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../../../common/zod';
 import { strictEnum } from '../../../../common/zod/enum';
 import {
@@ -640,6 +641,10 @@ export const GetAppDetailResponseSchema = AppSchemaTypeSchema.extend({
   referenceSnapshots: WorkflowReferenceSnapshotsSchema.default([]).meta({
     description: '已删除引用来源的历史展示元数据'
   }),
+  scheduledTasks: z
+    .array(ScheduledTaskClientItemSchema)
+    .default([])
+    .meta({ description: '本次载入版本的定时任务列表' }),
   scheduledTriggerConfig: OpenAPIAppScheduledTriggerConfigSchema.optional().meta({
     description: '应用级定时触发配置；发布后由定时任务使用'
   }),
