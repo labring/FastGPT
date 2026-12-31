@@ -1,0 +1,84 @@
+---
+title: Protoface 接入示例
+description: 在 FastGPT 自部署环境中通过 OpenAI 兼容渠道接入 Protoface 的 DeepSeek V4.1 Flash 等语言模型，配置模型标识、API Key 并验证请求。
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+[Protoface](https://www.protoface.com) 提供 OpenAI 兼容的语言模型 API。本示例使用 DeepSeek V4.1 Flash，通过现有模型配置与渠道功能接入 FastGPT。
+
+操作前，请阅读[模型配置说明](/self-host/config/model/intro)，并使用具有系统模型配置权限的管理员账号。
+
+## 1. 获取 API Key
+
+在 [Protoface 控制台](https://app.protoface.com/api-keys)创建 API Key。完成一次充值或付费套餐付款可开通语言模型 API，调用时需有足够的账户余额。
+
+## 2. 新增语言模型
+
+进入**管理员 → 系统资源 → 系统模型 → 模型配置**，使用[新增自定义模型](/self-host/config/model/intro#新增自定义模型)表单添加语言模型：
+
+| 参数         | DeepSeek 示例值                     |
+| ------------ | ----------------------------------- |
+| 模型提供商   | DeepSeek                            |
+| 模型调用标识 | `deepseek/deepseek-v4.1-flash-1214` |
+| 展示名称     | `Protoface DeepSeek V4.1 Flash`     |
+| 最大上下文   | `1048576` token                     |
+| 最大回复     | `16384` token                       |
+
+打开**启用**、**支持图片识别**、**支持工具调用**和**模型支持思考**。在 **Body 额外字段**中添加以下配置，先使用关闭思考的短回复验证接入：
+
+```json
+{
+  "reasoning_effort": "none"
+}
+```
+
+下表列出可使用同一渠道的其他模型。创建模型时，以[实时模型目录](https://llm.protoface.com/v1/models)返回的上下文、输出限制和能力为准。
+
+| 模型                     | 模型调用标识                        | 图片输入 |
+| ------------------------ | ----------------------------------- | -------- |
+| DeepSeek V4.1 Flash 1214 | `deepseek/deepseek-v4.1-flash-1214` | 支持     |
+| Kimi K3.1 Pro            | `moonshotai/kimi-k3.1-pro`          | 支持     |
+| GLM 5.3                  | `z-ai/glm-5.3`                      | 不支持   |
+| GLM 5.3 Flash            | `z-ai/glm-5.3-flash`                | 支持     |
+
+## 3. 新增模型渠道
+
+切换到**模型渠道**，点击**新增渠道**：
+
+| 参数                           | 配置值                         |
+| ------------------------------ | ------------------------------ |
+| 渠道名                         | `Protoface`                    |
+| 协议类型                       | **OpenAI**                     |
+| 代理地址                       | `https://llm.protoface.com/v1` |
+| API 密钥                       | 第一步创建的 Protoface API Key |
+| 模型                           | 刚刚添加的完整模型调用标识     |
+| 模型端点协议（如界面提供此项） | **Chat Completions**           |
+
+模型调用标识与渠道中的模型保持一致，使用本页标识时无需添加模型映射。
+
+<Alert context="info">
+
+模型提供商用于模型展示与分类，渠道的 OpenAI 协议用于连接 Protoface API。当前价格见 [DeepSeek V4.1 Flash 模型页](https://www.protoface.com/models/deepseek-deepseek-v4.1-flash-1214)。
+
+</Alert>
+
+## 4. 验证接入
+
+保存渠道后，点击渠道的**模型测试**，确认模型返回成功。再创建对话 Agent，选择刚刚添加的模型，发送一个简短问题并检查回复。
+
+也可以在本地设置 `PROTOFACE_API_KEY`，用以下请求单独验证 API：
+
+```bash
+curl --fail-with-body https://llm.protoface.com/v1/chat/completions \
+  -H "Authorization: Bearer $PROTOFACE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "messages": [{"role": "user", "content": "Reply with OK."}],
+    "max_tokens": 128,
+    "reasoning_effort": "none"
+  }'
+```
+
+成功响应在 `choices[0].message.content` 中返回文本，`usage` 包含 Token 用量。返回 `401` 时检查 API Key；返回 `402` 时检查账户付款与余额。模型无法找到时，核对实时目录中的完整标识及渠道配置。更多参数见 [Protoface LLM 快速开始](https://docs.protoface.com/guides/llm-inference)。

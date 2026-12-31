@@ -1,0 +1,84 @@
+---
+title: Protoface integration example
+description: Connect Protoface DeepSeek V4.1 Flash and other LLMs to a self-hosted FastGPT deployment using an OpenAI-compatible model provider and API key.
+---
+
+import { Alert } from '@/components/docs/Alert';
+
+[Protoface](https://www.protoface.com) provides an OpenAI-compatible LLM API. This example connects DeepSeek V4.1 Flash through FastGPT's existing model configuration and provider settings.
+
+Read the [Model Configuration Guide](/en/self-host/config/model/intro) first and sign in as an administrator with permission to configure system models.
+
+## 1. Get an API key
+
+Create an API key in the [Protoface dashboard](https://app.protoface.com/api-keys). One credit top-up or paid plan payment unlocks the LLM API. Keep sufficient account credits for requests.
+
+## 2. Add a language model
+
+Go to **Admin → System Resources → System Models → Model Configuration** and use the [custom model form](/en/self-host/config/model/intro#add-a-custom-model) to add a language model:
+
+| Parameter        | DeepSeek example                    |
+| ---------------- | ----------------------------------- |
+| Model provider   | DeepSeek                            |
+| Model identifier | `deepseek/deepseek-v4.1-flash-1214` |
+| Display name     | `Protoface DeepSeek V4.1 Flash`     |
+| Maximum context  | `1048576` tokens                    |
+| Maximum response | `16384` tokens                      |
+
+Turn on **Active**, **Vision model**, **Supports tool calling**, and **Model supports thinking**. Add this configuration to **Body extra fields** to verify the connection with a short response and thinking disabled:
+
+```json
+{
+  "reasoning_effort": "none"
+}
+```
+
+The following models use the same provider connection. When adding a model, use the context window, output limits, and capabilities returned by the [live model catalog](https://llm.protoface.com/v1/models).
+
+| Model                    | Model identifier                    | Image input   |
+| ------------------------ | ----------------------------------- | ------------- |
+| DeepSeek V4.1 Flash 1214 | `deepseek/deepseek-v4.1-flash-1214` | Supported     |
+| Kimi K3.1 Pro            | `moonshotai/kimi-k3.1-pro`          | Supported     |
+| GLM 5.3                  | `z-ai/glm-5.3`                      | Not supported |
+| GLM 5.3 Flash            | `z-ai/glm-5.3-flash`                | Supported     |
+
+## 3. Add a model provider
+
+Open **Model providers** and click **Add provider**:
+
+| Parameter                               | Value                                         |
+| --------------------------------------- | --------------------------------------------- |
+| Name                                    | `Protoface`                                   |
+| Protocol Type                           | **OpenAI**                                    |
+| Base url                                | `https://llm.protoface.com/v1`                |
+| API key                                 | The Protoface API key from step 1             |
+| Models                                  | The complete model identifiers you just added |
+| Model endpoint protocol, when available | **Chat Completions**                          |
+
+Keep the model identifier and the provider's model value identical. The identifiers on this page work without a model mapping.
+
+<Alert context="info">
+
+The model provider field controls model display and classification. The OpenAI protocol connects the provider to the Protoface API. See the [DeepSeek V4.1 Flash model page](https://www.protoface.com/models/deepseek-deepseek-v4.1-flash-1214) for current pricing.
+
+</Alert>
+
+## 4. Verify the connection
+
+Save the provider and run **Model test** to confirm that the model succeeds. Then create a Chat Agent, select the new model, and send a short question to check its response.
+
+You can also set `PROTOFACE_API_KEY` locally and verify the API independently:
+
+```bash
+curl --fail-with-body https://llm.protoface.com/v1/chat/completions \
+  -H "Authorization: Bearer $PROTOFACE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "messages": [{"role": "user", "content": "Reply with OK."}],
+    "max_tokens": 128,
+    "reasoning_effort": "none"
+  }'
+```
+
+A successful response returns text in `choices[0].message.content` and token counts in `usage`. For `401`, check the API key. For `402`, check account payment and credits. If the model cannot be found, check its complete identifier in the live catalog and the provider configuration. See the [Protoface LLM quickstart](https://docs.protoface.com/guides/llm-inference) for more parameters.
