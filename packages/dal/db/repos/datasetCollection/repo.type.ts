@@ -923,6 +923,7 @@ export type CreateDatasetCollectionWriteInput = z.input<typeof CreateDatasetColl
  */
 export type UpdateDatasetCollectionMetadataInput = {
   id: string;
+  /** @ob-pending [updateMetadataById.metadata] 支持集合元数据浅合并和删键，成对回填或清除文件时间与来源 */
   metadata?: DatasetCollectionMetadataPatch;
   updateTime?: Date;
   tags?: DatasetCollectionStoredTag[];
