@@ -7,11 +7,14 @@ import { DatasetTagFilterLogicEnum } from '@fastgpt/global/core/dataset/constant
 import {
   DatasetTagFilterConditionSchema,
   DatasetTagFilterValueSchema,
-  getTagFilterOpsByCondition,
-  isTagFilterOpWithoutValue,
   type DatasetTagFilterCondition,
   type DatasetTagFilterValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import {
+  getTagFilterOpsByCondition,
+  isTagFilterAttributeField
+} from '@fastgpt/global/core/dataset/search/tagFilter/uiUtils';
+import { isTagFilterOpWithoutValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { responseRowValueBoxStyles } from './Row';
 
@@ -29,6 +32,17 @@ export type ParsedAutoTagFilterValue = {
 };
 
 /**
+ * 日志侧可展示的条件行：必须能定位到标签或文件属性字段，且操作符在该字段/标签类型的支持集合内。
+ * 形如 { invalid: true } 的对象、缺少操作符或使用未知操作符的行都不展示。
+ */
+const isDisplayableCondition = (condition: DatasetTagFilterCondition): boolean => {
+  const hasTag = typeof condition.tag === 'string' && condition.tag.trim().length > 0;
+  if (!hasTag && !isTagFilterAttributeField(condition.field)) return false;
+  if (!condition.op) return false;
+  return getTagFilterOpsByCondition(condition).some((item) => item.value === condition.op);
+};
+
+/**
  * 校验工具返回的自动过滤结果：外层结构走共享 Schema，条件行逐行校验。
  * 单行非法只隐藏该行，其余条件与详情照常渲染。
  */
@@ -42,7 +56,8 @@ export const parseAutoTagFilterValue = (value: unknown): ParsedAutoTagFilterValu
   const conditions = envelope.data.conditions
     .map((row) => DatasetTagFilterConditionSchema.safeParse(row))
     .filter((result) => result.success)
-    .map((result) => result.data);
+    .map((result) => result.data)
+    .filter(isDisplayableCondition);
 
   // 3. 过滤耗时是响应侧扩展字段，不在标签过滤 Schema 内，按数值守卫单独读取。
   const filterTime = (() => {
@@ -72,13 +87,11 @@ const formatConditionValue = (condition: DatasetTagFilterCondition) => {
 };
 
 /** 日志详情中展示标签过滤条件（自动过滤时展示引擎生成的过滤条件）。 */
-const TagFilterConditions = ({ value }: { value?: unknown }) => {
+const TagFilterConditions = ({ value }: { value: ParsedAutoTagFilterValue }) => {
   const { t } = useSafeTranslation();
-  // 工具返回的过滤结构不可信，先按共享 Schema 校验，非法行只隐藏自身。
-  const parsedValue = useMemo(() => parseAutoTagFilterValue(value), [value]);
-  // 条件行单独收敛：避免每次渲染生成新数组，导致下游 useMemo 依赖失效。
-  const conditions = useMemo(() => parsedValue?.conditions ?? [], [parsedValue]);
-  const logic = parsedValue?.logic || DatasetTagFilterLogicEnum.AND;
+  // 条件行已由父组件解析并逐行校验，此处只负责渲染。
+  const conditions = value.conditions;
+  const logic = value.logic || DatasetTagFilterLogicEnum.AND;
 
   const renderedConditions = useMemo(
     () =>
@@ -122,7 +135,11 @@ const TagFilterConditions = ({ value }: { value?: unknown }) => {
         rowGap={2}
       >
         {renderedConditions.map((condition, index) => (
-          <Box key={condition.key} display={'contents'}>
+          <Box
+            key={condition.key}
+            display={'contents'}
+            data-testid="core-chat-components-whole-response-modal-tag-filter-row"
+          >
             {showLogic && (
               <Box fontSize={'xs'} fontWeight={'medium'} color={'myGray.500'} whiteSpace={'nowrap'}>
                 {index > 0 ? logic : ''}
@@ -132,16 +149,15 @@ const TagFilterConditions = ({ value }: { value?: unknown }) => {
             <Box fontSize={'xs'} color={'myGray.600'} whiteSpace={'nowrap'}>
               {condition.opLabel}
             </Box>
+            {/* 值列始终占位：无值操作符与引用行不会让后续行错列。 */}
             {condition.isReference ? (
               <Box fontSize={'xs'} color={'myGray.500'}>
                 {t('workflow:tag_filter_input_value')}
               </Box>
             ) : (
-              condition.valueText && (
-                <Box fontSize={'xs'} color={'myGray.900'} fontWeight={'medium'}>
-                  {condition.valueText}
-                </Box>
-              )
+              <Box fontSize={'xs'} color={'myGray.900'} fontWeight={'medium'}>
+                {condition.valueText}
+              </Box>
             )}
           </Box>
         ))}

@@ -135,6 +135,28 @@ describe('WholeResponseContent automatic tag filter log', () => {
     expect(html).toContain('dataset-search-rows');
   });
 
+  it('hides invalid condition objects and keeps the value column aligned', () => {
+    const html = renderContent({
+      ...baseModule,
+      collectionFilterMatch: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [
+          { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+          { invalid: true },
+          { tag: '状态', tagType: 'string', op: '$empty' }
+        ]
+      }
+    } as ChatHistoryItemResType);
+
+    // 合法行照常渲染；形如 { invalid: true } 的对象不构成条件，不产生多余行。
+    expect(html).toContain('物料编码');
+    expect(html).toContain('A-1001');
+    expect(html).toContain('状态');
+    expect(html).not.toContain('[object Object]');
+    expect(html.match(/core-chat-components-whole-response-modal-tag-filter-row/g)).toHaveLength(2);
+  });
+
   it('renders reference values and hides rows for manual filters', () => {
     const referenceHtml = renderContent({
       ...baseModule,
