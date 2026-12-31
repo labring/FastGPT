@@ -27,7 +27,13 @@ const datasetDataReRank = async ({
   results: SearchDataResponseItemType[];
   inputTokens: number;
 }> => {
+  // 归集器接收累计值。基线和同义词各批成功即登记，避免后续异常或取消丢失用量。
+  let completedTokens = 0;
   const { results, inputTokens } = await rerankDatasetWithSynonyms({
+    onBatchUsage: (tokens) => {
+      completedTokens += tokens;
+      onUsage?.(completedTokens);
+    },
     model: rerankModel,
     teamId,
     query,
@@ -39,9 +45,6 @@ const datasetDataReRank = async ({
     })),
     onSynonymRerankResult
   });
-  if (inputTokens > 0) {
-    onUsage?.(inputTokens);
-  }
 
   if (results.length === 0) {
     return Promise.reject('Rerank error');

@@ -165,6 +165,38 @@ const Field = ({
   </GridItem>
 );
 
+/** 数字控件清空时可能返回空串，草稿测试和保存都应当作未配置。 */
+const RerankLimitField = ({
+  control,
+  name,
+  label,
+  tip,
+  min = 1
+}: {
+  control: Control<AIModelDocumentDataType>;
+  name: 'config.batchSize' | 'config.maxBatchToken' | 'config.maxToken';
+  label: string;
+  tip: string;
+  min?: number;
+}) => {
+  const { t } = useSafeTranslation();
+  const { field } = useController({ control, name });
+  return (
+    <Field label={label} tip={tip}>
+      <MyNumberInput
+        {...NumberInputStyles}
+        inputFieldProps={{ ...NumberInputStyles.inputFieldProps, name, 'aria-label': label }}
+        placeholder={t('common:Unlimited')}
+        value={Number.isFinite(field.value) ? field.value : ''}
+        onChange={(value) => field.onChange(Number.isFinite(value) ? value : NaN)}
+        min={min}
+        step={1}
+        precision={0}
+      />
+    </Field>
+  );
+};
+
 const SwitchField = ({
   label,
   tip,
@@ -512,7 +544,15 @@ const ModelConfigForm = ({
 
   useEffect(() => {
     if (!getValuesRef) return;
-    getValuesRef.current = getValues;
+    getValuesRef.current = () => {
+      const draft = getValues();
+      if (draft.type !== ModelTypeEnum.rerank) return draft;
+      const config = { ...draft.config };
+      for (const key of ['maxToken', 'batchSize', 'maxBatchToken'] as const) {
+        if (Number.isNaN(config[key])) delete config[key];
+      }
+      return { ...draft, config };
+    };
     return () => {
       getValuesRef.current = null;
     };
@@ -840,19 +880,25 @@ const ModelConfigForm = ({
       {isRerankModel && (
         <Section title={t('config_model:model.params_config_section')}>
           <Grid templateColumns={['1fr', 'repeat(2, minmax(0, 1fr))']} gap={4}>
-            <Field
+            <RerankLimitField
+              control={control}
+              name="config.batchSize"
+              label={t('config_model:rerank_batch_size')}
+              tip={t('config_model:rerank_batch_size_tip')}
+            />
+            <RerankLimitField
+              control={control}
+              name="config.maxBatchToken"
+              label={t('config_model:rerank_max_batch_token')}
+              tip={t('config_model:rerank_max_batch_token_tip')}
+            />
+            <RerankLimitField
+              control={control}
+              name="config.maxToken"
               label={t('config_model:rerank_max_token')}
-              required
               tip={t('config_model:rerank_max_token_tip')}
-            >
-              <MyNumberInput
-                register={register}
-                name="config.maxToken"
-                isRequired
-                min={1000}
-                {...NumberInputStyles}
-              />
-            </Field>
+              min={1000}
+            />
           </Grid>
         </Section>
       )}

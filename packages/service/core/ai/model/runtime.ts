@@ -3,7 +3,7 @@ import { getSupportedReasoningEfforts } from '@fastgpt/global/core/ai/llm/utils'
 import { AIModelDataSchema, type AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { defaultProvider } from '@fastgpt/global/core/ai/model/provider';
 import { getModelProvider } from './provider/controller';
-import { formatDbModelToDocumentData } from './transform';
+import { formatDbModelToDocumentData, hasRerankLimit } from './transform';
 
 /**
  * 将 Mongo 模型文档转换为统一的运行时模型。
@@ -27,6 +27,12 @@ export const formatDbModelToRuntimeModel = (
   })();
 
   const runtimeConfig = (() => {
+    if (dbDocument.type === ModelTypeEnum.rerank) {
+      const { unlimitedDocumentTokens, ...config } = dbDocument.config;
+      // 旧记录的隐式上限只在运行时生效，不能改变 JSON 导出或触发存量回写。
+      if (!unlimitedDocumentTokens && !hasRerankLimit(config)) return { ...config, maxToken: 8000 };
+      return config;
+    }
     if (dbDocument.type !== ModelTypeEnum.llm) return dbDocument.config;
     const supportedLevels = getSupportedReasoningEfforts(dbDocument);
     if (supportedLevels.length === 0) return dbDocument.config;

@@ -15,6 +15,7 @@ export const rerankDatasetWithSynonyms = async ({
   query,
   documents,
   onSynonymRerankResult,
+  onBatchUsage,
   stopSignal
 }: {
   model?: RerankModelDataType;
@@ -22,6 +23,7 @@ export const rerankDatasetWithSynonyms = async ({
   query: string;
   documents: RerankDocument[];
   onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
+  onBatchUsage?: (tokens: number) => void;
   stopSignal?: AbortSignal;
 }) => {
   if (stopSignal?.aborted) {
@@ -32,6 +34,7 @@ export const rerankDatasetWithSynonyms = async ({
     model,
     query,
     documents: documents.map(({ id, text }) => ({ id, text })),
+    onBatchUsage,
     signal: stopSignal
   });
   if (!serviceEnv.DATASET_SYNONYM_ENABLED || documents.length === 0) return baselinePromise;
@@ -131,6 +134,7 @@ export const rerankDatasetWithSynonyms = async ({
           model,
           query,
           documents: documents.map(({ id, text }) => ({ id, text })),
+          onBatchUsage,
           signal: stopSignal
         });
         if (!stopSignal?.aborted && documents.length > 0 && res.results.length === 0) {

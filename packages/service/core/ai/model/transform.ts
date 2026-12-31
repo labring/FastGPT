@@ -1,11 +1,14 @@
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
+import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { normalizeReasoningEffortList } from '@fastgpt/global/core/ai/llm/utils';
 import {
   AIModelDocumentDataSchema,
   ModelPricingSchema,
   STTModelPricingSchema,
   TTSModelPricingSchema,
+  type RerankModelConfigType,
   type AIModelDataType,
   type AIModelDocumentDataType
 } from '@fastgpt/global/core/ai/model/schema';
@@ -45,7 +48,7 @@ const configKeysMap: Record<ModelTypeEnum, string[]> = {
     'dbConfig',
     'queryConfig'
   ],
-  [ModelTypeEnum.rerank]: ['maxToken', 'defaultConfig'],
+  [ModelTypeEnum.rerank]: ['maxToken', 'batchSize', 'maxBatchToken', 'defaultConfig'],
   [ModelTypeEnum.tts]: ['voices'],
   [ModelTypeEnum.stt]: []
 };
@@ -83,6 +86,18 @@ const normalizeLlmConfigForRead = (
       llmConfig.reasoningEffortList.filter((item): item is string => typeof item === 'string')
     )
   };
+};
+
+export const hasRerankLimit = ({ maxToken, batchSize, maxBatchToken }: RerankModelConfigType) =>
+  maxToken !== undefined || batchSize !== undefined || maxBatchToken !== undefined;
+
+/** 旧记录缺省 maxToken 时实际限制为 8000。新记录显式留空时写入标记。JSON 导入保留原始配置，不经过表单默认值。 */
+export const normalizeModelForStorage = (
+  input: AIModelDocumentDataType
+): AIModelDocumentDataType => {
+  const model = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(input));
+  if (model.type !== ModelTypeEnum.rerank || hasRerankLimit(model.config)) return model;
+  return { ...model, config: { ...model.config, unlimitedDocumentTokens: true } };
 };
 
 /**

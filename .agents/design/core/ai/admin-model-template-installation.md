@@ -73,9 +73,10 @@
 | LLM | 最大上下文、最大响应 Tokens；知识库最大引用为空时取最大上下文的 80%，向下取整 |
 | Embedding | 并发数（默认 1）、默认分块长度、最大上下文 |
 | TTS | 音色必须是非空数组，元素遵循音色 Schema |
-| Rerank | 最大 Tokens |
+| Rerank | 单次最大候选数（`batchSize`）、单次最大 Tokens（`maxBatchToken`）和单条最大 Tokens（`maxToken`）均可选。新建留空不限制，旧记录缺省的单条上限仍为 8000 |
 | STT | 遵循通用必填项 |
 
+- Rerank 的三个限制全部留空时，保存及 JSON 导出使用 `unlimitedDocumentTokens: true` 区分历史空配置。运行时移除此标记，旧 JSON 的 `config: {}` 仍按单条 8000 处理。
 - Provider placeholder 为“请选择提供商”；初次进入不展示必填红色错误。
 - Tokens 相关标签统一使用复数 `Tokens`，必填标签通过 `FormLabel` 显示星号。
 - 同名模型使用枚举错误，客户端精确翻译为“模型 ID 已存在”。

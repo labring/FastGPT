@@ -166,6 +166,30 @@ const fillAndBlur = async (field: HTMLInputElement, value: string) => {
   await act(async () => field.blur());
 };
 
+it('重排表单先显示两项单次限制，保留旧单条值且三项都能清空', async () => {
+  await render({ type: ModelTypeEnum.rerank });
+  const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[name^="config."]'));
+  const [size, total, single] = inputs;
+  expect(inputs.slice(0, 3).map((field) => field.name)).toEqual([
+    'config.batchSize',
+    'config.maxBatchToken',
+    'config.maxToken'
+  ]);
+  expect(single.value).toBe('8192');
+  await fillAndBlur(size, '64');
+  await fillAndBlur(total, '32768');
+  const submit = async () => {
+    save.mockClear();
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    return save.mock.calls[0][0].config;
+  };
+  expect(await submit()).toMatchObject({ batchSize: 64, maxBatchToken: 32768, maxToken: 8192 });
+  for (const field of [single, total, size]) await fillAndBlur(field, '');
+  const config = await submit();
+  expect(config).toEqual({});
+});
+
 describe('ModelConfigForm comprehensive price', () => {
   it.each([
     [ModelTypeEnum.embedding, '1.005', 1.01, '/ M Tokens'],

@@ -82,7 +82,7 @@ export const MyEmbeddingModelItemSchema = MyModelBaseSchema.extend({
 export const MyRerankModelItemSchema = MyModelBaseSchema.extend({
   pricing: RerankModelDocumentSchema.shape.pricing,
   type: z.literal(ModelTypeEnum.rerank),
-  config: RerankModelConfigSchema.omit({ defaultConfig: true })
+  config: RerankModelConfigSchema.pick({ maxToken: true })
 });
 export const MyTTSModelItemSchema = MyModelBaseSchema.extend({
   pricing: TTSModelDocumentSchema.shape.pricing,
