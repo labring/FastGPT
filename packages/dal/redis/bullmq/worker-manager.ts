@@ -5,7 +5,7 @@ import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from '
 import { delay } from './constants';
 import { BullMQLifecycleListeners } from './listeners';
 import { isWorkflowQueueName } from './names';
-import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS, getBullMQPrefix } from './options';
+import { DEFAULT_WORKFLOW_SHUTDOWN_GRACE_MS } from './options';
 import type {
   BullMQEventListener,
   BullMQRuntimeState,
@@ -61,7 +61,8 @@ export class BullMQWorkerManager {
     }
   ) {
     this.lifecycle = options.workerLifecycle;
-    this.queuePrefix = options.queuePrefix ?? getBullMQPrefix();
+    // 前缀由 RedisBullMQRuntime 统一解析后传入：管理器自身不再读取进程环境。
+    this.queuePrefix = options.queuePrefix;
   }
 
   getWorker<DataType, ReturnType = void>(

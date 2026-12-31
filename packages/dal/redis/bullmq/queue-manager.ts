@@ -3,7 +3,6 @@ import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
 import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
 import { BullMQLifecycleListeners } from './listeners';
-import { getBullMQPrefix } from './options';
 
 /** 管理 Queue 的创建、复用、错误 listener 和有序关闭。 */
 export class BullMQQueueManager {
@@ -19,7 +18,8 @@ export class BullMQQueueManager {
       queuePrefix?: string;
     }
   ) {
-    this.queuePrefix = options.queuePrefix ?? getBullMQPrefix();
+    // 前缀由 RedisBullMQRuntime 统一解析后传入：管理器自身不再读取进程环境。
+    this.queuePrefix = options.queuePrefix;
   }
 
   getQueue<DataType, ReturnType = void>(

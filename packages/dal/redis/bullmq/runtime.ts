@@ -14,6 +14,7 @@ import type {
   RedisBullMQRuntimeOptions
 } from './types';
 import { BullMQWorkerManager } from './worker-manager';
+import { getBullMQPrefix } from './options';
 import type { RedisRuntimeLogger } from '../types';
 
 /** 管理 DAL Redis Runtime 所拥有的 BullMQ Queue/Worker 生命周期。 */
@@ -41,17 +42,21 @@ export class RedisBullMQRuntime {
       resumeOnPause: workerLifecycle.resumeOnPause ?? false,
       restartDelayMs: workerLifecycle.restartDelayMs ?? DEFAULT_RESTART_DELAY_MS
     };
+    // 队列键前缀只在运行时构造时解析一次：同一实例的生产端与消费端始终使用同一前缀。
+    const queuePrefix = getBullMQPrefix();
     this.queueManager = new BullMQQueueManager({
       redisRuntime,
       logger,
-      closeTimeoutMs
+      closeTimeoutMs,
+      queuePrefix
     });
     this.workerManager = new BullMQWorkerManager({
       redisRuntime,
       logger,
       closeTimeoutMs,
       workerLifecycle: normalizedLifecycle,
-      getState: () => this.state
+      getState: () => this.state,
+      queuePrefix
     });
     this.unregisterBeforeCloseHook = redisRuntime.registerBeforeCloseHook({
       name: hookName,
