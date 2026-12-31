@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Readable } from 'node:stream';
+import {
+  AxiosError,
+  AxiosHeaders,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig
+} from 'axios';
+import OpenAI from '@fastgpt/global/core/ai';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+
+vi.unmock('@fastgpt/service/common/response');
 
 const mocks = vi.hoisted(() => ({
   getAIApi: vi.fn(),
@@ -9,8 +20,22 @@ const mocks = vi.hoisted(() => ({
   createLLMResponse: vi.fn(),
   getVectors: vi.fn(),
   aiTranscriptions: vi.fn(),
-  reRankRecall: vi.fn()
+  reRankRecall: vi.fn(),
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn()
+  }
 }));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/core/ai/config')>();
@@ -29,11 +54,15 @@ vi.mock('@fastgpt/service/core/ai/audio/transcriptions', () => ({
 }));
 vi.mock('@fastgpt/service/core/ai/rerank', () => ({ reRankRecall: mocks.reRankRecall }));
 
+import { processError } from '../../../../common/response';
+import { EmbeddingRequestError } from '../../../../core/ai/embedding/error';
+import { ModelRequestError } from '../../../../core/ai/error';
 import {
   getSampleTestAudioBuffer,
   MODEL_TEST_TIMEOUT_MS,
   testModelConnection
 } from '../../../../core/ai/model/test';
+import { probeModelStatus } from '../../../../core/ai/modelStatus/service';
 
 const ttsModel = {
   modelId: 'tts-timeout-test',
@@ -202,5 +231,243 @@ describe('testModelConnection request timeout', () => {
       })
     );
     expect(Buffer.concat(receivedChunks)).toEqual(sampleBuffer);
+  });
+});
+
+const makeAxiosError = ({
+  status,
+  data,
+  code = AxiosError.ERR_BAD_REQUEST
+}: {
+  status: number;
+  data: unknown;
+  code?: string;
+}) => {
+  const config: InternalAxiosRequestConfig = {
+    headers: new AxiosHeaders({ Authorization: 'Bearer sk-super-secret' })
+  };
+  const response: AxiosResponse = {
+    status,
+    statusText: 'Bad Request',
+    headers: {},
+    config,
+    data
+  };
+  return new AxiosError(
+    `Request failed with status code ${status}`,
+    code,
+    config,
+    undefined,
+    response
+  );
+};
+
+describe('testModelConnection upstream error normalization', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mocks.getAIApi.mockReturnValue({
+      requestMeta: { baseUrl: 'https://provider.example/v1' },
+      ai: { audio: { speech: { create: mocks.createSpeech } } }
+    });
+  });
+
+  it.each([
+    {
+      label: 'STT AxiosError 400',
+      type: ModelTypeEnum.stt,
+      setup: (err: unknown) => mocks.aiTranscriptions.mockRejectedValueOnce(err),
+      rawError: makeAxiosError({
+        status: 400,
+        data: {
+          error: { message: 'bad parameter', code: 'invalid_param', type: 'invalid_request_error' }
+        }
+      }),
+      expectedCode: ModelErrEnum.invalidRequest,
+      expectedCategory: 'invalidRequest',
+      expectedUpstreamStatus: 400,
+      expectedUpstreamCode: 'invalid_param',
+      expectedHttpStatus: 400
+    },
+    {
+      label: 'Rerank AxiosError 400',
+      type: ModelTypeEnum.rerank,
+      setup: (err: unknown) => mocks.reRankRecall.mockRejectedValueOnce(err),
+      rawError: makeAxiosError({
+        status: 400,
+        data: { message: 'invalid rerank parameter' }
+      }),
+      expectedCode: ModelErrEnum.invalidRequest,
+      expectedCategory: 'invalidRequest',
+      expectedUpstreamStatus: 400,
+      expectedUpstreamCode: AxiosError.ERR_BAD_REQUEST,
+      expectedHttpStatus: 400
+    },
+    {
+      label: 'LLM OpenAI APIError 401',
+      type: ModelTypeEnum.llm,
+      setup: (err: unknown) => mocks.createLLMResponse.mockRejectedValueOnce(err),
+      rawError: new OpenAI.APIError(
+        401,
+        {
+          code: 'invalid_api_key',
+          type: 'authentication_error',
+          message: 'Invalid API key sk-secret'
+        },
+        'Invalid API key sk-secret',
+        new Headers()
+      ),
+      expectedCode: ModelErrEnum.authFailed,
+      expectedCategory: 'authFailed',
+      expectedUpstreamStatus: 401,
+      expectedUpstreamCode: 'invalid_api_key',
+      expectedHttpStatus: 502
+    },
+    {
+      label: 'TTS OpenAI APIError 429',
+      type: ModelTypeEnum.tts,
+      setup: (err: unknown) => mocks.createSpeech.mockRejectedValueOnce(err),
+      rawError: new OpenAI.APIError(
+        429,
+        { code: 'rate_limit_exceeded', type: 'rate_limit_error', message: 'Rate limit exceeded' },
+        'Rate limit exceeded',
+        new Headers({ 'retry-after': '5' })
+      ),
+      expectedCode: ModelErrEnum.rateLimited,
+      expectedCategory: 'rateLimited',
+      expectedUpstreamStatus: 429,
+      expectedUpstreamCode: 'rate_limit_exceeded',
+      expectedHttpStatus: 429
+    }
+  ])(
+    'normalizes $label into ModelRequestError, logs redacted warn metadata, and avoids HTTP 500 in processError',
+    async ({
+      type,
+      setup,
+      rawError,
+      expectedCode,
+      expectedCategory,
+      expectedUpstreamStatus,
+      expectedUpstreamCode,
+      expectedHttpStatus
+    }) => {
+      setup(rawError);
+      const model = type === ModelTypeEnum.tts ? ttsModel : createModel(type);
+
+      let caught: unknown;
+      try {
+        await testModelConnection({
+          model,
+          ...(type === ModelTypeEnum.llm ? { teamId: 'team-test' } : {}),
+          channelId: 12
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ModelRequestError);
+      const modelError = caught as ModelRequestError;
+      expect(modelError).toMatchObject({
+        message: expectedCode,
+        errorCode: expectedCode,
+        category: expectedCategory,
+        upstreamStatus: expectedUpstreamStatus,
+        upstreamCode: expectedUpstreamCode,
+        cause: rawError
+      });
+
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'Model connection test failed',
+        expect.objectContaining({
+          model: model.model,
+          type: model.type,
+          channelId: 12,
+          errorCategory: expectedCategory,
+          errorCode: expectedCode,
+          upstreamStatus: expectedUpstreamStatus,
+          upstreamCode: expectedUpstreamCode
+        })
+      );
+      expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('sk-super-secret');
+      expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('sk-secret');
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+
+      const processed = processError({ error: caught, url: '/api/core/ai/model/test' });
+      expect(processed).toMatchObject({
+        statusText: expectedCode,
+        httpStatus: expectedHttpStatus
+      });
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+    }
+  );
+
+  it('preserves UserError, already-normalized ModelRequestError, registered ERROR_RESPONSE keys, parent abort, and unknown errors', async () => {
+    // 1. 缺少 teamId 触发本地 UserError，原样保留
+    await expect(testModelConnection({ model: createModel(ModelTypeEnum.llm) })).rejects.toThrow(
+      new UserError('LLM model test requires a team')
+    );
+
+    // 2. 已归一化的 EmbeddingRequestError 原样透传，不二次包装
+    const existing = new EmbeddingRequestError(ModelErrEnum.authFailed, {
+      category: 'authFailed',
+      retryable: false,
+      errorCode: ModelErrEnum.authFailed,
+      upstreamStatus: 401
+    });
+    mocks.getVectors.mockRejectedValueOnce(existing);
+    await expect(testModelConnection({ model: createModel(ModelTypeEnum.embedding) })).rejects.toBe(
+      existing
+    );
+
+    // 3. 已登记 ERROR_RESPONSE 字符串键原样保留
+    mocks.createLLMResponse.mockRejectedValueOnce(ModelErrEnum.noAvailableChannel);
+    await expect(
+      testModelConnection({ model: createModel(ModelTypeEnum.llm), teamId: 'team-test' })
+    ).rejects.toBe(ModelErrEnum.noAvailableChannel);
+
+    // 4. 无法归类的空响应字符串原样保留
+    mocks.createLLMResponse.mockResolvedValueOnce({ answerText: '' });
+    await expect(
+      testModelConnection({ model: createModel(ModelTypeEnum.llm), teamId: 'team-test' })
+    ).rejects.toBe('Model response empty');
+
+    // 5. 外部 parentSignal 主动取消时原样透传，不包装为 ModelRequestError
+    const parentController = new AbortController();
+    const cancelErr = new Error('caller cancelled');
+    mocks.aiTranscriptions.mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+      parentController.abort(cancelErr);
+      throw signal.reason ?? cancelErr;
+    });
+    mocks.logger.warn.mockClear();
+    await expect(
+      testModelConnection({
+        model: createModel(ModelTypeEnum.stt),
+        signal: parentController.signal
+      })
+    ).rejects.toBe(cancelErr);
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps probeModelStatus red contract and formats ModelErrEnum with upstream HTTP status', async () => {
+    vi.useFakeTimers();
+    const sttModel = createModel(ModelTypeEnum.stt);
+    const axios400 = makeAxiosError({
+      status: 400,
+      data: { error: { message: 'bad audio parameter' } }
+    });
+    mocks.aiTranscriptions.mockRejectedValue(axios400);
+
+    const probePromise = probeModelStatus({
+      model: sttModel,
+      test: testModelConnection
+    });
+    await vi.runAllTimersAsync();
+    const result = await probePromise;
+
+    expect(result).toMatchObject({
+      status: 'red',
+      attempts: 4,
+      error: `${sttModel.name}: ${ModelErrEnum.invalidRequest} (HTTP 400)`
+    });
   });
 });

@@ -1,6 +1,9 @@
+import { isAxiosError } from 'axios';
+import { getSafeHttpErrorLog } from '../../../common/api/httpError';
+import { getLogger, LogCategories } from '../../../common/logger';
 import { getAIApi, getModelOpenAIOptions } from '../config';
+import { normalizeModelUpstreamError, pickModelErrorDiagnosticFields } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
-import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { Readable, type Writable } from 'stream';
 import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
@@ -8,6 +11,8 @@ import { resolveTTSPricing } from '@fastgpt/global/core/ai/model/pricing';
 import type { TTSUpstreamUsageType } from '@fastgpt/global/core/ai/audio/type';
 import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import z from 'zod';
+
+const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 
 const TTSSSEEventSchema = z.object({
   type: z.string().optional(),
@@ -65,7 +70,23 @@ export const requestSpeech = async ({
       getModelOpenAIOptions({ model, baseUrl: requestMeta.baseUrl, signal, headers, maxRetries })
     );
   } catch (error) {
-    throw normalizeRelayNoChannelError(error);
+    const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+      signal
+    });
+    if (classification?.category === 'aborted') {
+      logger.warn('TTS request aborted', { model: model.model });
+    } else if (classification?.errorCode) {
+      logger.warn('TTS request failed', {
+        model: model.model,
+        ...pickModelErrorDiagnosticFields(classification)
+      });
+    } else if (classification) {
+      logger.error('TTS request failed', {
+        model: model.model,
+        error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+      });
+    }
+    throw normalizedError;
   }
 };
 

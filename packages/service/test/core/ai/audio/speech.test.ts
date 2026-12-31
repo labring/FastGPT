@@ -1,9 +1,28 @@
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import OpenAI from '@fastgpt/global/core/ai';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
-const speechCreateMock = vi.fn();
+const mocks = vi.hoisted(() => ({
+  speechCreate: vi.fn(),
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn()
+  }
+}));
+const speechCreateMock = mocks.speechCreate;
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/config', () => ({
   getAIApi: () => ({
@@ -19,7 +38,8 @@ vi.mock('@fastgpt/service/core/ai/config', () => ({
   getModelOpenAIOptions: () => ({})
 }));
 
-import { text2Speech } from '@fastgpt/service/core/ai/audio/speech';
+import { requestSpeech, text2Speech } from '@fastgpt/service/core/ai/audio/speech';
+import { ModelRequestError } from '@fastgpt/service/core/ai/error';
 
 const createTTSModel = (pricing?: TTSModelDataType['pricing']): TTSModelDataType => ({
   modelId: '68ad85a7463006c963799a05',
@@ -261,5 +281,76 @@ describe('text2Speech', () => {
       model: expect.objectContaining({ model: 'qwen-audio-3.1-tts-flash' }),
       buffer: rawAudio
     });
+  });
+});
+
+describe('requestSpeech error normalization', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('normalizes upstream 4xx APIError into ModelRequestError and logs redacted warn', async () => {
+    const apiError = new OpenAI.APIError(
+      400,
+      { code: 'invalid_voice', type: 'invalid_request_error', message: 'Unsupported voice' },
+      'Unsupported voice',
+      new Headers()
+    );
+    speechCreateMock.mockRejectedValueOnce(apiError);
+
+    let caught: unknown;
+    try {
+      await requestSpeech({
+        model: createTTSModel(),
+        voice: 'invalid-voice',
+        input: 'Hi'
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ModelRequestError);
+    expect(caught).toMatchObject({
+      message: ModelErrEnum.invalidRequest,
+      errorCode: ModelErrEnum.invalidRequest,
+      category: 'invalidRequest',
+      upstreamStatus: 400,
+      upstreamCode: 'invalid_voice',
+      cause: apiError
+    });
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'TTS request failed',
+      expect.objectContaining({
+        model: 'qwen-audio-3.1-tts-flash',
+        errorCategory: 'invalidRequest',
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400,
+        upstreamCode: 'invalid_voice'
+      })
+    );
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('rethrows abort error with warn log when aborted by signal', async () => {
+    const controller = new AbortController();
+    const abortError = new OpenAI.APIUserAbortError();
+    speechCreateMock.mockImplementationOnce(async () => {
+      controller.abort();
+      throw abortError;
+    });
+
+    await expect(
+      requestSpeech({
+        model: createTTSModel(),
+        voice: 'longanlingxin_v3.1',
+        input: 'Hi',
+        signal: controller.signal
+      })
+    ).rejects.toBe(abortError);
+
+    expect(mocks.logger.warn).toHaveBeenCalledWith('TTS request aborted', {
+      model: 'qwen-audio-3.1-tts-flash'
+    });
+    expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 });

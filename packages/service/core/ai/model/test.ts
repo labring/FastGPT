@@ -9,6 +9,7 @@ import type {
 import { Readable } from 'node:stream';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { normalizeModelUpstreamError, pickModelErrorDiagnosticFields } from '../error';
 import { requestSpeech } from '../audio/speech';
 import { getVectors } from '../embedding';
 import { aiTranscriptions } from '../audio/transcriptions';
@@ -95,8 +96,23 @@ export const testModelConnection = async ({
   try {
     return await runTest(signal);
   } catch (error) {
+    // 1. 自身超时与调用方主动取消保留原语义，供探活和调用方区分取消与上游失败。
     if (timeoutController.signal.aborted) throw timeoutController.signal.reason ?? error;
-    throw error;
+    if (parentSignal?.aborted) throw error;
+
+    // 2. 归一化上游传输/API 异常为 ModelRequestError，避免响应层误报 HTTP 500 与 System unexpected error。
+    const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+      signal
+    });
+    if (classification && classification.category !== 'aborted' && classification.errorCode) {
+      logger.warn('Model connection test failed', {
+        model: model.model,
+        type: model.type,
+        ...(channelId === undefined ? {} : { channelId }),
+        ...pickModelErrorDiagnosticFields(classification)
+      });
+    }
+    throw normalizedError;
   } finally {
     clearTimeout(timeoutHandle);
   }

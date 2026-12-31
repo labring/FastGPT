@@ -1,14 +1,16 @@
 import z from 'zod';
+import { isAxiosError } from 'axios';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { getSafeHttpErrorLog } from '../../../common/api/httpError';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { recordRerankDocumentCounts } from '../../../common/metrics/tokenWorker';
 import { countPromptTokens, countPromptTokensBatch } from '../../../common/string/tiktoken';
-import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { text2Chunks } from '../../../worker/function';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { normalizeModelUpstreamError, pickModelErrorDiagnosticFields } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { getSystemModelHandle } from '../model/catalog/service';
 
@@ -236,8 +238,23 @@ export async function reRankRecall({
           }
         )
         .catch((error) => {
-          logger.error('Rerank request failed', { error });
-          throw normalizeRelayNoChannelError(error);
+          const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+            signal
+          });
+          if (classification?.category === 'aborted') {
+            logger.warn('Rerank request aborted', { model: model.model });
+          } else if (classification?.errorCode) {
+            logger.warn('Rerank request failed', {
+              model: model.model,
+              ...pickModelErrorDiagnosticFields(classification)
+            });
+          } else if (classification) {
+            logger.error('Rerank request failed', {
+              model: model.model,
+              error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+            });
+          }
+          throw normalizedError;
         });
 
       const { results, meta } = RerankResponseSchema.parse(data);

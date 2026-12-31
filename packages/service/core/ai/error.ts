@@ -1,7 +1,13 @@
 import OpenAI from '@fastgpt/global/core/ai';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
-import { getErrorMessage } from '@fastgpt/global/common/error/utils';
+import {
+  getErrorMessage,
+  isServerConfigError,
+  isUserConfigError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
 import { parseRetryAfterMs } from '../../common/api/httpError';
 import { PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { normalizeRelayNoChannelError } from '../../thirdProvider/aiproxy/error';
@@ -424,14 +430,14 @@ const extractErrorSignals = (error: unknown): ExtractedErrorSignals => {
   const upstreamCode =
     readStringField(nestedError.code) ??
     readStringField(bodyError.code) ??
-    readStringField(original.code) ??
-    readStringField(body.code);
+    readStringField(body.code) ??
+    readStringField(original.code);
 
   const upstreamType =
     readStringField(nestedError.type) ??
     readStringField(bodyError.type) ??
-    readStringField(original.type) ??
-    readStringField(body.type);
+    readStringField(body.type) ??
+    readStringField(original.type);
 
   const param =
     readStringField(nestedError.param) ??
@@ -907,4 +913,91 @@ export const classifyModelUpstreamError = (
   }
 
   return classified({ category: 'unknown', retryable: true });
+};
+
+export type ModelUpstreamDiagnosticFields = {
+  errorCategory: ModelUpstreamErrorCategory;
+  retryable: boolean;
+  errorCode?: ModelErrEnum;
+  retryAfterMs?: number;
+  upstreamStatus?: number;
+  upstreamCode?: string;
+  upstreamType?: string;
+};
+
+/** 从模型上游错误分类结果中提取白名单脱敏诊断字段，不含密钥、请求体或未脱敏上游原文。 */
+export const pickModelErrorDiagnosticFields = (
+  classification: ModelUpstreamErrorClassification
+): ModelUpstreamDiagnosticFields => ({
+  errorCategory: classification.category,
+  retryable: classification.retryable,
+  ...(classification.errorCode !== undefined ? { errorCode: classification.errorCode } : {}),
+  ...(classification.retryAfterMs !== undefined
+    ? { retryAfterMs: classification.retryAfterMs }
+    : {}),
+  ...(classification.upstreamStatus !== undefined
+    ? { upstreamStatus: classification.upstreamStatus }
+    : {}),
+  ...(classification.upstreamCode !== undefined
+    ? { upstreamCode: classification.upstreamCode }
+    : {}),
+  ...(classification.upstreamType !== undefined
+    ? { upstreamType: classification.upstreamType }
+    : {})
+});
+
+/**
+ * 将上游模型调用异常归一化为 `ModelRequestError`：
+ * - 已归类的 `ModelRequestError`、`UserError`（含跨 bundle 的 `UserConfigError`/`ServerConfigError`）、
+ *   已登记 `ERROR_RESPONSE` 业务码字符串、主动取消（`aborted`）、模型配置错误（`modelConfig`）与
+ *   无法归类的长尾异常（`unknown`）均原样保留；
+ * - 命中具名上游分类时包装为携带 `errorCode`、`upstreamStatus`、`retryAfterMs` 与原始 `cause` 的 `ModelRequestError`。
+ */
+export const normalizeModelUpstreamError = (
+  error: unknown,
+  options?: { signal?: AbortSignal }
+): {
+  error: unknown;
+  classification?: ModelUpstreamErrorClassification;
+  normalized: boolean;
+} => {
+  if (isModelRequestError(error)) {
+    return {
+      error,
+      classification: classifyModelUpstreamError(error, options),
+      normalized: false
+    };
+  }
+
+  if (
+    error instanceof UserError ||
+    isUserConfigError(error) ||
+    isServerConfigError(error) ||
+    (typeof error === 'string' && Object.hasOwn(ERROR_RESPONSE, error))
+  ) {
+    return { error, normalized: false };
+  }
+
+  const classification = classifyModelUpstreamError(error, options);
+  if (
+    classification.category === 'aborted' ||
+    classification.category === 'modelConfig' ||
+    !classification.errorCode
+  ) {
+    return { error, classification, normalized: false };
+  }
+
+  const retryDirective = classification.retryable ? getModelRetryDirective(error) : undefined;
+  const retryAfterMs = retryDirective?.retryAfterMs ?? classification.retryAfterMs;
+  const resolvedClassification: ModelUpstreamErrorClassification =
+    retryAfterMs === undefined ? classification : { ...classification, retryAfterMs };
+
+  return {
+    error: new ModelRequestError(classification.errorCode, {
+      ...resolvedClassification,
+      cause: error
+    }),
+    classification: resolvedClassification,
+    normalized: true
+  };
 };
