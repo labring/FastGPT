@@ -7,6 +7,7 @@ import { LLMModelConfigSchema } from '@fastgpt/global/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import {
   flatModelToDocumentData,
+  normalizeModelForStorage,
   formatDbModelToDocumentData
 } from '@fastgpt/service/core/ai/model/transform';
 import { describe, expect, it } from 'vitest';
@@ -23,6 +24,40 @@ const document = {
 };
 
 describe('formatDbModelToDocumentData', () => {
+  it('保留旧重排模型单条上限，并区分历史缺省和新配置留空', () => {
+    const old = { ...document, type: ModelTypeEnum.rerank };
+    expect(formatDbModelToDocumentData(old).config).toEqual({});
+    expect(formatDbModelToRuntimeModel(old, { fallbackProvider: true }).config).toEqual({
+      maxToken: 8000
+    });
+    expect(old.config).toEqual({});
+    const model = flatModelToDocumentData({
+      ...old,
+      maxToken: 8192,
+      batchSize: 64,
+      maxBatchToken: 32768
+    });
+    expect(formatDbModelToDocumentData(normalizeModelForStorage(model)).config).toEqual({
+      maxToken: 8192,
+      batchSize: 64,
+      maxBatchToken: 32768
+    });
+    const blank = flatModelToDocumentData(old);
+    expect(
+      formatDbModelToRuntimeModel(normalizeModelForStorage(blank), { fallbackProvider: true })
+        .config
+    ).toEqual({});
+  });
+
+  it.each([{ batchSize: 0 }, { maxBatchToken: -1 }, { batchSize: 1.5 }])(
+    '拒绝非法重排批量配置 %j',
+    (config) => {
+      expect(() =>
+        flatModelToDocumentData({ ...document, type: ModelTypeEnum.rerank, config })
+      ).toThrow(Object.keys(config)[0]);
+    }
+  );
+
   it.each([{}, { unitPrice: 0 }, { unitPrice: 0.4 }])(
     'normalizes old STT prices without changing stored fields: %j',
     (pricing) => {

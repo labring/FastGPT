@@ -1,0 +1,7 @@
+interface:
+  display_name: "FastGPT 跨功能回归"
+  short_description: 'FastGPT 内部跨功能回归测试入口（test-case 子模块）'
+  default_prompt: "使用 $fastgpt-test-regression 检查私有测试仓访问权限，按当前分支同步子模块并选择开发回归入口。"
+
+policy:
+  allow_implicit_invocation: false

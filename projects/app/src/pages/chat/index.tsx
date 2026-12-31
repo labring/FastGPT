@@ -15,7 +15,6 @@ import { GetChatTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/const
 import ChatItemContextProvider, { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import ChatRecordContextProvider from '@/web/core/chat/context/chatRecordContext';
 import LoginModal from '@/pageComponents/login/LoginModal';
-import { useSystemStore } from '@/web/common/system/useSystemStore';
 import ChatSetting from '@/pageComponents/chat/ChatSetting';
 import AppChatWindow from '@/pageComponents/chat/ChatWindow/AppChatWindow';
 import HomeChatWindow from '@/pageComponents/chat/ChatWindow/HomeChatWindow';
@@ -143,11 +142,9 @@ type ChatPageProps = {
 };
 
 const ChatLogin = ({ onSuccess }: { onSuccess: (res: LoginSuccessResponseType) => void }) => {
-  const { feConfigs } = useSystemStore();
-
   return (
     <>
-      <NextHead title={feConfigs?.systemTitle}></NextHead>
+      <NextHead />
 
       <LoginModal onSuccess={onSuccess} />
     </>
@@ -234,7 +231,6 @@ const ChatContent = (props: ChatPageProps) => {
 };
 
 const Render = (props: ChatPageProps) => {
-  const { feConfigs } = useSystemStore();
   const { userInfo, setUserInfo, initUserInfo } = useUserStore();
   const [isInitedUser, setIsInitedUser] = useState(!props.shouldInitUserInfo);
 
@@ -284,7 +280,7 @@ const Render = (props: ChatPageProps) => {
   if (!isInitedUser) {
     return (
       <PageContainer isLoading flex={'1'} p={4}>
-        <NextHead title={feConfigs?.systemTitle} icon={feConfigs?.favicon} />
+        <NextHead />
       </PageContainer>
     );
   }

@@ -5,17 +5,19 @@ import {
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getSystemInstanceConfig } from './systemInstanceConfig/runtime';
 
-const { isInternalAddress, isInternalResolvedIP } = createInternalAddressChecker({
-  checkInternalIp: () => getSystemInstanceConfig().security.checkInternalIp
-});
+const { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin } =
+  createInternalAddressChecker({
+    checkInternalIp: () => getSystemInstanceConfig().security.checkInternalIp,
+    internalIpAllowlist: () => getSystemInstanceConfig().security.internalIpAllowlist
+  });
 
-export { isInternalAddress, isInternalResolvedIP, PRIVATE_URL_TEXT };
+export { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin, PRIVATE_URL_TEXT };
 
 /**
  * 用于"保存配置 URL"或"调用前校验"的统一安全检查:
  *  - 必须是合法 URL
  *  - 协议必须是 http/https
- *  - 不能指向内部地址(loopback/metadata,以及在 CHECK_INTERNAL_IP=true 时的私网)
+ *  - 不能指向内部地址(loopback/metadata,以及启用防护时未获授权的私网)
  *
  * 注意:`isInternalAddress` 在 dev 环境直接放行;为了让保存入口
  * 在 dev 也能拒绝明显错误的 URL(localhost / metadata),

@@ -1,5 +1,5 @@
+import { authEditorTarget, submitEditorUsage } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
@@ -15,8 +15,6 @@ import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
-import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 
 const getPromptOptimizerSystemPrompt = () => {
   return `# Role
@@ -72,7 +70,7 @@ ${originalPrompt}
 };
 
 async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiResponseType) {
-  const { originalPrompt, optimizerInput, modelId } = parseApiInput({
+  const { appId, skillId, originalPrompt, optimizerInput, modelId } = parseApiInput({
     req,
     bodySchema: OptimizePromptBodySchema
   }).body;
@@ -83,6 +81,7 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       authToken: true,
       authApiKey: true
     });
+    const target = await authEditorTarget({ req, appId, skillId });
     const {
       models: [modelData]
     } = await assertAuthModels({
@@ -106,9 +105,7 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       }
     ];
 
-    const {
-      usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }
-    } = await createLLMResponse({
+    const { usage } = await createLLMResponse({
       teamId,
       saveLLMResponseRecord: false,
       body: {
@@ -141,31 +138,13 @@ async function handler(req: ApiRequestProps<OptimizePromptBody>, res: ApiRespons
       data: OptimizePromptResponseSchema.parse('[DONE]')
     });
 
-    const { totalPoints } = formatModelChars2Points({
-      model: modelData,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
-
-    await submitNewUsage({
+    await submitEditorUsage({
       teamId,
       tmbId,
-      appName: i18nT('common:support.wallet.usage.Optimize Prompt'),
-      totalPoints,
-      source: UsageSourceEnum.optimize_prompt,
-      list: [
-        {
-          moduleName: i18nT('common:support.wallet.usage.Optimize Prompt'),
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
+      target,
+      model: modelData,
+      usage,
+      source: UsageSourceEnum.optimize_prompt
     });
   } catch (error: any) {
     sseErrRes(res, error);

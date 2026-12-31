@@ -1,0 +1,3 @@
+interface:
+  display_name: "FastGPT 文档编写"
+  short_description: "编写和更新产品与部署文档，核对中英文页面、截图、导航和链接"

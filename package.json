@@ -20,7 +20,7 @@
     "clean:unused:pro:write": "node --experimental-strip-types ./pro/scripts/cleanup-unused.ts --write",
     "test": "node ./scripts/test/run.mjs",
     "typecheck:test": "node ./scripts/test/typecheck.mjs",
-    "test:cases": "node .agents/skills/system/fastgpt-integration-test-runner/scripts/execute.mjs",
+    "test:cases": "node .agents/skills/system/fastgpt-test-run/scripts/execute.mjs",
     "test:all": "pnpm test:workspace && pnpm test:vector",
     "test:repo": "vitest run --config vitest.config.mts --coverage --passWithNoTests",
     "test:workspace": "node ./scripts/test/withMongo.mjs pnpm exec turbo run test --filter=@fastgpt/app --filter=@fastgpt/admin --filter=@fastgpt/global --filter=@fastgpt/service --filter=@fastgpt/web --filter=@fastgpt/workflow-core --filter=@fastgpt/cli",

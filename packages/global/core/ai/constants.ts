@@ -1,6 +1,5 @@
 import { i18nT } from '../../common/i18n/utils';
 import type { I18nStringType } from '../../common/i18n/type';
-import type { CompletionUsage } from 'openai/resources';
 import type { ReasoningEffort } from './llm/type';
 import type { EmbeddingModelDataType, LLMModelDataType, STTModelDataType } from './model/schema';
 
@@ -28,14 +27,6 @@ export const LLM_TOOL_CALL_ARGUMENTS_INVALID_RESPONSE: I18nStringType = {
   'tr-TR':
     'Araç çalıştırılmadı: araç argümanları geçerli bir JSON nesnesi değil. Geçerli JSON nesnesi argümanlarıyla yeniden deneyin.',
   ar: 'لم تُنفَّذ الأداة: معاملات الأداة ليست كائن JSON صالحاً. أعد المحاولة بمعاملات كائن JSON صالح.'
-};
-
-export const getLLMDefaultUsage = (): CompletionUsage => {
-  return {
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    total_tokens: 0
-  };
 };
 
 export enum ModelTypeEnum {

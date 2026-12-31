@@ -7,11 +7,18 @@ export const USAGE_TTL_SECONDS = 360 * 24 * 60 * 60;
 
 export type UsageMongoDoc = {
   _id: Types.ObjectId;
-  teamId: Types.ObjectId;
-  tmbId: Types.ObjectId;
-  source: `${UsageSourceEnum}`;
+  teamId?: Types.ObjectId;
+  tmbId?: Types.ObjectId;
+  source?: `${UsageSourceEnum}`;
   appName: string;
-  totalPoints: number;
+  usageCategory?: string;
+  usageScene?: string;
+  relatedObjectType?: string;
+  relatedObjectId?: string;
+  relatedObjectName?: string;
+  sourceChannel?: string;
+  totalTokens?: number;
+  totalPoints?: number;
   time: Date;
   appId?: Types.ObjectId;
   skillId?: Types.ObjectId;
@@ -33,27 +40,28 @@ const UsageMongoSchema = new Schema<UsageMongoDoc>(
   {
     teamId: {
       type: Schema.Types.ObjectId,
-      ref: 'teams',
-      required: true
+      ref: 'teams'
     },
     tmbId: {
       type: Schema.Types.ObjectId,
-      ref: 'team_members',
-      required: true
+      ref: 'team_members'
     },
     source: {
       type: String,
-      enum: Object.values(UsageSourceEnum),
-      required: true
+      enum: Object.values(UsageSourceEnum)
     },
     appName: {
       type: String,
       default: ''
     },
-    totalPoints: {
-      type: Number,
-      required: true
-    },
+    usageCategory: String,
+    usageScene: String,
+    sourceChannel: String,
+    relatedObjectType: String,
+    relatedObjectId: String,
+    relatedObjectName: String,
+    totalTokens: Number,
+    totalPoints: Number,
     time: {
       type: Date,
       default: () => new Date()

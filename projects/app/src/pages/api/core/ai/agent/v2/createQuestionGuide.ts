@@ -1,6 +1,6 @@
+import { createQuestionGuideUsageRecorder } from '@/service/support/wallet/usage/questionGuide';
 import { NextAPI } from '@/service/middleware/entry';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
-import { pushQuestionGuideUsage } from '@/service/support/wallet/usage/push';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { createQuestionGuide } from '@fastgpt/service/core/ai/functions/createQuestionGuide';
@@ -45,8 +45,11 @@ async function handler(
     teamId,
     isRoot,
     authType,
+    app: usageApp,
+    skill: usageSkill,
     sourceType: resolvedSourceType,
-    sourceId: resolvedSourceId
+    sourceId: resolvedSourceId,
+    chat
   } = await authChatTargetCrud({
     customUid,
     authProxy,
@@ -117,23 +120,26 @@ async function handler(
       })
     });
 
-  const { result, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } =
-    await createQuestionGuide({
-      messages,
-      model: qgModelData,
-      customPrompt: questionGuide?.customPrompt,
-      teamId
-    });
-
-  await pushQuestionGuideUsage({
-    model: qgModelData,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
+  const recordUsage = createQuestionGuideUsageRecorder({
     teamId,
-    tmbId
+    tmbId,
+    model: qgModelData,
+    authType,
+    target: {
+      type: resolvedSourceType,
+      id: resolvedSourceId,
+      name: usageSkill?.name ?? usageApp?.name,
+      source: chat?.source
+    }
   });
+  const { result, ...usage } = await createQuestionGuide({
+    messages,
+    model: qgModelData,
+    customPrompt: questionGuide?.customPrompt,
+    teamId
+  });
+
+  await recordUsage(usage);
 
   return CreateQuestionGuideResponseSchema.parse(result);
 }

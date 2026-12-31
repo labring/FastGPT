@@ -1,0 +1,3 @@
+interface:
+  display_name: "FastGPT 工作流节点弃用"
+  short_description: "从模板面板隐藏弃用节点，确保已保存的工作流仍能兼容运行"

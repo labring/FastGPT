@@ -34,6 +34,7 @@ import PointsUsage from '@/pageComponents/account/info/PointsUsage';
 import { DatasetUsage, OverflowLabel, UsageBar } from '@/components/support/wallet/ResourceAmount';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
+import NotificationBinding from '@/components/support/user/inform/NotificationBinding';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import { useRouter } from 'next/router';
 import TeamSelector from '@/pageComponents/account/TeamSelector';
@@ -105,7 +106,7 @@ const Info = () => {
       >
         {isPc ? (
           <Flex w={'100%'} alignItems={'flex-start'}>
-            <Box flex={'0 0 330px'}>
+            <Box flex={'0 0 330px'} minW={0}>
               <MyInfo onOpenContact={onOpenContact} />
               <Box>
                 <Other onOpenContact={onOpenContact} />
@@ -300,7 +301,9 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
       <Box mt={[0, 6]} fontSize={'sm'}>
         <Flex alignItems={'center'}>
           <Box {...labelStyles}>{t('account_info:user_account')}&nbsp;</Box>
-          <Box flex={1}>{userInfo?.username}</Box>
+          <Box flex={1} minW={0} overflowWrap="anywhere">
+            {userInfo?.username}
+          </Box>
         </Flex>
         {canManagePassword && (
           <Flex mt={4} alignItems={'center'}>
@@ -315,14 +318,8 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         )}
         {feConfigs?.isPlus && (
           <Flex mt={4} alignItems={'center'}>
-            <Box {...labelStyles}>{t('common:contact_way')}&nbsp;</Box>
-            <Box flex={1} {...(!userInfo?.contact ? { color: 'red.600' } : {})}>
-              {userInfo?.contact ? userInfo?.contact : t('account_info:please_bind_contact')}
-            </Box>
-
-            <Button {...actionButtonStyles} variant={'whitePrimary'} onClick={onOpenUpdateContact}>
-              {t('account_info:change')}
-            </Button>
+            <Box {...labelStyles}>{t('account_info:personal_notifications')}</Box>
+            <NotificationBinding mode="contact" onOpen={onOpenUpdateContact} />
           </Flex>
         )}
 
@@ -399,7 +396,9 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         {feConfigs?.isPlus && (
           <Flex mt={[4, 4]} alignItems={'center'}>
             <Box {...labelStyles}>{t('account_info:member_name')}&nbsp;</Box>
-            <Box flex={1}>{memberDisplayName}</Box>
+            <Box flex={1} minW={0} overflowWrap="anywhere">
+              {memberDisplayName}
+            </Box>
             <Button
               {...actionButtonStyles}
               variant={'whitePrimary'}

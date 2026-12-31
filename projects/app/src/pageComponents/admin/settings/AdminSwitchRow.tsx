@@ -7,6 +7,7 @@ type AdminSwitchRowProps = {
   label: string;
   name?: string;
   tooltip?: string;
+  beforeSwitch?: React.ReactNode;
   isChecked?: boolean;
   onChange?: (checked: boolean) => void;
   isDisabled?: boolean;
@@ -17,6 +18,7 @@ const AdminSwitchRow = ({
   label,
   name,
   tooltip,
+  beforeSwitch,
   isChecked = false,
   onChange,
   isDisabled = false
@@ -34,7 +36,7 @@ const AdminSwitchRow = ({
       borderWidth={error ? '1px' : undefined}
       aria-invalid={Boolean(error) || undefined}
     >
-      <HStack spacing={1.5} maxW={'calc(100% - 60px)'}>
+      <HStack spacing={1.5} minW={0}>
         <Text fontSize={'sm'} fontWeight={'medium'} color={'myGray.900'}>
           {label}
         </Text>
@@ -45,12 +47,15 @@ const AdminSwitchRow = ({
           </Text>
         )}
       </HStack>
-      <Switch
-        isChecked={isChecked}
-        onChange={(e) => onChange?.(e.target.checked)}
-        isDisabled={isDisabled}
-        colorScheme={'blue'}
-      />
+      <HStack spacing={3} flexShrink={0} ml={2}>
+        {beforeSwitch}
+        <Switch
+          isChecked={isChecked}
+          onChange={(e) => onChange?.(e.target.checked)}
+          isDisabled={isDisabled}
+          colorScheme={'blue'}
+        />
+      </HStack>
     </Flex>
   );
 };

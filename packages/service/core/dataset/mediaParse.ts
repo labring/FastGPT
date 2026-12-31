@@ -11,14 +11,13 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { type DatasetDataMediaMetaType } from '@fastgpt/global/core/dataset/type';
 import { formatMediaChunkContextText } from '@fastgpt/global/core/dataset/utils';
 import { normalizeMediaSegmentRanges } from '@fastgpt/global/core/dataset/mediaTimeline';
-import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { getLogger, LogCategories } from '../../common/logger';
 import { getS3DatasetSource } from '../../common/s3/sources/dataset';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
 import { buildS3AccessLinkDownloadUrl } from '../../common/s3/accessLink/url';
 import { getS3RawTextSource } from '../../common/s3/sources/rawText';
 import { getMultipleDataToBase64 } from '../../common/system/constants';
-import type { pushLLMTrainingUsage } from '../../support/wallet/usage/controller';
+import { prepareParseUsage } from '../../support/wallet/usage/training';
 import { createLLMResponse } from '../ai/llm/request';
 import { parseJsonArgs } from '../ai/utils';
 
@@ -451,7 +450,7 @@ export const parseDatasetMediaCollection = async ({
   trainingData: MediaTrainingChunkItem[];
   rawTextLength: number;
   hashRawText: string;
-  mediaParseUsage?: Parameters<typeof pushLLMTrainingUsage>[0];
+  mediaParseUsage?: ReturnType<typeof prepareParseUsage>;
   mediaParseCache?: MediaParseCacheEntry;
 }> => {
   if (!isAuthorizedDatasetFileS3Key({ key: fileId, datasetId })) {
@@ -544,28 +543,7 @@ export const parseDatasetMediaCollection = async ({
       }
     : undefined;
 
-  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage;
-  const hasUsage =
-    inputTokens > 0 ||
-    outputTokens > 0 ||
-    (cacheReadTokens ?? 0) > 0 ||
-    (cacheCreationTokens ?? 0) > 0;
-
-  const mediaParseUsage: Parameters<typeof pushLLMTrainingUsage>[0] | undefined = hasUsage
-    ? {
-        teamId,
-        model,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens,
-        usageId,
-        type:
-          mediaType === 'audio'
-            ? UsageItemTypeEnum.training_audioParse
-            : UsageItemTypeEnum.training_videoParse
-      }
-    : undefined;
+  const mediaParseUsage = prepareParseUsage({ stage: mediaType, teamId, usageId, model, usage });
 
   return {
     ...buildMediaTrainingChunks({

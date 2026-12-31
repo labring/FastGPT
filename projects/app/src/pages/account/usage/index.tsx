@@ -3,8 +3,7 @@ import { getLocalDateRange } from '@fastgpt/global/common/time/dateRange';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
 import { Flex, Box, Button, useDisclosure } from '@chakra-ui/react';
-import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
+import type { UsageFilterParams } from '@/pageComponents/account/usage/type';
 import DateRangePicker, {
   type DateRangeType
 } from '@fastgpt/web/components/common/DateRangePicker';
@@ -13,12 +12,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
-import {
-  MultiSelectFilter,
-  createMultiSelectFilter,
-  type MultiSelectFilterValue,
-  useCommonFilterLabels
-} from '@fastgpt/web/components/common/TagFilter';
+import { createMultiSelectFilter } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import { useRouter } from 'next/router';
 import dynamic from 'next/dynamic';
 import {
@@ -27,6 +21,7 @@ import {
   accountTitleTextStyles
 } from '@/pageComponents/account/styles';
 
+import UsageTypeFilter from '@/pageComponents/account/usage/UsageTypeFilter';
 import UsageTableList from '@/pageComponents/account/usage/UsageTable';
 import { type UnitType } from '@/pageComponents/account/usage/type';
 import UsageRechargeModal from '@/pageComponents/account/usage/UsageRechargeModal';
@@ -41,7 +36,7 @@ export enum UsageTabEnum {
 
 const UsageTable = () => {
   const { t } = useSafeTranslation();
-  const labels = useCommonFilterLabels();
+
   const { userInfo } = useUserStore();
   const router = useRouter();
   const { usageTab = UsageTabEnum.detail } = router.query as { usageTab: `${UsageTabEnum}` };
@@ -55,23 +50,14 @@ const UsageTable = () => {
   const [dateRange, setDateRange] = useState<DateRangeType>(() =>
     getLocalDateRange(addDays(new Date(), -7), new Date())
   );
-  const [sourceFilter, setSourceFilter] =
-    useState<MultiSelectFilterValue<UsageSourceEnum>>(createMultiSelectFilter());
-
-  const sourceOptions = useMemo(
-    () =>
-      Object.entries(UsageSourceMap).map(([key, value]) => ({
-        label: t(value.label),
-        value: key as UsageSourceEnum
-      })),
-    [t]
-  );
-
+  const [usageCategory, setUsageCategory] = useState<UsageFilterParams['usageCategory']>();
+  const [sceneFilter, setSceneFilter] =
+    useState<UsageFilterParams['sceneFilter']>(createMultiSelectFilter());
   const [projectName, setProjectName] = useState<string>('');
   const [inputValue] = useState('');
   const filterParams = useMemo(
-    () => ({ dateRange, sourceFilter, projectName, unit }),
-    [dateRange, projectName, sourceFilter, unit]
+    () => ({ dateRange, usageCategory, sceneFilter, projectName, unit }),
+    [dateRange, projectName, usageCategory, sceneFilter, unit]
   );
   const controller = useUsageFilterController({
     teamId: userInfo?.team.teamId,
@@ -81,16 +67,16 @@ const UsageTable = () => {
 
   const hasActiveSubjectFilter =
     controller.canManageMembers && controller.subjectFilter.ids.length > 0;
-  const hasActiveSourceFilter = Boolean(controller.requestParams.sources?.length);
-  const hasActiveFilters = hasActiveSubjectFilter || hasActiveSourceFilter;
+  const hasActiveFilters = hasActiveSubjectFilter || !!usageCategory;
 
-  // 仅清空主体与来源筛选项，保留用户当前选择的时间范围。
+  // 仅清空主体与类型筛选项，保留用户当前选择的时间范围。
   const clearFilters = useMemoizedFn(() => {
     if (hasActiveSubjectFilter) {
       controller.clear();
     }
-    if (hasActiveSourceFilter) {
-      setSourceFilter(createMultiSelectFilter());
+    if (usageCategory) {
+      setUsageCategory(undefined);
+      setSceneFilter(createMultiSelectFilter());
     }
   });
 
@@ -123,6 +109,7 @@ const UsageTable = () => {
       <Flex
         flexDir={['column', 'row']}
         alignItems={['stretch', 'flex-start']}
+        flexWrap="wrap"
         justifyContent={['flex-start', 'flex-end']}
         gap={3}
       >
@@ -135,16 +122,17 @@ const UsageTable = () => {
           onSuccess={setDateRange}
         />
         <UsageSubjectFilter controller={controller} />
-        <MultiSelectFilter
-          title={t('account_usage:source')}
-          value={sourceFilter}
-          onChange={setSourceFilter}
-          options={sourceOptions}
-          labels={labels}
+        <UsageTypeFilter
+          category={usageCategory}
+          selection={sceneFilter}
+          onChange={(category, selection) => {
+            setUsageCategory(category);
+            setSceneFilter(selection);
+          }}
         />
       </Flex>
     ),
-    [t, dateRange, controller, sourceFilter, sourceOptions, labels]
+    [t, dateRange, controller, usageCategory, sceneFilter]
   );
 
   useEffect(() => {

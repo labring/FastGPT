@@ -34,7 +34,15 @@ describe('dispatchClassifyQuestion token summary', () => {
     async (usedUserOpenAIKey) => {
       requestMock.mockResolvedValueOnce({
         answerText: 'a',
-        usage: { inputTokens: 11, outputTokens: 3, usedUserOpenAIKey }
+        usage: {
+          inputTokens: 11,
+          outputTokens: 3,
+          usedUserOpenAIKey,
+          calls: [
+            { inputTokens: 4, outputTokens: 1 },
+            { inputTokens: 7, outputTokens: 2 }
+          ]
+        }
       });
       const nodeSummary = createNodeSummary();
       const usagePush = vi.fn();
@@ -54,7 +62,12 @@ describe('dispatchClassifyQuestion token summary', () => {
       });
       expect(nodeSummary).toMatchObject({ llmInputTokens: 0, llmOutputTokens: 0 });
       expect(usagePush).toHaveBeenCalledWith([
-        expect.objectContaining({ totalPoints: usedUserOpenAIKey ? 0 : 7 })
+        expect.objectContaining({ inputTokens: 4, outputTokens: 1, totalPoints: 0 }),
+        expect.objectContaining({
+          inputTokens: 7,
+          outputTokens: 2,
+          totalPoints: usedUserOpenAIKey ? 0 : 7
+        })
       ]);
     }
   );

@@ -1,6 +1,5 @@
 import React, { forwardRef, useCallback, useRef } from 'react';
-import { Box, type BoxProps, HStack, useMergeRefs } from '@chakra-ui/react';
-import type { ResponsiveValue } from '@chakra-ui/system';
+import { Box, type BoxProps, HStack, type ResponsiveValue, useMergeRefs } from '@chakra-ui/react';
 import MyIcon from '../Icon';
 
 type FillRowTabsSize = 'sm' | 'md';

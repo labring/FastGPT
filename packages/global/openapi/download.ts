@@ -23,6 +23,10 @@ export const exportPaths = {
 } as const;
 export type ExportPath = (typeof exportPaths)[keyof typeof exportPaths];
 
+export const usageFilterUnsupportedResponse = {
+  description: 'USAGE_FILTER_UNSUPPORTED 当前存储不支持该使用记录分类筛选'
+};
+
 export function createExportPaths({
   path,
   summary,
@@ -38,9 +42,12 @@ export function createExportPaths({
   body?: z.ZodType;
   zip?: boolean;
 }): OpenAPIPath {
-  const conflicts =
+  const usageErrors =
     path === exportPaths.exportUsage
-      ? { 409: { description: 'USAGE_PERMISSION_CHANGED 或 USAGE_FILTER_CHANGED' } }
+      ? {
+          409: { description: 'USAGE_PERMISSION_CHANGED 或 USAGE_FILTER_CHANGED' },
+          501: usageFilterUnsupportedResponse
+        }
       : {};
   return {
     [path + '/getDownloadTicket']: {
@@ -57,7 +64,7 @@ export function createExportPaths({
             }
           },
           400: { description: '参数或导出条件不满足' },
-          ...conflicts
+          ...usageErrors
         }
       }
     },
@@ -74,7 +81,7 @@ export function createExportPaths({
               ? { 'application/zip': { schema: BatchDownloadDatasetCollectionsResponseSchema } }
               : { [XLSX_CONTENT_TYPE]: { schema: XlsxDownloadResponseSchema } }
           },
-          ...conflicts,
+          ...usageErrors,
           410: { description: '下载凭证已失效' }
         }
       }

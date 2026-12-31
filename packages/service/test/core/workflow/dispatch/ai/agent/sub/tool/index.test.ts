@@ -1,3 +1,4 @@
+import { chargeLabels, UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createTestWorkflowDispatch,
   createTestWorkflowFileContext,
@@ -660,6 +661,27 @@ describe('dispatchTool runtime toolset auth', () => {
     });
   });
 
+  it('uses a billing label without changing the empty Agent tool name', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 2,
+      secretsVal: {}
+    });
+    const props = createDispatchToolProps({ systemTool: { toolId: 'systemTool-search' } });
+    props.tool.name = '';
+    const result = await dispatchTool(props);
+    expect(result.nodeResponse?.moduleName).toBe('');
+    expect(result.usages).toEqual([
+      {
+        moduleName: chargeLabels.toolCall,
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'search',
+        totalPoints: 2
+      }
+    ]);
+  });
+
   it.each([
     {
       systemInputConfig: { type: SystemToolSecretInputTypeEnum.system, value: {} },
@@ -707,6 +729,8 @@ describe('dispatchTool runtime toolset auth', () => {
       expect(result.usages).toEqual([
         {
           moduleName: 'Agent tool',
+          toolId: 'search',
+          itemType: UsageItemTypeEnum.toolCall,
           totalPoints: expectedPoints
         }
       ]);

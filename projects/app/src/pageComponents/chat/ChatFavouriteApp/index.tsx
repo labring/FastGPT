@@ -26,8 +26,6 @@ import ChatSliderMobileDrawer from '@/pageComponents/chat/slider/ChatSliderMobil
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { ChatContext } from '@/web/core/chat/context/chatContext';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -40,7 +38,6 @@ type Props = {
 const ChatFavouriteApp = ({ hideMobileHeader = false, mobileSearchKey }: Props) => {
   const { isPc } = useSystem();
   const { t } = useTranslation();
-  const { feConfigs } = useSystemStore();
   const { userInfo } = useUserStore();
 
   const onOpenSlider = useContextSelector(ChatContext, (v) => v.onOpenSlider);
@@ -129,7 +126,7 @@ const ChatFavouriteApp = ({ hideMobileHeader = false, mobileSearchKey }: Props) 
 
   return (
     <MyBox isLoading={isSearching} display="flex" flexDirection={'column'} h={'100%'}>
-      <NextHead title={homeTabTitle} icon={getWebReqUrl(feConfigs?.favicon)} />
+      <NextHead title={homeTabTitle} />
 
       {!isPc && !hideMobileHeader && (
         <Flex

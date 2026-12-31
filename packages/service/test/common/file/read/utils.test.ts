@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -547,6 +548,7 @@ describe('readFileContentByBuffer', () => {
     });
 
     expect(onPdfParseUsage).toHaveBeenCalledWith({
+      itemType: UsageItemTypeEnum.pdfParse,
       moduleName: 'account_usage:pdf_enhanced_parse',
       totalPoints: 12,
       pages: 3

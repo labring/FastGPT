@@ -142,6 +142,10 @@ describe('queryExtension', () => {
       answerText: '["expanded query"]',
       requestId: 'req_query_extension',
       usage: {
+        calls: [
+          { inputTokens: 4, outputTokens: 1 },
+          { inputTokens: 7, outputTokens: 2 }
+        ],
         inputTokens: 11,
         outputTokens: 3,
         usedUserOpenAIKey: false
@@ -162,6 +166,10 @@ describe('queryExtension', () => {
       llmModel: llmModel.model,
       embeddingModel: embeddingModel.model,
       requestId: 'req_query_extension',
+      calls: [
+        { inputTokens: 4, outputTokens: 1 },
+        { inputTokens: 7, outputTokens: 2 }
+      ],
       seconds: expect.any(Number),
       inputTokens: 11,
       outputTokens: 3,

@@ -1,5 +1,5 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getDefaultModelData: vi.fn(),
   getAuthorizedModelIds: vi.fn(),
   createQuestionGuide: vi.fn(),
+  pushQuestionGuideUsage: vi.fn(),
   getChatItems: vi.fn()
 }));
 
@@ -42,7 +43,9 @@ vi.mock('@fastgpt/service/core/ai/functions/createQuestionGuide', () => ({
 vi.mock('@fastgpt/service/core/chat/controller', () => ({
   getChatItems: mocks.getChatItems
 }));
-vi.mock('@/service/support/wallet/usage/push', () => ({ pushQuestionGuideUsage: vi.fn() }));
+vi.mock('@/service/support/wallet/usage/push', () => ({
+  pushQuestionGuideUsage: mocks.pushQuestionGuideUsage
+}));
 
 import handler from '@/pages/api/core/ai/agent/v2/createQuestionGuide';
 
@@ -70,6 +73,41 @@ describe('createQuestionGuide model resource permission', () => {
     mocks.getLLMModelData.mockReturnValue({ modelId: 'model-id' });
     mocks.getChatItems.mockResolvedValue({ histories: [] });
   });
+
+  it.each([
+    [AuthUserTypeEnum.apikey, 'appRun', 'api', 'api'],
+    [AuthUserTypeEnum.token, 'debug', 'web', 'fastgpt'],
+    [AuthUserTypeEnum.outLink, 'appRun', 'share', 'shareLink']
+  ])(
+    'bills an authorized test chat by the current %s channel',
+    async (authType, usageCategory, sourceChannel, source) => {
+      const appId = '65f000000000000000000071';
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        teamId: 'team-id',
+        tmbId: 'tmb-id',
+        authType,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chat: { source: ChatSourceEnum.test }
+      });
+      mocks.getLLMModelData.mockReturnValueOnce(undefined);
+      mocks.getAuthorizedModelIds.mockResolvedValueOnce(new Set(['default-llm']));
+      mocks.getDefaultModelData.mockReturnValueOnce({ modelId: 'default-llm' });
+      mocks.createQuestionGuide.mockResolvedValueOnce({
+        result: ['q1'],
+        inputTokens: 1,
+        outputTokens: 1
+      });
+      const { req, res } = createHttpContext({ appId, chatId: 'chat-id' });
+      await expect(handler(req, res)).resolves.toEqual(['q1']);
+      expect(mocks.createQuestionGuide).toHaveBeenCalledOnce();
+      expect(mocks.pushQuestionGuideUsage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          origin: expect.objectContaining({ appId, usageCategory, sourceChannel, source })
+        })
+      );
+    }
+  );
 
   it('rejects a model that is not declared by the published App version', async () => {
     const { req, res } = createHttpContext({

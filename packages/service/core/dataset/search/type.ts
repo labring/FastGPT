@@ -1,3 +1,4 @@
+import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import type {
   EmbeddingModelDataType,
   LLMModelDataType,
@@ -70,11 +71,14 @@ export type DatasetSearchRuntime = {
 };
 
 export type DatasetSearchUsage = {
+  datasetName?: string;
+  datasetId?: string;
   items: Array<{
     phase: 'embedding' | 'rerank' | 'queryExtension' | 'queryExtensionEmbedding' | 'imageCaption';
     model: AIModelDataType;
     inputTokens: number;
-    outputTokens: number;
+    outputTokens?: number;
+    calls?: ModelCallUsage[];
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
     usedUserOpenAIKey: boolean;
@@ -208,6 +212,7 @@ export type SearchDatasetDataResponse = {
   retrievalResults?: SearchDataResponseItemType[];
 
   queryExtensionResult?: {
+    calls?: ModelCallUsage[];
     llmModel: string;
     embeddingModel: string;
     requestId: string;
@@ -217,10 +222,12 @@ export type SearchDatasetDataResponse = {
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
     usedUserOpenAIKey: boolean;
+    embeddingCalled?: boolean;
     embeddingTokens: number;
     query: string;
   };
   imageCaptionResult?: {
+    calls?: ModelCallUsage[];
     model: string;
     inputTokens: number;
     outputTokens: number;

@@ -11,10 +11,8 @@
   "dependencies": {
     "@chakra-ui/anatomy": "catalog:",
     "@chakra-ui/icons": "catalog:",
-    "@chakra-ui/next-js": "catalog:",
     "@chakra-ui/react": "catalog:",
     "@chakra-ui/styled-system": "catalog:",
-    "@chakra-ui/system": "catalog:",
     "@emotion/react": "catalog:",
     "@emotion/styled": "catalog:",
     "@fastgpt/global": "workspace:*",

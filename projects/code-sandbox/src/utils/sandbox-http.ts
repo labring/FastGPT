@@ -13,7 +13,7 @@ import { HttpProxyAgent, type HttpProxyAgentOptions } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { getProxyForUrl } from 'proxy-from-env';
 import { SocksProxyAgent } from 'socks-proxy-agent';
-import { isInternalAddress, isInternalResolvedIP } from './ipCheck.util';
+import { isInternalAddress, isInternalResolvedIP, isAllowlistedOrigin } from './ipCheck.util';
 
 export type SandboxHttpLimits = {
   maxRequests: number;
@@ -130,14 +130,15 @@ const createSandboxProxyAgent = ({
 /**
  * 直连路径（未配置代理或命中 NO_PROXY）在建连前解析并二次校验目标 IP，防止 DNS rebinding。
  */
-const resolveSafeConnectIP = async (normalizedHostname: string): Promise<string> => {
+const resolveSafeConnectIP = async (target: URL): Promise<string> => {
+  const normalizedHostname = target.hostname.replace(/^\[|\]$/g, '');
   if (isIP(normalizedHostname)) {
     return normalizedHostname;
   }
 
   const res = await dns.lookup(normalizedHostname, { all: true, verbatim: true });
   const ips = res.map((r) => r.address);
-  if (ips.length === 0 || ips.some((ip) => isInternalResolvedIP(ip))) {
+  if (ips.length === 0 || ips.some((ip) => isInternalResolvedIP(ip, target))) {
     throw new Error('Request to private network not allowed');
   }
   return ips[0];
@@ -198,9 +199,7 @@ export async function runSandboxHttpRequest({
   const proxyUrl = rawProxyUrl ? parseSupportedOutboundProxyUrl(rawProxyUrl) : undefined;
   const isHttps = parsed.protocol === 'https:';
   const normalizedHostname = parsed.hostname.replace(/^\[|\]$/g, '');
-  const connectHostname = proxyUrl
-    ? normalizedHostname
-    : await resolveSafeConnectIP(normalizedHostname);
+  const connectHostname = proxyUrl ? normalizedHostname : await resolveSafeConnectIP(parsed);
   signal?.throwIfAborted();
 
   const timeout = (() => {
@@ -242,7 +241,7 @@ export async function runSandboxHttpRequest({
   // 防止沙箱代码伪造 Host 头绕过 isInternalAddress 并将代理请求导向内网地址。
   const usesHttpForwardProxy =
     proxyUrl !== undefined && !isHttps && SUPPORTED_HTTP_PROXY_PROTOCOLS.has(proxyUrl.protocol);
-  if (usesHttpForwardProxy) {
+  if (usesHttpForwardProxy || (hasHeader('host') && isAllowlistedOrigin(parsed))) {
     deleteHeaderCaseInsensitive('host');
     headers['Host'] = parsed.host;
   } else if (!hasHeader('host')) {

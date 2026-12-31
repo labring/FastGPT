@@ -333,7 +333,7 @@ describe('registerNodeInstrumentation', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: ['20261208_0001_app_registrations'],
+          applied: ['20261230_0001_baseline_main', '20261230_0002_baseline_log'],
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []
@@ -470,7 +470,7 @@ describe('registerNodeInstrumentation', () => {
       datasources: [
         {
           datasource: 'main',
-          applied: ['20261208_0001_app_registrations'],
+          applied: ['20261230_0001_baseline_main', '20261230_0002_baseline_log'],
           reapplied: [],
           skippedApplied: [],
           skippedUnknownFutureIds: []

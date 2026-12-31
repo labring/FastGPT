@@ -5,6 +5,8 @@ import type {
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../support/wallet/usage/utils';
 import type {
   DatasetSearchCompletedStageUsage,
@@ -19,11 +21,13 @@ import type {
  * - 供 `search/service.ts`、工作流节点与 Agent 工具在成功、失败或取消任一出口共享同一账源恰好结算一次，既不漏计也不重复计费。
  */
 export const createDatasetSearchUsageCollector = ({
+  datasetId,
   embeddingModel,
   rerankModel,
   extensionModel,
   vlmModel
 }: {
+  datasetId?: string;
   embeddingModel?: EmbeddingModelDataType;
   rerankModel?: RerankModelDataType;
   extensionModel?: LLMModelDataType;
@@ -31,11 +35,12 @@ export const createDatasetSearchUsageCollector = ({
 }) => {
   let queryExtensionResult: SearchDatasetDataResponse['queryExtensionResult'];
   let imageCaptionResult: SearchDatasetDataResponse['imageCaptionResult'];
+  let hasReRank = false;
   let reRankInputTokens = 0;
   const embeddingUsageMap = new Map<string, DatasetSearchEmbeddingUsage>();
 
   const addEmbeddingUsage = (usage: DatasetSearchEmbeddingUsage) => {
-    if (usage.inputTokens <= 0) return;
+    if (usage.inputTokens < 0) return;
     const existing = embeddingUsageMap.get(usage.model.modelId);
     if (existing) {
       existing.inputTokens += usage.inputTokens;
@@ -59,11 +64,11 @@ export const createDatasetSearchUsageCollector = ({
         addEmbeddingUsage(usage);
       }
     }
-    if (
-      typeof stage.reRankInputTokens === 'number' &&
-      stage.reRankInputTokens > reRankInputTokens
-    ) {
-      reRankInputTokens = stage.reRankInputTokens;
+    if (typeof stage.reRankInputTokens === 'number') {
+      hasReRank = true;
+      if (stage.reRankInputTokens > reRankInputTokens) {
+        reRankInputTokens = stage.reRankInputTokens;
+      }
     }
   };
 
@@ -73,24 +78,24 @@ export const createDatasetSearchUsageCollector = ({
     const pushItem = ({
       phase,
       model,
+      calls,
       inputTokens,
-      outputTokens = 0,
+      outputTokens,
       usedUserOpenAIKey = false,
       cacheReadTokens,
       cacheCreationTokens
-    }: Omit<DatasetSearchUsage['items'][number], 'outputTokens' | 'usedUserOpenAIKey'> &
-      Partial<Pick<DatasetSearchUsage['items'][number], 'outputTokens' | 'usedUserOpenAIKey'>>) => {
-      if (inputTokens > 0 || outputTokens > 0) {
-        items.push({
-          phase,
-          model,
-          inputTokens,
-          outputTokens,
-          usedUserOpenAIKey,
-          ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-          ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {})
-        });
-      }
+    }: Omit<DatasetSearchUsage['items'][number], 'usedUserOpenAIKey'> &
+      Partial<Pick<DatasetSearchUsage['items'][number], 'usedUserOpenAIKey'>>) => {
+      items.push({
+        phase,
+        model,
+        ...(calls?.length ? { calls } : {}),
+        inputTokens,
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        usedUserOpenAIKey,
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {})
+      });
     };
 
     for (const usage of embeddingUsageMap.values()) {
@@ -100,7 +105,7 @@ export const createDatasetSearchUsageCollector = ({
         inputTokens: usage.inputTokens
       });
     }
-    if (rerankModel && reRankInputTokens > 0) {
+    if (rerankModel && hasReRank) {
       pushItem({
         phase: 'rerank',
         model: rerankModel,
@@ -111,13 +116,17 @@ export const createDatasetSearchUsageCollector = ({
       pushItem({
         phase: 'queryExtension',
         model: extensionModel,
+        calls: queryExtensionResult.calls,
         inputTokens: queryExtensionResult.inputTokens,
         outputTokens: queryExtensionResult.outputTokens,
         cacheReadTokens: queryExtensionResult.cacheReadTokens,
         cacheCreationTokens: queryExtensionResult.cacheCreationTokens,
         usedUserOpenAIKey: queryExtensionResult.usedUserOpenAIKey
       });
-      if (embeddingModel && queryExtensionResult.embeddingTokens > 0) {
+      if (
+        embeddingModel &&
+        (queryExtensionResult.embeddingCalled || queryExtensionResult.embeddingTokens > 0)
+      ) {
         pushItem({
           phase: 'queryExtensionEmbedding',
           model: embeddingModel,
@@ -129,6 +138,7 @@ export const createDatasetSearchUsageCollector = ({
       pushItem({
         phase: 'imageCaption',
         model: vlmModel,
+        calls: imageCaptionResult.calls,
         inputTokens: imageCaptionResult.inputTokens,
         outputTokens: imageCaptionResult.outputTokens,
         cacheReadTokens: imageCaptionResult.cacheReadTokens,
@@ -140,10 +150,7 @@ export const createDatasetSearchUsageCollector = ({
     return items;
   };
 
-  /**
-   * 从唯一阶段账源导出工作流/Agent 节点账单及子调用用量引用，
-   * 确保正常完成、主动停止、异常中断三条出口完全共用同一份计费明细。
-   */
+  /** Agent 还会在检索结果后追加选段等其他节点用量。 */
   const toChatNodeBilling = ({
     embeddingModuleName
   }: {
@@ -152,72 +159,7 @@ export const createDatasetSearchUsageCollector = ({
     usages: ChatNodeUsageType[];
     queryExtensionUsage?: ChatNodeUsageType;
     imageCaptionUsage?: ChatNodeUsageType;
-  } => {
-    const usages: ChatNodeUsageType[] = [];
-    let queryExtensionUsage: ChatNodeUsageType | undefined;
-    let imageCaptionUsage: ChatNodeUsageType | undefined;
-
-    for (const item of toUsageItems()) {
-      const { totalPoints } = formatModelChars2Points({
-        model: item.model,
-        inputTokens: item.inputTokens,
-        ...(item.phase === 'queryExtension' || item.phase === 'imageCaption'
-          ? {
-              outputTokens: item.outputTokens,
-              cacheReadTokens: item.cacheReadTokens,
-              cacheCreationTokens: item.cacheCreationTokens
-            }
-          : {})
-      });
-
-      if (item.phase === 'embedding' || item.phase === 'rerank') {
-        usages.push({
-          totalPoints,
-          moduleName:
-            item.phase === 'embedding' ? embeddingModuleName : i18nT('account_usage:rerank'),
-          modelId: item.model.modelId,
-          inputTokens: item.inputTokens
-        });
-        continue;
-      }
-
-      if (item.phase === 'queryExtensionEmbedding') {
-        usages.push({
-          totalPoints,
-          moduleName: `${i18nT('account_usage:ai.query_extension_embedding')}`,
-          modelId: item.model.modelId,
-          inputTokens: item.inputTokens,
-          outputTokens: 0
-        });
-        continue;
-      }
-
-      const llmUsage: ChatNodeUsageType = {
-        totalPoints: item.usedUserOpenAIKey ? 0 : totalPoints,
-        moduleName:
-          item.phase === 'queryExtension'
-            ? i18nT('common:core.module.template.Query extension')
-            : i18nT('account_usage:image_parse'),
-        modelId: item.model.modelId,
-        inputTokens: item.inputTokens,
-        outputTokens: item.outputTokens,
-        cacheReadTokens: item.cacheReadTokens,
-        cacheCreationTokens: item.cacheCreationTokens
-      };
-      if (item.phase === 'queryExtension') {
-        queryExtensionUsage = llmUsage;
-      } else {
-        imageCaptionUsage = llmUsage;
-      }
-      usages.push(llmUsage);
-    }
-
-    return {
-      usages,
-      queryExtensionUsage,
-      imageCaptionUsage
-    };
-  };
+  } => getDatasetSearchBilling(toUsageItems(), { datasetId, embeddingModuleName });
 
   /** 导出 `ChatNodeUsageType[]` 供工作流与 Agent 在异常/中断出口一次性结算全部已完成阶段用量。 */
   const toChatNodeUsages = ({
@@ -233,4 +175,48 @@ export const createDatasetSearchUsageCollector = ({
     toChatNodeUsages,
     getQueryExtensionResult: () => queryExtensionResult
   };
+};
+
+/** 每个检索阶段只计价一次。节点展示阶段汇总，工作流、API 和工具按实际调用写入明细。 */
+export const getDatasetSearchBilling = (
+  items: DatasetSearchUsage['items'],
+  { datasetId, embeddingModuleName }: { datasetId?: string; embeddingModuleName?: string } = {}
+) => {
+  const moduleNames = {
+    embedding: embeddingModuleName ?? i18nT('account_usage:embedding_index'),
+    rerank: i18nT('account_usage:rerank'),
+    queryExtension: i18nT('common:core.module.template.Query extension'),
+    queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
+    imageCaption: i18nT('account_usage:image_parse')
+  };
+  let queryExtensionUsage: ChatNodeUsageType | undefined;
+  let imageCaptionUsage: ChatNodeUsageType | undefined;
+
+  const usages = items.flatMap((item) => {
+    const totalPoints = item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints;
+    const stage = {
+      itemType: UsageItemTypeEnum[item.phase],
+      moduleName: moduleNames[item.phase],
+      modelId: item.model.modelId,
+      ...(datasetId ? { datasetId } : {})
+    } as const;
+
+    if (item.phase === 'queryExtension' || item.phase === 'imageCaption') {
+      const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = item;
+      const summary = {
+        ...stage,
+        totalPoints,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens
+      };
+      if (item.phase === 'queryExtension') queryExtensionUsage = summary;
+      else imageCaptionUsage = summary;
+    }
+
+    return modelCallCharges(item, totalPoints).map((call) => ({ ...stage, ...call }));
+  });
+
+  return { usages, queryExtensionUsage, imageCaptionUsage };
 };

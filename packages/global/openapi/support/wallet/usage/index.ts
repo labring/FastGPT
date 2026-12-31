@@ -1,4 +1,4 @@
-import { createExportPaths, exportPaths } from '../../../download';
+import { createExportPaths, exportPaths, usageFilterUnsupportedResponse } from '../../../download';
 import type { OpenAPIPath } from '../../../type';
 import { DevApiTagsMap } from '../../../tag';
 import {
@@ -44,7 +44,8 @@ export const WalletUsagePath: OpenAPIPath = {
         200: {
           description: '成功返回使用趋势数据',
           content: { 'application/json': { schema: GetUsageDashboardResponseSchema } }
-        }
+        },
+        501: usageFilterUnsupportedResponse
       }
     }
   },
@@ -60,7 +61,8 @@ export const WalletUsagePath: OpenAPIPath = {
         200: {
           description: '成功返回使用记录',
           content: { 'application/json': { schema: GetUsageResponseSchema } }
-        }
+        },
+        501: usageFilterUnsupportedResponse
       }
     }
   }

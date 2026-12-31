@@ -1,9 +1,7 @@
+import { pushDatasetSearchUsage } from '@/service/support/wallet/usage/search';
 import { isProVersion } from '@fastgpt/service/common/system/constants';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
-import type {
-  DatasetSearchProps,
-  DatasetSearchUsage
-} from '@fastgpt/service/core/dataset/search/type';
+import type { DatasetSearchProps } from '@fastgpt/service/core/dataset/search/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -13,10 +11,6 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
-import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { updateApiKeyUsage } from '@fastgpt/service/support/openapi/tools';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -24,29 +18,6 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 
 type SearchApiAuth = DatasetSearchProps['context']['actor'] & { apikey: string };
-
-/** 将知识库检索各阶段用量统一转换为账单明细与总积分，供公开 API 与插件反向调用复用。 */
-export const buildDatasetSearchUsageItems = (items: DatasetSearchUsage['items']) => {
-  const moduleNames = {
-    embedding: i18nT('account_usage:embedding_index'),
-    rerank: i18nT('account_usage:rerank'),
-    queryExtension: i18nT('common:core.module.template.Query extension'),
-    queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
-    imageCaption: i18nT('account_usage:image_parse')
-  };
-  const list = items.map((item) => ({
-    moduleName: moduleNames[item.phase],
-    modelId: item.model.modelId,
-    inputTokens: item.inputTokens,
-    outputTokens: item.outputTokens,
-    cacheReadTokens: item.cacheReadTokens,
-    cacheCreationTokens: item.cacheCreationTokens,
-    amount: item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints
-  }));
-  const totalPoints = list.reduce((sum, item) => sum + item.amount, 0);
-
-  return { list, totalPoints };
-};
 
 /** API 场景适配：注入团队额度、成员计费和审计，搜索领域模块不反向依赖这些业务。 */
 export const searchDatasetForApi = ({
@@ -80,19 +51,7 @@ export const searchDatasetForApi = ({
         onRateLimit?.(result);
         await checkTeamAIPoints(auth.teamId);
       },
-      onUsage: async ({ items }) => {
-        if (items.length === 0) return;
-        const { list, totalPoints } = buildDatasetSearchUsageItems(items);
-        await submitNewUsage({
-          teamId: auth.teamId,
-          tmbId: auth.tmbId,
-          appName: usageAppName,
-          source: auth.apikey ? UsageSourceEnum.api : UsageSourceEnum.fastgpt,
-          list,
-          totalPoints
-        });
-        if (auth.apikey) updateApiKeyUsage({ apikey: auth.apikey, totalPoints });
-      },
+      onUsage: (usage) => pushDatasetSearchUsage({ auth, usage, appName: usageAppName }),
       onSearched: async ({ datasets }) => {
         // 统计与审计均由入口注入；任一观测失败都不应使已计量的搜索变成失败。
         try {

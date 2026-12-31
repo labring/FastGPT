@@ -4,37 +4,69 @@ on:
   workflow_run:
     workflows: ['Preview FastGPT Image — Build']
     types: [completed]
-  issue_comment:
-    types: [created]
 
 permissions: {}
 
 jobs:
   prepare:
-    # 只做宽松预筛，脚本继续校验完整命令、权限和当前提交。
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       contains(github.event.comment.body, '/preview push'))
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       (github.event.workflow_run.event == 'issue_comment' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
+      issues: read
       pull-requests: write
     outputs:
       should_publish: ${{ steps.prepare.outputs.should_publish }}
       number: ${{ steps.prepare.outputs.number }}
       sha: ${{ steps.prepare.outputs.sha }}
-      run_id: ${{ steps.prepare.outputs.run_id }}
       manual: ${{ steps.prepare.outputs.manual }}
       matrix: ${{ steps.prepare.outputs.matrix }}
 
     steps:
-      - name: Resolve preview build and publish permission
-        id: prepare
+      - name: Check preview build metadata artifact
+        id: check_meta
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.payload.workflow_run.id,
+              per_page: 100
+            });
+            const metaArtifact = artifacts.find(
+              (artifact) =>
+                !artifact.expired &&
+                /^preview-build-meta-[1-9]\d*-[0-9a-f]{40}$/.test(artifact.name)
+            );
+            core.setOutput('has_meta', metaArtifact ? 'true' : 'false');
+            core.setOutput('meta_artifact_name', metaArtifact?.name || '');
+
+      - name: Download preview build metadata
+        if: steps.check_meta.outputs.has_meta == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ steps.check_meta.outputs.meta_artifact_name }}
+          path: ${{ runner.temp }}/preview-build-meta
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve preview build and publish permission
+        id: prepare
+        if: steps.check_meta.outputs.has_meta == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          META_ARTIFACT_NAME: ${{ steps.check_meta.outputs.meta_artifact_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
             const emptyMatrix = JSON.stringify({
               include: [{ image: 'noop', artifact_name: 'noop', image_name: 'noop' }]
             });
@@ -43,16 +75,22 @@ jobs:
               { image: 'code-sandbox', artifact_name: 'preview-code-sandbox-image', image_name: 'fastgpt-code-sandbox' },
               { image: 'mcp_server', artifact_name: 'preview-mcp_server-image', image_name: 'fastgpt-mcp-server' }
             ];
+            const trustedAssociations = new Set(['MEMBER', 'COLLABORATOR', 'OWNER']);
+            const trustedRoles = new Set(['admin', 'maintain', 'write', 'triage']);
+            const trustedPermissions = new Set(['admin', 'maintain', 'write']);
 
-            const hasPublishPermission = async (username) => {
-              if (!username) return false;
+            const isTrustedMember = async ({ author_association: authorAssociation, user }) => {
+              const username = user?.login;
+              const userType = user?.type;
+              if (!username || userType === 'Bot') return false;
+              if (trustedAssociations.has(authorAssociation)) return true;
               try {
                 const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   username
                 });
-                return ['admin', 'maintain', 'write', 'read'].includes(data.permission);
+                return trustedRoles.has(data.role_name) || trustedPermissions.has(data.permission);
               } catch (error) {
                 core.warning(`Unable to resolve repository permission for ${username}: ${error.message}`);
                 return false;
@@ -65,13 +103,14 @@ jobs:
               core.setOutput('manual', 'false');
             };
 
-            const upsertComment = async (issueNumber, marker, body) => {
+            const upsertComment = async (issueNumber, body) => {
+              const marker = '<!-- fastgpt-preview-manual -->';
               const { data: comments } = await github.rest.issues.listComments({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issueNumber,
               });
-              const existingComment = comments.find((comment) => comment.body.includes(marker));
+              const existingComment = comments.find((comment) => comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker));
 
               if (existingComment) {
                 await github.rest.issues.updateComment({
@@ -95,24 +134,7 @@ jobs:
               run.head_sha === pullRequest.head.sha && run.head_branch === pullRequest.head.ref &&
               !!run.head_repository?.id && run.head_repository.id === pullRequest.head.repo?.id;
 
-            const findBuildRun = async (pullRequest) => {
-              const workflowRuns = await github.paginate(github.rest.actions.listWorkflowRuns, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'preview-fastgpt-build.yml',
-                event: 'pull_request',
-                head_sha: pullRequest.head.sha,
-                status: 'success',
-                per_page: 100
-              });
-              for (const run of workflowRuns) {
-                if (!matchesBuild(run, pullRequest)) continue;
-                const images = await getArtifacts(run.id);
-                if (images.length) return { id: run.id, images };
-              }
-            };
-
-            const getArtifacts = async (runId) => {
+            const getArtifacts = async (runId, requiredMeta) => {
               const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -120,112 +142,84 @@ jobs:
                 per_page: 100
               });
               const artifactNames = new Set(artifacts.filter((artifact) => !artifact.expired).map((artifact) => artifact.name));
-              return artifactConfigs.filter((config) => artifactNames.has(config.artifact_name));
+              if (requiredMeta && !artifactNames.has(requiredMeta)) return [];
+              return artifactConfigs.filter((config) => artifactNames.has(config.artifact_name))
+                .map((config) => ({ ...config, run_id: runId }));
             };
 
             setDefaultOutputs();
 
-            let prNumber;
-            let sha;
-            let runId;
-            let images;
-            let manual = false;
+            // 计划只描述镜像来源。触发类型和授权必须依据 GitHub 事件及实时 PR，不能由产物指定。
+            const workflowRun = context.payload.workflow_run;
+            const metaPath = path.join(process.env.RUNNER_TEMP_DIR, 'preview-build-meta', 'preview-build-meta.json');
+            if (!fs.existsSync(metaPath)) return;
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            if (!meta || meta.event !== workflowRun.event || workflowRun.conclusion !== 'success' ||
+                !Number.isSafeInteger(meta.pr_number) || meta.pr_number <= 0 ||
+                typeof meta.head_sha !== 'string' || !/^[0-9a-f]{40}$/.test(meta.head_sha)) return;
+            const { pr_number: prNumber, head_sha: sha } = meta;
+            const expectedMetaName = `preview-build-meta-${prNumber}-${sha}`;
+            if (process.env.META_ARTIFACT_NAME !== expectedMetaName) return;
 
-            if (context.eventName === 'workflow_run') {
-              const workflowRun = context.payload.workflow_run;
-              if (workflowRun.event !== 'pull_request' || workflowRun.conclusion !== 'success') {
-                core.info(`Build workflow concluded with ${workflowRun.conclusion}; skipping preview publish.`);
+            const { data: pullRequest } = await github.rest.pulls.get({
+              ...context.repo, pull_number: prNumber
+            });
+            if (pullRequest.state !== 'open' || !pullRequest.head.repo ||
+                pullRequest.head.sha !== sha || pullRequest.head.ref !== meta.head_ref ||
+                pullRequest.head.repo.id !== meta.head_repo_id) return;
+
+            const defaultBranch = context.payload.repository.default_branch;
+            const manual = workflowRun.event === 'issue_comment' && meta.command === '/preview push';
+            if (workflowRun.event === 'pull_request') {
+              if (!matchesBuild(workflowRun, pullRequest) ||
+                  !pullRequest.labels?.some(({ name }) => name === 'qa:wait')) return;
+              if (!await isTrustedMember(pullRequest)) {
+                await upsertComment(prNumber, `<!-- fastgpt-preview-manual -->
+            Preview artifacts are available for \`${sha}\`. A maintainer can comment \`/preview push\` to publish them.`);
                 return;
               }
-
-              runId = workflowRun.id;
-              images = await getArtifacts(runId);
-              if (!images.length) {
-                core.info('No preview images were built for this run.');
-                return;
-              }
-              sha = workflowRun.head_sha;
-              prNumber = workflowRun.pull_requests?.[0]?.number;
-
-              if (!prNumber) {
-                const headOwner = workflowRun.head_repository?.owner?.login;
-                const headBranch = workflowRun.head_branch;
-                if (headOwner && headBranch) {
-                  const { data: pullRequests } = await github.rest.pulls.list({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    state: 'open',
-                    head: `${headOwner}:${headBranch}`
-                  });
-                  const matchedPullRequest = pullRequests.find((pullRequest) => pullRequest.head.sha === sha);
-                  prNumber = matchedPullRequest?.number;
-                }
-              }
-
-              if (!prNumber) {
-                core.warning('No pull request was found for the completed preview build.');
-                return;
-              }
-
-              const { data: pullRequest } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber
+            } else if (workflowRun.event === 'issue_comment') {
+              if (workflowRun.head_branch !== defaultBranch ||
+                  !Number.isSafeInteger(meta.trigger_comment_id) || meta.trigger_comment_id <= 0) return;
+              const { data: live } = await github.rest.issues.getComment({
+                ...context.repo, comment_id: meta.trigger_comment_id
               });
-              if (pullRequest.state !== 'open' || !matchesBuild(workflowRun, pullRequest)) {
-                core.info(`Skipping stale preview build ${sha}; the current PR head is ${pullRequest.head.sha}.`);
-                return;
+              if (!live.issue_url?.endsWith(`/issues/${prNumber}`) ||
+                  live.body?.toLowerCase() !== (manual ? '/preview push' : '/preview') ||
+                  !await isTrustedMember(live)) return;
+            } else return;
+
+            // 镜像名和下载路径来自本地白名单。按运行复核来源和有效产物，允许全复用和部分复用。
+            const images = [];
+            const byRun = new Map();
+            for (const { image } of artifactConfigs) {
+              const id = meta.sources?.[image];
+              if (!Number.isSafeInteger(id) || id <= 0) continue;
+              if (!byRun.has(id)) {
+                const source = id === workflowRun.id ? workflowRun :
+                  (await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: id })).data;
+                if (source.workflow_id !== workflowRun.workflow_id || source.conclusion !== 'success') return;
+                if (source.event === 'issue_comment' && source.head_branch === defaultBranch) {
+                  byRun.set(id, await getArtifacts(id, expectedMetaName));
+                } else if (matchesBuild(source, pullRequest)) {
+                  byRun.set(id, await getArtifacts(id));
+                } else return;
               }
-              if (!await hasPublishPermission(pullRequest.user.login)) {
-                await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
-            ✅ Preview images built successfully for \`${sha}\`.
-
-            Automatic publishing is disabled for this PR. A maintainer can comment:
-
-            \`/preview push\`
-
-            to publish the images from this exact build.`);
-                core.warning(`PR #${prNumber} author association is ${pullRequest.author_association}; waiting for a maintainer comment before publishing.`);
-                return;
+              const config = byRun.get(id).find((item) => item.image === image);
+              if (!config) throw new Error(`Missing preview artifact for ${image} in run ${id}`);
+              images.push(config);
+            }
+            if (!images.length) {
+              if (manual) {
+                await upsertComment(prNumber, `<!-- fastgpt-preview-manual -->
+            No preview artifacts are available for \`${sha}\`. Comment \`/preview\` to build and publish.`);
               }
-            } else if (context.eventName === 'issue_comment') {
-              const issue = context.payload.issue;
-              const comment = context.payload.comment;
-              if (!issue.pull_request || comment.body.trim() !== '/preview push') {
-                return;
-              }
-
-              if (!await hasPublishPermission(comment.user.login)) {
-                core.warning(`Comment author ${comment.user.login} does not have repository publish permission.`);
-                return;
-              }
-
-              prNumber = issue.number;
-              manual = true;
-              const { data: pullRequest } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: prNumber
-              });
-              if (pullRequest.state !== 'open') return;
-              sha = pullRequest.head.sha;
-              const buildRun = await findBuildRun(pullRequest);
-
-              if (!buildRun) {
-                await upsertComment(prNumber, '<!-- fastgpt-preview-manual -->', `<!-- fastgpt-preview-manual -->
-            ⚠️ No successful preview build was found for the current PR commit \`${sha}\`. If a build is running, wait for it to finish and comment \`/preview push\` again.`);
-                return;
-              }
-              runId = buildRun.id;
-              images = buildRun.images;
-            } else {
               return;
             }
 
             core.setOutput('should_publish', 'true');
             core.setOutput('number', String(prNumber));
             core.setOutput('sha', sha);
-            core.setOutput('run_id', String(runId));
             core.setOutput('manual', manual ? 'true' : 'false');
             core.setOutput('matrix', JSON.stringify({ include: images }));
             core.info(`Preview images to publish: ${images.map((image) => image.image).join(', ')}`);
@@ -236,7 +230,7 @@ jobs:
     # 仅已授权且有镜像的任务参与发布互斥，避免无关评论和纯类型检查取消正在发布的镜像。
     concurrency:
       group: 'preview-fastgpt-push-${{ needs.prepare.outputs.number }}-${{ matrix.image }}'
-      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -249,15 +243,42 @@ jobs:
       max-parallel: 6
 
     steps:
+      - name: Recheck current head and published image under the per-image lock
+        id: guard
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.number }}
+          PREVIEW_IMAGE: ${{ matrix.image }}
+          PREVIEW_SHA: ${{ needs.prepare.outputs.sha }}
+        with:
+          script: |
+            core.setOutput('publish', 'false');
+            const number = Number(process.env.PR_NUMBER);
+            const image = process.env.PREVIEW_IMAGE;
+            const sha = process.env.PREVIEW_SHA;
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+            if (pr.state !== 'open' || pr.head.sha !== sha) return;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: number, per_page: 100
+            });
+            if (comments.some((item) =>
+              item.user?.login === 'github-actions[bot]' &&
+              item.body?.includes(`<!-- fastgpt-preview-${image} -->`) &&
+              item.body.includes(`ghcr.io/${context.repo.owner}/fastgpt-pr:${image}_${sha}`)
+            )) return;
+            core.setOutput('publish', 'true');
+
       - name: Download build artifact
+        if: steps.guard.outputs.publish == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ matrix.artifact_name }}
           path: /tmp
-          run-id: ${{ needs.prepare.outputs.run_id }}
+          run-id: ${{ matrix.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Prepare preview image
+        if: steps.guard.outputs.publish == 'true'
         env:
           IMAGE_NAME: ${{ matrix.image_name }}
           SHA: ${{ needs.prepare.outputs.sha }}
@@ -276,6 +297,7 @@ jobs:
           fi
 
       - name: Login to GitHub Container Registry
+        if: steps.guard.outputs.publish == 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
@@ -283,6 +305,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push preview image
+        if: steps.guard.outputs.publish == 'true'
         env:
           IMAGE_NAME: ${{ matrix.image_name }}
           PREVIEW_IMAGE: ${{ matrix.image }}
@@ -301,12 +324,13 @@ jobs:
           fi
 
       - name: Format preview timestamp
+        if: steps.guard.outputs.publish == 'true'
         id: preview_time
         run: |
           echo "value=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S (UTC+8)')" >> "$GITHUB_OUTPUT"
 
       - name: Add PR comment on success
-        if: success() && needs.prepare.outputs.number != ''
+        if: steps.guard.outputs.publish == 'true'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           PR_NUMBER: ${{ needs.prepare.outputs.number }}
@@ -330,7 +354,7 @@ jobs:
               repo: context.repo.repo,
               issue_number: prNumber,
             });
-            const existingComment = comments.find((comment) => comment.body.includes(marker));
+            const existingComment = comments.find((comment) => comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker));
             const commentBody = `${marker}
             ✅ **${mode}** - Preview ${previewImage} Image:
 

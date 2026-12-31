@@ -6,6 +6,7 @@
 import dotenv from 'dotenv';
 import { createEnv } from '@t3-oss/env-core';
 import { BoolSchema, IntSchema } from '@fastgpt/global/common/zod';
+import { InternalIpAllowlistSchema } from '@fastgpt/global/common/system/internalIpAllowlist';
 import { z } from 'zod';
 
 // 匹配 Bun 的 .env 加载顺序：.env.{NODE_ENV}.local > .env.local > .env.{NODE_ENV} > .env
@@ -21,7 +22,7 @@ const envFiles = [
 ].filter((f): f is string => Boolean(f));
 dotenv.config({ path: envFiles, quiet: true });
 
-const parseAllowedModules = (value: string) =>
+const parseCommaSeparatedList = (value: string) =>
   value
     .split(',')
     .map((s) => s.trim())
@@ -63,6 +64,11 @@ export const env = createEnv({
 
     // ===== 网络请求限制 =====
     CHECK_INTERNAL_IP: BoolSchema.default(true),
+    INTERNAL_IP_ALLOWLIST: z
+      .string()
+      .default('')
+      .transform(parseCommaSeparatedList)
+      .pipe(InternalIpAllowlistSchema),
     SANDBOX_REQUEST_MAX_COUNT: IntSchema.min(1).max(1000).default(30),
     SANDBOX_REQUEST_TIMEOUT: IntSchema.min(1000).max(300000).default(60000),
     SANDBOX_REQUEST_MAX_RESPONSE_MB: IntSchema.min(1).max(100).default(10),
@@ -73,7 +79,7 @@ export const env = createEnv({
     SANDBOX_JS_ALLOWED_MODULES: z
       .string()
       .default('lodash,dayjs,moment,uuid,crypto-js,qs,url,querystring')
-      .transform(parseAllowedModules),
+      .transform(parseCommaSeparatedList),
     /** Python 可用模块白名单，逗号分隔 */
     SANDBOX_PYTHON_ALLOWED_MODULES: z
       .string()
@@ -89,7 +95,7 @@ export const env = createEnv({
           'pprint,weakref,' +
           'numpy,pandas,matplotlib'
       )
-      .transform(parseAllowedModules)
+      .transform(parseCommaSeparatedList)
   }
 });
 

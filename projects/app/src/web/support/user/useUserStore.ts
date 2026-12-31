@@ -4,7 +4,14 @@ import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { getErrResponse } from '@fastgpt/global/common/error/utils';
 
 import type { UserUpdateParams } from '@/types/user';
-import { getTokenLogin, putUserInfo } from '@/web/support/user/api';
+import type { UpdateContactBodyType } from '@fastgpt/global/openapi/support/user/account/update/api';
+import { canManageTeamNotifications } from '@fastgpt/global/support/user/team/controller';
+import {
+  getTokenLogin,
+  putUserInfo,
+  updateContact,
+  updateNotificationAccount
+} from '@/web/support/user/api';
 import type { OrgType } from '@fastgpt/global/support/user/team/org/type';
 import type { UserType } from '@fastgpt/global/support/user/type';
 import type { ClientTeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
@@ -22,6 +29,10 @@ type State = {
   loadUserInfo: () => Promise<UserType>;
   initUserInfo: () => Promise<UserType | null>;
   setUserInfo: (user: UserType | null) => void;
+  saveNotificationBinding: (
+    mode: 'contact' | 'notification_account',
+    data: UpdateContactBodyType
+  ) => Promise<void>;
   updateUserInfo: (user: UserUpdateParams) => Promise<void>;
 
   teamPlanStatus: ClientTeamPlanStatusType | null;
@@ -35,7 +46,13 @@ export const useUserStore = create<State>()(
     persist(
       immer((set, get) => {
         // 仅在资料保存期间保留首个请求前的快照和按提交顺序排列的修改。
-        let edits: { base: UserType; changes: Set<UserUpdateParams>; pending: number } | undefined;
+        let edits:
+          | {
+              base: Pick<UserType, keyof UserUpdateParams>;
+              changes: Set<UserUpdateParams>;
+              pending: number;
+            }
+          | undefined;
         return {
           systemMsgReadId: '',
           setSysMsgReadId(id: string) {
@@ -83,6 +100,36 @@ export const useUserStore = create<State>()(
               state.isTeamAdmin = !!user?.team?.permission?.hasManagePer;
             });
           },
+          async saveNotificationBinding(mode, data) {
+            const memberId = get().userInfo?.team.tmbId;
+            const changes =
+              mode === 'contact'
+                ? await updateContact(data)
+                : await updateNotificationAccount(
+                    data.contact === null
+                      ? { account: null }
+                      : { account: data.contact, verifyCode: data.verifyCode }
+                  );
+
+            // 旧版服务返回空响应，仅同步本次提交的字段，不推断另一端是否补填。
+            const account = data.contact ?? '';
+            const contact = changes?.contact ?? (mode === 'contact' ? account : undefined);
+            const notificationAccount =
+              changes?.notificationAccount ??
+              (mode === 'notification_account' ? account : undefined);
+            const current = get().userInfo;
+            if (!memberId || current?.team.tmbId !== memberId) return;
+            set({
+              userInfo: {
+                ...current,
+                ...(contact !== undefined && { contact }),
+                ...(notificationAccount !== undefined &&
+                  canManageTeamNotifications(current.team) && {
+                    team: { ...current.team, notificationAccount }
+                  })
+              }
+            });
+          },
           async updateUserInfo(user: UserUpdateParams) {
             const current = get().userInfo;
             if (!current) {
@@ -90,7 +137,11 @@ export const useUserStore = create<State>()(
               return;
             }
             const batch = (edits ??= {
-              base: current,
+              base: {
+                avatar: current.avatar,
+                timezone: current.timezone,
+                language: current.language
+              },
               changes: new Set<UserUpdateParams>(),
               pending: 0
             });
@@ -104,11 +155,9 @@ export const useUserStore = create<State>()(
               // 身份清空或重载后丢弃旧回滚。否则只撤销失败的请求，保留后续修改。
               if (edits === batch) {
                 batch.changes.delete(change);
-                const userInfo = [...batch.changes].reduce<UserType>(
-                  (info, patch) => ({ ...info, ...patch }),
-                  batch.base
-                );
-                set({ userInfo });
+                set((state) => {
+                  if (state.userInfo) Object.assign(state.userInfo, batch.base, ...batch.changes);
+                });
               }
               throw error;
             } finally {

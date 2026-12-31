@@ -1,4 +1,5 @@
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { toolCharge } from '../../../../utils/usage';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
@@ -233,6 +234,8 @@ export const dispatchTool = async ({
         usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
+        evaluation: workflowContext.evaluationUsage,
+        parentCharge: workflowContext.parentCharge,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
         rawToolInput: Object.fromEntries(Object.entries(params)),
@@ -320,12 +323,7 @@ export const dispatchTool = async ({
         nodeResponse: getNodeResponse({
           result: projected.responseResult
         }),
-        usages: [
-          {
-            moduleName: name,
-            totalPoints: usagePoints
-          }
-        ]
+        usages: [{ ...toolCharge(tool.id, name), totalPoints: usagePoints }]
       };
     } else if (toolConfig?.mcpTool && 'toolId' in toolConfig.mcpTool) {
       const { parentId, toolName } = parseToolId(toolConfig.mcpTool.toolId);

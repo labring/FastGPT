@@ -38,6 +38,7 @@ const MyPopover = ({
   offset,
   trigger,
   hasArrow = true,
+  autoFocus = false,
   children,
   onOpenFunc,
   onCloseFunc,
@@ -90,7 +91,7 @@ const MyPopover = ({
       closeDelay={100}
       isLazy
       lazyBehavior="unmount"
-      autoFocus={false}
+      autoFocus={autoFocus}
     >
       {triggerOnlyHover ? (
         <PopoverAnchor>

@@ -1,6 +1,6 @@
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { openAppUsage } from '@fastgpt/service/support/wallet/usage/run';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { prepareWorkflowFileQuery } from '@fastgpt/service/core/workflow/utils/fileLimits';
@@ -15,7 +15,6 @@ import {
 } from '@fastgpt/service/core/workflow/checkpoint/context';
 import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
-import { createChatUsageRecord } from '@fastgpt/service/support/wallet/usage/controller';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -95,15 +94,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       : undefined
   );
 
-  const newUsageId = usageId
-    ? usageId
-    : await createChatUsageRecord({
-        appName: app.name,
-        appId: app._id,
-        teamId: app.teamId,
-        tmbId: tmbId,
-        source: UsageSourceEnum.fastgpt
-      });
+  const newUsageId = await openAppUsage({
+    action: 'debugNode',
+    appName: app.name,
+    usageId,
+    appId: app._id,
+    teamId: app.teamId,
+    tmbId
+  });
   const responseChatItemId = getNanoid();
   const resources = await prepareAppWorkflowResources({
     appId,

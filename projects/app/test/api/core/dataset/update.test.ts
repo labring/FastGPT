@@ -1933,6 +1933,33 @@ describe('update dataset audit', () => {
     }
   });
 
+  it('保存入库路径，旧客户端省略字段时保留，显式关闭时清除', async () => {
+    const owner = (await getFakeUsers(1)).members[0];
+    const repo = injectRepo(DatasetRepoToken);
+    const dataset = await repo.create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'website-path',
+        type: DatasetTypeEnum.websiteDataset
+      }
+    });
+    const id = String(dataset._id);
+    const url = 'https://doc.example.com';
+    const save = async (saveUrlPrefix?: string | null) => {
+      const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+        auth: owner,
+        body: { id, websiteConfig: { url, selector: 'article', saveUrlPrefix } }
+      });
+      expect(res.code).toBe(200);
+      return (await repo.findById({ id }))?.websiteConfig;
+    };
+    const prefix = `${url}/hap`;
+    expect((await save(prefix))?.saveUrlPrefix).toBe(prefix);
+    expect((await save())?.saveUrlPrefix).toBe(prefix);
+    expect(await save(null)).toEqual({ url, selector: 'article' });
+  });
+
   it('splits object config into changed fields instead of dumping raw json', async () => {
     const owner = (await getFakeUsers(1)).members[0];
     const dataset = await injectRepo(DatasetRepoToken).create({

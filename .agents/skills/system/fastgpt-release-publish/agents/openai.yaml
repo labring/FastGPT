@@ -1,0 +1,4 @@
+interface:
+  display_name: 'FastGPT 版本发布'
+  short_description: "核对版本、目标提交和各渠道标签，按授权发布并验证实际镜像"
+  default_prompt: "使用 $fastgpt-release-publish 核查本次指定版本的发布条件和镜像标签。仅在我明确要求发布时执行发布步骤。"

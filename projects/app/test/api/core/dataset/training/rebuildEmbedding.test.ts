@@ -48,7 +48,7 @@ import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
@@ -418,10 +418,10 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
   it('starts a new billing round with the new vector model when the previous round is not yet closed', async () => {
     const { root, dataset, collection } = await createDatasetContext();
     const { usageId: previousUsageId } = await createTrainingUsage({
+      datasetId: String(dataset._id),
       teamId: root.teamId,
       tmbId: root.tmbId,
       appName: collection.name,
-      billSource: UsageSourceEnum.training,
       trainingCollectionId: String(collection._id),
       vectorModelId: textOnlyEmbeddingModel.modelId
     });
@@ -498,10 +498,10 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }))
     });
     const { usageId } = await createTrainingUsage({
+      datasetId: String(dataset._id),
       teamId: root.teamId,
       tmbId,
       appName: large.name,
-      billSource: UsageSourceEnum.training,
       trainingCollectionId: large._id,
       vectorModelId: textOnlyEmbeddingModel.modelId
     });

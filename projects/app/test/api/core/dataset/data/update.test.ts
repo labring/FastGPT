@@ -180,6 +180,7 @@ describe('PUT /api/core/dataset/data/update', () => {
       })
     );
     expect(mockCreateVectorUsageRecorder).toHaveBeenCalledWith({
+      datasetId: 'dataset-id',
       teamId: 'team-id',
       tmbId: 'tmb-id',
 

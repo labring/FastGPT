@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSender } from '../../src/pool/ipc';
-import { messageSchema } from '../../src/pool/runtime';
+import { executeSchema, messageSchema } from '../../src/pool/runtime';
 
 describe('sandbox scheduler IPC', () => {
   it('waits for each write callback even when the transport reports backpressure', async () => {
@@ -24,6 +24,9 @@ describe('sandbox scheduler IPC', () => {
 
   it('strips extra fields from envelopes and requests before dispatch', () => {
     const task = { code: 'main', variables: {} };
+    expect(
+      executeSchema.parse({ ...task, internalIpAllowlist: ['https://api.example.org'] })
+    ).toEqual(task);
     for (const request of [
       { method: 'health' },
       { method: 'js', task },

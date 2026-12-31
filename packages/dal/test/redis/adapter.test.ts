@@ -89,6 +89,24 @@ describe('RedisCacheAdapter', () => {
     expect(getCommandClient).toHaveBeenCalledTimes(1);
   });
 
+  it('does not queue a lease write if the socket closes during the readiness check', async () => {
+    const stream = { writable: true };
+    const ping = vi.fn(async () => {
+      stream.writable = false;
+      return 'PONG';
+    });
+    const adapter = new RedisCacheAdapter({
+      getCommandClient: vi.fn().mockReturnValue({ ...client, status: 'ready', stream, ping })
+    });
+    client.set.mockResolvedValue('OK');
+
+    await expect(
+      adapter.acquireLease({ key, token: 'owner', ttlMs: 60_000, requireReady: true })
+    ).rejects.toMatchObject({ code: 'REDIS_OPERATION_FAILED', outcome: 'not-started' });
+    expect(ping).toHaveBeenCalledOnce();
+    expect(client.set).not.toHaveBeenCalled();
+  });
+
   it('reads multiple string keys in one request and preserves misses and ordering', async () => {
     client.mget.mockResolvedValue(['token', null]);
     const adapter = new RedisCacheAdapter({ getCommandClient: () => client as any });

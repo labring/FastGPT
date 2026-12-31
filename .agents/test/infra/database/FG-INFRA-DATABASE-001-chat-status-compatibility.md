@@ -38,7 +38,7 @@ baseline: "5a5211f70998f5311cd40b0e5362a1414be6fbdf"
 
 ## 前置准备
 
-- 使用现有本地 dev 和 Mongo/Redis，不新建独立实例或数据库。配置见[流、列表与数据库测试配置](../../../skills/system/fastgpt-integration-test-runner/references/stream-history-database.md)。历史变量需在本轮测试应用声明，避免正常过滤被误判为兼容问题。
+- 使用现有本地 dev 和 Mongo/Redis，不新建独立实例或数据库。配置见[流、列表与数据库测试配置](../../../skills/system/fastgpt-test-run/references/stream-history-database.md)。历史变量需在本轮测试应用声明，避免正常过滤被误判为兼容问题。
 - 用正常入口创建本轮测试应用和记录，再按 teamId/appId/chatId 精确限定，使用原生 collection 写入 `chatGenerateStatus=0/1/2`，分别保留/移除 sourceType。保存完整文档，不修改其他 dev 记录。
 - 通过真实 API、gate、Redis 和 Mongo 核对运行状态，结束按本轮 ID 回收会话和应用。不改共享索引，不全表 unset。
 

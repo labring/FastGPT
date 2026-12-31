@@ -2,47 +2,165 @@ name: Preview FastGPT Image — Build
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, labeled, closed]
     branches: ['*']
+  issue_comment:
+    types: [created]
 
 # Only one build per PR branch at a time.
 concurrency:
   group: >-
-    preview-fastgpt-build-${{
-      github.event.action == 'closed' && !github.event.pull_request.merged && format('closed-{0}', github.run_id) ||
-      github.event.pull_request.number
+    ${{
+      (github.event_name == 'pull_request' &&
+        (github.event.action == 'synchronize' ||
+         (github.event.action == 'closed' && github.event.pull_request.merged) ||
+         (github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         ((github.event.action == 'opened' || github.event.action == 'reopened') &&
+          contains(github.event.pull_request.labels.*.name, 'qa:wait'))) &&
+        format('preview-fastgpt-build-{0}', github.event.pull_request.number)) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
+        github.event.comment.user.type != 'Bot' &&
+        (github.event.comment.body == '/preview' || github.event.comment.body == '/preview push') &&
+        format('preview-fastgpt-build-{0}', github.event.issue.number)) ||
+      format('preview-fastgpt-build-noop-{0}', github.run_id)
     }}
-  cancel-in-progress: true
+  # 更新提交和合入都要取消旧任务，是否开始新构建由 detect_changes 独立判断。
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:
   contents: read
 
 jobs:
   detect_changes:
-    if: github.event.action != 'closed'
+    if: >-
+      (github.event_name == 'pull_request' &&
+        ((github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         (github.event.action != 'closed' && github.event.action != 'labeled' &&
+          contains(github.event.pull_request.labels.*.name, 'qa:wait')))) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
+        github.event.comment.user.type != 'Bot' &&
+        (github.event.comment.body == '/preview' || github.event.comment.body == '/preview push'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
+      issues: read
+      actions: read
     outputs:
       should_build: ${{ steps.preview_matrix.outputs.should_build }}
-      should_typecheck_app: ${{ steps.preview_matrix.outputs.should_typecheck_app }}
       matrix: ${{ steps.preview_matrix.outputs.matrix }}
+      pr_number: ${{ steps.preview_matrix.outputs.pr_number }}
+      head_sha: ${{ steps.preview_matrix.outputs.head_sha }}
+      head_repo_full_name: ${{ steps.preview_matrix.outputs.head_repo_full_name }}
 
     steps:
       - name: Build preview image matrix
         id: preview_matrix
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
         with:
           script: |
-            const pullNumber = context.payload.pull_request.number;
+            const fs = require('fs');
+            const path = require('path');
+            const noopMatrix = {
+              include: [{ image: 'noop', image_name: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop' }]
+            };
+            const trustedAssociations = new Set(['MEMBER', 'COLLABORATOR', 'OWNER']);
+            const trustedRoles = new Set(['admin', 'maintain', 'write', 'triage']);
+            const trustedPermissions = new Set(['admin', 'maintain', 'write']);
+
+            const setNoopOutputs = () => {
+              core.setOutput('should_build', 'false');
+              core.setOutput('matrix', JSON.stringify(noopMatrix));
+              core.setOutput('pr_number', '');
+              core.setOutput('head_sha', '');
+              core.setOutput('head_repo_full_name', '');
+            };
+
+            const hasElevatedRole = async (username) => {
+              if (!username) return false;
+              try {
+                const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  ...context.repo,
+                  username
+                });
+                return trustedRoles.has(data.role_name) || trustedPermissions.has(data.permission);
+              } catch (error) {
+                core.warning(`Unable to resolve repository permission for ${username}: ${error.message}`);
+                return false;
+              }
+            };
+
+            setNoopOutputs();
+
+            let pr;
+            let triggerCommentId = null;
+            let command = null;
+            if (context.eventName === 'pull_request') {
+              pr = context.payload.pull_request;
+              if (!pr || pr.state !== 'open' || !pr.head?.repo?.full_name) {
+                core.info('PR is closed or missing head repository; skipping preview build.');
+                return;
+              }
+              const hasQaWait = context.payload.action === 'labeled'
+                ? context.payload.label?.name === 'qa:wait'
+                : (pr.labels || []).some((label) => label.name === 'qa:wait');
+              if (!hasQaWait) {
+                core.info('PR does not meet qa:wait label trigger; skipping preview build.');
+                return;
+              }
+            } else if (context.eventName === 'issue_comment') {
+              const issue = context.payload.issue;
+              const comment = context.payload.comment;
+              if (!issue?.pull_request || !comment?.id) return;
+
+              const { data: liveComment } = await github.rest.issues.getComment({
+                ...context.repo,
+                comment_id: comment.id
+              });
+              command = comment.body?.toLowerCase();
+              if (!liveComment.issue_url?.endsWith(`/issues/${issue.number}`) ||
+                  !['/preview', '/preview push'].includes(command) ||
+                  liveComment.body?.toLowerCase() !== command ||
+                  liveComment.user?.type === 'Bot' ||
+                  !trustedAssociations.has(liveComment.author_association)) {
+                core.info('Comment is not an authorized /preview command; skipping preview build.');
+                return;
+              }
+              for (const username of new Set([context.actor, process.env.GITHUB_TRIGGERING_ACTOR || context.actor])) {
+                if (!username || username === liveComment.user.login) continue;
+                if (!await hasElevatedRole(username)) {
+                  core.warning(`Triggering actor ${username} is not authorized to re-run /preview.`);
+                  return;
+                }
+              }
+
+              const { data: livePr } = await github.rest.pulls.get({
+                ...context.repo,
+                pull_number: issue.number
+              });
+              if (livePr.state !== 'open' || !livePr.head?.repo?.full_name) {
+                core.info(`PR #${issue.number} is closed or missing head repository; skipping preview build.`);
+                return;
+              }
+              pr = livePr;
+              triggerCommentId = liveComment.id;
+            } else {
+              return;
+            }
+
+            const pullNumber = pr.number;
             const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: pullNumber,
               per_page: 100
             });
-            const pr = context.payload.pull_request;
             // 文件列表可能截断，重命名必须同时考虑移出与移入路径。
             const incomplete = Number.isInteger(pr.changed_files)
               ? changedFiles.length !== pr.changed_files
@@ -92,68 +210,110 @@ jobs:
               });
             }
 
-            const matrix = images.length > 0
-              ? { include: images }
-              : { include: [{ image: 'noop', image_name: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop' }] };
+            const headSha = pr.head.sha;
+            const publishedImages = new Set();
+            const comments = images.length ? await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: pullNumber, per_page: 100
+            }) : [];
+            for (const { image } of images) {
+              if (comments.some((item) =>
+                item.user?.login === 'github-actions[bot]' &&
+                item.body?.includes(`<!-- fastgpt-preview-${image} -->`) &&
+                item.body.includes(`ghcr.io/${context.repo.owner}/fastgpt-pr:${image}_${headSha}`)
+              )) publishedImages.add(image);
+            }
 
-            core.info(`Preview images selected: ${images.map((image) => image.image).join(', ') || 'none'}`);
-            core.setOutput('should_build', images.length > 0 ? 'true' : 'false');
-            core.setOutput(
-              'should_typecheck_app',
-              images.some((image) => image.image === 'fastgpt') ||
-              hasPath(['.github/workflows/preview-fastgpt-build.yml']) ? 'true' : 'false'
-            );
+            // 按镜像选择来源。已发布的无需处理，未发布的复用同提交产物，缺失的由本次运行构建。
+            const pending = images.filter(({ image }) => !publishedImages.has(image));
+            const sources = new Map();
+            const metaName = `preview-build-meta-${pullNumber}-${headSha}`;
+            const collect = async (run) => {
+              if (run.id === context.runId || run.conclusion !== 'success') return;
+              if (run.event === 'pull_request') {
+                if (run.head_sha !== headSha || run.head_branch !== pr.head.ref ||
+                    run.head_repository?.id !== pr.head.repo.id) return;
+              } else if (run.event !== 'issue_comment' || run.head_branch !== context.payload.repository.default_branch ||
+                         run.path !== '.github/workflows/preview-fastgpt-build.yml') return;
+              const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+                ...context.repo, run_id: run.id, per_page: 100
+              });
+              const names = new Set(artifacts.filter((item) => !item.expired).map((item) => item.name));
+              if (run.event === 'issue_comment' && !names.has(metaName)) return;
+              for (const { image } of pending) {
+                if (!sources.has(image) && names.has(`preview-${image}-image`)) sources.set(image, run.id);
+              }
+            };
+
+            if (pending.length) {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+                ...context.repo, workflow_id: 'preview-fastgpt-build.yml',
+                event: 'pull_request', head_sha: headSha, status: 'success', per_page: 100
+              });
+              for (const run of runs) {
+                if (sources.size === pending.length) break;
+                await collect(run);
+              }
+              // 评论运行的 head_sha 是默认分支。按 PR 和提交查元数据，不受其他 PR 评论数量影响。
+              if (sources.size < pending.length) {
+                const metadata = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+                  ...context.repo, name: metaName, per_page: 100
+                });
+                for (const item of metadata) {
+                  if (sources.size === pending.length) break;
+                  if (item.expired || item.name !== metaName || !item.workflow_run?.id) continue;
+                  const { data: run } = await github.rest.actions.getWorkflowRun({
+                    ...context.repo, run_id: item.workflow_run.id
+                  });
+                  if (run.event === 'issue_comment') await collect(run);
+                }
+              }
+            }
+
+            // 手动推送只查找产物，不构建缺少的镜像。
+            const imagesToBuild = command === '/preview push' ? [] : pending.filter(({ image }) => !sources.has(image));
+            const matrix = imagesToBuild.length ? { include: imagesToBuild } : noopMatrix;
+            // 即使全部复用，也要让本次命令在构建队列之后触发发布。
+            if (pending.length) {
+              for (const { image } of imagesToBuild) sources.set(image, context.runId);
+              fs.writeFileSync(
+                path.join(process.env.RUNNER_TEMP_DIR, 'preview-build-meta.json'),
+                JSON.stringify({
+                  event: context.eventName,
+                  command,
+                  pr_number: pr.number,
+                  head_sha: headSha,
+                  head_ref: pr.head.ref,
+                  head_repo_id: pr.head.repo.id,
+                  trigger_comment_id: triggerCommentId,
+                  sources: Object.fromEntries(sources)
+                })
+              );
+              core.setOutput('has_plan', 'true');
+            }
+
+            core.info(`Preview images selected to build: ${imagesToBuild.map((image) => image.image).join(', ') || 'none'}`);
+            core.setOutput('should_build', imagesToBuild.length > 0 ? 'true' : 'false');
             core.setOutput('matrix', JSON.stringify(matrix));
+            core.setOutput('pr_number', String(pr.number));
+            core.setOutput('head_sha', pr.head.sha);
+            core.setOutput('head_repo_full_name', pr.head.repo.full_name);
 
-  typecheck-app:
-    needs: detect_changes
-    if: ${{ needs.detect_changes.outputs.should_typecheck_app == 'true' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout PR code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # 所有入口只交付来源提示，发布授权由默认分支的 workflow_run 独立判断。
+      - name: Upload preview build metadata
+        if: steps.preview_matrix.outputs.has_plan == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          persist-credentials: false
-
-      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        with:
-          runtime: node@24
-          cache: true
-          install: false
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Cache TypeScript build info
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            packages/global/.tsc-out
-            packages/dal/.tsc-out
-            packages/web/.tsc-out
-            packages/service/.tsc-out
-            projects/app/.tsc-out
-          key: tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-${{ github.sha }}
-          restore-keys: |
-            tsc-app-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.json', 'packages/*/tsconfig*.json', 'projects/app/tsconfig*.json') }}-
-            tsc-app-${{ runner.os }}-
-
-      - name: Typecheck workspace SDKs
-        run: |
-          pnpm --filter @fastgpt-sdk/storage typecheck
-          pnpm --filter @fastgpt-sdk/otel typecheck
-
-      - name: Typecheck app
-        env:
-          NODE_OPTIONS: '--max-old-space-size=5120'
-        run: pnpm --filter @fastgpt/app typecheck
+          name: preview-build-meta-${{ steps.preview_matrix.outputs.pr_number }}-${{ steps.preview_matrix.outputs.head_sha }}
+          path: ${{ runner.temp }}/preview-build-meta.json
+          if-no-files-found: error
+          retention-days: 1
 
   build:
     needs: detect_changes
     if: ${{ needs.detect_changes.outputs.should_build == 'true' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     strategy:
       matrix: ${{ fromJSON(needs.detect_changes.outputs.matrix) }}
       fail-fast: false
@@ -163,8 +323,8 @@ jobs:
       - name: Checkout PR code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ needs.detect_changes.outputs.head_sha }}
+          repository: ${{ needs.detect_changes.outputs.head_repo_full_name }}
           persist-credentials: false
 
       - name: Set up Docker Buildx
@@ -180,13 +340,13 @@ jobs:
           push: false
           build-args: |
             ${{ matrix.image == 'fastgpt' && 'SKIP_TYPE_CHECK=true' || '' }}
-          tags: ${{ matrix.image_name }}-pr:${{ github.event.pull_request.head.sha }}
+          tags: ${{ matrix.image_name }}-pr:${{ needs.detect_changes.outputs.head_sha }}
           provenance: false
           sbom: false
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/FastGPT
             org.opencontainers.image.description=${{ matrix.description }}
-            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+            org.opencontainers.image.revision=${{ needs.detect_changes.outputs.head_sha }}
           outputs: type=docker,dest=/tmp/${{ matrix.image_name }}-image.tar
 
       - name: Upload Docker image artifact

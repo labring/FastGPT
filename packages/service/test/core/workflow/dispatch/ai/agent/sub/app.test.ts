@@ -1,6 +1,9 @@
+import { chargeLabels, UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
+  createTestWorkflowFileContext,
   getCapturedTestWorkflowContext,
   runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
@@ -333,7 +336,15 @@ describe('agent sub app dispatchPlugin', () => {
       }
     });
     mocks.runWorkflow.mockResolvedValueOnce({
-      flowUsages: [{ moduleName: 'Child token/tool usage', totalPoints: 3 }],
+      flowUsages: [
+        {
+          moduleName: 'Child token/tool usage',
+          totalPoints: 3,
+          inputTokens: 27,
+          modelId: 'model',
+          itemType: UsageItemTypeEnum.chat
+        }
+      ],
       workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [
         {
           id: 'pluginOutputResponse',
@@ -357,12 +368,55 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.errorMessage).toBeUndefined();
     expect(result.usages).toEqual([
       {
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         moduleName: 'System Workflow',
-        totalPoints: expectedPoints
+        totalPoints: expectedPoints,
+        inputTokens: 27,
+        modelId: 'model',
+        summaryId: expect.any(String)
       }
     ]);
     expect(result.nodeResponse?.totalPoints).toBe(10);
     expect(result.nodeSummary?.totalPoints).toBe(hasTokenFee ? 3 : undefined);
+  });
+
+  it('keeps the outer callback target when an unnamed nested tool waives token fees', async () => {
+    const outer = {
+      itemType: UsageItemTypeEnum.appCall as const,
+      appId: createEntityId(),
+      summaryId: createEntityId(),
+      moduleName: 'Outer'
+    };
+    mocks.getSystemToolWorkflowRuntime.mockResolvedValue({
+      id: 'commercial-system-workflow',
+      name: '',
+      nodes: [],
+      edges: [],
+      currentCost: 10,
+      hasTokenFee: false
+    });
+    const result = await runWithContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        parentCharge: outer
+      },
+      dispatchSystemWorkflow
+    );
+    const { parentCharge } = getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]);
+    expect(parentCharge).toEqual({ ...outer, waivePoints: true });
+    expect(result.usages).toEqual([
+      {
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
+        moduleName: chargeLabels.toolCall,
+        summaryId: expect.any(String),
+        totalPoints: 10
+      }
+    ]);
+    expect(result.usages?.[0].summaryId).not.toBe(outer.summaryId);
   });
 
   it('does not charge a system workflow when its child run fails', async () => {
@@ -394,6 +448,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.usages).toEqual([
       {
         moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);
@@ -428,6 +485,9 @@ describe('agent sub app dispatchPlugin', () => {
     expect(result.usages).toEqual([
       {
         moduleName: 'System Workflow',
+        summaryId: expect.any(String),
+        itemType: UsageItemTypeEnum.toolCall,
+        toolId: 'commercial-system-workflow',
         totalPoints: 0
       }
     ]);

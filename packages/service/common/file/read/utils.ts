@@ -1,3 +1,4 @@
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import path from 'node:path';
 import type { ReadFileCaller } from '../../metrics/readFileWorker';
 import type { ReadFileResponse } from '../../../worker/readFile/type';
@@ -40,6 +41,7 @@ export const readFileContentByBuffer = async ({
   customPdfParse = false,
   sangforFileParseConfig,
   usageId,
+  datasetId,
   getFormatText = true,
   imageKeyOptions,
   onPdfParseUsage
@@ -54,6 +56,7 @@ export const readFileContentByBuffer = async ({
   customPdfParse?: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   usageId?: string;
+  datasetId?: string;
   getFormatText?: boolean;
   imageKeyOptions?: {
     prefix: string;
@@ -71,6 +74,7 @@ export const readFileContentByBuffer = async ({
     customPdfParse,
     sangforFileParseConfig,
     usageId,
+    datasetId,
     getFormatText,
     imageKeyOptions,
     onPdfParseUsage
@@ -88,6 +92,7 @@ export const readFileContentBySource = async ({
   customPdfParse = false,
   sangforFileParseConfig,
   usageId,
+  datasetId,
   getFormatText = true,
   imageKeyOptions,
   onPdfParseUsage,
@@ -101,6 +106,7 @@ export const readFileContentBySource = async ({
   customPdfParse?: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   usageId?: string;
+  datasetId?: string;
   getFormatText?: boolean;
   imageKeyOptions?: {
     prefix: string;
@@ -121,6 +127,7 @@ export const readFileContentBySource = async ({
     customPdfParse,
     sangforFileParseConfig,
     usageId,
+    datasetId,
     getFormatText,
     imageKeyOptions,
     onPdfParseUsage,
@@ -139,6 +146,7 @@ const readFileContent = async ({
   customPdfParse,
   sangforFileParseConfig,
   usageId,
+  datasetId,
   getFormatText,
   imageKeyOptions,
   onPdfParseUsage,
@@ -155,6 +163,7 @@ const readFileContent = async ({
   customPdfParse: boolean;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   usageId?: string;
+  datasetId?: string;
   getFormatText: boolean;
   imageKeyOptions?: {
     prefix: string;
@@ -245,6 +254,7 @@ const readFileContent = async ({
   const reportPdfParseUsage = async (pages: number) => {
     if (onPdfParseUsage) {
       onPdfParseUsage({
+        itemType: UsageItemTypeEnum.pdfParse,
         moduleName: i18nT('account_usage:pdf_enhanced_parse'),
         totalPoints: pages * getSystemInstanceConfig().providers.documentParse.customPdf.price,
         pages
@@ -256,6 +266,7 @@ const readFileContent = async ({
       teamId,
       tmbId,
       pages,
+      datasetId,
       usageId
     });
   };

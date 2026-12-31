@@ -1,11 +1,12 @@
 import z from 'zod';
+import type { ZodOpenApiMetadata } from 'zod-openapi';
 import { OpenObjectOpenApiMeta } from '../../../common/zod/openapi';
 import { strictEnum } from '../../../common/zod/enum';
-import { PublishChannelEnum } from '../../../support/outLink/constant';
+import { DEFAULT_OUT_LINK_QPM, PublishChannelEnum } from '../../../support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmCreateSchema,
   OutLinkQpmReadSchema,
-  OutLinkQpmWriteSchema,
   PublishChannelQuerySchema,
   PublishChannelReadSchema,
   WechatAppSchema,
@@ -24,9 +25,10 @@ const OptionalDateSchema = z.preprocess((value) => {
 const OutLinkLimitSchema = z
   .object({
     expiredTime: OptionalDateSchema.meta({ description: '过期时间' }),
-    QPM: OutLinkQpmWriteSchema.optional()
-      .default(1000)
-      .meta({ example: 60, description: '每分钟问题数限制，须为正整数' }),
+    QPM: OutLinkQpmCreateSchema.meta({
+      example: DEFAULT_OUT_LINK_QPM,
+      description: '每分钟问题数限制，须为正整数'
+    }),
     maxUsagePoints: z.number().optional().default(-1).meta({
       example: -1,
       description: '最大积分用量限制'
@@ -126,7 +128,15 @@ export const OutLinkSchema = z.object({
   immediateResponse: z.string().optional().meta({ description: '立即回复内容' }),
   defaultResponse: z.string().optional().meta({ description: '默认回复内容' }),
   limit: OutLinkLimitSchema.extend({
-    QPM: OutLinkQpmReadSchema.default(1000).meta({ example: 60, description: '每分钟问题数限制' })
+    // 历史记录未设置 QPM 时跳过外链限流。保留缺省状态，供编辑弹窗提示并在保存时补齐。
+    QPM: OutLinkQpmReadSchema.optional().meta({
+      example: DEFAULT_OUT_LINK_QPM,
+      description: '每分钟问题数限制，未设置时不限速',
+      // .catch(100) 仅兼容已存的非法值，不能把它导出成缺省字段的默认值。
+      override: ({ jsonSchema }) => {
+        delete jsonSchema.default;
+      }
+    } satisfies ZodOpenApiMetadata)
   })
     .optional()
     .meta({
@@ -280,25 +290,31 @@ const NonSharePublishChannelSchema = strictEnum(
   }
 );
 
+// 创建时省略整个 limit 也要解析字段默认值，局部更新仍保留未传字段。
+const outLinkCreateFields = {
+  appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+  limit: OutLinkLimitSchema.prefault({}).meta({ description: '发布渠道访问限制配置' })
+};
+
 export const OutLinkCreateBodySchema = z.discriminatedUnion('type', [
   ShareOutLinkEditSchema.omit({ _id: true }).extend({
-    appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+    ...outLinkCreateFields,
     type: z.literal(PublishChannelEnum.share).meta({ description: '分享链接' })
   }),
   OutLinkEditSchema.pick({ name: true }).extend({
-    appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+    ...outLinkCreateFields,
     type: z.literal(PublishChannelEnum.mcp).meta({ description: '应用内单应用 MCP 发布' }),
-    limit: OutLinkLimitSchema.omit({ hookUrl: true }).optional().meta({
+    limit: OutLinkLimitSchema.omit({ hookUrl: true }).prefault({}).meta({
       description: '发布渠道访问限制配置（不含身份验证）'
     }),
     app: McpOutLinkAppSchema.meta({ description: '单应用 MCP 工具与调用身份配置' })
   }),
   OutLinkEditSchema.omit({ _id: true, app: true }).extend({
-    appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+    ...outLinkCreateFields,
     type: z.literal(PublishChannelEnum.wechat).meta({ description: '微信发布渠道' })
   }),
   OutLinkEditSchema.omit({ _id: true }).extend({
-    appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+    ...outLinkCreateFields,
     type: NonSharePublishChannelSchema.meta({ description: '非分享链接发布渠道' })
   })
 ]);

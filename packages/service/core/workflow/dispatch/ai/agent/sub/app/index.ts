@@ -96,13 +96,14 @@ export const dispatchPlugin = async (
   const {
     assistantResponses = [],
     flowUsages,
+    childCharge,
     workflowSuspendResult,
     runtimeSummary,
     isSuspended,
-    childrenPoints,
     outputFilterMap,
     workflowToolVariables
   } = await runPluginWorkflow({
+    isCommercial,
     ...data,
     runningAppInfo,
     runningUserInfo,
@@ -125,15 +126,15 @@ export const dispatchPlugin = async (
     pluginOutputError,
     filteredPluginOutput,
     errorText: errorMessage,
-    usagePoints,
+    usages,
     ownUsagePoints,
     summaryChildPoints
   } = await settlePluginWorkflowResult({
+    childCharge,
     workflowTool,
     isCommercial,
     runtimeSummary,
     flowUsages,
-    childrenPoints,
     outputFilterMap,
     isSuspended,
     isToolModerationBlocked: hasModerationBlock,
@@ -173,7 +174,7 @@ export const dispatchPlugin = async (
   return {
     response,
     ...(errorMessage ? { errorMessage } : {}),
-    usages: isCommercial ? [{ moduleName: app.name, totalPoints: usagePoints }] : flowUsages,
+    usages,
     nodeSummary,
     interactive: workflowSuspendResult?.pendingInterrupts,
     nodeResponse: {
@@ -522,13 +523,27 @@ export const dispatchSubAgentTool = async (
       parentContext.memoryContext.merge(workflowResult.system_memories);
     }
 
-    const { runtimeSummary, isSuspended, isStopping: isStopped } = workflowResult;
+    const {
+      runtimeSummary,
+      isSuspended,
+      isStopping: isStopped,
+      childCharge,
+      flowUsages
+    } = workflowResult;
+    const usages = flowUsages.length
+      ? [
+          {
+            ...childCharge,
+            totalPoints: flowUsages.reduce((sum, item) => sum + item.totalPoints, 0)
+          }
+        ]
+      : [];
 
     // 3. 挂起路径：暂停态全量步骤留驻 chat_checkpoints，零子表写入、不发 runningRef。
     if (isSuspended) {
       return {
         response: '',
-        usages: workflowResult.flowUsages,
+        usages,
         nodeSummary: runtimeSummaryToNodeSummary(runtimeSummary),
         interactive: workflowResult.workflowSuspendResult?.pendingInterrupts,
         nodeResponse: buildNodeResponse('', toolInput, runtimeSummary.childResponseCount)
@@ -697,7 +712,7 @@ export const dispatchSubAgentTool = async (
     return {
       response: finalText,
       ...(hasError ? { errorMessage: runtimeSummary.errorText || 'Run workflow failed' } : {}),
-      usages: workflowResult.flowUsages,
+      usages,
       nodeSummary: subNodeSummary,
       ...(subAgentRef
         ? {

@@ -122,7 +122,7 @@ baseline: "a7e312b6988950a7a878291d484b309d644f3d9c"
 
 ## 前置准备
 
-- 自动执行约定见 [应用 Key 脚本配置](../../../skills/system/fastgpt-integration-test-runner/references/app-key-cases.md)。脚本复用本地 dev 及已有 Mongo/Redis/S3，按本轮新建团队与资源 ID 准备和回收数据，每个子场景重新建立基线；固定回显模板和登录材料由显式夹具提供，沿用本例所有响应、持久化与清理断言。
+- 自动执行约定见 [应用 Key 脚本配置](../../../skills/system/fastgpt-test-run/references/app-key-cases.md)。脚本复用本地 dev 及已有 Mongo/Redis/S3，按本轮新建团队与资源 ID 准备和回收数据，每个子场景重新建立基线；固定回显模板和登录材料由显式夹具提供，沿用本例所有响应、持久化与清理断言。
 
 - D0 复用 RESOURCE-002 的 T/W/Ka/Pa，A 为 active 普通成员、对 W 无应用/日志/写 ACL，Ka 有效；另备有日志权限的 owner O 作观测者。W 是独立普通应用，含 C1(A/Ka/u1)、C2(B/Kb/u2)、C3(B/online)、C4(share) 四份完成对话，各带 RUN 和两条消息，另备 Cfile、Crun。所有对话属于 W，使用者、作者、publishSource.id 有意不同。历史列表仅列 API 来源，按会话 ID 管理仍覆盖在线与分享会话。
 - 对照应用 X（同 T）和 Y（异团队），各有独立 CX/CY、消息和文件，记录真实 ID/数据摘要。历史和日志查询给完整时间范围与合法分页，预期 ID 集合来自本例 manifest；getUsers/Pro 图表的真值从实际日志库 app_chat_logs 的桶计算，不用 Chat 数量硬凑统计值。

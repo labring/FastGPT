@@ -5,6 +5,7 @@ import { optionalFallbackEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
   McpOutLinkAppSchema,
+  OutLinkQpmCreateSchema,
   OutLinkQpmWriteSchema,
   PublishChannelReadSchema,
   PublishChannelWriteSchema,
@@ -13,8 +14,8 @@ import {
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-/** 发布渠道每分钟提问次数默认值（与存量 Schema 及 OpenAPI 契约保持一致）。 */
-export const OUT_LINK_DEFAULT_QPM = 1000;
+/** 新建发布渠道时两种仓储与 Mongo Schema 共用的 QPM 默认值。 */
+export const OUT_LINK_DEFAULT_QPM = OutLinkQpmCreateSchema.parse(undefined);
 /** 发布渠道未设置积分上限时的默认哨兵值。 */
 export const OUT_LINK_DEFAULT_MAX_USAGE_POINTS = -1;
 /** 企微智能机器人长连接 `botId` 跨团队全局唯一约束标识（DB 无关）。 */

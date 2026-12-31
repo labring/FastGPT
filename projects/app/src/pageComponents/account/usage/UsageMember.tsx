@@ -34,8 +34,9 @@ export const UsageMemberStatusTag = ({ status, ...props }: { status: string } & 
 );
 
 /** 成员在明细和详情中使用一致的当前资料与状态；物理缺失单独标记。 */
-export const UsageMember = ({ member, ...props }: { member: UsageSourceMember } & FlexProps) => {
+export const UsageMember = ({ member, ...props }: { member?: UsageSourceMember } & FlexProps) => {
   const { t } = useSafeTranslation();
+  if (!member) return <Box>—</Box>;
   const status = getUsageMemberStatusLabel(member, t);
   return (
     <Flex alignItems={'center'} gap={1} minW={0} {...props}>

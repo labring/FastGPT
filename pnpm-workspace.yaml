@@ -22,11 +22,9 @@ catalog:
   '@alicloud/openapi-client': ^0.4.15
   '@alicloud/tea-util': ^1.4.11
   '@chakra-ui/anatomy': ^2
-  '@chakra-ui/icons': ^2
-  '@chakra-ui/next-js': ^2
-  '@chakra-ui/react': ^2
-  '@chakra-ui/styled-system': ^2
-  '@chakra-ui/system': ^2
+  '@chakra-ui/icons': ^2.2.6
+  '@chakra-ui/react': ^2.10.10
+  '@chakra-ui/styled-system': ^2.12.5
   '@clack/prompts': ^1.9.0
   '@dnd-kit/core': ^6.3.1
   '@emotion/react': ^11
@@ -61,7 +59,7 @@ catalog:
   '@xterm/xterm': ^5.5.0
   ahooks: ^3.9.5
   ajv: ^8.18.0
-  axios: ^1.20.0
+  axios: ^1.22.0
   chalk: ^5.6.2
   commander: ^14.0.3
   date-fns: ^3.6.0

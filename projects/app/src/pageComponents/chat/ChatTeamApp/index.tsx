@@ -16,8 +16,6 @@ import { ChatContext } from '@/web/core/chat/context/chatContext';
 import NextHead from '@/components/common/NextHead';
 import { ChatPageContext } from '@/web/core/chat/context/chatPageContext';
 import ChatSliderMobileDrawer from '@/pageComponents/chat/slider/ChatSliderMobileDrawer';
-import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 
 type MyAppsProps = {
   hideMobileHeader?: boolean;
@@ -28,7 +26,6 @@ const MyApps = ({ hideMobileHeader = false, mobileSearchKey }: MyAppsProps) => {
   const { t } = useTranslation();
   const router = useRouter();
   const { isPc } = useSystem();
-  const { feConfigs } = useSystemStore();
 
   const { paths, myApps, isFetchingApps, scrollProps, setSearchKey } = useContextSelector(
     AppListContext,
@@ -72,7 +69,7 @@ const MyApps = ({ hideMobileHeader = false, mobileSearchKey }: MyAppsProps) => {
 
   return (
     <Flex flexDirection={'column'} h={'100%'}>
-      <NextHead title={chatSettings?.homeTabTitle} icon={getWebReqUrl(feConfigs?.favicon)} />
+      <NextHead title={chatSettings?.homeTabTitle} />
 
       {!isPc && !hideMobileHeader && (
         <Flex

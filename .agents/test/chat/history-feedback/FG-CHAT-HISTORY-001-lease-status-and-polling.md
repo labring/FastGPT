@@ -50,7 +50,7 @@ baseline: "5a5211f70998f5311cd40b0e5362a1414be6fbdf"
 
 - 执行方式：C2–C5、C7 使用脚本；**C1、C6 由 AI 按真实入口执行**。C1 使用本地 dev + Pro 的普通 App、Skill 调试、ChatAgentHelper 和 WorkflowBuilder；C6 使用真实桌面浏览器，包含在途不叠加、切换到其他标签页/最小化后的真实隐藏及恢复刷新。记录实际 `document.visibilityState`、Network 时间线和截图，不覆盖可见性属性或冻结计时器。
 
-- 脚本配置见 [流、列表与数据库测试配置](../../../skills/system/fastgpt-integration-test-runner/references/stream-history-database.md)。环境准备器为脚本通过正常接口创建 201 条历史。C1 由 AI 在本地 dev + Pro 创建独立测试资源并选择实际可用模型；Skill 调试另需 sandbox ready，不将普通工作流 gate 当作辅助生成入口的准备条件。
+- 脚本配置见 [流、列表与数据库测试配置](../../../skills/system/fastgpt-test-run/references/stream-history-database.md)。环境准备器为脚本通过正常接口创建 201 条历史。C1 由 AI 在本地 dev + Pro 创建独立测试资源并选择实际可用模型；Skill 调试另需 sandbox ready，不将普通工作流 gate 当作辅助生成入口的准备条件。
 
 - C2 复用 FG-CHAT-CONVERSATION-001 的查询和清理；准备当前成员两个会话（A busy、B idle）、同应用其他成员会话、其他团队/资源会话、已软删除会话和不存在的 chatId。保存各自访问范围，不因账号有应用读权限就认定能看他人成员历史。
 - C3、C5 另建 201 个当前成员可见的独立测试会话，通过正常分页滚动加载；记录 chatId、title、top、updateTime、hasBeenRead、chatGenerateStatus 原快照。测试长列表不能只向单个 HTTP 请求塞 201 项代替客户端分批。

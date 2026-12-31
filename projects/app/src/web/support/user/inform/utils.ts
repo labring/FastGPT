@@ -11,4 +11,5 @@ export const shouldPromptContactBinding = ({
   isPlus,
   bindNotificationMethod,
   contact
-}: ShouldPromptContactBindingParams) => !!isPlus && !!bindNotificationMethod?.length && !contact;
+}: ShouldPromptContactBindingParams) =>
+  !!isPlus && !!bindNotificationMethod?.length && (contact === undefined || contact === null);

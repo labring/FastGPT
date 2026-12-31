@@ -500,6 +500,21 @@ describe('dispatchSubAgentTool orchestration', () => {
     mocks.chatItemListByDataIds.mockResolvedValue([]);
   });
 
+  it('uses the loaded child ID for both the callback and the parent charge', async () => {
+    mockRunText('done', { flowUsages: [{ moduleName: 'Chat', totalPoints: 2 }] });
+    const props = createBaseProps();
+    const result = await dispatchSubAgentTool({
+      ...props,
+      app: { ...props.app, id: CHILD_APP_ID.toUpperCase() }
+    });
+
+    const context = getCapturedTestWorkflowContext(mocks.runWorkflow.mock.calls[0][0]);
+    expect(context.parentCharge).toMatchObject({ appId: CHILD_APP_ID });
+    expect(result.usages).toMatchObject([
+      { appId: CHILD_APP_ID, summaryId: context.parentCharge?.summaryId, totalPoints: 2 }
+    ]);
+  });
+
   it.each<{ name: string; callStack: WorkflowCallFrame[] }>([
     { name: 'direct cycle (A -> A)', callStack: [{ kind: 'tool', appId: CHILD_APP_ID }] },
     {

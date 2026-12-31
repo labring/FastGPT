@@ -1,5 +1,6 @@
 import { maxUsagePointsRules, requiredTextRules } from '@/web/core/app/constants';
 import LimitNumberInput from '@/components/support/outLink/LimitNumberInput';
+import QpmField from './QpmField';
 import React from 'react';
 import { Box, Flex, Input } from '@chakra-ui/react';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -13,7 +14,6 @@ import {
 } from 'react-hook-form';
 import { type OutLinkEditType } from '@fastgpt/global/support/outLink/type';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
-import { qpmRules } from '../utils';
 
 type BasicInfoFields = Pick<OutLinkEditType, 'name' | 'limit'>;
 
@@ -45,20 +45,9 @@ function BasicInfo({
           {...register('name', requiredTextRules)}
         />
       </Flex>
-      <Flex alignItems={'center'}>
-        <FormLabel flex={'0 0 6.25rem'} alignItems={'center'}>
-          QPM
-          <QuestionTip ml={1} label={t('publish:qpm_tips')}></QuestionTip>
-        </FormLabel>
-        <LimitNumberInput
-          control={control}
-          name="limit.QPM"
-          rules={{
-            ...qpmRules,
-            required: t('publish:qpm_is_empty')
-          }}
-        />
-      </Flex>
+      <QpmField initialQpm={defaultData.limit?.QPM} labelWidth="6.25rem">
+        {(props) => <LimitNumberInput control={control} {...props} />}
+      </QpmField>
       <Flex alignItems={'center'}>
         <FormLabel flex={'0 0 6.25rem'} alignItems={'center'}>
           {t('common:support.outlink.Max usage points')}

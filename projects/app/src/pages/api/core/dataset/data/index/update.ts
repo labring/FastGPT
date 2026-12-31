@@ -54,7 +54,12 @@ async function handler(req: ApiRequestProps): Promise<DatasetDataIndexResponse> 
     indexDataId,
     type,
     text,
-    recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: embeddingModel }),
+    recordUsage: createVectorUsageRecorder({
+      datasetId: String(collection.datasetId),
+      teamId,
+      tmbId,
+      model: embeddingModel
+    }),
     model: embeddingModel
   });
 

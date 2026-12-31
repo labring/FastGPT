@@ -1,5 +1,5 @@
+import { authEditorTarget, submitEditorUsage } from '@/service/support/wallet/usage/editor';
 import { NextAPI } from '@/service/middleware/entry';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
@@ -16,8 +16,6 @@ import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
-import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.OPTIMIZE_CODE);
 
@@ -90,6 +88,7 @@ function main({paramName, paramRefer, paramType}) {
 
 async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseType) {
   const {
+    appId,
     optimizerInput,
     modelId,
     conversationHistory = []
@@ -104,6 +103,7 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       authToken: true,
       authApiKey: true
     });
+    const target = await authEditorTarget({ req, appId });
     const {
       models: [modelData]
     } = await assertAuthModels({
@@ -128,7 +128,7 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       }
     ];
 
-    const llmResponse = await createLLMResponse({
+    const { usage } = await createLLMResponse({
       teamId,
       saveLLMResponseRecord: false,
       body: {
@@ -156,38 +156,19 @@ async function handler(req: ApiRequestProps<OptimizeCodeBody>, res: ApiResponseT
       }
     });
 
-    const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = llmResponse.usage;
     responseWrite({
       res,
       event: SseResponseEventEnum.answer,
       data: OptimizeCodeResponseSchema.parse('[DONE]')
     });
 
-    const { totalPoints } = formatModelChars2Points({
-      model: modelData,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
-
-    await submitNewUsage({
+    await submitEditorUsage({
       teamId,
       tmbId,
-      appName: i18nT('common:support.wallet.usage.Code Copilot'),
-      totalPoints,
-      source: UsageSourceEnum.code_copilot,
-      list: [
-        {
-          moduleName: i18nT('common:support.wallet.usage.Code Copilot'),
-          amount: totalPoints,
-          modelId: modelData.modelId,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]
+      target,
+      model: modelData,
+      usage,
+      source: UsageSourceEnum.code_copilot
     });
   } catch (error) {
     logger.error('Failed to optimize workflow code', { error });

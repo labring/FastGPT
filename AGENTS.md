@@ -1,103 +1,115 @@
 # FastGPT 仓库协作指南
 
-FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根 [package.json](./package.json) 的 `engines.node` 和 `packageManager` 配置。启动、构建和测试入口见[开发命令](./.agents/code/commands.md)。
+FastGPT 使用 pnpm workspaces。Node.js 和 pnpm 版本见 [package.json](./package.json)，目录、启动和测试入口见[开发命令](./.agents/code/commands.md)。
+
+## 工作方式
+
+1. **Mode** 由本文件定义，按[用户目标](#按任务确定范围)确定步骤和停止点。连续授权的步骤依次完成，无需重复确认。
+2. **规范文档** 定义设计、开发和审查共用的[判定标准](#按改动查规范)。API 开发、系统升级任务和 Vitest 单测按[开发约定](#开发约定)执行。
+3. **Skill** 封装可独立交付的[专项任务](#专项任务)。仅在当前步骤匹配时加载对应的 `SKILL.md`。命中关键词或查阅规则不授权执行。
+
+### 按任务确定范围
+
+| 用户目标 | 执行与停止条件 |
+| --- | --- |
+| 调查、解读 | 从实际入口追到调用方、状态变化和最终结果。追溯原因时查提交和讨论，区分事实与推断。只要求解读时不改代码、不跑测试。 |
+| 制定方案 | 核对现行实现、调用方和测试。按[技术方案选型](#技术方案选型)说明取舍、兼容影响和验收办法。只要求方案时不实施。 |
+| 定位故障 | 先复现，找到预期与实际首次出现差异的位置。无法复现时列出已排除的原因、缺失条件和复现步骤。仅排查时不修复。 |
+| 开发 | 明确用户场景与数据契约，确定归属层，按[五步自查](#开发约定)实施并验证最终结果。 |
+| 修复 | 复现原问题，逐项排除假设，在责任层修复。用同一输入验证修复前失败、修复后通过。 |
+| 重构 | 固定外部行为和兼容边界，移除多余实现。用相同输入对比改动前后的结果和副作用。 |
+| 性能优化 | 按[性能验证](./.agents/code/testing.md#性能验证)建立基线、定位瓶颈，按开发约定实施后在相同条件下复测。 |
+| 测试与验收 | 单测查[测试规范](./.agents/code/testing.md)。业务用例设计与执行分别选择[专项任务](#专项任务)。只要求设计时不执行，实际执行后报告结果、失败原因和未验证范围。 |
+| 审查改动 | 对照目标版本的规范、最终差异和调用方核实问题，说明触发条件、实际影响与证据。仅审查时交付审查结论，不改文件、不发布评论。 |
+| 查询或跟进 PR、CI | 只查状态、日志或失败原因时保持只读。只在授权范围内修复、提交或合入。跟进到检查通过不包含合入。 |
+
+仅检查时报告差异后停止。转入实施或远端操作前，核对下一步是否已获授权。两次尝试因相同原因失败时，先验证共同前提，撤掉已被证据否定的本轮改动。
+
+保护已有改动。需求歧义影响行为或操作具有破坏性时，先确认有分歧的部分。**修改任何部署相关的 `.yml` 或 `.yaml` 前必须获得用户明确确认。** 代码与文档冲突时，列出代码位置、文档条款、对调用方和已发布数据的影响及建议，确认后再处理分歧。已有明确决定时引用该决定。
 
 ## 开发约定
 
-按五步自查，按触发条件展开专项。每项在工作过程中标记一种状态，同一检查的证据只记一次。仅勾选通过项，无需改写清单文件或把整表贴进 PR。
+五步自查适用于开发和提交。按实际范围记录每项结论，同一项证据只记录一次，无需修改清单文件或将整表贴进 PR。
 
 | 状态 | 判定与处理 |
 | --- | --- |
-| 通过 | 有对应的代码位置、命令结果或实测值。行为结论必须有实测依据 |
-| 失败 | 指出预期与实际的差异，修复后复验 |
-| 不适用 | 说明未触发的依据。相同原因可合并记录 |
-| 未验证 | 说明原因、影响和补验方法。环境受限或未执行不能算通过或不适用 |
-
-影响行为的需求歧义、破坏性操作须先向用户确认。**修改任何部署相关的 `.yml` 或 `.yaml` 前必须获得用户明确确认。** 代码与文档不一致时，列出代码位置、文档条款、两种做法对调用方和已发布数据的影响及建议，确认后再决定分歧部分。已有明确决定的，引用该决定。
+| 通过 | 给出代码位置、命令结果或实测值。行为结论须有实测依据。 |
+| 失败 | 说明预期和实际差异，修复后复验。 |
+| 不适用 | 说明未触发的原因，相同原因可合并。 |
+| 未验证 | 说明缺失的证据、影响和补验方法。环境受限或未执行归入此项。 |
 
 ### 第一步 明确目标
 
-- [ ] 制定或调整方案、修改代码或测试前，先读[代码规范](./.agents/code/syntax.md)、[工程设计原则](./.agents/code/design-principles.md)及[适用专项规范](#按改动查规范)。结合[设计文档](./.agents/design/)、现行实现、调用方和测试确认改前行为。
-- [ ] 用一个场景写清入口、预期变化、必须保留的行为和最终观察者。单次变更只做一个目标，跨层大需求优先按「底层契约/DAL → 核心业务与迁移 → UI/SDK/文档」拆分提交。
-- [ ] 按[技术方案选型](#技术方案选型)检索已有实现与测试夹具，明确复用方案。
-- [ ] 修复问题（含 review）按[根因修复规范](./.agents/code/root-cause-fix.md)写清根因与不变量，在归属层修正并查全对称入口。
+- [ ] 制定或调整方案、修改代码或测试前，先读[代码自查清单](./.agents/code/syntax.md#代码自查清单)和[设计原则的适用与判定](./.agents/code/design-principles.md#适用与判定)，按实际影响读完相关章节及[专项规范](#按改动查规范)。结合[设计文档](./.agents/design/)、实现、调用方和测试确认现状。
+- [ ] 用一个场景说明谁从哪个入口操作、结果应如何变化、哪些行为必须保留。单次变更聚焦一个目标。跨层需求优先按底层契约与 DAL、业务与迁移、UI 与 SDK 及文档拆分提交。分阶段交付时写明每阶段可观察的结果，验证通过后再推进依赖它的步骤。
+- [ ] 检索可复用的实现与测试夹具。修复问题或处理审查意见时，按[根因修复规范](./.agents/code/root-cause-fix.md)定位责任层，核对所有同类入口。
 
 ### 第二步 选定反例
 
-- [ ] 编码前沿真实调用链明确权威状态源、DAL 边界及受影响的读写方。涉及存量数据或 `pro` 时明确新旧版本共存窗口，涉及异步流程时明确并发、取消与失败回滚的处理方式。
-- [ ] 除正常路径外，至少选一个能暴露错误实现的相邻场景，如更换入口、旧数据编辑后再读、取消与完成交错。先写清预期结果、观察点和不应发生的副作用。
+- [ ] 沿调用链确认数据由谁维护、谁读写、事务在哪里生效。涉及存量数据或 Pro 时确认新旧版本共存窗口，涉及异步流程时确认并发、取消及失败恢复方式。
+- [ ] 选一个能暴露错误实现的相邻场景，如旧数据局部编辑后再次读取。写清预期结果、观察点和不应发生的副作用。
 
-### 第三步 核对实际改动
+### 第三步 实施并核对改动
 
-- [ ] 对本轮 diff 逐项执行[代码自查清单](./.agents/code/syntax.md#代码自查清单)。沿调用链补查受影响的模块，执行所有命中的[专项检查](#按改动查规范)。
-- [ ] 对照原目标清理无关改动及改方案后失效的实现、契约、测试和 i18n key，不丢弃用户已有改动。
+- [ ] 从负责该行为的模块入手，同步受影响的契约、实现、调用方及测试。批量改动容易漏项时，复用或补充可重跑的检查，核对预期范围与实际处理结果。按最终 diff 执行[代码自查清单](./.agents/code/syntax.md#代码自查清单)和[适用专项检查](#按改动查规范)，沿调用链核对[间接影响](./.agents/code/root-cause-fix.md#核对间接影响)。
+- [ ] 清理本轮无关改动及方案调整后失效的实现、契约、测试和 i18n key。
 
 ### 第四步 验证结果
 
-- [ ] 按[行为验证](#行为验证)实测正常路径、原问题、反例和关键风险，覆盖全部核心需求。重构须验证保留行为，新增分支和受影响的调用方须补验。
-- [ ] 完成[测试与 lint](#测试)。纯文档改动核对引用、示例和现行规则的一致性，不虚构业务场景。
+- [ ] 按[行为验证](./.agents/code/testing.md#行为验证)覆盖正常路径、原问题、反例、关键风险及受影响的调用方。纯文档改动核对引用、示例和规则一致性。调整协作流程时按[协作指令验证](./.agents/code/testing.md#协作指令验证)核对操作边界。
+- [ ] 完成[测试与静态检查](./.agents/code/testing.md#测试与静态检查)，明确区分真实调用、模拟结果和未验证项。
 
 ### 第五步 核对最终提交
 
-- [ ] 推送前用最终 diff 复核范围与边界，改动影响已有证据时重新验证。创建或更新 PR 时，按 [create-pr](./.agents/skills/system/create-pr/SKILL.md) 确认范围、对齐基线并执行[推送前验证](./.agents/skills/system/create-pr/SKILL.md#推送前验证)。
+- [ ] 推送前复核最终差异与目标是否一致。已有证据受后续改动影响时，重新验证相关结论。创建或更新 PR 时执行[推送前验证](./.agents/skills/system/fastgpt-pr-submit/SKILL.md#推送前验证)。
 
 ## 技术方案选型
 
-1. 优先复用项目[已有机制](./.agents/code/design-principles.md#常用机制的首选方案)，与现行规范冲突的历史写法除外。
-2. 项目内无合适方案时，优先采用行业标准、协议或成熟实践，避免自造非标设计。
-3. 单一方案无法覆盖或有多条成熟路线时，组合或横向比较，说明取舍、利弊与适用边界后给出推荐。
-4. 对用户自提方案同样分析合理性、边界、维护成本与兼容性。与前三类方案比较，发现明显缺陷或更优替代时说明依据，确认后再推进。
+优先复用符合现行规范的[项目机制](./.agents/code/design-principles.md#常用机制的首选方案)。没有合适实现时优先考虑标准协议或成熟实践。多种方案可行时，用同一场景比较兼容性、维护成本和适用边界，给出推荐及依据。用户提出的方案按相同标准评估。发现明显缺陷或更合适的替代方案时，说明影响并确认后再推进。
+
+形成候选方案后，交付前按[技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)自审，复用调查证据。局部问题直接修正方案。核心机制不成立时，在既定约束内重选并复核受影响的决策。无法确定可行方案时，说明阻碍和待确认事项。将结论和关键反例写入方案，只要求设计时到此停止。
 
 ## 按改动查规范
 
-按实际行为判断，可同时命中多行。设计时读对应规范，完成后逐项核对。
+按实际影响选取所有适用条款。
 
-| 触发条件 | 必查项 |
+| 改动范围 | 判定依据 |
 | --- | --- |
-| API 路由 | 按 [API 开发规范](./.agents/skills/system/api-development/SKILL.md)同步合约与 OpenAPI，执行[审查检查清单](./.agents/skills/system/api-development/SKILL.md#审查检查清单)。错误分类见[请求入参错误设计](./.agents/design/api/zod-request-parse-error-handling.md) |
-| 新增资源或调整资源鉴权、协作者、继承、所有权 | 按[资源权限设计规范](./.agents/code/permission.md)确定授权方式，核对受影响的读写入口和权限变更结果 |
-| `packages/dal/db/**`、`pro/admin/src/dal/**`，或 Service/编排层开启事务、注入仓储 | 先识别 [DAL 核心不变量](./.agents/code/dal.md#0-核心不变量)，按规范执行并逐条核对[评审速查清单](./.agents/code/dal.md#8-评审速查清单) |
-| 批量读写、级联删除、全量同步或重建 | 按[批量操作选型](./.agents/code/design-principles.md#批量操作选型)核算单次请求的下游规模、原子生效范围和中断后的接管方，即使只传一个父 ID |
-| 持久化结构、配置默认值、公开 API/SDK 或跨仓共享能力 | 查[契约兼容与跨仓联动](./.agents/code/syntax.md#契约兼容与跨仓联动)。设计文档或 PR 写明存量、滚动升级、回滚影响与升级动作。升级文档与部署模板由版本发布时统一更新 |
-| 新增或修改自动升级任务 | 执行[系统迁移规范](./.agents/skills/system/system-migration-development/SKILL.md) |
-| GitHub Actions workflow | 按[双轨同步规则](./.agents/skills/system/ci-workflow-sync/SKILL.md)核对 Forgejo 对应项 |
+| API 路由、请求与响应、OpenAPI 或 SDK | [API 契约与审查清单](./.agents/code/api.md) |
+| 资源、鉴权、协作者、继承或所有权 | [资源权限](./.agents/code/permission.md) |
+| 主仓或 Pro 的 DAL、事务、仓储注入 | [DAL 核心不变量](./.agents/code/dal.md#0-核心不变量)与[评审速查清单](./.agents/code/dal.md#8-评审速查清单) |
+| 集合、索引或跨库适配 | [Schema 与索引](./.agents/code/dal.md#38-schema-与索引)、[PR 分工](./.agents/code/dal.md#pr-分工)与 [OceanBase 改动范围](./.agents/code/oceanbase.md#0-mongodb-改动范围与双引擎契约)。涉及双库时，普通 PR 只改 MongoDB，列出后续适配项。 |
+| 多个请求或任务可能写入同一份状态 | 按[并发写入选型](./.agents/code/design-principles.md#并发写入选型)判断是否需要共享写入，再确定原子操作或互斥范围。 |
+| 批量读写、级联删除、全量同步或重建 | 按[批量操作选型](./.agents/code/design-principles.md#批量操作选型)核算单次请求展开后的规模、原子生效范围和中断恢复方式。 |
+| 持久化结构、默认配置、公开 API 或跨仓共享能力 | 按[契约兼容与跨仓联动](./.agents/code/syntax.md#契约兼容与跨仓联动)在设计或 PR 中说明存量、滚动升级、回滚影响及升级动作。升级文档与部署模板在发布时统一更新。 |
+| 系统升级任务的注册、调度、恢复与验证 | [迁移规范](./.agents/code/migration.md) |
+| GitHub Actions 或 Forgejo 工作流 | [CI 同步规范](./.agents/code/ci.md) |
+| Vitest 单测、夹具与验收证据 | [测试规范](./.agents/code/testing.md) |
 
-### 数据库与索引规范
+## 专项任务
 
-- [ ] 新建或迁移 DAL 集合使用 `@fastgpt/dal/db/mongo/collection` 的 `defineMongoCollection`，传原生 `Schema` 与显式 `indexes`。存量未迁移 Schema 用 `defineIndex`，禁止隐式索引。
-- [ ] 普通 PR 仅改 MongoDB、不改 OceanBase；涉及 DAL 契约或结构变更时按 [DAL · PR 分工](./.agents/code/dal.md#pr-分工) 留口并在收尾提醒排期适配。
-- [ ] 新增 Mongo 索引统一为 `fg_<table_short>_<purpose>[_vN]`（≤ 63 ASCII 字节）。存量无前缀的 Mongo 索引冻结，严禁在 `schema.ts` 新增 `deprecated: true` 永久墓碑。
-- [ ] Mongo 启动同步仅异步增补，绝不自动删索引。删除或变更属性按两版本收缩，N 版移除旧声明及查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增统一清理迁移。复用 `createMongoIndexCleanupMigration` / `dropManagedMongoIndexIfExists` 精确匹配名称、键和选项，遵循 `MONGO_DEPRECATE_INDEX`，保留客户 DBA 自建及来源不明的索引。见[多库仓储架构](./.agents/design/common/dal/multi-db-repository-architecture.md)与[索引同步设计](./.agents/design/common/mongo-index-sync-strategy.md)。
+下表仅列当前分支共享的 Skill。标明“显式调用”的任务须由用户或受信任自动化明确调用，流程间委托也遵守此限制。发布、推送、合入和环境变更分别核对授权。
 
-## 行为验证
+共享流程定义所需能力和验收标准，个人工具、模型与主机配置留在本地。涉及私有依赖时先核对权限，只暂停受限步骤。
 
-- [ ] 沿入口检查实际消费者的最终结果和副作用。例如写入异常时，同时核对客户端最终错误和计费次数。
-- [ ] **兼容改动**按实际读写方向验证新旧版本组合，核对旧数据读入、修改、保存再读后未编辑字段仍保留。
-- [ ] **优化**用相同输入对比改前与改后的结果和目标指标，如批量派发次数与参数分组。
-- [ ] **修复或优化**在隔离环境逐个撤回可独立失效的关键改动。同一用例须因对应行为退化而失败，恢复后通过。编译错误、其他断言失败或替身自行完成操作均无效。
-- [ ] **依赖浏览器的布局或交互**在真实页面按受影响的容器、视口、语言及触发方式实测尺寸、可见性或键盘可达性。独立组件的样式断言无法证明缩放画布内菜单未越界。
-
-## 测试
-
-- [ ] 开发与提交前从根目录运行 `pnpm test <测试文件或目录>`，覆盖受影响行为，避免重复用例。用户完成最终验收后才运行完整测试。
-- [ ] 改动 TypeScript 测试或夹具时，另按[开发命令](./.agents/code/commands.md#测试)运行 `pnpm typecheck:test --diff`。
-- [ ] 修改 `packages/*` 导出签名、跨包导入、`@fastgpt/dal` 引用或共享契约时，运行受影响应用的 `typecheck` 并核对 `pro` 引用。其中 `packages/*` 导出签名变更必须运行 `pnpm --filter @fastgpt/app typecheck`。
-- [ ] 提交前必须通过 lint。[ESLint 规则](./eslint.config.mjs)均为强制规范，可静态约束的红线直接沉淀在 ESLint，禁止使用 `eslint-disable` 绕过。
-
-使用公共 Mongo 初始化的套件默认在本机启动临时副本集。要复用专用测试副本集，在运行前设置 `FASTGPT_TEST_MONGODB_URI`。
-
-单测优先放在所属 workspace 的 `test/`，根 `test/` 存放仓库级测试和共享初始化。编写单测见[单测规范](./.agents/skills/system/test-case/SKILL.md)。业务验收用例在 [.agents/test/](./.agents/test/)，按[用例编写](./.agents/skills/system/fastgpt-integration-test-case/SKILL.md)和[执行规则](./.agents/skills/system/fastgpt-integration-test-runner/SKILL.md)维护。
-
-## 代码放在哪里
-
-| 改动 | 位置 |
+| 触发条件 | 执行入口与边界 |
 | --- | --- |
-| 主应用页面、API 与应用侧服务 | `projects/app/src/`，其中 Next.js API 路由在 `pages/api/`，业务页面组件在 `pageComponents/` |
-| 共享业务类型与 API 合约 | `packages/global/`，接口专用 Schema 和 OpenAPI Path 在 `packages/global/openapi/` |
-| 服务端业务、MongoDB 模型、向量库与工作流执行 | `packages/service/`。Redis 数据访问在 `packages/dal/`，工作流定义与编辑工具在 `packages/workflow-core/` |
-| 共享 UI 与翻译 | `packages/web/`。语言资源在 `i18n/`，支持的语言以 [LocaleList](./packages/global/common/i18n/type.ts) 为准 |
-| CLI、SDK 与独立服务 | 官方 CLI 在 `cli/`，SDK 在 `sdk/`。代码沙箱在 `projects/code-sandbox/`，MCP 服务在 `projects/mcp_server/`，插件市场在 `projects/marketplace/`。外部插件见 [FastGPT-plugin](https://github.com/labring/fastgpt-plugin) |
-| 商业版、产品文档与部署 | `pro/` 是 Git 子模块，文档站在 `document/`，Compose 模板、生成脚本和 Kubernetes 清单在 [deploy/](./deploy/) |
+| 变更或审查 GitHub Actions、Forgejo 工作流 | [同步 CI](./.agents/skills/system/fastgpt-ci-sync/SKILL.md)，核对两端配对与平台差异。仅审查时列出缺口，查询运行状态不触发。 |
+| 弃用整个工作流节点 | [弃用节点](./.agents/skills/core/workflow/fastgpt-workflow-node-deprecate/SKILL.md)，移除新增入口并保留旧工作流的加载和执行能力。单个字段弃用不触发。 |
+| 用户显式调用 OceanBase 适配，或由适配流水线触发 | [适配 OceanBase](./.agents/skills/system/fastgpt-oceanbase-adapt/SKILL.md)，按缺口清单适配已合入的 MongoDB 变更。仅盘点时不建分支、不提交或销项。 |
+| 盘点、编写、修改或合并业务验收用例 | [设计与维护业务用例](./.agents/skills/system/fastgpt-test-design/SKILL.md)，仅盘点时列出差异，不改写 [.agents/test/](./.agents/test/)。维护用例默认不执行。 |
+| 执行或复测已有业务用例 | [执行业务验收](./.agents/skills/system/fastgpt-test-run/SKILL.md)，交付执行证据和 HTML 报告。 |
+| 有私有测试仓权限的内部开发者显式调用 | [跨功能回归](./.agents/skills/system/fastgpt-test-regression/SKILL.md)，由主仓入口核对私有测试仓权限，再按改动范围验证。常规单测和业务验收不触发。 |
+| 创建或更新 PR | [提交 PR](./.agents/skills/system/fastgpt-pr-submit/SKILL.md)，验证最终差异，推送后回读 PR。 |
+| 新方案交付前自审、评估已有技术方案或比较候选技术路线 | [技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)，只评估既定目标下的技术可行性与取舍。 |
+| 显式调用正式 PR 审查 | [审查 PR](./.agents/skills/system/fastgpt-pr-review/SKILL.md)，默认只交付报告。评论、关闭 PR 和清理旧评论分别核对授权。 |
+| 回补已合入的 PR 到指定维护分支 | [回补 PR](./.agents/skills/system/fastgpt-pr-backport/SKILL.md)，区分本地准备、推送维护分支、创建及合入文档 PR。缺少源 PR 或目标分支时不切换分支。 |
+| 编写或修改产品教程、配置和部署指南 | [编写产品文档](./.agents/skills/doc/fastgpt-doc-write/SKILL.md)，维护双语 MDX、截图和导航。 |
+| 翻译产品文档或检查中英文页面差异 | [翻译产品文档](./.agents/skills/doc/fastgpt-doc-translate/SKILL.md)，仅检查时列差异后停止。界面语言包另行处理。 |
+| 用户显式调用界面翻译并指定语言包范围 | [翻译界面文案](./.agents/skills/system/fastgpt-i18n-translate/SKILL.md)，翻译并校验结构。普通文案修改不触发。 |
+| 用户显式调用版本说明编写流程并指定版本 | [编写版本说明](./.agents/skills/doc/fastgpt-release-docs/SKILL.md)，交付中英文版本说明，不发布。 |
+| 指定版本做发布核查或明确要求发布 | [发布版本](./.agents/skills/system/fastgpt-release-publish/SKILL.md)，先核对目标提交与镜像标签。只核查时不写入，候选版与正式版分开执行。 |
+| 验证指定版本、镜像或部署模板 | [部署验收](./.agents/skills/system/fastgpt-release-verify/SKILL.md)，在测试主机验证业务流程并交付带截图的报告，不触发版本发布。 |
 
 ## 文档输出
 

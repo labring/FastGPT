@@ -1994,6 +1994,7 @@ class DatasetsCollectionsDetailResDatasetWebsiteConfig(FastGPTResponseModel):
     """网站配置"""
     url: str = Field(description="网站 URL")
     selector: str = Field(description="网站选择器")
+    save_url_prefix: str | None = Field(default=None, validation_alias=AliasChoices("save_url_prefix", "saveUrlPrefix"), serialization_alias="saveUrlPrefix", description="仅保存此地址及其子路径的页面，未设置时保存同域名页面")
 
 
 class DatasetsCollectionsDetailResDatasetChunkSettings(FastGPTResponseModel):
@@ -2983,6 +2984,7 @@ class DatasetsUpdateReqWebsiteConfig(FastGPTRequestModel):
     """网站知识库配置"""
     url: str = Field(description="网站 URL")
     selector: str = Field(description="网站选择器")
+    save_url_prefix: str | None = Field(default=None, validation_alias=AliasChoices("save_url_prefix", "saveUrlPrefix"), serialization_alias="saveUrlPrefix", description="仅保存指定地址及其子页面，仍抓取同域链接。省略时保留原配置，传 null 关闭限制")
 
 
 class DatasetsUpdateReqExternalDatasetConfig(FastGPTRequestModel):

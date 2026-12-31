@@ -104,7 +104,7 @@
 
 - [x] **P0：底层基建与规范落地**
   - [x] 新增 `packages/global/common/zod/enum.ts`（`fallbackEnum`、`fallbackNumericEnum`、`optionalFallbackEnum`、`requiredFallbackEnum`、`strictEnum`）及完整单测（`packages/global/test/common/zod/enum.test.ts`，含 `zod-openapi` 与名义类型收窄验证）
-  - [x] 升级 `.agents/code/syntax.md`、`.agents/code/dal.md`、`.agents/skills/system/api-development/SKILL.md` 与 `.agents/design/api/index.md` 的 Zod 枚举规范与示范
+  - [x] 升级 `.agents/code/syntax.md`、`.agents/code/dal.md`、`.agents/code/api.md` 与 `.agents/design/api/index.md` 的 Zod 枚举规范与示范
   - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs`，含纯字符串 `z.union(z.literal)` 与导入别名/解构/计算属性拦截，附 `test/eslint/noRawZodEnum.test.ts`）
   - [x] 完成商业版 `pro/` 全部 10 文件 / 17 处清零，升级 `pro/**` 为 `error` 门禁并在 `test-fastgpt-pro.yaml` 接入全 `pro/` 脱敏增量 ESLint
 - [x] **P1：高爆雷读路径快速止血（37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理）**

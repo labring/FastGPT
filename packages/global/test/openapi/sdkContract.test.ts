@@ -283,6 +283,9 @@ it('keeps eleven internal ticket pairs out of System OpenAPI and preserves archi
       { name: 'ticket', in: 'query', required: true }
     ]);
     expect(paths[path]?.get?.responses?.[410]).toBeDefined();
+    for (const responses of [paths[sign]?.post?.responses, paths[path]?.get?.responses]) {
+      expect(!!responses?.[501]).toBe(path === exportPaths.exportUsage);
+    }
     for (const route of [path, sign]) {
       expect(apiDocOpenAPIDocument.paths?.[route]).toBeUndefined();
       expect(JSON.stringify(paths[route])).not.toContain('x-fastgpt-sdk');

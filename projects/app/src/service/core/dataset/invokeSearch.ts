@@ -8,7 +8,6 @@ import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/ty
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { resolveAutoRerankModel } from '@fastgpt/service/core/dataset/search/autoRerank';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -28,12 +27,9 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
-import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
-import { buildDatasetSearchUsageItems } from './search';
+import { pushInvokeSearchUsage } from '@/service/support/wallet/usage/invoke';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { isDebugInvokeToolId } from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
@@ -321,43 +317,9 @@ export const searchDatasetForInvoke = ({
         });
         await checkTeamAIPoints(session.teamId);
       },
-      onUsage: async ({ items }) => {
-        if (items.length === 0) return;
-
+      onUsage: async (usage) => {
         try {
-          const toolName = await resolveToolName();
-          const { list, totalPoints } = buildDatasetSearchUsageItems(items);
-
-          const usageId = session.usageId?.trim() ?? '';
-          if (usageId !== '') {
-            await pushChatItemUsage({
-              teamId: session.teamId,
-              usageId,
-              nodeUsages: list.map((item) => ({
-                moduleName: toolName,
-                modelId: item.modelId,
-                inputTokens: item.inputTokens,
-                outputTokens: item.outputTokens,
-                cacheReadTokens: item.cacheReadTokens,
-                cacheCreationTokens: item.cacheCreationTokens,
-                totalPoints: item.amount
-              }))
-            });
-            return;
-          }
-
-          if (isDebugInvokeToolId(session.toolId)) {
-            return;
-          }
-
-          await submitNewUsage({
-            teamId: session.teamId,
-            tmbId: session.tmbId,
-            appName: toolName,
-            source: UsageSourceEnum.plugin,
-            list,
-            totalPoints
-          });
+          await pushInvokeSearchUsage({ session, resolveToolName, usage });
         } catch (error) {
           logger.error('Failed to settle invoke dataset search usage', { error });
         }

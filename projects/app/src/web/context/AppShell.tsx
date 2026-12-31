@@ -8,7 +8,6 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import NextHead from '@/components/common/NextHead';
 import React, { type ReactElement, type ReactNode, useEffect } from 'react';
 import { type NextPage } from 'next';
-import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import SystemStoreContextProvider from '@fastgpt/web/context/useSystem';
 import { useRouter } from 'next/router';
 import { errorLogger } from '@/web/common/utils/errorLogger';
@@ -62,7 +61,6 @@ const AppContent = ({ Component, pageProps, renderPage }: AppPropsWithLayout) =>
     feConfigs?.systemDescription ||
     getDomainDefaultConfig('site').description ||
     t('common:system_intro', { title });
-  const headIcon = getWebReqUrl(feConfigs?.favicon || getDomainDefaultConfig('site').favicon);
   const page = setLayout(renderPage ? renderPage() : <Component {...pageProps} />);
 
   if (openAPIReferenceRoutes.includes(router.pathname)) {
@@ -72,7 +70,6 @@ const AppContent = ({ Component, pageProps, renderPage }: AppPropsWithLayout) =>
           <NextHead
             title={`${title} ${router.pathname === '/apidoc/systemopenapi' ? 'OpenAPI' : 'DevAPI'}`}
             desc={headDesc}
-            icon={headIcon}
             robots="noindex, nofollow"
           />
         )}
@@ -83,7 +80,7 @@ const AppContent = ({ Component, pageProps, renderPage }: AppPropsWithLayout) =>
 
   return (
     <>
-      {showHead && <NextHead title={title} desc={headDesc} icon={headIcon} />}
+      {showHead && <NextHead title={title} desc={headDesc} />}
       {scripts?.map((item, i) => (
         <Script key={i} strategy="lazyOnload" {...item} />
       ))}

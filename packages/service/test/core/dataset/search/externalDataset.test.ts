@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   getForbidCollectionIdList: vi.fn(),
   filterCollectionByMetadata: vi.fn(),
   getImageCaptionQueries: vi.fn(),
-  rerankDatasetWithSynonyms: vi.fn(),
+  postRerank: vi.fn(),
   getVectorCount: vi.fn(async () => 0),
   attachSynonymMappingsToSearchResults: vi.fn(
     async ({ results }: { results: unknown[] }) => results
@@ -74,8 +74,10 @@ vi.mock('@fastgpt/service/core/dataset/search/defaultRecall/imageCaption', () =>
   getImageCaptionQueries: mocks.getImageCaptionQueries
 }));
 
-vi.mock('@fastgpt/service/core/dataset/synonym/rerank', () => ({
-  rerankDatasetWithSynonyms: mocks.rerankDatasetWithSynonyms
+// 仅替换上游请求，保留分批、同义词汇总和检索计费链路。
+vi.mock('@fastgpt/service/core/ai/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/config')>()),
+  getModelRequestClient: () => ({ post: mocks.postRerank })
 }));
 
 vi.mock('@fastgpt/service/core/dataset/synonym/searchResult', () => ({
@@ -233,9 +235,11 @@ describe('externalDataset search production orchestration', () => {
       rebuildingDatasetIds: new Set()
     });
     mocks.recallFromVectorStore.mockResolvedValue({ results: [] });
-    mocks.rerankDatasetWithSynonyms.mockImplementation(async ({ documents }) => ({
-      results: documents.map((doc: { id: string }) => ({ id: doc.id, score: 0.9 })),
-      inputTokens: 29
+    mocks.postRerank.mockImplementation(async (_url, { documents }: { documents: string[] }) => ({
+      data: {
+        results: documents.map((_, index) => ({ index, relevance_score: 0.9 })),
+        meta: { tokens: { input_tokens: 12 } }
+      }
     }));
   });
 
@@ -648,12 +652,16 @@ describe('externalDataset search production orchestration', () => {
   });
 
   it.each([
-    ['routeFail', 'Vector route failed'],
-    ['cancelFailure', undefined],
-    ['pluginFail', 'Upstream timeout'],
-    ['rerankFail', 'Rerank service failed'],
-    ['success', undefined]
-  ] as const)('accounts for completed hybrid retrieval stages on %s', async (scenario, error) => {
+    ['routeFail', 'Vector route failed', 0],
+    ['cancelFailure', undefined, 0],
+    ['pluginFail', 'Upstream timeout', 0],
+    ['rerankFail', 'Rerank service failed', 0],
+    ['laterBatchFail', 'Second batch failed', 17],
+    ['emptyBatch', 'Invalid rerank result', 29],
+    ['invalidUsage', undefined, 17 + 'Other policy'.length + 'refund\nrefund policy'.length],
+    ['cancelAfterBatch', undefined, 17],
+    ['success', undefined, 29]
+  ] as const)('accounts for hybrid usage on %s', async (scenario, error, tokens) => {
     mocks.queryExtension.mockResolvedValueOnce({
       rawQuery: 'refund',
       extensionQueries: ['refund policy'],
@@ -710,10 +718,35 @@ describe('externalDataset search production orchestration', () => {
       if (scenario === 'pluginFail') {
         throw new Error('Upstream timeout');
       }
-      return { chunks: [{ id: 'ext-hit', content: 'External policy match', score: 0.9 }] };
+      return {
+        chunks: [
+          { id: 'ext-hit', content: 'External policy match', score: 0.9 },
+          { id: 'ext-next', content: 'Other policy', score: 0.8 }
+        ]
+      };
     });
     if (scenario === 'rerankFail') {
-      mocks.rerankDatasetWithSynonyms.mockRejectedValueOnce(new Error('Rerank service failed'));
+      mocks.postRerank.mockRejectedValueOnce(new Error('Rerank service failed'));
+    } else {
+      mocks.postRerank.mockImplementationOnce(async () => {
+        if (scenario === 'cancelAfterBatch') stopController.abort('stop');
+        return {
+          data: {
+            results: [{ index: 0, relevance_score: 0.95 }],
+            meta: { tokens: { input_tokens: 17 } }
+          }
+        };
+      });
+      if (scenario === 'laterBatchFail') {
+        mocks.postRerank.mockRejectedValueOnce(new Error('Second batch failed'));
+      } else if (scenario === 'invalidUsage' || scenario === 'emptyBatch') {
+        mocks.postRerank.mockResolvedValueOnce({
+          data: {
+            results: scenario === 'emptyBatch' ? [] : [{ index: 0, relevance_score: 0.8 }],
+            meta: { tokens: { input_tokens: scenario === 'invalidUsage' ? '12' : 12 } }
+          }
+        });
+      }
     }
 
     const collector = createDatasetSearchUsageCollector({
@@ -723,6 +756,7 @@ describe('externalDataset search production orchestration', () => {
       vlmModel: extensionModel
     });
 
+    const recordUsage = vi.fn(collector.recordStageUsage);
     const search = defaultSearchDatasetData({
       teamId,
       histories: [],
@@ -735,22 +769,33 @@ describe('externalDataset search production orchestration', () => {
       strictExternalImageGate: false,
       searchMode: DatasetSearchModeEnum.embedding,
       usingReRank: true,
-      rerankModel,
+      rerankModel: { ...rerankModel, config: { batchSize: 1 } },
       limit: 1000,
       metadataFilterEnabled: false,
       datasetSearchUsingExtensionQuery: true,
       datasetSearchExtensionModel: extensionModel,
       stopSignal: stopController.signal,
-      onStageUsage: collector.recordStageUsage
+      onStageUsage: recordUsage
     });
     if (error) {
       await expect(search).rejects.toThrow(new Error(error));
     } else {
       await expect(search).resolves.toBeDefined();
     }
+    const reports = recordUsage.mock.calls.filter(
+      ([stage]) => stage.reRankInputTokens !== undefined
+    );
+    expect(reports).toEqual(tokens ? [[{ reRankInputTokens: tokens }]] : []);
+    if (tokens) {
+      expect(mocks.postRerank).toHaveBeenCalledTimes(scenario === 'cancelAfterBatch' ? 1 : 2);
+      const charges = collector
+        .toChatNodeUsages({ embeddingModuleName: 'embedding' })
+        .filter((item) => item.modelId === rerankModel.modelId);
+      expect(charges).toEqual([expect.objectContaining({ inputTokens: tokens })]);
+    }
     expect(collector.toUsageItems().map((item) => `${item.phase}:${item.inputTokens}`)).toEqual([
       'embedding:37',
-      ...(scenario === 'success' ? ['rerank:29'] : []),
+      ...(tokens ? [`rerank:${tokens}`] : []),
       'queryExtension:120',
       'queryExtensionEmbedding:45',
       'imageCaption:80'

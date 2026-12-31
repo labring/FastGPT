@@ -43,6 +43,7 @@ let container: HTMLDivElement;
 let createRoot: typeof import('react-dom/client').createRoot;
 let ChakraProvider: typeof import('@chakra-ui/react').ChakraProvider;
 let ModelConfigForm: typeof import('@/pageComponents/model/ModelConfigForm').default;
+const draftRef: { current: (() => AIModelDocumentDataType | undefined) | null } = { current: null };
 const save = vi.fn(async (_data: AIModelDocumentDataType) => undefined);
 
 beforeAll(async () => {
@@ -149,6 +150,7 @@ const render = async ({
           providers: [],
           formId: 'price-form',
           channelType,
+          getValuesRef: draftRef,
           onSubmit: save
         })
       )
@@ -157,14 +159,77 @@ const render = async ({
   return container.querySelector<HTMLInputElement>('input[name="pricing.unitPrice"]')!;
 };
 
-const fillAndBlur = async (field: HTMLInputElement, value: string) => {
+const fill = async (field: HTMLInputElement, value: string) => {
   await act(async () => {
     field.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+};
+
+const fillAndBlur = async (field: HTMLInputElement, value: string) => {
+  await fill(field, value);
   await act(async () => field.blur());
 };
+
+it.each([
+  ['maxToken', '500', '1000'],
+  ['batchSize', '0', '1'],
+  ['batchSize', '-1', '64'],
+  ['batchSize', '64.0', '64'],
+  ['maxBatchToken', '1.5', '2']
+])('重排 %s 未失焦提交也拦截非法值，修正后允许保存', async (name, invalid, valid) => {
+  await render({ type: ModelTypeEnum.rerank });
+  const input = container.querySelector<HTMLInputElement>(`input[name="config.${name}"]`)!;
+  const submit = () => act(async () => container.querySelector('form')!.requestSubmit());
+  // 粘贴尾零和逐键输入符号、小数都不能被改写为另一个有效限制。
+  if (invalid === '64.0') {
+    await fill(input, '64');
+    await fill(input, invalid);
+  } else {
+    await fill(input, '');
+    for (const char of invalid) await fill(input, input.value + char);
+  }
+  expect(input.value).toBe(invalid);
+  expect(document.activeElement).toBe(input);
+  await act(async () => {
+    expect(draftRef.current?.()).toBeUndefined();
+  });
+  await submit();
+  expect(save).not.toHaveBeenCalled();
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+
+  await fill(input, valid);
+  expect(draftRef.current?.()?.config).toMatchObject({ [name]: Number(valid) });
+  await submit();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0][0].config).toMatchObject({ [name]: Number(valid) });
+});
+
+it('重排表单先显示两项单次限制，保留旧单条值且三项都能清空', async () => {
+  await render({ type: ModelTypeEnum.rerank });
+  const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[name^="config."]'));
+  const [size, total, single] = inputs;
+  expect(inputs.slice(0, 3).map((field) => field.name)).toEqual([
+    'config.batchSize',
+    'config.maxBatchToken',
+    'config.maxToken'
+  ]);
+  expect(single.value).toBe('8192');
+  await fillAndBlur(size, '64');
+  await fillAndBlur(total, '32768');
+  const submit = async () => {
+    save.mockClear();
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    return save.mock.calls[0][0].config;
+  };
+  expect(await submit()).toMatchObject({ batchSize: 64, maxBatchToken: 32768, maxToken: 8192 });
+  for (const field of [single, total, size]) await fillAndBlur(field, '');
+  expect(draftRef.current?.()?.config).toEqual({});
+  const config = await submit();
+  expect(config).toEqual({});
+});
 
 describe('ModelConfigForm comprehensive price', () => {
   it.each([

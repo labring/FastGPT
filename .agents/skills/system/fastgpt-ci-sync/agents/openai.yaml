@@ -1,0 +1,3 @@
+interface:
+  display_name: "FastGPT CI 同步"
+  short_description: "检查 GitHub Actions 变更，同步对应的 Forgejo 工作流"

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@fastgpt/service/core/ai/auxiliaryGeneration/stream', () => ({
   createAuxiliaryGenerationStream: mocks.createStream
 }));
-vi.mock('@fastgpt/service/core/ai/auxiliaryGeneration/usage', () => ({
+vi.mock('@fastgpt/service/support/wallet/usage/auxiliary', () => ({
   createAuxiliaryGenerationUsage: mocks.createUsage
 }));
 import { runAuxiliaryGeneration } from '@fastgpt/service/core/ai/auxiliaryGeneration/service';

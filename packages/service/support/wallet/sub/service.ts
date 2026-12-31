@@ -87,17 +87,22 @@ export class TeamSubscriptionService {
 
   /**
    * 按应用/资源所属团队的套餐与系统配置解析有效文件上传限制（供外链初始化与预签名共用）。
-   * 复用 `resolveTeamStandardPlan` 与 `getTeamPlanStatus` 保持单一判定口径且纯只读不写库：
+   * 无商业标准套餐时直接使用系统上限。开启后只读标准订阅，与完整权益查询共用套餐判定：
    * 仅当团队尚无任何标准订阅记录时等效回退免费套餐配置；已有订阅但对应等级配置已移除时统一回退系统上限。
    */
   async getTeamFileUploadLimits(teamId: string): Promise<FileUploadLimitsType> {
+    const { commercial, resource } = getSystemInstanceConfig();
+    if (!commercial.subPlans?.standard) {
+      return getFileUploadLimits({ systemLimit: resource });
+    }
+
     const plans = await this.findTeamStandardPlans(teamId);
     const { standardPlan, resolvedStandard } = resolveTeamStandardPlan({ plans });
 
     return getFileUploadLimits({
       teamPlan: resolvedStandard,
       plan: standardPlan ? undefined : getStandardPlanConfig(StandardSubLevelEnum.free),
-      systemLimit: getSystemInstanceConfig().resource
+      systemLimit: resource
     });
   }
 }

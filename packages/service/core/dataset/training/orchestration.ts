@@ -30,7 +30,6 @@ import type {
   DatasetSchemaType,
   DatasetTrainingAppendResultType
 } from '@fastgpt/global/core/dataset/type';
-import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
 import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
 import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
@@ -514,7 +513,7 @@ export const ensureDatasetCollectionTraining = async (
         ...usageItems,
         tmbId,
         appName: collection.name,
-        billSource: UsageSourceEnum.training,
+        datasetId: normalizedDatasetId,
         trainingCollectionId: collectionId,
         tx
       });
