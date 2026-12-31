@@ -20,10 +20,10 @@ vi.mock('@/components/Markdown', () => ({
   default: ({ source }: { source: string }) => React.createElement('span', null, source)
 }));
 vi.mock('@/components/core/chat/components/WholeResponseModal/ResponseRows', () => ({
-  AiChatRows: () => null,
-  CommonInfoRows: () => null,
-  DatasetSearchRows: () => null,
-  WorkflowResultRows: () => null
+  AiChatRows: () => React.createElement('span', null, 'ai-chat-rows'),
+  CommonInfoRows: () => React.createElement('span', null, 'common-info-rows'),
+  DatasetSearchRows: () => React.createElement('span', null, 'dataset-search-rows'),
+  WorkflowResultRows: () => React.createElement('span', null, 'workflow-result-rows')
 }));
 
 const renderContent = (activeModule: ChatHistoryItemResType) =>
@@ -88,6 +88,51 @@ describe('WholeResponseContent automatic tag filter log', () => {
     expect(html).toContain('自动生成标签过滤条件');
     expect(html).toContain('文档类型');
     expect(html).toContain('同义词');
+  });
+
+  it('hides the automatic filter block when the tool response conditions are not an array', () => {
+    const toolModule = {
+      ...baseModule,
+      moduleType: FlowNodeTypeEnum.tool,
+      moduleName: 'Agentic Search',
+      toolRes: {
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: '[]'
+        }
+      }
+    } as ChatHistoryItemResType;
+
+    // 结构非法的工具输出不再让整份详情渲染失败，其余详情照常展示。
+    expect(() => renderContent(toolModule)).not.toThrow();
+    const html = renderContent(toolModule);
+    expect(html).not.toContain('自动生成标签过滤条件');
+    expect(html).toContain('dataset-search-rows');
+  });
+
+  it('hides only the malformed condition row of the tool response', () => {
+    const html = renderContent({
+      ...baseModule,
+      moduleType: FlowNodeTypeEnum.tool,
+      moduleName: 'Agentic Search',
+      toolRes: {
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: [
+            { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+            'bad-row'
+          ]
+        }
+      }
+    } as ChatHistoryItemResType);
+
+    // 合法行照常渲染，非法行只隐藏自身。
+    expect(html).toContain('物料编码');
+    expect(html).toContain('A-1001');
+    expect(html).not.toContain('bad-row');
+    expect(html).toContain('dataset-search-rows');
   });
 
   it('renders reference values and hides rows for manual filters', () => {
