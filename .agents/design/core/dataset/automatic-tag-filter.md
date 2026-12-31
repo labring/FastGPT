@@ -10,7 +10,7 @@
 - `formatCollectionFilterMatchParam` 对生效的自动值保留 JSON 字符串（含内嵌 `collectionFilterModelId`），对 `open: false` 返回 `undefined`。
 - `collectionFilterModelId` 是工作流 `datasetSearchNode` 的「标签模型」输入（`workflowSystemModelSlots` 的 `collection_filter` 槽位，`defaultWhenEmpty: false`）；应用/Agent 复用主模型，模型 ID 写入 `agent_datasetParams.collectionFilterModelId` 或内嵌进自动 marker。
 - 多轮工具 `systemTool-agentic-search` 的 `collectionFilterMatch` 为 `hidden` 字符串入参；`collectionFilterModelId` 只内嵌在 marker 中，不写入工具 `config` 顶层或 `inputs`。
-- DAL 读契约：`DatasetCollectionTagV2Repo.listForCatalog`（可选能力，仅 Mongo 实现）返回 `{ rows, exceeded }`。`rows` 为解析后的标签定义行（最多 `limit` 行），`exceeded` 在解析之前按原始行数判定（原始行数超过 `limit` 即为 true），脏行不会占用超限判定的额度；调用方按 `exceeded` 直接降级为无过滤，不再依赖解析后的行数长度。
+- DAL 读契约：`DatasetCollectionTagV2Repo.listForCatalog`（可选能力，仅 Mongo 实现）返回 `{ rows, exceeded }`。`rows` 为解析后的标签定义行（最多 `limit` 行），`exceeded` 在解析之前按原始行数判定（原始行数超过 `limit` 即为 true）：脏行同样占用读取额度并计入原始行数，解析后不进入 `rows`；调用方按 `exceeded` 直接降级为无过滤，不再依赖解析后的行数长度。全量回退路径（`listByDataset`）只能按解析后的数量判断，可能低估原始规模。
 
 ## 2. 抽取模块
 

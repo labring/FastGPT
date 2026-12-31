@@ -131,7 +131,8 @@ export type ListDatasetCollectionTagsV2ByDatasetInput = {
 /**
  * 受限目录读取结果。
  * `rows` 为解析后的标签定义行（最多 `limit` 行）；
- * `exceeded` 由实现在解析之前按原始行数判定：脏行不会占用超限判定的额度，
+ * `exceeded` 由实现在解析之前按原始行数判定：脏行同样占用读取额度并计入原始行数，
+ * 解析后不进入 `rows`；
  * 原始行数已超过 `limit` 时为 true，调用方据此直接降级为无过滤。
  * 空作用域与非法 ID 返回 `{ rows: [], exceeded: false }`。
  */

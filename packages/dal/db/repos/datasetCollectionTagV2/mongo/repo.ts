@@ -181,7 +181,7 @@ export class MongoDatasetCollectionTagV2Repository
 
   /**
    * 按行数与选项规模限制读取标签目录：读取量在仓储端即被截断，
-   * 超限信号在解析之前按原始行数判定，脏行不会占用超限判定的额度。
+   * 超限信号在解析之前按原始行数判定：脏行同样占用读取额度并计入原始行数，解析后不进入 `rows`。
    */
   async listForCatalog({
     teamId,
