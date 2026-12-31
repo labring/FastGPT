@@ -207,7 +207,7 @@ describe('form2AppWorkflow model reference', () => {
     );
   });
 
-  it('leaves the tag filter model empty for legacy apps that only persist the model name', () => {
+  it('writes the legacy main model name into the tag filter model name channel', () => {
     const form = getFormWithDataset();
     form.aiSettings.model = 'legacy-model';
 
@@ -215,14 +215,18 @@ describe('form2AppWorkflow model reference', () => {
       (node) => node.inputs
     );
 
+    // 旧名主模型走标签模型的旧名通道，稳定 ID 通道留空：引用不再依赖控件类型推断。
     expect(inputs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          key: NodeInputKeyEnum.collectionFilterModelId,
-          value: undefined
+          key: NodeInputKeyEnum.collectionFilterModel,
+          value: 'legacy-model'
         })
       ])
     );
+    expect(
+      inputs.filter((input) => input.key === NodeInputKeyEnum.collectionFilterModelId)
+    ).toEqual([]);
   });
 
   it('saves a structured filter marker and round-trips conditions without a form version', () => {

@@ -632,14 +632,30 @@ export function form2AppWorkflow(
           description: i18nT('workflow:tag_filter_description'),
           value: formData.dataset.collectionFilterMatch
         },
-        {
-          // 自动过滤复用 AI 配置中的大模型
-          key: NodeInputKeyEnum.collectionFilterModelId,
-          renderTypeList: [FlowNodeInputTypeEnum.hidden],
-          label: '',
-          valueType: WorkflowIOValueTypeEnum.string,
-          value: formData.aiSettings.modelId
-        },
+        // 自动过滤复用 AI 配置中的大模型：表单转图时把主模型引用显式写入标签模型槽位，
+        // 稳定 ID 与旧名各占一个通道，预检与发布共用这份引用，不再从控件类型猜来源。
+        ...(formData.aiSettings.modelId
+          ? [
+              {
+                key: NodeInputKeyEnum.collectionFilterModelId,
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                label: '',
+                valueType: WorkflowIOValueTypeEnum.string,
+                value: formData.aiSettings.modelId
+              }
+            ]
+          : []),
+        ...(!formData.aiSettings.modelId && formData.aiSettings.model
+          ? [
+              {
+                key: NodeInputKeyEnum.collectionFilterModel,
+                renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                label: '',
+                valueType: WorkflowIOValueTypeEnum.string,
+                value: formData.aiSettings.model
+              }
+            ]
+          : []),
         {
           ...Input_Template_UserChatInput,
           key: NodeInputKeyEnum.datasetSearchInput,

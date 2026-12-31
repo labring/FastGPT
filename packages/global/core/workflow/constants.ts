@@ -212,6 +212,8 @@ export enum NodeInputKeyEnum {
   collectionFilterVersion = 'collectionFilterVersion',
   collectionFilterMatch = 'collectionFilterMatch',
   collectionFilterModelId = 'collectionFilterModelId',
+  /** 标签过滤模型的旧名通道：表单应用写入主模型旧名，与稳定 ID 槽位成对解析。 */
+  collectionFilterModel = 'collectionFilterModel',
   authTmbId = 'authTmbId',
 
   // concat dataset

@@ -31,8 +31,9 @@ export const workflowSystemModelSlots = [
     defaultWhenEmpty: true
   },
   {
-    // 自动标签过滤模型无 legacy 名称字段，仅在标签过滤切换到自动模式时启用。
-    legacyKey: undefined,
+    // 自动标签过滤模型仅在标签过滤切换到自动模式时启用；表单应用把主模型引用写入本槽位
+    // （稳定 ID 与旧名各占一个通道），工作流检索节点上仍由用户独立选择。
+    legacyKey: NodeInputKeyEnum.collectionFilterModel,
     modelIdKey: NodeInputKeyEnum.collectionFilterModelId,
     label: i18nT('workflow:collection_filter_model'),
     type: ModelTypeEnum.llm,

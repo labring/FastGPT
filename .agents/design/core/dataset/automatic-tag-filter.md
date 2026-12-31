@@ -8,7 +8,7 @@
 - 沿用 `collectionFilterMatch` 三态：关闭 `undefined`（或 `{ logic: 'AND', mode: 'auto', conditions: [], open: false }`）；手动为既有结构化值/旧版字符串/变量引用；自动为 `{ logic: 'AND', mode: 'auto', conditions: [] }`（可带 `open`）。
 - `isActiveAutoDatasetTagFilterValue`（`mode === 'auto' && open !== false`，兼容对象与 JSON 字符串）用于 dispatch、模型槽位校验、资源收集与前端 modelData；`isAutoDatasetTagFilterValue` 仅表示带自动模式标记。
 - `formatCollectionFilterMatchParam` 对生效的自动值保留 JSON 字符串（含内嵌 `collectionFilterModelId`），对 `open: false` 返回 `undefined`。
-- `collectionFilterModelId` 只作为工作流 `datasetSearchNode` 的「标签模型」输入存在（`workflowSystemModelSlots` 的 `collection_filter` 槽位，`defaultWhenEmpty: false`）；Agent 复用主模型，知识库参数内不再维护该槽位（`workflowDatasetParamModelSlots` 只含重排与问题优化），运行时直接取主模型 `llmModel`；表单应用的标签过滤模型由隐藏输入派生（不是用户可选的模型选择器），缺省时按同一主模型引用解析（旧名 `aiModel` 同样按系统模型名称解析），服务端 `formatModels` 与前端 `checkWorkflowModels` 口径一致，不再要求选择没有入口的模型；工作流检索节点上用户可选的模型槽位仍需显式选择。
+- `collectionFilterModelId` 只作为工作流 `datasetSearchNode` 的「标签模型」输入存在（`workflowSystemModelSlots` 的 `collection_filter` 槽位，`defaultWhenEmpty: false`），并以 `collectionFilterModel` 作为旧名通道（与重排、问题优化槽位同一套「稳定 ID + 旧名」解析）；Agent 复用主模型，知识库参数内不再维护该槽位（`workflowDatasetParamModelSlots` 只含重排与问题优化），运行时直接取主模型 `llmModel`；表单应用在表单转图时把主模型引用显式写入该槽位（稳定 ID 写 `collectionFilterModelId`，只有旧名时写 `collectionFilterModel`），聊天图与沙箱工具图共用同一份引用，前端预检与服务端 `formatModels` 口径一致，不再从模板合并后的控件类型猜来源，也不要求选择没有入口的模型；工作流检索节点上用户可选的模型槽位仍需显式选择。
 - 多轮工具 `systemTool-agentic-search` 的 `collectionFilterMatch` 为 `hidden` 字符串入参；`collectionFilterModelId` 只内嵌在 marker 中，不写入工具 `config` 顶层或 `inputs`。
 - DAL 读契约：`DatasetCollectionTagV2Repo.listForCatalog`（可选能力，仅 Mongo 实现）返回 `{ rows, exceeded }`。`rows` 为解析后的标签定义行（最多 `limit` 行），`exceeded` 在解析之前按原始行数判定（原始行数超过 `limit` 即为 true）：脏行同样占用读取额度并计入原始行数，解析后不进入 `rows`；调用方按 `exceeded` 直接降级为无过滤，不再依赖解析后的行数长度。全量回退路径（`listByDataset`）只能按解析后的数量判断，可能低估原始规模。
 
@@ -33,12 +33,12 @@
 - `DatasetParamsModal` 三态选择；应用/Agent 及 Agent 节点内联弹窗使用 `workflow:tag_filter_auto_tip_no_model`，工作流节点卡片与搜索参数弹窗使用 `workflow:tag_filter_auto_tip`（四语言文案与产品补丁一致，原 `tag_filter_auto_tip_agent` 已移除）。
 - `WholeResponseContent` 读取 `collectionFilterMatch ?? toolRes.collectionFilterMatch`；`Row` 支持 `labelRight`，耗时位于「自动生成标签过滤条件」标题行右侧；`TagFilterConditions` 外层复用 `responseRowValueBoxStyles`，与其它字段值框同款；文案 `chat:auto_generated_tag_filter` =「自动生成标签过滤条件」。
 - 日志条件行逐行校验：除标签/字段与操作符外，取值形态按标签类型判定（与抽取层 `normalizeConditionValue` 同口径）——number 只接受有限数字或非空数值字符串，datetime 只接受有限数字或可解析日期字符串，array 接受非空字符串列表（元素逐个校验）或单个非空字符串，string 与未知类型只接受非空字符串；对象值、数组越界值与缺值的有值操作符整行跳过（不再渲染 `[object Object]`、越界数组或空行），无值操作符（`$empty`/`$notEmpty`）与引用行保留。
-- 知识库变动后的条件裁剪（`pruneTagFilterConditions` 与 `useDatasetTagFilterPrune`）跳过自动模式：`mode === 'auto'` 的值原样返回（自动过滤的条件恒为空，检索时按用户问题生成），空知识库时不再注入空手动行，也不再产生二次写回。
+- 知识库变动后的条件裁剪（`pruneTagFilterConditions` 与 `useDatasetTagFilterPrune`）跳过自动模式：`mode === 'auto'` 的值原样返回（自动过滤的条件恒为空，检索时按用户问题生成），空知识库时不再注入空手动行，也不再产生二次写回。共享裁剪入口是自动模式的唯一判定点，Hook 不再重复判断，避免同一语义在两处分叉。
 - 原生 `$eq` 文案为「等于」；原生多轮工具清单未暴露 `collectionFilterMatch` 控件。
 
 ## 5. 测试与验证结果
 
-- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（17）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（3）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（22）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（31）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（47）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
+- 新增/更新并通过的测试：`packages/service/test/core/ai/functions/metadataFilter.test.ts`（17）、`packages/global/test/core/dataset/search/tagFilter.test.ts`（15）、`packages/global/test/common/workflow/model.format.test.ts`（3）、`packages/service/test/core/workflow/dispatch/ai/agent/sub/dataset.test.ts`（22）、`packages/service/test/core/workflow/dispatch/dataset/search.test.ts`（31）、`packages/dal/test/db/repos/datasetCollectionTagV2/repo.contract.test.ts`（16）、`packages/workflow-core/test/validation/model.test.ts`（47）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/utils.test.ts`（25）、`projects/app/test/pageComponents/app/detail/Edit/SimpleApp/tagFilterModelReference.test.ts`（5）、`projects/app/test/components/core/chat/components/WholeResponseModal/WholeResponseContent.test.ts`（8）。
 - 门禁：`pnpm lint:diff --base upstream/main`（0 error / 0 warning）、`pnpm typecheck:test --diff upstream/main`（exit 0）、`pnpm --dir packages/workflow-core typecheck`（exit 0）、`pnpm --dir projects/app typecheck`（exit 0）、`pnpm --dir packages/dal typecheck`（exit 0）。
 
 ## 6. 已知限制
@@ -47,4 +47,4 @@
 2. 插件边界（agent-builder 的 assistant/agentic 路由）自动抽取未接入引擎 `usagePush`；引擎内两个 dispatch 路径已计费。
 3. 抽取调用未设置独立短超时，沿用 `createLLMResponse` 默认超时。
 5. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行在解析阶段已被跳过，回退路径的计数可能低估原始规模；适配时需在 OB 实现里同样补齐 `{ rows, exceeded }` 并恢复相同边界测试。建议按 P1 排入 `needs-oceanbase-adapt`。
-4. 旧版简易应用只持久化主模型名称（`aiSettings.model`）：标签过滤模型按同一主模型引用解析，旧名同样按系统模型名称解析；名称无法解析时仍需在模型选择器重新指定主模型。
+4. 旧版简易应用只持久化主模型名称（`aiSettings.model`）：表单转图把旧名写入标签模型的旧名通道，旧名同样按系统模型名称解析；名称无法解析时仍需在模型选择器重新指定主模型。本次改动前保存的存量图（只有隐藏的 `collectionFilterModelId` 输入）继续按存量隐藏控件判定派生，读取主模型引用时兼容沙箱工具图的 `toolCall` 节点。
