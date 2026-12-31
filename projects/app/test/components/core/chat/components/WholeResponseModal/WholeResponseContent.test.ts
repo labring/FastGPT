@@ -55,7 +55,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
           { tag: '评分', tagType: 'number', op: '$gt', value: 9 }
         ]
       }
-    } as ChatHistoryItemResType);
+    });
 
     expect(html).toContain('自动生成标签过滤条件');
     expect(html).toContain('物料编码');
@@ -82,8 +82,8 @@ describe('WholeResponseContent automatic tag filter log', () => {
           filterTime: 0.45,
           conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
         }
-      } as ChatHistoryItemResType['toolRes']
-    } as ChatHistoryItemResType);
+      }
+    });
 
     expect(html).toContain('自动生成标签过滤条件');
     expect(html).toContain('文档类型');
@@ -91,6 +91,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
   });
 
   it('hides the automatic filter block when the tool response conditions are not an array', () => {
+    // 工具响应是未知结构：非法结构不再让整份详情渲染失败，其余详情照常展示。
     const toolModule = {
       ...baseModule,
       moduleType: FlowNodeTypeEnum.tool,
@@ -102,9 +103,8 @@ describe('WholeResponseContent automatic tag filter log', () => {
           conditions: '[]'
         }
       }
-    } as ChatHistoryItemResType;
+    };
 
-    // 结构非法的工具输出不再让整份详情渲染失败，其余详情照常展示。
     expect(() => renderContent(toolModule)).not.toThrow();
     const html = renderContent(toolModule);
     expect(html).not.toContain('自动生成标签过滤条件');
@@ -126,7 +126,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
           ]
         }
       }
-    } as ChatHistoryItemResType);
+    });
 
     // 合法行照常渲染，非法行只隐藏自身。
     expect(html).toContain('物料编码');
@@ -138,16 +138,20 @@ describe('WholeResponseContent automatic tag filter log', () => {
   it('hides invalid condition objects and keeps the value column aligned', () => {
     const html = renderContent({
       ...baseModule,
-      collectionFilterMatch: {
-        logic: 'AND',
-        mode: 'auto',
-        conditions: [
-          { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
-          { invalid: true },
-          { tag: '状态', tagType: 'string', op: '$empty' }
-        ]
+      moduleType: FlowNodeTypeEnum.tool,
+      moduleName: 'Agentic Search',
+      toolRes: {
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: [
+            { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+            { invalid: true },
+            { tag: '状态', tagType: 'string', op: '$empty' }
+          ]
+        }
       }
-    } as ChatHistoryItemResType);
+    });
 
     // 合法行照常渲染；形如 { invalid: true } 的对象不构成条件，不产生多余行。
     expect(html).toContain('物料编码');
@@ -155,6 +159,55 @@ describe('WholeResponseContent automatic tag filter log', () => {
     expect(html).toContain('状态');
     expect(html).not.toContain('[object Object]');
     expect(html.match(/core-chat-components-whole-response-modal-tag-filter-row/g)).toHaveLength(2);
+  });
+
+  it('hides rows whose value cannot be displayed and keeps the valid rows', () => {
+    // 普通日志：对象值与缺值的有值操作符整行跳过，无值操作符保留。
+    const html = renderContent({
+      ...baseModule,
+      collectionFilterMatch: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [
+          { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+          { tag: '对象值', tagType: 'string', op: '$eq', value: { nested: 1 } },
+          { tag: '缺值', tagType: 'string', op: '$eq' },
+          { tag: '状态', tagType: 'string', op: '$empty' }
+        ]
+      }
+    });
+
+    expect(html).toContain('物料编码');
+    expect(html).toContain('A-1001');
+    expect(html).toContain('状态');
+    expect(html).not.toContain('[object Object]');
+    expect(html).not.toContain('对象值');
+    expect(html).not.toContain('缺值');
+    expect(html.match(/core-chat-components-whole-response-modal-tag-filter-row/g)).toHaveLength(2);
+
+    // 工具详情走同一解析入口，非法值同样被跳过。
+    const toolHtml = renderContent({
+      ...baseModule,
+      moduleType: FlowNodeTypeEnum.tool,
+      moduleName: 'Agentic Search',
+      toolRes: {
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: [
+            { tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' },
+            { tag: '对象值', tagType: 'string', op: '$eq', value: { nested: 1 } },
+            { tag: '缺值', tagType: 'string', op: '$eq' }
+          ]
+        }
+      }
+    });
+
+    expect(toolHtml).toContain('物料编码');
+    expect(toolHtml).not.toContain('[object Object]');
+    expect(
+      toolHtml.match(/core-chat-components-whole-response-modal-tag-filter-row/g)
+    ).toHaveLength(1);
   });
 
   it('renders reference values and hides rows for manual filters', () => {
@@ -168,7 +221,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
           { tag: '状态', tagType: 'string', op: '$empty' }
         ]
       }
-    } as ChatHistoryItemResType);
+    });
     expect(referenceHtml).toContain('输入值');
     expect(referenceHtml).toContain('OR');
 
@@ -178,7 +231,7 @@ describe('WholeResponseContent automatic tag filter log', () => {
         logic: 'AND',
         conditions: [{ tag: '物料编码', tagType: 'string', op: '$eq', value: 'A-1001' }]
       }
-    } as ChatHistoryItemResType);
+    });
     expect(manualHtml).not.toContain('自动生成标签过滤');
   });
 });

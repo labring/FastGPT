@@ -15,8 +15,6 @@ import {
   formatCollectionFilterMatchParam,
   getNextDatasetTagFilterValue,
   getTagFilterOpsByCondition,
-  isActiveAutoDatasetTagFilterValue,
-  isAutoDatasetTagFilterValue,
   intersectWorkflowTagOptions,
   isDatasetTagFilterOpen,
   isWorkflowTagFilterTagType,
@@ -27,6 +25,11 @@ import {
   resolveDatasetTagFilterVersion,
   serializeDatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
+// 自动过滤判定函数的定义文件是 normalizer，按定义文件引入而不是聚合入口。
+import {
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 
 describe('dataset tag filter version', () => {
   it('uses structured only when explicitly marked and does not infer from the filter value', () => {

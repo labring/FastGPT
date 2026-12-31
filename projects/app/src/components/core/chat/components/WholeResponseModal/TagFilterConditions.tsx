@@ -3,7 +3,11 @@ import { Box } from '@chakra-ui/react';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { z } from 'zod';
-import { DatasetTagFilterLogicEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTagTypeEnum,
+  DatasetTagFilterFieldEnum,
+  DatasetTagFilterLogicEnum
+} from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetTagFilterConditionSchema,
   DatasetTagFilterValueSchema,
@@ -31,15 +35,90 @@ export type ParsedAutoTagFilterValue = {
   filterTime?: number;
 };
 
+/** 可展示的标量值：非空字符串、有限数字与布尔值。对象与空串无法展示。 */
+const isDisplayableScalar = (value: unknown): value is string | number | boolean => {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value);
+  return typeof value === 'boolean';
+};
+
+/** 时间取值：有限数字或可解析的日期字符串。 */
+const isDisplayableDatetimeValue = (value: unknown): boolean => {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') {
+    return value.trim().length > 0 && !Number.isNaN(Date.parse(value.trim()));
+  }
+  return false;
+};
+
+/** 集合 ID 取值：非空 ID 列表或 ID 字符串。 */
+const isDisplayableCollectionIdValue = (value: unknown): boolean => {
+  if (Array.isArray(value)) {
+    return (
+      value.length > 0 && value.every((item) => typeof item === 'string' && item.trim().length > 0)
+    );
+  }
+  return typeof value === 'string' && value.trim().length > 0;
+};
+
 /**
- * 日志侧可展示的条件行：必须能定位到标签或文件属性字段，且操作符在该字段/标签类型的支持集合内。
- * 形如 { invalid: true } 的对象、缺少操作符或使用未知操作符的行都不展示。
+ * 按标签类型校验值：数字与时间标签必须落在各自取值域内，字符串与数组标签接受可展示标量。
+ * 数组值逐个元素检查，任一元素不可展示则整行不可展示。
+ */
+const isDisplayableTagValue = (tagType: string | undefined, value: unknown): boolean => {
+  if (tagType === DatasetCollectionTagTypeEnum.number) {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (typeof value === 'string') {
+      return value.trim().length > 0 && Number.isFinite(Number(value));
+    }
+    return false;
+  }
+  if (tagType === DatasetCollectionTagTypeEnum.datetime) {
+    return isDisplayableDatetimeValue(value);
+  }
+  return isDisplayableScalar(value);
+};
+
+/**
+ * 条件行的值是否可展示：对象值与缺值的有值操作符都不可展示，
+ * 无值操作符（$empty / $notEmpty）与引用行保留原样展示。
+ */
+const isDisplayableConditionValue = (condition: DatasetTagFilterCondition): boolean => {
+  // 引用行：值由变量解析，日志只展示占位文案，不在此处校验取值。
+  if (condition.valueMode === 'reference') return true;
+  // 无值操作符：本身不需要值。
+  if (isTagFilterOpWithoutValue(condition.op || '')) return true;
+
+  const { value, tagType, field } = condition;
+  // 有值操作符缺值：无法展示，整行跳过而不是留下空行。
+  if (value === undefined || value === null) return false;
+
+  // 文件属性字段：按各自的取值域校验。
+  if (field === DatasetTagFilterFieldEnum.createTime) {
+    return isDisplayableDatetimeValue(value);
+  }
+  if (field === DatasetTagFilterFieldEnum.collectionId) {
+    return isDisplayableCollectionIdValue(value);
+  }
+
+  // 数组值逐个元素检查。
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every((item) => isDisplayableScalar(item));
+  }
+  return isDisplayableTagValue(tagType, value);
+};
+
+/**
+ * 日志侧可展示的条件行：必须能定位到标签或文件属性字段，操作符在该字段/标签类型的支持集合内，
+ * 且值可展示。形如 { invalid: true } 的对象、缺少操作符、使用未知操作符或值不可展示的行都不展示。
  */
 const isDisplayableCondition = (condition: DatasetTagFilterCondition): boolean => {
   const hasTag = typeof condition.tag === 'string' && condition.tag.trim().length > 0;
   if (!hasTag && !isTagFilterAttributeField(condition.field)) return false;
   if (!condition.op) return false;
-  return getTagFilterOpsByCondition(condition).some((item) => item.value === condition.op);
+  if (!getTagFilterOpsByCondition(condition).some((item) => item.value === condition.op))
+    return false;
+  return isDisplayableConditionValue(condition);
 };
 
 /**
