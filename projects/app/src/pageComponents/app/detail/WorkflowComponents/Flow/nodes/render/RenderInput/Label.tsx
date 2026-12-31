@@ -23,12 +23,12 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getToolInputDisplayRenderTypeList } from '@fastgpt/global/core/app/formEdit/utils';
 import { getHandleId, getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { DatasetTagFilterLogicEnum } from '@fastgpt/global/core/dataset/constants';
+import { createEmptyTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
-  createEmptyTagFilterValue,
   getNextDatasetTagFilterValue,
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 import type { WorkflowCommand, WorkflowNodeData } from '@fastgpt/global/core/workflow/editor/types';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
@@ -73,12 +73,17 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
     value: undefined
   });
   const manualFilterKey = `${nodeId}:${input.key}`;
-  // 旧版节点升级前不开放新模式：自动过滤与变量引用都依赖新版结构化过滤值，
-  // 提前切换会清空原过滤条件，且版本仍是 legacy，自动抽取不会运行。
+  // 旧版节点升级前只保留旧编辑器与升级操作：
+  // 自动过滤与变量引用都依赖新版结构化过滤值，提前切换会清空原过滤条件；
+  // 关闭态同样会把手写 JSON 覆盖成空值，因此升级前不提供关闭入口。
   const legacyUnsupportedRenderTypes = useMemo(
     () =>
       isLegacyTagFilter
-        ? [FlowNodeInputTypeEnum.datasetTagFilterAuto, FlowNodeInputTypeEnum.reference]
+        ? [
+            FlowNodeInputTypeEnum.datasetTagFilterAuto,
+            FlowNodeInputTypeEnum.reference,
+            FlowNodeInputTypeEnum.off
+          ]
         : [],
     [isLegacyTagFilter]
   );

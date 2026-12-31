@@ -117,7 +117,8 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
         hasExternalDataset={hasExternalDataset}
         usingExtensionQuery={data.datasetSearchUsingExtensionQuery}
         queryExtensionModel={data.datasetSearchExtensionModelId}
-        showTagFilter={!!feConfigs?.isPlus}
+        // 旧版节点的过滤值由旧编辑器维护，摘要不展示三态（避免把有效旧值显示成关闭）。
+        showTagFilter={!!feConfigs?.isPlus && !isLegacyTagFilter}
         collectionFilterMatch={data.collectionFilterMatch}
       />
 
