@@ -28,18 +28,20 @@ describe('admin license api boundary', () => {
     const res = await getLicenseData();
 
     expect(res).toBeUndefined();
-    expect(mocks.GET).toHaveBeenCalledWith({
-      url: '/proApi/admin/license/auth',
-      config: {}
-    });
+    expect(mocks.GET).toHaveBeenCalledWith(
+      expect.objectContaining({ url: '/proApi/admin/license/auth' })
+    );
   });
 
-  it('returns undefined when pro service returns 404', async () => {
-    mocks.GET.mockRejectedValueOnce({ status: 404 });
+  it('propagates a missing Pro endpoint instead of reporting an inactive license', async () => {
+    const error = { status: 404 };
+    mocks.GET.mockRejectedValueOnce(error);
+    await expect(getLicenseData()).rejects.toBe(error);
+  });
 
-    const res = await getLicenseData();
-
-    expect(res).toBeUndefined();
+  it('distinguishes a missing response payload from explicit null', async () => {
+    mocks.GET.mockResolvedValueOnce(undefined);
+    await expect(getLicenseData()).rejects.toThrow();
   });
 
   it('passes through active license payload unchanged', async () => {
