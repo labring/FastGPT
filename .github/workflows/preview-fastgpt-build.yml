@@ -12,23 +12,21 @@ concurrency:
   group: >-
     ${{
       (github.event_name == 'pull_request' &&
-        github.event.action == 'closed' &&
-        github.event.pull_request.merged &&
-        format('preview-fastgpt-build-{0}', github.event.pull_request.number)) ||
-      (github.event_name == 'pull_request' &&
-        ((github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
-         (github.event.action != 'closed' && github.event.action != 'labeled' &&
+        (github.event.action == 'synchronize' ||
+         (github.event.action == 'closed' && github.event.pull_request.merged) ||
+         (github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         ((github.event.action == 'opened' || github.event.action == 'reopened') &&
           contains(github.event.pull_request.labels.*.name, 'qa:wait'))) &&
         format('preview-fastgpt-build-{0}', github.event.pull_request.number)) ||
       (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
         github.event.comment.user.type != 'Bot' &&
-        github.event.comment.body == '/preview' &&
+        (github.event.comment.body == '/preview' || github.event.comment.body == '/preview push') &&
         format('preview-fastgpt-build-{0}', github.event.issue.number)) ||
       format('preview-fastgpt-build-noop-{0}', github.run_id)
     }}
-  # 同一提交的标签和评论等待已有构建结束。只有更新提交和合入才中止构建。
+  # 更新提交和合入都要取消旧任务，是否开始新构建由 detect_changes 独立判断。
   cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:

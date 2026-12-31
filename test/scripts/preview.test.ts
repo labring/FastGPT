@@ -156,6 +156,74 @@ function preview(files = ['projects/app/a.ts'], event = 'issue_comment') {
   };
 }
 
+// 在事件样例上直接求值工作流中的分组、取消与启动条件。仅适配这两个工作流使用的表达式。
+function route(spec: typeof build, event: Record<string, unknown>) {
+  const github = {
+    event_name: event.comment
+      ? 'issue_comment'
+      : spec.on.pull_request
+        ? 'pull_request'
+        : 'pull_request_target',
+    event,
+    run_id: 42
+  };
+  const evaluate = (expression: string) => {
+    const source = expression
+      .replace(/^\$\{\{|\}\}$/g, '')
+      .replaceAll('labels.*.name', 'labels.map(label => label.name)');
+    return new Function('github', 'contains', 'fromJSON', 'format', 'return (' + source + ')')(
+      github,
+      (values: string[], value: string) => values.includes(value),
+      JSON.parse,
+      (template: string, id: number) => template.replace('{0}', String(id))
+    );
+  };
+  return {
+    group: evaluate(spec.concurrency.group),
+    cancel: evaluate(spec.concurrency['cancel-in-progress']),
+    detect: Boolean(evaluate(spec.jobs.detect_changes.if))
+  };
+}
+
+describe('preview event routing', () => {
+  const issue = { number: 7, pull_request: {} };
+  const comment = (body: string) => ({ action: 'created', issue, comment: { ...command, body } });
+  const pull_request = { number: 7, author_association: 'MEMBER', labels: [] };
+  const label = { name: 'qa:wait' };
+  it.each([build, pro])('cancels a manual build on an unlabeled update in $name', (spec) => {
+    const manual = route(spec, comment('/preview'));
+    const { group } = manual;
+    expect(manual).toMatchObject({ cancel: false, detect: true });
+    expect((spec.on.pull_request ?? spec.on.pull_request_target).paths).toBeUndefined();
+    expect(route(spec, { action: 'synchronize', pull_request })).toEqual({
+      group,
+      cancel: true,
+      detect: false
+    });
+    expect(
+      route(spec, { action: 'synchronize', pull_request: { ...pull_request, labels: [label] } })
+    ).toEqual({ group, cancel: true, detect: true });
+    expect(
+      route(spec, { action: 'closed', pull_request: { ...pull_request, merged: true } })
+    ).toEqual({ group, cancel: true, detect: false });
+    expect(route(spec, { action: 'labeled', label, pull_request })).toEqual({
+      group,
+      cancel: false,
+      detect: true
+    });
+    const unrelated = route(spec, comment('/preview status'));
+    expect(unrelated.group).not.toBe(group);
+    expect(unrelated.detect).toBe(false);
+  });
+  it('queues a manual push behind QA only for FastGPT', () => {
+    const qa = route(build, { action: 'labeled', label, pull_request });
+    expect(route(build, comment('/preview push'))).toEqual(qa);
+    expect(route(pro, comment('/preview push')).group).not.toBe(
+      route(pro, comment('/preview')).group
+    );
+  });
+});
+
 describe('preview image handoff', () => {
   it('builds on first request and publishes the new image', async () => {
     const flow = preview();
@@ -211,12 +279,6 @@ describe('preview image handoff', () => {
   it.each(['issue_comment', 'pull_request'])(
     'publishes once for an external PR when %s arrives first',
     async (first) => {
-      for (const spec of [build, pro]) {
-        const cancel = spec.concurrency['cancel-in-progress'];
-        expect(cancel).toContain("github.event.action == 'synchronize'");
-        expect(cancel).toContain("github.event.action == 'closed'");
-        expect(cancel).not.toContain('labeled');
-      }
       const second = first === 'pull_request' ? 'issue_comment' : 'pull_request';
       const initial = preview(undefined, first);
       const queued = preview(undefined, second);
@@ -263,11 +325,6 @@ describe('preview image handoff', () => {
       expect(step.if).toContain("steps.guard.outputs.publish == 'true'");
   });
   it('excludes unrelated commands before enqueueing', async () => {
-    for (const spec of [build, pro]) {
-      expect(spec.concurrency.group).toContain("github.event.comment.body == '/preview'");
-      expect(spec.jobs.detect_changes.if).toContain("github.event.comment.body == '/preview'");
-    }
-    expect(build.jobs.detect_changes.if).toContain("github.event.comment.body == '/preview push'");
     expect(push.on.issue_comment).toBeUndefined();
     const flow = preview();
     flow.comment.body = '/preview status';

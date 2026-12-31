@@ -4,20 +4,7 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, labeled, closed]
     branches: ['*']
-    paths:
-      - 'pro'
-      - 'pro/**'
-      - 'packages/**'
-      - 'sdk/**'
-      - 'cli/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'tsconfig.json'
-      - '.npmrc'
-      - 'turbo.json'
-      - '.gitmodules'
-      - '.github/workflows/preview-pro.yml'
+    # 即使新提交撤回了最后一个 Pro 相关变更，也要能取消旧构建。路径筛选统一由 Inspect PR files 执行。
   issue_comment:
     types: [created]
 
@@ -25,13 +12,11 @@ concurrency:
   group: >-
     ${{
       (github.event_name == 'pull_request_target' &&
-        github.event.action == 'closed' &&
-        github.event.pull_request.merged &&
-        format('preview-pro-{0}', github.event.pull_request.number)) ||
-      (github.event_name == 'pull_request_target' &&
         contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) &&
-        ((github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
-         (github.event.action != 'closed' && github.event.action != 'labeled' &&
+        (github.event.action == 'synchronize' ||
+         (github.event.action == 'closed' && github.event.pull_request.merged) ||
+         (github.event.action == 'labeled' && github.event.label.name == 'qa:wait') ||
+         ((github.event.action == 'opened' || github.event.action == 'reopened') &&
           contains(github.event.pull_request.labels.*.name, 'qa:wait'))) &&
         format('preview-pro-{0}', github.event.pull_request.number)) ||
       (github.event_name == 'issue_comment' &&
@@ -42,7 +27,7 @@ concurrency:
         format('preview-pro-{0}', github.event.issue.number)) ||
       format('preview-pro-noop-{0}', github.run_id)
     }}
-  # 同一提交的标签和评论等待已有构建结束。只有更新提交和合入才中止构建。
+  # 更新提交和合入都要取消旧任务，是否开始新构建由 detect_changes 独立判断。
   cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'closed' }}
 
 permissions:
