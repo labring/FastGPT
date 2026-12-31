@@ -97,9 +97,6 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
   try {
     const entries = await resolveBatchDownloadEntries({ toolIds, type });
     if (abortContext.signal.aborted || res.destroyed) {
-      if (!res.destroyed) {
-        res.destroy?.();
-      }
       return;
     }
 
@@ -108,9 +105,6 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
     firstStreamGuard = guardReadableBeforeConsume(firstStream);
     if (abortContext.signal.aborted || res.destroyed) {
       firstStreamGuard.destroySafely();
-      if (!res.destroyed) {
-        res.destroy?.();
-      }
       return;
     }
     const earlyFirstStreamError = firstStreamGuard.getEarlyError();
@@ -123,9 +117,6 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
       await increaseDownloadCount(entry.toolId, entry.type);
       if (abortContext.signal.aborted || res.destroyed) {
         firstStreamGuard.destroySafely();
-        if (!res.destroyed) {
-          res.destroy?.();
-        }
         return;
       }
       const earlyDuringCountError = firstStreamGuard.getEarlyError();
@@ -160,9 +151,6 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
     firstStreamGuard?.destroySafely();
 
     if (abortContext.signal.aborted || res.destroyed) {
-      if (!res.destroyed) {
-        res.destroy?.();
-      }
       return;
     }
 
@@ -180,6 +168,10 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
       res.destroy?.(error instanceof Error ? error : undefined);
     }
   } finally {
+    // 客户端已中止且响应尚未销毁时统一收口销毁，防止外层 NextAPI 补写 200 JSON。
+    if (abortContext.signal.aborted && !res.destroyed) {
+      res.destroy?.();
+    }
     abortContext.cleanup();
   }
 }

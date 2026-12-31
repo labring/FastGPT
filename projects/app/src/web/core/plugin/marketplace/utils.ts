@@ -1,4 +1,10 @@
-import { ToastHandledError, getErrText, getErrorMessage } from '@fastgpt/global/common/error/utils';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import {
+  ToastHandledError,
+  UserError,
+  getErrText,
+  getErrorMessage
+} from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -314,10 +320,88 @@ export type TeamPluginInstallBatch = InstallTeamPluginFromUrlBodyType & {
 
 export type BatchInstallExecutionResult = {
   failed: BatchUpdateFailure[];
+  unknownToolIds: string[];
   unexecutedToolIds: string[];
   confirmedSuccessCount: number;
   needsRefresh: boolean;
   errorReason?: string;
+};
+
+/**
+ * 依据权威业务信号区分明确拒绝与回执未知异常（普通 5xx、超时、断连等）。
+ */
+export const isDefinitePluginInstallRejection = (error: unknown): boolean => {
+  if (parseTeamInstallFailure(error)) return true;
+  if (error instanceof UserError) return true;
+  if (typeof error !== 'object' || error === null) return false;
+
+  if (
+    'errorType' in error &&
+    (error.errorType === 'UserError' || error.errorType === 'UserConfigError')
+  ) {
+    return true;
+  }
+  if (
+    'statusText' in error &&
+    typeof error.statusText === 'string' &&
+    Object.hasOwn(ERROR_RESPONSE, error.statusText)
+  ) {
+    return true;
+  }
+  if (
+    'code' in error &&
+    typeof error.code === 'number' &&
+    error.code >= 400 &&
+    error.code < 500 &&
+    error.code !== 408 &&
+    error.code !== 429
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * 按类型、ID、目标版本与目标 ETag 正向核对回执未知的插件是否已落库。
+ * 目标提供 ETag 时，回读缺失/为空/不匹配均保持未确认，禁止从「无可用更新」推断成功。
+ */
+export const reconcileUnknownBatchTools = ({
+  targetTools,
+  tab,
+  unknownToolIds,
+  refreshedList
+}: {
+  targetTools: readonly ToolCardItemType[];
+  tab: MarketplacePluginType;
+  unknownToolIds: readonly string[];
+  refreshedList?: readonly MarketplaceDisplayInstalledPlugin[];
+}): { confirmedCount: number; unresolvedUnknownIds: string[] } => {
+  if (unknownToolIds.length === 0) {
+    return { confirmedCount: 0, unresolvedUnknownIds: [] };
+  }
+  if (!refreshedList) {
+    return { confirmedCount: 0, unresolvedUnknownIds: [...unknownToolIds] };
+  }
+
+  const targetMap = new Map(targetTools.map((tool) => [tool.id, tool]));
+  let confirmedCount = 0;
+  const unresolvedUnknownIds: string[] = [];
+
+  for (const toolId of unknownToolIds) {
+    const target = targetMap.get(toolId);
+    const targetType = target?.type ?? tab;
+    const installed = refreshedList.find((item) => item.id === toolId && item.type === targetType);
+    const versionMatches = !target?.version || installed?.version === target.version;
+    const etagMatches = !target?.etag || installed?.etag === target.etag;
+
+    if (installed && versionMatches && etagMatches) {
+      confirmedCount += 1;
+    } else {
+      unresolvedUnknownIds.push(toolId);
+    }
+  }
+
+  return { confirmedCount, unresolvedUnknownIds };
 };
 
 /**
@@ -536,6 +620,7 @@ export const executeAdminBatchPluginInstall = async ({
     const confirmedSuccessCount = Math.max(0, toolIds.length - failures.length);
     return {
       failed: failures,
+      unknownToolIds: [],
       unexecutedToolIds: [],
       confirmedSuccessCount,
       needsRefresh: confirmedSuccessCount > 0,
@@ -557,6 +642,7 @@ export const executeAdminBatchPluginInstall = async ({
       const confirmedSuccessCount = Math.max(0, toolIds.length - failures.length);
       return {
         failed: failures,
+        unknownToolIds: [],
         unexecutedToolIds: [],
         confirmedSuccessCount,
         needsRefresh: confirmedSuccessCount > 0,
@@ -564,8 +650,20 @@ export const executeAdminBatchPluginInstall = async ({
       };
     }
 
+    if (isDefinitePluginInstallRejection(error)) {
+      return {
+        failed: toolIds.map((toolId) => ({ toolId, reason })),
+        unknownToolIds: [],
+        unexecutedToolIds: [],
+        confirmedSuccessCount: 0,
+        needsRefresh: false,
+        errorReason: reason
+      };
+    }
+
     return {
-      failed: toolIds.map((toolId) => ({ toolId, reason })),
+      failed: [],
+      unknownToolIds: [...toolIds],
       unexecutedToolIds: [],
       confirmedSuccessCount: 0,
       needsRefresh: true,
@@ -577,7 +675,8 @@ export const executeAdminBatchPluginInstall = async ({
 /**
  * 顺序执行团队 `.zip` 批量安装分片：
  * - 分片返回部分失败明细时记录失败并继续下一分片；
- * - 分片整批抛错时中止剩余分片并记入 `unexecutedToolIds`，同时触发清单刷新核对真实落库态。
+ * - 明确拒绝中止剩余分片并记录 `failed` + `unexecutedToolIds`；
+ * - 回执未知异常（普通 5xx、断连、超时）中止剩余分片并记入 `unknownToolIds`，触发刷新正向核对。
  */
 export const executeTeamBatchPluginInstall = async ({
   batches,
@@ -593,6 +692,7 @@ export const executeTeamBatchPluginInstall = async ({
   fallbackError: string;
 }): Promise<BatchInstallExecutionResult> => {
   const failed: BatchUpdateFailure[] = [];
+  const unknownToolIds: string[] = [];
   const unexecutedToolIds: string[] = [];
   let confirmedSuccessCount = 0;
   let needsRefresh = false;
@@ -652,10 +752,18 @@ export const executeTeamBatchPluginInstall = async ({
         throw error;
       }
 
-      for (const toolId of batch.toolIds) {
-        failed.push({ toolId, reason });
+      const remainingToolIds = batches.slice(index + 1).flatMap((item) => item.toolIds);
+      if (isDefinitePluginInstallRejection(error)) {
+        for (const toolId of batch.toolIds) {
+          failed.push({ toolId, reason });
+        }
+        unexecutedToolIds.push(...remainingToolIds);
+        errorReason = reason;
+        break;
       }
-      unexecutedToolIds.push(...batches.slice(index + 1).flatMap((item) => item.toolIds));
+
+      unknownToolIds.push(...batch.toolIds);
+      unexecutedToolIds.push(...remainingToolIds);
       needsRefresh = true;
       errorReason = reason;
       break;
@@ -664,6 +772,7 @@ export const executeTeamBatchPluginInstall = async ({
 
   return {
     failed,
+    unknownToolIds,
     unexecutedToolIds,
     confirmedSuccessCount,
     needsRefresh,

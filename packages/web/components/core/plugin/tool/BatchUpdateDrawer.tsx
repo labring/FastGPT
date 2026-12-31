@@ -11,6 +11,7 @@ import {
   Flex,
   Grid,
   Spinner,
+  Text,
   VStack
 } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
@@ -56,6 +57,9 @@ type BatchUpdateDrawerProps = {
   onDelete: (tool: ToolCardItemType) => void | Promise<void>;
   isBatchUpdating: boolean;
   isOperating?: boolean;
+  refreshAlertText?: string;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
   canDeleteTool?: (tool: ToolCardItemType) => boolean;
   onFetchDetail?: (toolId: string, version?: string) => Promise<ToolDetailFetchResponse>;
   onFetchVersions?: (toolId: string) => Promise<ToolDetailVersionType[]>;
@@ -70,6 +74,9 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   onDelete,
   isBatchUpdating,
   isOperating = false,
+  refreshAlertText,
+  onRefresh,
+  isRefreshing = false,
   canDeleteTool,
   onFetchDetail,
   onFetchVersions
@@ -85,6 +92,10 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   const isMountedRef = useRef(true);
   const drawerSessionIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  const isDetailViewRef = useRef(false);
+  const updatableToolIdSetRef = useRef<Set<string>>(new Set());
+  const visibleSelectedIdsRef = useRef<string[]>([]);
+  const failureReasonsRef = useRef<Record<string, string>>({});
 
   const isSubmitting =
     isBatchUpdating || isOperating || isUpdatingSingle || retryingToolIds.size > 0;
@@ -162,6 +173,19 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     viewMode === 'detail' &&
     Boolean(selectedToolForDetail && updatableToolIdSet.has(selectedToolForDetail.id));
 
+  useEffect(() => {
+    isDetailViewRef.current = isDetailView;
+  }, [isDetailView]);
+  useEffect(() => {
+    updatableToolIdSetRef.current = updatableToolIdSet;
+  }, [updatableToolIdSet]);
+  useEffect(() => {
+    visibleSelectedIdsRef.current = visibleSelectedItems.map((tool) => tool.id);
+  }, [visibleSelectedItems]);
+  useEffect(() => {
+    failureReasonsRef.current = failureReasons;
+  }, [failureReasons]);
+
   // Use tool detail hook
   const { parentTool, isToolSet, subTools, readmeContent, loadingDetail } = useToolDetail({
     toolId: selectedToolForDetail?.id,
@@ -174,6 +198,8 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
   const handleClose = useCallback(() => {
     drawerSessionIdRef.current += 1;
     isSubmittingRef.current = false;
+    failureReasonsRef.current = {};
+    visibleSelectedIdsRef.current = [];
     setViewMode('list');
     setSelectedToolForDetail(null);
     setSelectedVersion(undefined);
@@ -203,14 +229,17 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
       if (targetToolIds.length === 0) return [];
 
       const submitSessionId = drawerSessionIdRef.current;
-      const failedTargetIds = targetToolIds.filter((toolId) => Boolean(failureReasons[toolId]));
+      const failedTargetIds = targetToolIds.filter((toolId) =>
+        Boolean(failureReasonsRef.current[toolId])
+      );
       isSubmittingRef.current = true;
       if (failedTargetIds.length > 0) {
         setRetryingToolIds(new Set(failedTargetIds));
       }
 
-      const clearedReasons = { ...failureReasons };
+      const clearedReasons = { ...failureReasonsRef.current };
       targetToolIds.forEach((toolId) => delete clearedReasons[toolId]);
+      failureReasonsRef.current = clearedReasons;
       setFailureReasons(clearedReasons);
 
       try {
@@ -224,25 +253,39 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
         }
 
         const failedToolIds = new Set(failures.map((failure) => failure.toolId));
-        const nextFailureReasons = { ...clearedReasons };
+        const nextFailureReasons = { ...failureReasonsRef.current };
+        targetToolIds.forEach((toolId) => delete nextFailureReasons[toolId]);
         failures.forEach((failure) => {
           nextFailureReasons[failure.toolId] = failure.reason;
         });
+        failureReasonsRef.current = nextFailureReasons;
         setFailureReasons(nextFailureReasons);
         setRetryingToolIds(new Set());
 
         const targetIdSet = new Set(targetToolIds);
-        const nextSelected = selectedItems.filter(
-          (tool) => !targetIdSet.has(tool.id) || failedToolIds.has(tool.id)
+        const liveUpdatableSet = updatableToolIdSetRef.current;
+        const remainingVisibleSelectedIds = visibleSelectedIdsRef.current.filter(
+          (id) => liveUpdatableSet.has(id) && (!targetIdSet.has(id) || failedToolIds.has(id))
         );
-        setSelectedItems(nextSelected);
+        setSelectedItems((prev) =>
+          prev.filter(
+            (tool) =>
+              liveUpdatableSet.has(tool.id) &&
+              (!targetIdSet.has(tool.id) || failedToolIds.has(tool.id))
+          )
+        );
+        visibleSelectedIdsRef.current = remainingVisibleSelectedIds;
+
+        const hasRemainingVisibleFailures = Object.keys(nextFailureReasons).some((id) =>
+          liveUpdatableSet.has(id)
+        );
 
         if (
           allSucceeded &&
           failures.length === 0 &&
-          Object.keys(nextFailureReasons).length === 0 &&
-          nextSelected.length === 0 &&
-          viewMode !== 'detail'
+          !hasRemainingVisibleFailures &&
+          remainingVisibleSelectedIds.length === 0 &&
+          !isDetailViewRef.current
         ) {
           handleClose();
         }
@@ -255,10 +298,12 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
           return failures;
         }
 
-        setFailureReasons({
-          ...clearedReasons,
+        const nextFailureReasons = {
+          ...failureReasonsRef.current,
           ...Object.fromEntries(failures.map((failure) => [failure.toolId, failure.reason]))
-        });
+        };
+        failureReasonsRef.current = nextFailureReasons;
+        setFailureReasons(nextFailureReasons);
         setRetryingToolIds(new Set());
         return failures;
       } finally {
@@ -267,17 +312,7 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
         }
       }
     },
-    [
-      failureReasons,
-      handleClose,
-      isSubmitting,
-      onBatchUpdate,
-      selectedItems,
-      setSelectedItems,
-      t,
-      updatableToolIdSet,
-      viewMode
-    ]
+    [handleClose, isSubmitting, onBatchUpdate, setSelectedItems, t, updatableToolIdSet]
   );
 
   const handleUpdateSingle = useCallback(async () => {
@@ -290,19 +325,19 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
     try {
       await onUpdate(selectedToolForDetail, activeVersion);
       if (!isMountedRef.current || submitSessionId !== drawerSessionIdRef.current) return;
-      setFailureReasons((prev) => {
-        if (!(targetId in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetId];
-        return next;
-      });
+      const nextReasons = { ...failureReasonsRef.current };
+      delete nextReasons[targetId];
+      failureReasonsRef.current = nextReasons;
+      setFailureReasons(nextReasons);
     } catch (error) {
       const reason = getErrText(error, t('app:toolkit_update_failed'));
       if (isMountedRef.current && submitSessionId === drawerSessionIdRef.current) {
-        setFailureReasons((prev) => ({
-          ...prev,
+        const nextReasons = {
+          ...failureReasonsRef.current,
           [targetId]: reason
-        }));
+        };
+        failureReasonsRef.current = nextReasons;
+        setFailureReasons(nextReasons);
       }
       toast({
         title: reason,
@@ -378,6 +413,35 @@ const BatchUpdateDrawer: React.FC<BatchUpdateDrawerProps> = ({
         <DrawerBody pt={3} pb={6} overflowY="auto" sx={drawerScrollbarStyles}>
           {!isDetailView ? (
             <VStack align="stretch" spacing={0} pb={20}>
+              {refreshAlertText && (
+                <Flex
+                  mb={3}
+                  px={3}
+                  py={2}
+                  borderRadius="md"
+                  bg="orange.50"
+                  border="1px solid"
+                  borderColor="orange.200"
+                  alignItems="center"
+                  justifyContent="space-between"
+                  gap={2}
+                >
+                  <Text fontSize="xs" color="orange.700">
+                    {refreshAlertText}
+                  </Text>
+                  {onRefresh && (
+                    <Button
+                      size="xs"
+                      variant="whiteBase"
+                      flexShrink={0}
+                      isLoading={isRefreshing}
+                      onClick={onRefresh}
+                    >
+                      {t('common:refresh')}
+                    </Button>
+                  )}
+                </Flex>
+              )}
               <Grid
                 gridTemplateColumns="48px minmax(0, 1fr) 108px"
                 h={10}

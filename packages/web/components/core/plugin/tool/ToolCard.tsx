@@ -382,7 +382,7 @@ const ToolCard = ({
                   <Checkbox
                     size={'sm'}
                     aria-label={displayName}
-                    isChecked={false}
+                    isChecked={isSelected}
                     isDisabled
                     pointerEvents={'none'}
                   />

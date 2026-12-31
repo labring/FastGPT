@@ -11,14 +11,16 @@ import {
   getInstallFailureMessage,
   getMarketplaceToolStateAfterInstall,
   hasMarketplaceToolUpdate,
+  isDefinitePluginInstallRejection,
   mergeInstalledPluginsByTab,
   parseTeamInstallFailure,
+  reconcileUnknownBatchTools,
   shouldReinstallOfflineMarketplaceTool,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
-import { ToastHandledError } from '@fastgpt/global/common/error/utils';
+import { ToastHandledError, UserError } from '@fastgpt/global/common/error/utils';
 import { extractToolIdsFromBatchDownloadUrl } from '@fastgpt/global/core/plugin/marketplace/utils';
 
 describe('marketplace utils (slimmed)', () => {
@@ -250,22 +252,39 @@ describe('marketplace utils (slimmed)', () => {
     });
     expect(failures).toEqual([{ toolId: 'b', reason: 'b broken' }]);
 
-    const adminRes = await executeAdminBatchPluginInstall({
+    const adminUnknownRes = await executeAdminBatchPluginInstall({
       downloadUrls: [zipUrl],
       toolIds: ['a', 'b'],
       installAdmin: vi.fn().mockRejectedValueOnce(new Error('500 boom')),
       language: 'en',
       fallbackError: 'fallback'
     });
-    expect(adminRes).toEqual({
-      failed: [
-        { toolId: 'a', reason: '500 boom' },
-        { toolId: 'b', reason: '500 boom' }
-      ],
+    expect(adminUnknownRes).toEqual({
+      failed: [],
+      unknownToolIds: ['a', 'b'],
       unexecutedToolIds: [],
       confirmedSuccessCount: 0,
       needsRefresh: true,
       errorReason: '500 boom'
+    });
+
+    const adminRejectedRes = await executeAdminBatchPluginInstall({
+      downloadUrls: [zipUrl],
+      toolIds: ['a', 'b'],
+      installAdmin: vi.fn().mockRejectedValueOnce(new UserError('invalid package')),
+      language: 'en',
+      fallbackError: 'fallback'
+    });
+    expect(adminRejectedRes).toEqual({
+      failed: [
+        { toolId: 'a', reason: 'invalid package' },
+        { toolId: 'b', reason: 'invalid package' }
+      ],
+      unknownToolIds: [],
+      unexecutedToolIds: [],
+      confirmedSuccessCount: 0,
+      needsRefresh: false,
+      errorReason: 'invalid package'
     });
 
     const teamBatches = buildTeamPluginInstallBatches({
@@ -280,21 +299,104 @@ describe('marketplace utils (slimmed)', () => {
       })),
       maxToolsPerZip: 1
     });
-    const teamRes = await executeTeamBatchPluginInstall({
+    const teamUnknownRes = await executeTeamBatchPluginInstall({
       batches: teamBatches,
       installBatch: vi
         .fn()
         .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('chunk 2 failed')),
+        .mockRejectedValueOnce(new Error('chunk 2 timeout')),
       language: 'en',
       fallbackError: 'fallback'
     });
-    expect(teamRes).toEqual({
-      failed: [{ toolId: 'b', reason: 'chunk 2 failed' }],
+    expect(teamUnknownRes).toEqual({
+      failed: [],
+      unknownToolIds: ['b'],
       unexecutedToolIds: ['c'],
       confirmedSuccessCount: 1,
       needsRefresh: true,
-      errorReason: 'chunk 2 failed'
+      errorReason: 'chunk 2 timeout'
+    });
+
+    expect(isDefinitePluginInstallRejection(new UserError('bad'))).toBe(true);
+    expect(isDefinitePluginInstallRejection({ code: 400 })).toBe(true);
+    expect(isDefinitePluginInstallRejection({ code: 408 })).toBe(false);
+    expect(isDefinitePluginInstallRejection({ code: 429 })).toBe(false);
+    expect(isDefinitePluginInstallRejection({ code: 500, zodError: {} })).toBe(false);
+    expect(isDefinitePluginInstallRejection(new Error('Network Error'))).toBe(false);
+
+    // Positive reconciliation: missing ETag, empty ETag, old version, and missing readback all stay unresolved.
+    const targets = [
+      {
+        id: 't-match',
+        name: 'Match',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      },
+      {
+        id: 't-missing-etag',
+        name: 'Missing ETag',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      },
+      {
+        id: 't-old',
+        name: 'Old',
+        icon: '',
+        version: '2.0.0',
+        etag: 'etag-new',
+        type: 'tool' as const
+      }
+    ];
+    expect(
+      reconcileUnknownBatchTools({
+        targetTools: targets,
+        tab: 'tool',
+        unknownToolIds: ['t-match', 't-missing-etag', 't-old'],
+        refreshedList: [
+          {
+            id: 't-match',
+            type: 'tool',
+            systemToolId: 'systemTool-t-match',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: 'etag-new'
+          },
+          {
+            id: 't-missing-etag',
+            type: 'tool',
+            systemToolId: 'systemTool-t-missing-etag',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: ''
+          },
+          {
+            id: 't-old',
+            type: 'tool',
+            systemToolId: 'systemTool-t-old',
+            status: PluginStatusEnum.Normal,
+            version: '1.0.0',
+            etag: 'etag-old'
+          }
+        ]
+      })
+    ).toEqual({
+      confirmedCount: 1,
+      unresolvedUnknownIds: ['t-missing-etag', 't-old']
+    });
+    expect(
+      reconcileUnknownBatchTools({
+        targetTools: targets,
+        tab: 'tool',
+        unknownToolIds: ['t-match'],
+        refreshedList: undefined
+      })
+    ).toEqual({
+      confirmedCount: 0,
+      unresolvedUnknownIds: ['t-match']
     });
 
     await expect(

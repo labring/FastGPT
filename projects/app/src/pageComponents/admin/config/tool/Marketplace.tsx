@@ -66,6 +66,7 @@ import {
   executeTeamBatchPluginInstall,
   hasMarketplaceToolUpdate,
   mergeInstalledPluginsByTab,
+  reconcileUnknownBatchTools,
   updateMarketplaceInstalledPluginStatus,
   getInstallErrorReason,
   getInstallFailureMessage,
@@ -554,6 +555,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const installedTabErrorsRef = useRef<Record<MarketplaceTab, boolean>>(
     createMarketplaceTabRecord(false)
   );
+  const [unverifiedUnknownTabs, setUnverifiedUnknownTabs] = useState<
+    Record<MarketplaceTab, boolean>
+  >(() => createMarketplaceTabRecord(false));
+  const unverifiedUnknownTabsRef = useRef<Record<MarketplaceTab, boolean>>(
+    createMarketplaceTabRecord(false)
+  );
   const [loadingInstalledPlugins, setLoadingInstalledPlugins] = useState(false);
   const installedLoadSeqRef = useRef(0);
   const activeTabRef = useRef<MarketplaceTab>(activeTab);
@@ -563,7 +570,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const notifiedTabErrorRef = useRef<Set<MarketplaceTab>>(new Set());
 
   const loadInstalledPlugins = useCallback(
-    async ({ showErrorToast = false }: { showErrorToast?: boolean } = {}) => {
+    async ({
+      showErrorToast = false,
+      isManual = false
+    }: { showErrorToast?: boolean; isManual?: boolean } = {}) => {
       const seq = ++installedLoadSeqRef.current;
       setLoadingInstalledPlugins(true);
       try {
@@ -572,7 +582,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           return {
             ok: true as const,
             isLatest: false as const,
-            tabRefreshed: !installedTabErrorsRef.current[activeTabRef.current],
             data: undefined
           };
         }
@@ -582,16 +591,22 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           incoming: data
         });
         const nextLoaded = createMarketplaceTabRecord(false);
+        const nextUnknown = { ...unverifiedUnknownTabsRef.current };
         MARKETPLACE_PLUGIN_TYPES.forEach((tab) => {
           nextLoaded[tab] = loadedInstalledTabsRef.current[tab] || !merged.tabErrors[tab];
+          if (isManual && !merged.tabErrors[tab]) {
+            nextUnknown[tab] = false;
+          }
         });
         systemInstalledPluginsRef.current = merged;
         loadedInstalledTabsRef.current = nextLoaded;
         installedTabErrorsRef.current = merged.tabErrors;
+        unverifiedUnknownTabsRef.current = nextUnknown;
 
         setSystemInstalledPlugins(merged);
         setLoadedInstalledTabs(nextLoaded);
         setInstalledTabErrors(merged.tabErrors);
+        setUnverifiedUnknownTabs(nextUnknown);
 
         MARKETPLACE_PLUGIN_TYPES.forEach((tab) => {
           if (!merged.tabErrors[tab]) {
@@ -614,7 +629,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         return {
           ok: true as const,
           isLatest: true as const,
-          tabRefreshed: !merged.tabErrors[currentTab],
           data: merged
         };
       } catch (error) {
@@ -622,7 +636,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           return {
             ok: false as const,
             isLatest: false as const,
-            tabRefreshed: !installedTabErrorsRef.current[activeTabRef.current],
             data: undefined
           };
         }
@@ -639,7 +652,6 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         return {
           ok: false as const,
           isLatest: true as const,
-          tabRefreshed: false,
           data: undefined
         };
       } finally {
@@ -673,13 +685,16 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
 
   const isActiveTabLoaded = loadedInstalledTabs[activeTab];
   const isActiveTabError = installedTabErrors[activeTab];
-  const canWriteActiveTab = isActiveTabLoaded && !isActiveTabError && !isOperating;
+  const isActiveTabUnknown = unverifiedUnknownTabs[activeTab];
+  const canWriteActiveTab =
+    isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown && !isOperating;
 
   const canWriteTabNow = useCallback(
     (tab: MarketplaceTab) =>
       !activeOperationRef.current &&
       loadedInstalledTabsRef.current[tab] &&
-      !installedTabErrorsRef.current[tab],
+      !installedTabErrorsRef.current[tab] &&
+      !unverifiedUnknownTabsRef.current[tab],
     []
   );
 
@@ -1266,14 +1281,15 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         };
       });
 
-    return isActiveTabLoaded && !isActiveTabError ? updatableList : [];
+    return isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown ? updatableList : [];
   }, [
     systemInstalledPlugins,
     marketplaceVersions,
     i18n.language,
     activeTab,
     isActiveTabLoaded,
-    isActiveTabError
+    isActiveTabError,
+    isActiveTabUnknown
   ]);
 
   const executeBatchInstallOrUpdate = useCallback(
@@ -1349,31 +1365,32 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
 
       const refreshResult = execution.needsRefresh
         ? await loadInstalledPlugins({ showErrorToast: false })
-        : { ok: true as const, isLatest: true as const, tabRefreshed: true, data: undefined };
+        : { ok: true as const, isLatest: true as const, data: undefined };
       const tabRefreshed =
         !execution.needsRefresh ||
         (refreshResult.isLatest && refreshResult.ok && !refreshResult.data?.tabErrors[tab]);
 
-      // 回读成功后按最新清单剔除已实际落库且无更新的项，避免因上游瞬断重复重试。
-      const refreshedList = tabRefreshed ? systemInstalledPluginsRef.current?.list : undefined;
-      const targetToolMap = new Map(targetTools.map((tool) => [tool.id, tool]));
-      const remainingFailed = execution.failed.filter((failure) => {
-        if (!refreshedList) return true;
-        const target = targetToolMap.get(failure.toolId);
-        const installed = refreshedList.find(
-          (item) => item.id === failure.toolId && item.type === (target?.type ?? tab)
-        );
-        if (!installed) return true;
-        return hasMarketplaceToolUpdate({
-          installedVersion: installed.version,
-          installedEtag: installed.etag,
-          marketplaceVersion: target?.version,
-          marketplaceEtag: target?.etag
+      // 仅对回执未知项做正向版本+ETag 核对；证据不足时标记当前页签待确认并禁止直接重发。
+      const { confirmedCount: unknownConfirmedCount, unresolvedUnknownIds } =
+        reconcileUnknownBatchTools({
+          targetTools,
+          tab,
+          unknownToolIds: execution.unknownToolIds,
+          refreshedList: tabRefreshed ? systemInstalledPluginsRef.current?.list : undefined
         });
-      });
+
+      const hasUnresolvedUnknown = unresolvedUnknownIds.length > 0;
+      if (hasUnresolvedUnknown) {
+        const nextUnknown = {
+          ...unverifiedUnknownTabsRef.current,
+          [tab]: true
+        };
+        unverifiedUnknownTabsRef.current = nextUnknown;
+        setUnverifiedUnknownTabs(nextUnknown);
+      }
 
       const allFailures = [
-        ...remainingFailed,
+        ...execution.failed,
         ...execution.unexecutedToolIds.map((toolId) => ({
           toolId,
           reason: t('app:toolkit_batch_unexecuted')
@@ -1381,7 +1398,13 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       ];
       const firstReason = allFailures[0]?.reason ?? execution.errorReason;
 
-      if (!tabRefreshed) {
+      if (hasUnresolvedUnknown) {
+        toast({
+          title: t('app:toolkit_batch_status_unknown'),
+          description: execution.errorReason,
+          status: 'warning'
+        });
+      } else if (!tabRefreshed) {
         toast({
           title: t('app:toolkit_batch_refresh_failed'),
           description: allFailures.length > 0 ? firstReason : undefined,
@@ -1392,10 +1415,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           title: successToastTitle,
           status: 'success'
         });
-      } else if (
-        execution.confirmedSuccessCount > 0 ||
-        remainingFailed.length < execution.failed.length
-      ) {
+      } else if (execution.confirmedSuccessCount + unknownConfirmedCount > 0) {
         toast({
           title: t('common:batch_partial_failed'),
           description: firstReason,
@@ -1408,7 +1428,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         });
       }
 
-      return { execution, tabRefreshed, allFailures };
+      return { tabRefreshed, allFailures, hasUnresolvedUnknown };
     },
     [executeBatchInstallOrUpdate, loadInstalledPlugins, t, toast]
   );
@@ -1416,10 +1436,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const selectedToolIdSet = useMemo(() => new Set(selectedToolIds), [selectedToolIds]);
   const selectableTools = useMemo(
     () =>
-      isActiveTabLoaded && !isActiveTabError
+      isActiveTabLoaded && !isActiveTabError && !isActiveTabUnknown
         ? displayTools.filter((tool) => !tool.installed || Boolean(tool.update))
         : [],
-    [displayTools, isActiveTabError, isActiveTabLoaded]
+    [displayTools, isActiveTabError, isActiveTabLoaded, isActiveTabUnknown]
   );
   const selectableToolIds = useMemo(
     () => selectableTools.map((tool) => tool.id),
@@ -1500,7 +1520,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
     }
 
     try {
-      const { tabRefreshed, allFailures } = await runAndFinalizeBatchInstall({
+      const { tabRefreshed, allFailures, hasUnresolvedUnknown } = await runAndFinalizeBatchInstall({
         tab: currentTab,
         toolIds,
         tools: targetTools,
@@ -1510,7 +1530,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       const failedIds = allFailures.map((item) => item.toolId);
       const failedIdSet = new Set(failedIds);
 
-      if (tabRefreshed) {
+      if (tabRefreshed && !hasUnresolvedUnknown) {
         setSelectedTool((prev) =>
           prev && toolIds.includes(prev.id) && !failedIdSet.has(prev.id)
             ? { ...prev, installed: true, update: false }
@@ -1519,7 +1539,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       }
 
       if (selectionEpochRef.current === submitEpoch) {
-        if (!tabRefreshed) {
+        if (!tabRefreshed || hasUnresolvedUnknown) {
           updateSelectedToolIds(() => []);
         } else if (failedIds.length === 0) {
           updateSelectedToolIds(() => []);
@@ -1574,17 +1594,18 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       }
 
       try {
-        const { tabRefreshed, allFailures } = await runAndFinalizeBatchInstall({
-          tab: currentTab,
-          toolIds: targetToolIds,
-          tools: targetTools,
-          fallbackError: t('app:toolkit_update_failed'),
-          successToastTitle: t('common:update_success')
-        });
+        const { tabRefreshed, allFailures, hasUnresolvedUnknown } =
+          await runAndFinalizeBatchInstall({
+            tab: currentTab,
+            toolIds: targetToolIds,
+            tools: targetTools,
+            fallbackError: t('app:toolkit_update_failed'),
+            successToastTitle: t('common:update_success')
+          });
 
         return {
           failures: allFailures,
-          allSucceeded: allFailures.length === 0 && tabRefreshed
+          allSucceeded: allFailures.length === 0 && tabRefreshed && !hasUnresolvedUnknown
         };
       } finally {
         endOperation();
@@ -2132,29 +2153,33 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 </Button>
               </Flex>
             </Flex>
-            {!loadingInstalledPlugins && isActiveTabError && (
+            {!loadingInstalledPlugins && (isActiveTabUnknown || isActiveTabError) && (
               <Flex
                 mb={4}
                 px={4}
                 py={2.5}
                 borderRadius={'md'}
-                bg={'red.50'}
+                bg={isActiveTabUnknown ? 'orange.50' : 'red.50'}
                 border={'1px solid'}
-                borderColor={'red.200'}
+                borderColor={isActiveTabUnknown ? 'orange.200' : 'red.200'}
                 alignItems={'center'}
                 justifyContent={'space-between'}
                 gap={3}
               >
-                <Text fontSize={'sm'} color={'red.600'}>
-                  {isActiveTabLoaded
-                    ? t('app:toolkit_batch_refresh_failed')
-                    : t('common:load_failed')}
+                <Text fontSize={'sm'} color={isActiveTabUnknown ? 'orange.700' : 'red.600'}>
+                  {isActiveTabUnknown
+                    ? t('app:toolkit_batch_status_unknown')
+                    : isActiveTabLoaded
+                      ? t('app:toolkit_batch_refresh_failed')
+                      : t('common:load_failed')}
                 </Text>
                 <Button
                   size={'xs'}
                   variant={'whiteBase'}
                   isLoading={loadingInstalledPlugins}
-                  onClick={() => void loadInstalledPlugins({ showErrorToast: true })}
+                  onClick={() =>
+                    void loadInstalledPlugins({ showErrorToast: true, isManual: true })
+                  }
                 >
                   {t('common:refresh')}
                 </Button>
@@ -2219,6 +2244,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             isAllSelected={isAllSelected}
             isIndeterminate={isIndeterminate}
             selectedCount={batchOperableSelectedTools.length}
+            isSelectAllDisabled={!canWriteActiveTab || selectableToolIds.length === 0}
             onSelectAll={onSelectAllTools}
             actions={
               <Button
@@ -2281,6 +2307,17 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           onDelete={openMarketplaceUninstallConfirm}
           isBatchUpdating={isBatchUpdateOperating}
           isOperating={isOperating}
+          refreshAlertText={
+            isActiveTabUnknown
+              ? t('app:toolkit_batch_status_unknown')
+              : isActiveTabError
+                ? isActiveTabLoaded
+                  ? t('app:toolkit_batch_refresh_failed')
+                  : t('common:load_failed')
+                : undefined
+          }
+          onRefresh={() => void loadInstalledPlugins({ showErrorToast: true, isManual: true })}
+          isRefreshing={loadingInstalledPlugins}
           canDeleteTool={(tool) => canWriteActiveTab && Boolean(tool.installed)}
           onFetchDetail={async (toolId: string, version?: string) => {
             const current = updatableTools.find((t) => t.id === toolId);

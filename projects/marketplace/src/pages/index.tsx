@@ -137,6 +137,7 @@ const ToolkitMarketplaceContent = ({
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>([]);
   const heroSectionRef = useRef<HTMLDivElement>(null);
+  const heroTabContainerRef = useRef<HTMLDivElement>(null);
   const detailQueryRef = useRef<MarketplaceDetailQuery | null>(
     queryPluginId
       ? {
@@ -514,6 +515,23 @@ const ToolkitMarketplaceContent = ({
     };
   }, [isSearchExpanded, inputValue]);
 
+  // 窄屏从吸顶栏切页签并回顶后，仅在首屏页签组内部横滚至当前激活项，不改变页面纵向位置。
+  useEffect(() => {
+    if (showCompactSearch) return;
+    const container = heroTabContainerRef.current;
+    if (!container) return;
+    const activeButton = container.querySelector<HTMLButtonElement>('[data-active="true"]');
+    if (!activeButton) return;
+
+    const btnLeft = activeButton.offsetLeft;
+    const btnRight = btnLeft + activeButton.offsetWidth;
+    if (btnLeft < container.scrollLeft) {
+      container.scrollLeft = btnLeft;
+    } else if (btnRight > container.scrollLeft + container.clientWidth) {
+      container.scrollLeft = btnRight - container.clientWidth;
+    }
+  }, [activeTab, showCompactSearch]);
+
   return (
     <>
       <Head>
@@ -826,6 +844,8 @@ const ToolkitMarketplaceContent = ({
               {t('marketplace:toolkit_marketplace_title')}
             </Box>
             <Flex
+              ref={heroTabContainerRef}
+              position={'relative'}
               p={'3px'}
               bg={'myGray.100'}
               borderRadius={'8px'}
@@ -844,6 +864,7 @@ const ToolkitMarketplaceContent = ({
                 flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'tool' ? 'true' : undefined}
                 fontWeight={activeTab === 'tool' ? 'semibold' : 'normal'}
                 bg={activeTab === 'tool' ? 'white' : 'transparent'}
                 color={activeTab === 'tool' ? 'myGray.900' : 'myGray.600'}
@@ -860,6 +881,7 @@ const ToolkitMarketplaceContent = ({
                 flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'moderation' ? 'true' : undefined}
                 fontWeight={activeTab === 'moderation' ? 'semibold' : 'normal'}
                 bg={activeTab === 'moderation' ? 'white' : 'transparent'}
                 color={activeTab === 'moderation' ? 'myGray.900' : 'myGray.600'}
@@ -876,6 +898,7 @@ const ToolkitMarketplaceContent = ({
                 flexShrink={0}
                 borderRadius={'6px'}
                 fontSize={'13px'}
+                data-active={activeTab === 'externalDataset' ? 'true' : undefined}
                 fontWeight={activeTab === 'externalDataset' ? 'semibold' : 'normal'}
                 bg={activeTab === 'externalDataset' ? 'white' : 'transparent'}
                 color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}

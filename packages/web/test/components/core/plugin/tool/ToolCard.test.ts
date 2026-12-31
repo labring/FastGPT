@@ -221,7 +221,7 @@ describe('ToolCard', () => {
               mode: 'admin',
               variant: 'marketplace',
               isBatchMode: true,
-              isSelected: false,
+              isSelected: true,
               canSelect: false,
               disabledSelectTip: 'Already installed',
               onToggleSelect,
@@ -240,6 +240,7 @@ describe('ToolCard', () => {
     expect(checkboxes[0].disabled).toBe(false);
     expect(checkboxes[1].getAttribute('aria-label')).toBe('Disabled Tool');
     expect(checkboxes[1].disabled).toBe(true);
+    expect(checkboxes[1].checked).toBe(true);
 
     await act(async () => {
       checkboxes[0].click();

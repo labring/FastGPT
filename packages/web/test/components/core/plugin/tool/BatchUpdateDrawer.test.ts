@@ -376,4 +376,141 @@ describe('BatchUpdateDrawer', () => {
     expect(onBatchUpdate).toHaveBeenCalledTimes(3);
     expect(onBatchUpdate).toHaveBeenLastCalledWith(['tool-b']);
   });
+
+  it('keeps drawer open on newly opened detail C when pending batch B succeeds', async () => {
+    const toolB = {
+      id: 'tool-b',
+      name: 'Tool B',
+      icon: '',
+      version: '2.0.0',
+      installed: true,
+      update: true
+    };
+    const toolC = {
+      id: 'tool-c',
+      name: 'Tool C',
+      icon: '',
+      version: '2.0.0',
+      installed: true,
+      update: true
+    };
+    const batchB = createDeferred<BatchUpdateResult>();
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(BatchUpdateDrawer, {
+            isOpen: true,
+            onClose,
+            updatableTools: [toolB, toolC],
+            onBatchUpdate: vi.fn().mockImplementationOnce(() => batchB.promise),
+            onUpdate: vi.fn().mockResolvedValue(undefined),
+            onDelete: vi.fn(),
+            isBatchUpdating: false
+          })
+        )
+      );
+    });
+
+    await act(async () => {
+      document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click();
+    });
+    const submitBtn = Array.from(document.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('app:toolkit_update_selected')
+    )!;
+    await act(async () => {
+      submitBtn.click();
+    });
+
+    // While B is pending, user opens C detail view.
+    await act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((el) => el.textContent?.includes('Tool C'))
+        ?.click();
+    });
+    expect(document.querySelector('[data-testid="tool-detail-body"]')).toBeTruthy();
+
+    await act(async () => {
+      batchB.resolve({ failures: [], allSucceeded: true });
+      await flushPromises();
+    });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="tool-detail-body"]')).toBeTruthy();
+  });
+
+  it('auto-closes drawer after batch B succeeds even when user previously updated A from detail view', async () => {
+    const toolA = {
+      id: 'tool-a',
+      name: 'Tool A',
+      icon: '',
+      version: '2.0.0',
+      installed: true,
+      update: true
+    };
+    const toolB = {
+      id: 'tool-b',
+      name: 'Tool B',
+      icon: '',
+      version: '2.0.0',
+      installed: true,
+      update: true
+    };
+    const onClose = vi.fn();
+    const onUpdate = vi.fn().mockResolvedValue(undefined);
+    const onBatchUpdate = vi.fn().mockResolvedValue({ failures: [], allSucceeded: true });
+
+    const renderTools = async (tools: (typeof toolA)[]) => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            ChakraProvider,
+            { theme },
+            React.createElement(BatchUpdateDrawer, {
+              isOpen: true,
+              onClose,
+              updatableTools: tools,
+              onBatchUpdate,
+              onUpdate,
+              onDelete: vi.fn(),
+              isBatchUpdating: false
+            })
+          )
+        );
+      });
+    };
+
+    await renderTools([toolA, toolB]);
+
+    // Open A detail and update A single -> A leaves updatableTools.
+    await act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((el) => el.textContent?.includes('Tool A'))
+        ?.click();
+    });
+    await act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((el) => el.textContent?.includes('app:custom_plugin_update'))
+        ?.click();
+      await flushPromises();
+    });
+    await renderTools([toolB]);
+
+    // Now select and batch-update B -> drawer must auto-close cleanly (no empty drawer left behind).
+    await act(async () => {
+      document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[0].click();
+    });
+    await act(async () => {
+      Array.from(document.querySelectorAll('button'))
+        .find((el) => el.textContent?.includes('app:toolkit_update_selected'))
+        ?.click();
+      await flushPromises();
+    });
+
+    expect(onBatchUpdate).toHaveBeenCalledWith(['tool-b']);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

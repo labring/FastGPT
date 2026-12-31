@@ -6,6 +6,7 @@ export type BatchActionBarProps = {
   isAllSelected: boolean;
   isIndeterminate: boolean;
   selectedCount: number;
+  isSelectAllDisabled?: boolean;
   onSelectAll: (checked: boolean) => void;
   actions: React.ReactNode;
 };
@@ -20,6 +21,7 @@ const BatchActionBar = ({
   isAllSelected,
   isIndeterminate,
   selectedCount,
+  isSelectAllDisabled = false,
   onSelectAll,
   actions
 }: BatchActionBarProps) => {
@@ -48,6 +50,7 @@ const BatchActionBar = ({
             size={'sm'}
             isChecked={isAllSelected}
             isIndeterminate={isIndeterminate}
+            isDisabled={isSelectAllDisabled}
             onChange={(e) => onSelectAll(e.target.checked)}
           >
             <Box color={'myGray.900'} userSelect={'none'}>

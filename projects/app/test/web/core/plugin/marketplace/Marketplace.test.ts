@@ -254,14 +254,12 @@ describe('ToolkitMarketplace (single-channel lock)', () => {
     await flushAsync(6);
   };
 
-  it('selects tools, clears stale selection on filter round-trip, and exits batch mode on full success', async () => {
-    mocks.intallPluginWithUrl.mockResolvedValueOnce({
-      installed: [
-        { pluginId: 'systemTool-tool-a', version: '2.0.0', etag: 'etag-tool-a-2' },
-        { pluginId: 'systemTool-tool-b', version: '2.0.0', etag: 'etag-tool-b-2' }
-      ],
-      failed: []
-    });
+  it('preserves batch mode and zero selection when a filter round-trip occurs while submit is pending', async () => {
+    const pendingInstall = createDeferred<{
+      installed: Array<{ pluginId: string; version: string; etag: string }>;
+      failed: never[];
+    }>();
+    mocks.intallPluginWithUrl.mockImplementationOnce(() => pendingInstall.promise);
     await renderPage('admin');
 
     await act(async () => {
@@ -272,7 +270,13 @@ describe('ToolkitMarketplace (single-channel lock)', () => {
     });
     expect(document.body.textContent).toContain('common:selected_items:{"count":1}');
 
-    // Round-trip installed filter clears selection synchronously.
+    const submitBtn = findButtonByText('app:toolkit_batch_update')!;
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flushAsync(2);
+
+    // Round-trip installed filter WHILE the batch submit POST is still pending.
     const uninstalledCheckbox = Array.from(document.querySelectorAll('label'))
       .find((l) => l.textContent?.includes('marketplace:toolkit_uninstalled_only'))
       ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -284,20 +288,68 @@ describe('ToolkitMarketplace (single-channel lock)', () => {
     });
     expect(document.body.textContent).toContain('common:selected_items:{"count":0}');
 
+    mocks.getAdminSystemTools.mockResolvedValueOnce(makeAdminInstalled({ a: '2.0.0', b: '1.0.0' }));
     await act(async () => {
-      findCheckboxByAriaLabel('Tool A')?.click();
-      findCheckboxByAriaLabel('Tool B')?.click();
-    });
-    mocks.getAdminSystemTools.mockResolvedValueOnce(makeAdminInstalled({ a: '2.0.0', b: '2.0.0' }));
-
-    const submitBtn = findButtonByText('app:toolkit_batch_update')!;
-    await act(async () => {
-      submitBtn.click();
+      pendingInstall.resolve({
+        installed: [{ pluginId: 'systemTool-tool-a', version: '2.0.0', etag: 'etag-tool-a-2' }],
+        failed: []
+      });
     });
     await flushAsync(6);
 
+    // Stale submit epoch must NOT exit batch mode or restore old selection.
     expect(mocks.intallPluginWithUrl).toHaveBeenCalledTimes(1);
-    expect(document.body.textContent).not.toContain('common:selected_items');
+    expect(document.body.textContent).toContain('common:selected_items:{"count":0}');
+  });
+
+  it('shows unknown status banner and locks tab when plain 500 readback is missing ETag', async () => {
+    mocks.intallPluginWithUrl.mockRejectedValueOnce({
+      code: 500,
+      message: 'Internal Server Error'
+    });
+    await renderPage('admin');
+
+    await act(async () => {
+      findVisibleBatchToggleButton()?.click();
+    });
+    await act(async () => {
+      findCheckboxByAriaLabel('Tool A')?.click();
+    });
+
+    // Readback returns same version 2.0.0 but empty ETag -> NOT sufficient proof of replacement.
+    mocks.getAdminSystemTools.mockResolvedValueOnce([
+      {
+        id: 'systemTool-tool-a',
+        status: PluginStatusEnum.Normal,
+        version: '2.0.0',
+        etag: '',
+        name: { en: 'Tool A' },
+        intro: { en: 'Desc A' },
+        avatar: '',
+        author: 'FastGPT',
+        tags: []
+      },
+      makeAdminInstalled()[1]
+    ]);
+
+    await act(async () => {
+      findButtonByText('app:toolkit_batch_update')?.click();
+    });
+    await flushAsync(6);
+
+    expect(document.body.textContent).toContain('app:toolkit_batch_status_unknown');
+    expect(mocks.toast).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'success' }));
+    expect(findCheckboxByAriaLabel('Tool B')?.disabled).toBe(true);
+
+    // Manual Refresh unlocks the tab.
+    mocks.getAdminSystemTools.mockResolvedValueOnce(makeAdminInstalled({ a: '2.0.0', b: '1.0.0' }));
+    await act(async () => {
+      findButtonByText('common:refresh')?.click();
+    });
+    await flushAsync(6);
+
+    expect(document.body.textContent).not.toContain('app:toolkit_batch_status_unknown');
+    expect(findCheckboxByAriaLabel('Tool B')?.disabled).toBe(false);
   });
 
   it('enforces single-channel lock while a batch update is in flight', async () => {
@@ -430,13 +482,13 @@ describe('ToolkitMarketplace (single-channel lock)', () => {
     expect(findCheckboxByAriaLabel('Tool B')?.disabled).toBe(false);
   });
 
-  it('splits 101 team plugins into 50+50+1 chunks and keeps failed + unexecuted items selected on chunk 2 failure', async () => {
+  it('splits 101 team plugins into 50+50+1 chunks and keeps failed + unexecuted items selected on definite chunk 2 rejection', async () => {
     mocks.getMarketplaceTools.mockResolvedValue(makeTools(101));
     mocks.getTeamSystemPluginList.mockResolvedValue([]);
     mocks.getMarketplaceToolVersions.mockResolvedValue([]);
     mocks.installTeamPluginWithUrl
       .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('chunk 2 boom'));
+      .mockRejectedValueOnce({ code: 400, message: 'chunk 2 rejected' });
 
     await renderPage('team');
     await act(async () => {
