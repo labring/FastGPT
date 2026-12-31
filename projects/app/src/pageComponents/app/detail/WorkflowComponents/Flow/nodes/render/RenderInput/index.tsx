@@ -19,7 +19,10 @@ import {
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
 } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
-import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
+import {
+  datasetSearchUsesLegacyFilter,
+  isCollectionFilterModelInputHidden
+} from '@/global/core/workflow/datasetFilter';
 
 /**
  * 标签过滤的「关闭」渲染类型在画布上仍按手动/自动展示：实际开关由过滤值决定。
@@ -229,7 +232,7 @@ const RenderInput = ({
       )
         return false;
 
-      if (input.key === NodeInputKeyEnum.collectionFilterModelId && !isAutoCollectionFilter) {
+      if (isCollectionFilterModelInputHidden({ key: input.key, isAutoCollectionFilter })) {
         return false;
       }
 

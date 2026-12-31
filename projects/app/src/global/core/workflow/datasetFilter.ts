@@ -4,6 +4,7 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DatasetTagFilterVersionEnum } from '@fastgpt/global/core/dataset/constants';
 import { resolveDatasetTagFilterVersion } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { Input_Template_Dataset_Tag_Filter_Version } from '@fastgpt/global/core/workflow/template/input';
+import { collectionFilterModelInputKeys } from '@fastgpt/global/core/workflow/model/constants';
 
 /** 从节点输入读取唯一的过滤版本来源，不检查 collectionFilterMatch 的值形状。 */
 export const getDatasetSearchFilterVersion = (
@@ -16,6 +17,18 @@ export const getDatasetSearchFilterVersion = (
 
 export const datasetSearchUsesLegacyFilter = (inputs: FlowNodeInputItemType[]) =>
   getDatasetSearchFilterVersion(inputs) === DatasetTagFilterVersionEnum.legacy;
+
+/**
+ * 标签过滤模型输入框是否隐藏：只有自动过滤生效时才需要标签模型。
+ * 稳定 ID 与旧名两个通道都按同一份判定，导入场景残留旧名键时不再多出一个模型选择器。
+ */
+export const isCollectionFilterModelInputHidden = ({
+  key,
+  isAutoCollectionFilter
+}: {
+  key: string;
+  isAutoCollectionFilter: boolean;
+}) => !isAutoCollectionFilter && collectionFilterModelInputKeys.includes(key);
 
 /** 替换筛选配置和版本参数，保留其余输入的顺序和值。 */
 export const upgradeLegacyDatasetSearchInputs = ({
