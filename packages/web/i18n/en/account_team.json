@@ -669,6 +669,7 @@
   "audit_model_field_provider": "Provider",
   "audit_model_field_isActive": "Active Status",
   "audit_model_field_isUpcomingDeprecation": "Upcoming Deprecation",
+  "audit_model_field_plannedDeprecationAt": "Deprecation date",
   "audit_model_field_testMode": "Beta Mode",
   "audit_model_field_pricing": "Pricing",
   "audit_model_field_config": "Model Parameters",

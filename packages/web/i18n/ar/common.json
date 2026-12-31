@@ -1015,6 +1015,7 @@
   "model_catalog_load_failed": "تعذّر تحميل قائمة النماذج. حدّث الصفحة وحاول مرة أخرى.",
   "model_not_exist": "النموذج غير موجود",
   "model.upcoming_deprecation": "إيقاف قريب",
+  "model.deprecation_date": "يتوقف في {{date}}",
   "invalid_value": "قيمة غير صالحة",
   "model_disabled": "تم تعطيل {{model}}",
   "model_capability_disabled_prefix": "القدرة غير مفعّلة: {{model}}",

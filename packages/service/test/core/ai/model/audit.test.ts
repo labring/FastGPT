@@ -47,6 +47,7 @@ describe('model and channel audit helper', () => {
       provider: 'OpenAI',
       isActive: true,
       isUpcomingDeprecation: false,
+      plannedDeprecationAt: new Date('2027-02-28T00:00:00+08:00'),
       testMode: false,
       pricing: { inputPrice: 1 },
       config: { maxContext: 8000, defaultSystemChatPrompt: 'secret-old' },
@@ -54,7 +55,15 @@ describe('model and channel audit helper', () => {
       requestAuth: 'sk-old-secret'
     };
 
-    expect(diffModelUpdateAudit({ existing, next: { ...existing } })).toBeUndefined();
+    expect(
+      diffModelUpdateAudit({
+        existing,
+        next: { ...existing, plannedDeprecationAt: new Date(existing.plannedDeprecationAt) }
+      })
+    ).toBeUndefined();
+    expect(
+      diffModelUpdateAudit({ existing, next: { ...existing, plannedDeprecationAt: null } })
+    ).toEqual({ changedFields: ['plannedDeprecationAt'] });
 
     const diff = diffModelUpdateAudit({
       existing,

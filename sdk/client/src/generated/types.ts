@@ -8537,6 +8537,8 @@ export type DatasetsDetailRes = {
     tmbId?: string | null;
     teamId?: string | null;
     isActive?: boolean;
+    /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+    plannedDeprecationAt?: string | null;
     /** 模型是否即将下架 */
     isUpcomingDeprecation?: boolean;
     requestUrl?: string;
@@ -8585,6 +8587,8 @@ export type DatasetsDetailRes = {
     tmbId?: string | null;
     teamId?: string | null;
     isActive?: boolean;
+    /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+    plannedDeprecationAt?: string | null;
     /** 模型是否即将下架 */
     isUpcomingDeprecation?: boolean;
     requestUrl?: string;
@@ -8647,6 +8651,8 @@ export type DatasetsDetailRes = {
     tmbId?: string | null;
     teamId?: string | null;
     isActive?: boolean;
+    /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+    plannedDeprecationAt?: string | null;
     /** 模型是否即将下架 */
     isUpcomingDeprecation?: boolean;
     requestUrl?: string;
@@ -8709,6 +8715,8 @@ export type DatasetsDetailRes = {
     tmbId?: string | null;
     teamId?: string | null;
     isActive?: boolean;
+    /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+    plannedDeprecationAt?: string | null;
     /** 模型是否即将下架 */
     isUpcomingDeprecation?: boolean;
     requestUrl?: string;
@@ -8771,6 +8779,8 @@ export type DatasetsDetailRes = {
     tmbId?: string | null;
     teamId?: string | null;
     isActive?: boolean;
+    /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+    plannedDeprecationAt?: string | null;
     /** 模型是否即将下架 */
     isUpcomingDeprecation?: boolean;
     requestUrl?: string;
@@ -8963,6 +8973,8 @@ export type DatasetsListRes = {
       tmbId?: string | null;
       teamId?: string | null;
       isActive?: boolean;
+      /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
+      plannedDeprecationAt?: string | null;
       /** 模型是否即将下架 */
       isUpcomingDeprecation?: boolean;
       requestUrl?: string;

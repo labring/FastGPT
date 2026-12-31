@@ -31,6 +31,7 @@ export const getModelConfigUpdate = (modelData: EditableModelData): AIModelConfi
     name,
     isActive,
     isUpcomingDeprecation,
+    plannedDeprecationAt,
     requestUrl,
     requestAuth,
     testMode,
@@ -55,6 +56,9 @@ export const getModelConfigUpdate = (modelData: EditableModelData): AIModelConfi
   }
   if (isUpcomingDeprecation !== undefined) {
     set.isUpcomingDeprecation = isUpcomingDeprecation;
+  }
+  if (plannedDeprecationAt !== undefined) {
+    set.plannedDeprecationAt = plannedDeprecationAt;
   }
 
   const clearableValues: Record<AIModelClearableConfigField, unknown> = {
@@ -96,15 +100,16 @@ export const getModelConfigUpdate = (modelData: EditableModelData): AIModelConfi
  * 自定义请求地址与鉴权 (requestUrl/requestAuth) 作为升级过渡期能力保留。
  * 返回剔除这些字段后的新对象，不修改入参。
  */
-export const sanitizeTeamModelData = <T extends object>(
+export const sanitizeTeamModelData = <
+  T extends Pick<
+    AIModelDocumentDataType,
+    'testMode' | 'tmbId' | 'teamId' | 'isUpcomingDeprecation' | 'plannedDeprecationAt'
+  >
+>(
   modelData: T
-): Omit<T, 'testMode' | 'tmbId' | 'teamId' | 'isUpcomingDeprecation'> => {
-  const { testMode, tmbId, teamId, isUpcomingDeprecation, ...rest } = modelData as T & {
-    testMode?: unknown;
-    isUpcomingDeprecation?: unknown;
-    tmbId?: unknown;
-    teamId?: unknown;
-  };
+) => {
+  const { testMode, tmbId, teamId, isUpcomingDeprecation, plannedDeprecationAt, ...rest } =
+    modelData;
   return rest;
 };
 

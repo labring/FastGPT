@@ -10,8 +10,7 @@ export const SMS_TEMPLATE_EXAMPLES = {
   resetPassword: '您正在找回密码，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   changePassword: '您正在修改密码，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   bindNotification: '您正在绑定通知方式，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
-  modelDeprecation:
-    '尊敬的${name}团队，共${count}个模型将于${time}下架，请及时前往账号-模型提供商检查并替换。',
+  modelDeprecation: '有 ${count} 个模型即将下架（最早 ${time}），请及时登录 FastGPT 控制台替换。',
   cancellationCode: '您正在申请注销账号，验证码为：${code}，该验证码5分钟内有效，请勿泄露于他人。',
   cancellationReminder:
     '您的账号${name}将在${scheduledDeleteAt}完成注销，剩余${days}天。如需继续使用，请及时登录并取消注销。',

@@ -4,6 +4,8 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelTypeEnum, ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { serviceEnv } from '@fastgpt/service/env';
+import { getSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -61,6 +63,7 @@ import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runt
 import getModelTemplatesApi from '@/pages/api/core/ai/model/templates';
 import updateModelApi from '@/pages/api/core/ai/model/update';
 import updateModelOrderApi from '@/pages/api/core/ai/model/updateOrder';
+import updateWithJsonApi from '@/pages/api/core/ai/model/updateWithJson';
 
 const buildLlmDocument = () => ({
   type: ModelTypeEnum.llm,
@@ -134,6 +137,57 @@ describe('admin settings model create/update api', () => {
     // 丢弃 fixture 目录，配置鉴权从数据库目录快照读取模型。
     publishSystemModelHandle(undefined);
     clearTeamModelCatalogCache();
+  });
+
+  it('saves community deprecation dates on create, edit and JSON import without automatic shutdown', async ({
+    onTestFinished
+  }) => {
+    const originalProUrl = serviceEnv.PRO_URL;
+    onTestFinished(() => {
+      vi.useRealTimers();
+      Object.assign(serviceEnv, { PRO_URL: originalProUrl });
+    });
+    Object.assign(serviceEnv, { PRO_URL: undefined });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-02-08T09:00:00+08:00'));
+
+    const modelData = buildLlmDocument();
+    const created = await callApi({
+      handler: createModelApi,
+      body: { modelData: { ...modelData, plannedDeprecationAt: '2027-06-01T00:00:00+08:00' } }
+    });
+    expect(created.code).toBe(200);
+    const { modelId } = created.data;
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: new Date('2027-06-01T00:00:00+08:00'),
+      isUpcomingDeprecation: false
+    });
+
+    const update = await callApi({
+      handler: updateModelApi,
+      body: {
+        modelId,
+        modelData: { ...modelData, plannedDeprecationAt: '2027-02-10T00:00:00+08:00' }
+      }
+    });
+    expect(update.code).toBe(200);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: new Date('2027-02-10T00:00:00+08:00'),
+      isUpcomingDeprecation: true
+    });
+
+    const plannedDeprecationAt = new Date('2027-02-09T00:00:00+08:00');
+    const imported = await callApi({
+      handler: updateWithJsonApi,
+      body: { config: JSON.stringify([{ ...modelData, modelId, plannedDeprecationAt }]) }
+    });
+    expect(imported.code).toBe(200);
+
+    vi.setSystemTime(new Date('2027-02-09T10:01:00+08:00'));
+    publishSystemModelHandle(undefined);
+    expect((await getSystemModelHandle()).getActiveModels()).toMatchObject([
+      { modelId, plannedDeprecationAt, isUpcomingDeprecation: true }
+    ]);
   });
 
   it.each([{}, { unitPrice: 0.2 }, null, { type: 'unknown', unitPrice: 0.2 }])(

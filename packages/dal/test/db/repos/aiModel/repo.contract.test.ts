@@ -5,7 +5,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
@@ -19,6 +19,7 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseExplainCapture,
+  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
@@ -109,8 +110,20 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
     expect(pricingPath?.schema?.get('_id')).toBe(false);
     expect(pricingPath?.schema?.get('minimize')).toBe(false);
 
-    expect(aiModelMongoCollection.indexes).toHaveLength(3);
+    expect(aiModelMongoCollection.indexes).toHaveLength(4);
     expect(aiModelMongoCollection.indexes).toMatchObject([
+      {
+        key: { scope: 1, isActive: 1, plannedDeprecationAt: 1 },
+        options: {
+          name: 'fg_ai_model_planned_deprecation',
+          partialFilterExpression: {
+            scope: ModelScopeEnum.system,
+            deleteTime: null,
+            isActive: true,
+            plannedDeprecationAt: { $type: 'date' }
+          }
+        }
+      },
       {
         key: { scope: 1, model: 1, deleteTime: 1 },
         options: {
@@ -134,10 +147,10 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
         }
       }
     ]);
-    expect(aiModelMongoCollection.indexes[2].options?.name).toBeUndefined();
+    expect(aiModelMongoCollection.indexes[3].options?.name).toBeUndefined();
 
     // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）、
-    // 显式写入的 tmbId/teamId: null 以及 6 个可选顶层字段的显式 null（交由上层文档合约拒绝或区分）
+    // 显式写入的 tmbId/teamId: null 及可选顶层字段的显式 null（交由上层文档合约拒绝或区分）
     const oid = new Types.ObjectId();
     const parsedLegacy = AIModelDomainReadSchema.parse({
       _id: oid,
@@ -151,6 +164,7 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
       tmbId: null,
       isActive: null,
       isUpcomingDeprecation: null,
+      plannedDeprecationAt: null,
       requestUrl: null,
       requestAuth: null,
       testMode: null,
@@ -169,6 +183,7 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
       tmbId: null,
       isActive: null,
       isUpcomingDeprecation: null,
+      plannedDeprecationAt: null,
       requestUrl: null,
       requestAuth: null,
       testMode: null,
@@ -211,6 +226,7 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
       'sortOrder',
       'isActive',
       'isUpcomingDeprecation',
+      'plannedDeprecationAt',
       'requestUrl',
       'requestAuth',
       'testMode'
@@ -301,7 +317,6 @@ describe('AIModelRepository purity, schema & OceanBase L0 contracts', () => {
         await repo.listSummariesByModelNamesInScope({ models: [], scope: systemScope })
       ).toEqual([]);
       expect(await repo.listModelIdentifiersByIds({ modelIds: [] })).toEqual([]);
-      expect(await repo.listDisplayNamesByIds({ modelIds: [] })).toEqual([]);
       expect(await repo.listSystemDeprecationConfigsByIds({ modelIds: [] })).toEqual([]);
       expect(await repo.findByIdInScope({ modelId: 'invalid', scope: systemScope })).toBeNull();
       expect(await repo.createMany({ items: [] })).toEqual([]);
@@ -571,11 +586,10 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         });
         expect(identifiers).toHaveLength(501);
 
-        const displayNames = await repo.listDisplayNamesByIds({
-          modelIds: [...createdIds, createdIds[0], 'not-an-object-id', ''],
-          useReadReplica: true
+        const deprecationConfigs = await repo.listSystemDeprecationConfigsByIds({
+          modelIds: [...createdIds, createdIds[0], teamAModel._id, 'not-an-object-id', '']
         });
-        expect(displayNames).toHaveLength(501);
+        expect(deprecationConfigs).toHaveLength(501);
 
         const summariesByIds = await repo.listSummariesByIdsInScope({
           modelIds: [...createdIds, teamAModel._id, 'not-an-object-id'],
@@ -631,9 +645,6 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
         await expect(
           repo.listSystemDeprecationConfigsByIds({ modelIds: [sample] })
         ).resolves.toEqual([]);
-        await expect(repo.listDisplayNamesByIds({ modelIds: [sample] })).resolves.toMatchObject([
-          { _id: sample }
-        ]);
       });
 
       it('fails fast on authoritative listByScope while preserving raw historical pricing/type and isolating narrow projections', async () => {
@@ -680,13 +691,14 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             _id: legacySttId.toHexString(),
             name: 'Legacy STT',
             scope: ModelScopeEnum.system,
-            isUpcomingDeprecation: true
+            isUpcomingDeprecation: true,
+            ...(ctx.dialect === 'mongo' && { isActive: true })
           }
         ]);
 
         // 插入缺失/损坏核心字段（Mongo provider 为数字，OceanBase tmbId 非法串）的文档：
         // - 权威宽读 listByScope 必须 Fail-Fast 抛 DbRecordCorruptedError（严禁 Warn & Skip 静默丢行）
-        // - 窄读 listModelIdentifiersByIds / listDisplayNamesByIds / listSortOrdersInScope / listSystemModelsForDefaultCheck 不读损坏列，正常返回
+        // - 窄读 listModelIdentifiersByIds / listSystemDeprecationConfigsByIds / listSortOrdersInScope / listSystemModelsForDefaultCheck 不读损坏列，正常返回
         const corruptProviderId = new Types.ObjectId();
         await insertRawModelRow(
           ctx.dialect === 'mongo'
@@ -725,8 +737,10 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
           }
         ]);
         expect(
-          await repo.listDisplayNamesByIds({ modelIds: [corruptProviderId.toHexString()] })
-        ).toEqual([
+          await repo.listSystemDeprecationConfigsByIds({
+            modelIds: [corruptProviderId.toHexString()]
+          })
+        ).toMatchObject([
           {
             _id: corruptProviderId.toHexString(),
             name: 'Corrupt Provider'
@@ -782,8 +796,10 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             await repo.listModelIdentifiersByIds({ modelIds: [corruptNameId.toHexString()] })
           ).toEqual([{ _id: corruptNameId.toHexString(), model: 'valid-usage-model' }]);
           expect(
-            await repo.listDisplayNamesByIds({ modelIds: [corruptModelId.toHexString()] })
-          ).toEqual([{ _id: corruptModelId.toHexString(), name: 'Valid Deprecation Name' }]);
+            await repo.listSystemDeprecationConfigsByIds({
+              modelIds: [corruptModelId.toHexString()]
+            })
+          ).toMatchObject([{ _id: corruptModelId.toHexString(), name: 'Valid Deprecation Name' }]);
         }
 
         const corruptActiveId = new Types.ObjectId();
@@ -1016,13 +1032,14 @@ describe('AIModelRepository live contract (dual-engine MongoDB & OceanBase)', ()
             })
           )[0]?.isActive
         ).toBeUndefined();
-        expect(
-          (
-            await repo.listSystemDeprecationConfigsByIds({
-              modelIds: [explicitNullFieldsId.toHexString()]
-            })
-          )[0]?.isUpcomingDeprecation
-        ).toBeUndefined();
+        const notificationModels = await repo.listSystemDeprecationConfigsByIds({
+          modelIds: [explicitNullFieldsId.toHexString(), omittedFieldsId.toHexString()]
+        });
+        expect(notificationModels).toHaveLength(2);
+        for (const model of notificationModels) {
+          expect(model.isActive).toBeUndefined();
+          expect(model.isUpcomingDeprecation).toBeUndefined();
+        }
       });
 
       it('handles explicit null vs omitted tmbId/teamId across create, bulkSyncSystemModels, and reads (Mongo 3-state, OceanBase 2-state read + 3-state patch)', async () => {
@@ -2055,7 +2072,141 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
     await closeDbRuntime();
   });
 
-  it('builds new unique indexes alongside legacy indexes before index cleanup', async () => {
+  it('selects only active scheduled system models and applies each date-matched transition once', async () => {
+    await runPhase1AHybridVerification({
+      collections: [aiModelMongoCollection],
+      verify: async ({ harness, assertRejectsOceanBaseTx }) => {
+        const repo = new MongoAIModelRepository(getDbRuntime('mongo'));
+        const model = harness.getModel(aiModelMongoCollection);
+        const plannedDeprecationAt = new Date('2027-03-31T00:00:00+08:00');
+        const later = new Date('2027-04-01T00:00:00+08:00');
+        const created = await repo.create({
+          data: buildSystemLlmInput('active', { plannedDeprecationAt })
+        });
+        const modelId = created._id;
+        const [disabled, team, deleted] = await repo.createMany({
+          items: [
+            buildSystemLlmInput('disabled', { isActive: false, plannedDeprecationAt }),
+            buildSystemLlmInput('team', {
+              scope: ModelScopeEnum.team,
+              teamId: createEntityId(),
+              tmbId: createEntityId(),
+              plannedDeprecationAt
+            }),
+            buildSystemLlmInput('deleted', { plannedDeprecationAt }),
+            buildSystemLlmInput('legacy', { isUpcomingDeprecation: true }),
+            buildSystemLlmInput('cleared', { plannedDeprecationAt: null }),
+            buildSystemLlmInput('later', { plannedDeprecationAt: later }),
+            ...Array.from({ length: 100 }, (_, index) => buildSystemLlmInput(`unplanned-${index}`))
+          ]
+        });
+        await repo.softDeleteByIds({ modelIds: [deleted._id] });
+        expect(await model.findById(deleted._id).lean()).toMatchObject({
+          plannedDeprecationAt: null,
+          isActive: false,
+          isUpcomingDeprecation: false
+        });
+        // 旧库软删数据可能仍有日期和启用标记。非原生日期也不能参与每日扫描。
+        for (const [name, fields] of Object.entries({
+          tombstone: { deleteTime: new Date(), plannedDeprecationAt },
+          invalidDate: { plannedDeprecationAt: plannedDeprecationAt.toISOString() }
+        })) {
+          await harness.insertRawRow({
+            collection: AI_MODEL_COLLECTION_NAME,
+            doc: { ...buildSystemLlmInput(name), ...fields }
+          });
+        }
+        const scheduled = () => Array.fromAsync(repo.iterateScheduledSystemModels());
+        expect(await scheduled()).toHaveLength(2);
+        expect(
+          await repo.listSystemDeprecationConfigsByIds({
+            modelIds: [modelId, deleted._id, team._id, 'invalid']
+          })
+        ).toEqual([
+          {
+            _id: modelId,
+            scope: ModelScopeEnum.system,
+            name: created.name,
+            isActive: true,
+            plannedDeprecationAt
+          }
+        ]);
+        const { explain: scan } = await captureAndExplainMongoQuery({
+          model,
+          method: 'find',
+          run: scheduled
+        });
+        expect(scan.usesIndex('fg_ai_model_planned_deprecation')).toBe(true);
+        expect(scan.hasCollscan || scan.hasSort).toBe(false);
+        expect(scan.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(2);
+
+        const data = { modelId, plannedDeprecationAt, action: 'warn' as const };
+        await expect(
+          repo.applyScheduledDeprecation({ data: { ...data, modelId: 'bad' } })
+        ).rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['modelId'] })] });
+        await assertRejectsOceanBaseTx((tx) => repo.applyScheduledDeprecation({ data, tx }));
+        for (const id of [disabled._id, team._id, deleted._id, createEntityId()]) {
+          expect(
+            await repo.applyScheduledDeprecation({ data: { ...data, modelId: id } })
+          ).toBeNull();
+        }
+        expect(
+          await repo.applyScheduledDeprecation({ data: { ...data, plannedDeprecationAt: later } })
+        ).toBeNull();
+        const { explain } = await captureAndExplainMongoQuery({
+          model,
+          method: 'findOneAndUpdate',
+          run: () => repo.applyScheduledDeprecation({ data })
+        });
+        expect(explain.usesIndex('_id_')).toBe(true);
+        expect(explain.hasCollscan || explain.hasSort).toBe(false);
+        expect(await repo.applyScheduledDeprecation({ data })).toBeNull();
+        const clearWarning = { ...data, action: 'clearWarning' as const };
+        expect(await repo.applyScheduledDeprecation({ data: clearWarning })).toEqual({
+          _id: modelId,
+          isActive: true,
+          isUpcomingDeprecation: true
+        });
+        expect(await repo.applyScheduledDeprecation({ data: clearWarning })).toBeNull();
+        expect(await repo.applyScheduledDeprecation({ data })).toEqual({
+          _id: modelId,
+          isActive: true,
+          isUpcomingDeprecation: false
+        });
+        expect(
+          await repo.applyScheduledDeprecation({ data: { ...data, action: 'disable' } })
+        ).toEqual({
+          _id: modelId,
+          isActive: true,
+          isUpcomingDeprecation: true
+        });
+        expect(
+          await repo.applyScheduledDeprecation({ data: { ...data, action: 'disable' } })
+        ).toBeNull();
+        expect(
+          await repo.findByIdInScope({ modelId, scope: { scope: ModelScopeEnum.system } })
+        ).toMatchObject({
+          isActive: false,
+          isUpcomingDeprecation: false,
+          plannedDeprecationAt
+        });
+        // 用相同日期跨过一次游标批次，确认同日模型全部返回且没有重复。
+        const batch = await repo.createMany({
+          items: Array.from({ length: 101 }, (_, index) =>
+            buildSystemLlmInput(`scheduled-${index}`, { plannedDeprecationAt })
+          )
+        });
+        const rows = (await scheduled()).filter(
+          (row) => row.plannedDeprecationAt.getTime() === plannedDeprecationAt.getTime()
+        );
+        expect(rows.map(({ _id }) => _id).toSorted()).toEqual(
+          batch.map(({ _id }) => _id).toSorted()
+        );
+      }
+    });
+  });
+
+  it('builds the scheduled deprecation and unique indexes alongside legacy indexes before index cleanup', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
 
     try {
@@ -2083,7 +2234,11 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
       const legacyModel = legacyConnection.model('ai_models', legacySchema);
       expect(legacyModel.collection.name).toBe(aiModelMongoCollection.name);
 
-      const replacementIndexes = ['fg_ai_model_member_name', 'fg_ai_model_system_name'];
+      const replacementIndexes = [
+        'fg_ai_model_member_name',
+        'fg_ai_model_planned_deprecation',
+        'fg_ai_model_system_name'
+      ];
       const { report } = await assertLegacyMongoIndexUpgradeInPlace({
         client: harness.client,
         collection: aiModelMongoCollection,
@@ -2193,13 +2348,14 @@ describe('AIModelRepository legacy index upgrade, explain plans & nativeTx (Mong
       expect(identifiersByIdsPlan.hasCollscan).toBe(false);
       expect(identifiersByIdsPlan.usesIndex('_id_')).toBe(true);
 
-      const { explain: displayNamesByIdsPlan } = await captureAndExplainMongoQuery({
+      const { explain: deprecationConfigPlan } = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.listDisplayNamesByIds({ modelIds: [sysModels[0]._id, sysModels[1]._id] })
+        run: () =>
+          repo.listSystemDeprecationConfigsByIds({ modelIds: [sysModels[0]._id, sysModels[1]._id] })
       });
-      expect(displayNamesByIdsPlan.hasCollscan).toBe(false);
-      expect(displayNamesByIdsPlan.usesIndex('_id_')).toBe(true);
+      expect(deprecationConfigPlan.hasCollscan).toBe(false);
+      expect(deprecationConfigPlan.usesIndex('_id_')).toBe(true);
 
       // 3. 验证显式 null 与缺省归属字段在 Mongo 物理 BSON 中的保真区分
       await repo.create({

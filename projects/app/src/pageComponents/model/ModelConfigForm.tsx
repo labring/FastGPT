@@ -1,7 +1,7 @@
 import { STT_PRICE_UNITS } from '@fastgpt/global/core/ai/audio/constants';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { Box, Flex, Grid, GridItem, HStack, Input, Switch } from '@chakra-ui/react';
+import { Box, Button, Flex, Grid, GridItem, HStack, Input, Switch } from '@chakra-ui/react';
 import {
   ModelScopeEnum,
   ModelTypeEnum,
@@ -18,6 +18,11 @@ import type {
   ReasoningEffortLevel
 } from '@fastgpt/global/core/ai/model/schema';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
+import {
+  formatDeprecationDate,
+  getDeprecationDayStart,
+  MODEL_DEPRECATION_DAY_MS
+} from '@fastgpt/global/core/ai/model/deprecation';
 import {
   MAX_MODEL_PRICE_TIERS,
   getRuntimeResolvedPriceTiers,
@@ -186,6 +191,59 @@ const SwitchField = ({
     <Switch size={'md'} {...register(field)} />
   </GridItem>
 );
+
+/** 原生日期控件只读写日历日期，避免浏览器本地时区前移或后移下架日。 */
+const DeprecationDateField = ({
+  control,
+  hasLegacyWarning
+}: {
+  control: Control<AIModelDocumentDataType>;
+  hasLegacyWarning: boolean;
+}) => {
+  const { t } = useSafeTranslation();
+  const {
+    field: { value, onChange, ...field },
+    fieldState: { isDirty }
+  } = useController({ control, name: 'plannedDeprecationAt' });
+  const date = value ? formatDeprecationDate(value) : '';
+  const [tomorrow] = useState(() =>
+    formatDeprecationDate(new Date(Date.now() + MODEL_DEPRECATION_DAY_MS))
+  );
+  const legacyWarning = hasLegacyWarning && !isDirty;
+  const label = t('config_model:model_deprecation.planned_date');
+  const clear = (date || legacyWarning) && (
+    <Button type="button" variant="link" size="sm" onClick={() => onChange(null)}>
+      {t('common:Clear')}
+    </Button>
+  );
+
+  return (
+    <Field label={label} tip={t('config_model:model_deprecation.date_tip')}>
+      <Flex alignItems="center" gap={2}>
+        <Input
+          {...InputStyles}
+          {...field}
+          type="date"
+          aria-label={label}
+          value={date}
+          // 到期后保留历史日期，不能让原生 min 校验拦截其他字段的编辑。
+          min={!isDirty && date && date < tomorrow ? undefined : tomorrow}
+          onChange={(event) =>
+            onChange(event.target.value ? getDeprecationDayStart(event.target.value) : null)
+          }
+        />
+        {clear}
+      </Flex>
+      {!date && (
+        <Box fontSize="xs" color="myGray.600" mt={1}>
+          {legacyWarning
+            ? t('common:model.upcoming_deprecation')
+            : t('config_model:model_deprecation.no_plan')}
+        </Box>
+      )}
+    </Field>
+  );
+};
 
 const ProviderField = React.memo(function ProviderField({
   control,
@@ -436,6 +494,7 @@ type ModelConfigFormProps = {
   formId: string;
   onSubmit: (modelData: AIModelDocumentDataType) => Promise<unknown>;
   channelType?: ChannelType;
+  isEditing?: boolean;
   isModelIdReadOnly?: boolean;
   channelSection?: {
     title: string;
@@ -456,6 +515,7 @@ const ModelConfigForm = ({
   onSubmit,
   channelSection,
   channelType,
+  isEditing = false,
   isModelIdReadOnly = false,
   onModelChange,
   onSuccess,
@@ -466,7 +526,17 @@ const ModelConfigForm = ({
   const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
   const isTeamModel = channelType === 'team' || modelData.scope === ModelScopeEnum.team;
-  const initialModelData = normalizeModelPricingForRead(modelData);
+  const hasLegacyWarning =
+    !modelData.plannedDeprecationAt && modelData.isUpcomingDeprecation === true;
+  const initialModelData = normalizeModelPricingForRead({
+    ...modelData,
+    // 存量标记用 undefined 区分未编辑与显式清除（null）。
+    plannedDeprecationAt: modelData.plannedDeprecationAt
+      ? getDeprecationDayStart(modelData.plannedDeprecationAt)
+      : hasLegacyWarning
+        ? undefined
+        : null
+  });
   const [hasJsonDraftChanges, setHasJsonDraftChanges] = useState(false);
 
   const {
@@ -475,7 +545,7 @@ const ModelConfigForm = ({
     getValues,
     setValue,
     handleSubmit,
-    formState: { isDirty }
+    formState: { isDirty, dirtyFields }
   } = useForm<AIModelDocumentDataType>({
     defaultValues: (() => {
       if (initialModelData.type === ModelTypeEnum.stt)
@@ -640,15 +710,22 @@ const ModelConfigForm = ({
         data.pricing = { tiers };
       }
 
-      const modelData = data as Record<string, unknown>;
-      removeNaNValues(modelData);
-      for (const key of Object.keys(modelData)) {
-        const val = modelData[key];
-        if (val === null || val === undefined) delete modelData[key];
+      removeNaNValues(data);
+      for (const [key, value] of Object.entries(data)) {
+        if (key !== 'plannedDeprecationAt' && (value === null || value === undefined)) {
+          Reflect.deleteProperty(data, key);
+        }
       }
-      if (isTeamModel) {
-        delete modelData.testMode;
-        delete modelData.isUpcomingDeprecation;
+
+      // 预警由后端维护。编辑期间可能触发自动停用，未修改时不回写旧状态或排期。
+      delete data.isUpcomingDeprecation;
+      if (isTeamModel) delete data.testMode;
+      if (isEditing && !dirtyFields.isActive) delete data.isActive;
+      if (
+        isTeamModel ||
+        (isEditing ? !dirtyFields.plannedDeprecationAt : !data.plannedDeprecationAt)
+      ) {
+        delete data.plannedDeprecationAt;
       }
 
       return onSubmit(normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(data)));
@@ -1073,11 +1150,7 @@ const ModelConfigForm = ({
                   field={'testMode'}
                   register={register}
                 />
-                <SwitchField
-                  label={t('config_model:model.upcoming_deprecation')}
-                  field={'isUpcomingDeprecation'}
-                  register={register}
-                />
+                <DeprecationDateField control={control} hasLegacyWarning={hasLegacyWarning} />
               </>
             )}
           </Grid>

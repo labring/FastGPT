@@ -121,6 +121,7 @@ export const diffModelUpdateAudit = ({
     provider?: string;
     isActive?: boolean | null;
     isUpcomingDeprecation?: boolean | null;
+    plannedDeprecationAt?: Date | null;
     testMode?: boolean | null;
     pricing?: unknown;
     config?: unknown;
@@ -133,6 +134,7 @@ export const diffModelUpdateAudit = ({
     provider?: string;
     isActive?: boolean;
     isUpcomingDeprecation?: boolean;
+    plannedDeprecationAt?: Date | null;
     testMode?: boolean;
     pricing?: unknown;
     config?: unknown;
@@ -156,6 +158,12 @@ export const diffModelUpdateAudit = ({
   }
   if (next.isActive !== undefined && Boolean(existing.isActive) !== Boolean(next.isActive)) {
     changedFields.push('isActive');
+  }
+  if (
+    next.plannedDeprecationAt !== undefined &&
+    existing.plannedDeprecationAt?.getTime() !== next.plannedDeprecationAt?.getTime()
+  ) {
+    changedFields.push('plannedDeprecationAt');
   }
   if (
     next.isUpcomingDeprecation !== undefined &&

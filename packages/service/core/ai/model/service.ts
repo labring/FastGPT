@@ -14,9 +14,9 @@ import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pric
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { NEW_MODEL_SORT_ORDER, sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
 import type {
-  CreateModelBody,
+  ParsedCreateModelBody,
   CreateModelsFromTemplatesBody,
-  UpdateModelBody,
+  ParsedUpdateModelBody,
   UpdateModelOrderBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -38,6 +38,7 @@ import {
   removeModelsFromChannels
 } from './channel/binding';
 import { deleteModelRecords } from './cleanup';
+import { getSystemModelDeprecationUpdate } from './deprecation';
 import { importSystemModels as importSystemModelRecords } from './import';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { refreshModelTemplates } from './template';
@@ -110,7 +111,8 @@ export const updateModel = async ({
   modelData,
   audit,
   ...owner
-}: Omit<UpdateModelBody, 'channelType'> & ModelMutationOwner & { audit?: ModelAuditActor }) => {
+}: Omit<ParsedUpdateModelBody, 'channelType'> &
+  ModelMutationOwner & { audit?: ModelAuditActor }) => {
   const { context, filter } = getMutationScope(owner);
   if (context.scope === ModelScopeEnum.team) {
     await assertTeamModelRequestUrlSafe(modelData);
@@ -139,7 +141,14 @@ export const updateModel = async ({
       const persistedModelData =
         context.scope === ModelScopeEnum.team
           ? sanitizeTeamModelData(normalizedModelData)
-          : normalizedModelData;
+          : {
+              ...normalizedModelData,
+              ...getSystemModelDeprecationUpdate({
+                existing,
+                plannedDeprecationAt: normalizedModelData.plannedDeprecationAt,
+                isActive: normalizedModelData.isActive
+              })
+            };
       const patch = getModelConfigUpdate(persistedModelData);
       const updated = await aiModelRepo.updateConfigInScope({
         modelId: canonicalModelId,
@@ -148,6 +157,10 @@ export const updateModel = async ({
         tx
       });
       if (updated.matchedCount !== 1) throw new UserError(ModelErrEnum.unExist);
+      const after = {
+        isActive: patch.set.isActive ?? existing.isActive,
+        isUpcomingDeprecation: patch.set.isUpcomingDeprecation ?? existing.isUpcomingDeprecation
+      };
       return {
         change: { modelId: canonicalModelId, oldModel: existing.model, newModel },
         issueChanges: collectModelStatusChange({
@@ -155,10 +168,7 @@ export const updateModel = async ({
           modelScope: context.scope,
           revision,
           before: existing,
-          after: {
-            isActive: patch.set.isActive ?? existing.isActive,
-            isUpcomingDeprecation: patch.set.isUpcomingDeprecation ?? existing.isUpcomingDeprecation
-          }
+          after
         }),
         existingSnapshot: existing,
         persistedSnapshot: persistedModelData,
@@ -223,26 +233,51 @@ export const updateModelStatus = async ({
         scope: filter,
         tx
       });
-      const result = await aiModelRepo.updateActiveStatusByIdsInScope({
-        modelIds: normalizedModelIds,
-        scope: filter,
-        isActive,
-        tx
-      });
-      if (result.matchedCount !== normalizedModelIds.length) {
+      if (existing.length !== normalizedModelIds.length) {
         throw new UserError(ModelErrEnum.unExist);
       }
-      return {
-        changedModels: existing.filter((item) => Boolean(item.isActive) !== isActive),
-        issueChanges: existing.flatMap((record) =>
-          collectModelStatusChange({
-            modelId: record._id,
+      // 有排期的系统模型按各自下架日期计算新状态，其他模型仍走原有批量启停。
+      const plainIds = [];
+      const scheduled = [];
+      const issueChanges = [];
+      for (const record of existing) {
+        const modelId = record._id;
+        let isUpcomingDeprecation = record.isUpcomingDeprecation;
+        if (context.scope === ModelScopeEnum.system && record.plannedDeprecationAt) {
+          const after = {
+            isActive,
+            ...getSystemModelDeprecationUpdate({ existing: record, isActive })
+          };
+          isUpcomingDeprecation = after.isUpcomingDeprecation ?? isUpcomingDeprecation;
+          scheduled.push({ kind: 'updateExisting' as const, modelId, patch: { set: after } });
+        } else {
+          plainIds.push(modelId);
+        }
+        issueChanges.push(
+          ...collectModelStatusChange({
+            modelId,
             modelScope: context.scope,
             revision,
             before: record,
-            after: { isActive, isUpcomingDeprecation: record.isUpcomingDeprecation }
+            after: { isActive, isUpcomingDeprecation }
           })
-        )
+        );
+      }
+      if (plainIds.length) {
+        const result = await aiModelRepo.updateActiveStatusByIdsInScope({
+          modelIds: plainIds,
+          scope: filter,
+          isActive,
+          tx
+        });
+        if (result.matchedCount !== plainIds.length) throw new UserError(ModelErrEnum.unExist);
+      }
+      if (scheduled.length) {
+        await aiModelRepo.bulkSyncSystemModels({ operations: scheduled, tx });
+      }
+      return {
+        changedModels: existing.filter((item) => Boolean(item.isActive) !== isActive),
+        issueChanges
       };
     }
   );
@@ -335,7 +370,7 @@ export const createModel = async ({
   channelIds,
   audit,
   ...owner
-}: Pick<CreateModelBody, 'modelData' | 'channelIds'> &
+}: Pick<ParsedCreateModelBody, 'modelData' | 'channelIds'> &
   ModelMutationOwner & { audit?: ModelAuditActor }) => {
   const { context, filter } = getMutationScope(owner);
   if (context.scope === ModelScopeEnum.team) {
@@ -360,7 +395,15 @@ export const createModel = async ({
 
     return aiModelRepo.create({
       data: {
-        ...(context.scope === ModelScopeEnum.team ? sanitizeTeamModelData(data) : data),
+        ...(context.scope === ModelScopeEnum.team
+          ? sanitizeTeamModelData(data)
+          : {
+              ...data,
+              ...getSystemModelDeprecationUpdate({
+                plannedDeprecationAt: data.plannedDeprecationAt,
+                isActive: data.isActive
+              })
+            }),
         ...filter,
         sortOrder: NEW_MODEL_SORT_ORDER,
         isActive: data.isActive ?? false
@@ -419,10 +462,13 @@ export const createModelsFromTemplates = async ({
         const key = `${reference.type}:${reference.model}`;
         const template = templateMap.get(key);
         if (!template) throw new UserError(`Model template no longer exists: ${key}`);
-        // 模板只提供模型配置，不继承模板携带的 rank。
-        const { sortOrder: _sortOrder, ...modelData } = normalizeModelReasoningEffortForSave(
-          normalizeModelPricingForSave(template)
-        );
+        // 模板只提供模型配置，展示顺序与下架计划由本地管理员维护。
+        const {
+          sortOrder: _sortOrder,
+          plannedDeprecationAt: _date,
+          isUpcomingDeprecation: _warn,
+          ...modelData
+        } = normalizeModelReasoningEffortForSave(normalizeModelPricingForSave(template));
         return [template.model, modelData] as const;
       })
     ).values()

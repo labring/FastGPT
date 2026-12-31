@@ -7364,6 +7364,8 @@ type DatasetsDetailResVectorModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7435,6 +7437,8 @@ type DatasetsDetailResAgentModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7461,6 +7465,8 @@ type DatasetsDetailResVLMModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7487,6 +7493,8 @@ type DatasetsDetailResAudioModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`
@@ -7513,6 +7521,8 @@ type DatasetsDetailResVideoModel struct {
 	TmbID     *string `json:"tmbId,omitempty"`
 	TeamID    *string `json:"teamId,omitempty"`
 	IsActive  *bool   `json:"isActive,omitempty"`
+	// 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空
+	PlannedDeprecationAt *string `json:"plannedDeprecationAt,omitempty"`
 	// 模型是否即将下架
 	IsUpcomingDeprecation *bool   `json:"isUpcomingDeprecation,omitempty"`
 	RequestURL            *string `json:"requestUrl,omitempty"`

@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import {
   AdminAuditEventEnum,
+  SYSTEM_ADMIN_AUDIT_TEAM_ID,
   TeamSystemAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
 import { type TeamAuditScope } from '@fastgpt/global/support/user/audit/type';
@@ -272,6 +273,25 @@ export class MongoTeamAuditRepository
     return this.deleteManyCount({ teamId: teamOid }, txOpts);
   }
 
+  /** 系统任务没有操作人成员，仅允许后台专属团队的模型状态变更进入管理员审计。 */
+  private adminActorFilter(): FilterQuery<TeamAuditMongoDoc> {
+    return {
+      $or: [
+        { tmbId: { $exists: true, $ne: null } },
+        {
+          teamId: this.oid(SYSTEM_ADMIN_AUDIT_TEAM_ID),
+          scope: 'system',
+          event: {
+            $in: [
+              AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+              AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS
+            ]
+          }
+        }
+      ]
+    };
+  }
+
   private buildAdminFilter({
     dateStart,
     dateEnd,
@@ -312,8 +332,9 @@ export class MongoTeamAuditRepository
 
     return {
       ...(timestampFilter !== undefined ? { timestamp: timestampFilter } : {}),
-      tmbId:
-        validTmbOids !== undefined ? buildEqOrInFilter(validTmbOids) : { $exists: true, $ne: null },
+      ...(validTmbOids !== undefined
+        ? { tmbId: buildEqOrInFilter(validTmbOids) }
+        : this.adminActorFilter()),
       event: buildEqOrInFilter(validEvents)
     };
   }
@@ -432,7 +453,7 @@ export class MongoTeamAuditRepository
       .find(
         {
           _id: buildEqOrInFilter(uniqueIds.map((id) => this.oid(id))),
-          tmbId: { $exists: true, $ne: null },
+          ...this.adminActorFilter(),
           event: { $in: [...ADMIN_AUDIT_EVENT_VALUES] }
         },
         TEAM_AUDIT_PROJECTION,

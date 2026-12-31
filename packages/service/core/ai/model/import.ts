@@ -8,6 +8,7 @@ import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pric
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { type ParsedSystemModelsWithJsonBody } from '@fastgpt/global/openapi/core/ai/model/api';
 import { deleteModelRecords } from './cleanup';
+import { assertModelDeprecationSupported } from './deprecation';
 import { collectModelStatusChange, runModelTransactionWithIssueScan } from './issueScan';
 import { updatedReloadSystemModel } from './catalog/service';
 import { getModelConfigUpdate } from './utils';
@@ -30,6 +31,7 @@ export const importSystemModels = async ({ config }: ParsedSystemModelsWithJsonB
     }
   };
   assertNoDuplicateIds(latestRecords);
+  if (config.some((model) => model.plannedDeprecationAt)) assertModelDeprecationSupported();
 
   const context = { scope: ModelScopeEnum.system } as const;
   const changes = await runModelTransactionWithIssueScan(context, async (tx, revision) => {

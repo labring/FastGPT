@@ -43,9 +43,10 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
     }
   };
 });
-vi.mock('@fastgpt/service/common/system/constants', () => ({
+const proConfig = vi.hoisted(() => ({
   FastGPTProUrl: 'https://admin.example.com/api'
 }));
+vi.mock('@fastgpt/service/common/system/constants', () => proConfig);
 
 import handler from '@/pages/api/proApi/[...path]';
 
@@ -168,6 +169,33 @@ describe('proApi response forwarding', () => {
       server.close((error) => (error ? reject(error) : resolve()));
       server.closeAllConnections();
     });
+  });
+
+  it('uses the standard missing Pro URL error for deprecation history without forwarding', async ({
+    onTestFinished
+  }) => {
+    const originalUrl = proConfig.FastGPTProUrl;
+    onTestFinished(() => {
+      proConfig.FastGPTProUrl = originalUrl;
+    });
+    proConfig.FastGPTProUrl = '';
+    const response = await sendRequest({
+      path: '/api/proApi/admin/system/inform/modelDeprecation/list'
+    });
+    expect(response.status).toBe(500);
+    expect(response.body).toContain('未配置商业版链接');
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it('forwards deprecation history to a configured Pro service', async () => {
+    fetchUpstream.mockResolvedValueOnce(Response.json({ code: 200, data: { list: [] } }));
+    const path = '/admin/system/inform/modelDeprecation/list?lang=en';
+    const response = await sendRequest({ path: `/api/proApi${path}` });
+    expect(response.status).toBe(200);
+    expect(fetchUpstream.mock.calls[0]?.[0]).toHaveProperty(
+      'url',
+      `${proConfig.FastGPTProUrl}${path}`
+    );
   });
 
   it('allows a native ticket GET through CSRF and preserves attachment or pre-stream JSON', async () => {

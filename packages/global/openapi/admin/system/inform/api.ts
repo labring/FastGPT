@@ -8,7 +8,8 @@ import {
   ModelDeprecationInformChannelWriteSchema,
   ModelDeprecationInformFailureStatusReadSchema,
   ModelDeprecationInformRunKindReadSchema,
-  ModelDeprecationInformRunStatusReadSchema
+  ModelDeprecationInformRunStatusReadSchema,
+  ModelDeprecationScheduleSchema
 } from '../../../../support/user/inform/modelDeprecation';
 
 export const ModelDeprecationInformChannelSchema = ModelDeprecationInformChannelWriteSchema.meta({
@@ -26,7 +27,7 @@ const ModelDeprecationInformChannelReadMetaSchema = ModelDeprecationInformChanne
  * API: 创建模型下架通知计划
  * Route: POST /api/admin/system/inform/modelDeprecation/create
  * Method: POST
- * Description: 为即将下架模型创建多轮通知计划
+ * Description: 旧版手动通知入口已停用，改为在系统模型上设置下架日期
  * Tags: ['Admin', 'Inform', 'Write']
  */
 export const CreateModelDeprecationInformBodySchema = z.object({
@@ -39,13 +40,11 @@ export const CreateModelDeprecationInformBodySchema = z.object({
     example: ['68ad85a7463006c963799a05']
   }),
   plannedDeprecationAt: z.string().datetime({ offset: true }).meta({
-    description:
-      '实际下架截止时间，必须携带时区偏移；前端传所选日期的浏览器本地时间 23:59，原样保存 offset，最远为发送时间 offset 下当天后 90 个日历日',
+    description: '旧版通知计划的下架截止时间，必须携带时区偏移',
     example: '2026-12-31T23:59:00+08:00'
   }),
   notificationTime: z.string().datetime({ offset: true }).meta({
-    description:
-      '浏览器提交任务时的时间；保留原始 offset，后续提醒在对应日期沿用该时分秒和 offset，服务端另行记录实际 createdAt',
+    description: '旧版手动计划使用的发送时间，包含原始时区偏移',
     example: '2026-11-10T14:00:00+08:00'
   }),
   channels: z
@@ -58,7 +57,7 @@ export const CreateModelDeprecationInformBodySchema = z.object({
       }
     })
     .meta({
-      description: '通知渠道；界面固定勾选站内信，短信/邮件按通知账号二选一，每轮沿用所选渠道',
+      description: '旧版手动计划选择的通知渠道',
       example: ['inApp', 'email']
     })
 });
@@ -131,13 +130,27 @@ export const ModelDeprecationInformHistoryItemSchema = z.object({
     description: '通知计划 ID',
     example: '68ad85a7463006c963799a05'
   }),
-  models: ModelIdsSchema.meta({
+  models: z.array(ModelIdsSchema.element).meta({
     description: '通知计划中的模型稳定 ID',
     example: ['68ad85a7463006c963799a05']
   }),
-  // 历史预览版本只存日期；只读响应继续原样返回，新创建请求必须提供带 offset 的时间。
+  modelSchedules: z
+    .array(ModelDeprecationScheduleSchema)
+    .optional()
+    .meta({
+      description: '本次扫描时各模型的下架时间及剩余天数。旧版计划使用统一截止时间',
+      example: [
+        {
+          modelId: '68ad85a7463006c963799a05',
+          name: 'GPT-5',
+          plannedDeprecationAt: '2027-03-31T00:00:00+08:00',
+          daysRemaining: 30
+        }
+      ]
+    }),
+  // 预览版历史记录只存日期，读取时原样返回。
   plannedDeprecationAt: z.union([z.string().datetime({ offset: true }), z.string().date()]).meta({
-    description: '原样保存的下架截止时间及 offset；历史记录兼容 YYYY-MM-DD',
+    description: '自动批次中最晚的下架时间或旧版计划的统一截止时间，历史记录兼容 YYYY-MM-DD',
     example: '2026-12-31T23:59:00+08:00'
   }),
   notificationTime: z.string().datetime({ offset: true }).optional().meta({

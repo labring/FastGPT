@@ -93,9 +93,10 @@ export const AdminInformPath: OpenAPIPath = {
 
   '/proApi/admin/system/inform/modelDeprecation/create': {
     post: {
-      summary: '创建模型下架通知计划',
+      summary: '创建模型下架通知计划（已停用）',
+      deprecated: true,
       description:
-        '接收带 offset 的下架截止时间和发送时间锚点，按锚点时分秒安排多轮提醒；实际下架后停止投递',
+        '旧版手动创建入口已停用。请在系统模型上设置下架日期，由商业版每天扫描两次并汇总通知',
       tags: [DevApiTagsMap.adminInform],
       requestBody: {
         content: {
@@ -106,7 +107,7 @@ export const AdminInformPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '成功创建模型下架通知计划',
+          description: '仅旧版服务返回创建结果，当前版本拒绝手动创建',
           content: {
             'application/json': {
               schema: CreateModelDeprecationInformResponseSchema

@@ -1,12 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { UNKNOWN_ENUM_VALUE } from '../../../../common/zod/enum';
 import { ModelScopeEnum, ModelTypeEnum } from '../../../../core/ai/constants';
 import { AIModelDocumentDataSchema } from '../../../../core/ai/model/schema';
 import {
+  type CreateModelBody,
+  type ImportFromChannelBody,
+  type TestDraftModelBody,
+  type UpdateModelBody,
   ModelReferenceSchema,
   ModelTemplateReferenceSchema,
   ImportFromChannelBodySchema,
   ImportFromChannelResponseSchema,
+  TestDraftModelBodySchema,
   CreateModelBodySchema,
   CreateModelsFromTemplatesBodySchema,
   DeleteModelsBodySchema,
@@ -430,7 +435,13 @@ describe('admin system model API schemas', () => {
     ).toThrow();
   });
 
-  it('round-trips the upcoming deprecation flag through model configuration and display schemas', () => {
+  it('preserves legacy warnings and distinguishes omitted, cleared and scheduled dates', () => {
+    expectTypeOf<string>().toExtend<CreateModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<UpdateModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<TestDraftModelBody['modelData']['plannedDeprecationAt']>();
+    expectTypeOf<string>().toExtend<
+      ImportFromChannelBody['models'][number]['plannedDeprecationAt']
+    >();
     const modelId = '68ad85a7463006c963799a05';
     const modelData = {
       type: 'llm' as const,
@@ -447,31 +458,68 @@ describe('admin system model API schemas', () => {
       channelType: 'system'
     });
     expect(updated.modelData.isUpcomingDeprecation).toBe(true);
+    expect(updated.modelData).not.toHaveProperty('plannedDeprecationAt');
 
-    const omittedUpdate = UpdateModelBodySchema.parse({
+    const scheduled = UpdateModelBodySchema.parse({
       modelId,
       modelData: {
         ...modelData,
-        plannedDeprecationAt: '2026-10-31T00:00:00.000Z'
+        plannedDeprecationAt: '2027-03-31'
       },
       channelType: 'system'
     });
-    expect(omittedUpdate.modelData.isUpcomingDeprecation).toBe(true);
-    expect(omittedUpdate.modelData).not.toHaveProperty('plannedDeprecationAt');
-    expect(() =>
-      CreateModelBodySchema.parse({
-        modelData: {
-          ...modelData,
-          model: 'gpt-create',
-          isUpcomingDeprecation: 'false',
-          plannedDeprecationAt: '2026-10-31T00:00:00.000Z'
-        },
+    const midnight = new Date('2027-03-30T16:00:00.000Z');
+    expect(scheduled.modelData.plannedDeprecationAt).toEqual(midnight);
+    const cleared = UpdateModelBodySchema.parse({
+      modelId,
+      modelData: { ...modelData, plannedDeprecationAt: null },
+      channelType: 'system'
+    });
+    expect(cleared.modelData.plannedDeprecationAt).toBeNull();
+    const created = CreateModelBodySchema.parse({
+      modelData: {
+        ...modelData,
+        model: 'gpt-create',
+        plannedDeprecationAt: '2027-03-31T19:30:00+08:00'
+      },
+      channelType: 'system'
+    });
+    expect(created.modelData.plannedDeprecationAt).toEqual(midnight);
+    const draft = {
+      ...created.modelData,
+      plannedDeprecationAt: '2027-03-31'
+    };
+    const channel = { channelId: 1, channelType: 'system' };
+    expect(
+      TestDraftModelBodySchema.parse({ ...channel, modelData: draft }).modelData
+        .plannedDeprecationAt
+    ).toEqual(midnight);
+    expect(
+      ImportFromChannelBodySchema.parse({ ...channel, models: [draft] }).models[0]
+        .plannedDeprecationAt
+    ).toEqual(midnight);
+    const imported = ImportedSystemModelSchema.parse({
+      ...created.modelData,
+      modelId,
+      plannedDeprecationAt: midnight.toISOString()
+    });
+    expect(imported.plannedDeprecationAt).toEqual(midnight);
+    for (const invalid of [true, 0, '', '2027-02-29', '2027-03-31T00:00:00']) {
+      const result = UpdateModelBodySchema.safeParse({
+        modelId,
+        modelData: { ...modelData, plannedDeprecationAt: invalid },
         channelType: 'system'
-      })
-    ).toThrow();
-    expect(() =>
-      AIModelDocumentDataSchema.parse({ ...modelData, isUpcomingDeprecation: 'false' })
-    ).toThrow();
+      });
+      expect(result.error?.issues[0].path).toEqual(['modelData', 'plannedDeprecationAt']);
+    }
+    const invalidWarning = { ...modelData, model: 'gpt-create', isUpcomingDeprecation: 'false' };
+    expect(
+      CreateModelBodySchema.safeParse({ modelData: invalidWarning, channelType: 'system' }).error
+        ?.issues[0].path
+    ).toEqual(['modelData', 'isUpcomingDeprecation']);
+    expect(AIModelDocumentDataSchema.safeParse(invalidWarning).error?.issues[0].path).toEqual([
+      'isUpcomingDeprecation'
+    ]);
 
     const candidate = MyLLMModelItemSchema.parse({
       modelId,
@@ -481,14 +529,25 @@ describe('admin system model API schemas', () => {
       scope: 'system',
       type: 'llm',
       config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 },
-      isUpcomingDeprecation: true
+      isUpcomingDeprecation: true,
+      plannedDeprecationAt: midnight.toISOString()
     });
     expect(candidate.isUpcomingDeprecation).toBe(true);
+    expect(candidate).not.toHaveProperty('plannedDeprecationAt');
 
     const currentValue = GetModelSummariesResponseSchema.parse({
-      models: [{ modelId, name: 'GPT', status: 'active', isUpcomingDeprecation: true }]
+      models: [
+        {
+          modelId,
+          name: 'GPT',
+          status: 'active',
+          isUpcomingDeprecation: true,
+          plannedDeprecationAt: midnight
+        }
+      ]
     });
     expect(currentValue.models[0].isUpcomingDeprecation).toBe(true);
+    expect(currentValue.models[0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
   it('loads every core model route into the DevAPI document under model resources', () => {

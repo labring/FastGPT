@@ -8,6 +8,7 @@ import type DndDrag from '@fastgpt/web/components/common/DndDrag';
 
 type DndProps = React.ComponentProps<typeof DndDrag<ModelConfigListItem>>;
 const mocks = vi.hoisted(() => ({
+  feConfigs: { isPlus: true, isProService: true },
   save: vi.fn(),
   deleteModel: vi.fn(),
   refresh: vi.fn(),
@@ -46,13 +47,19 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
     )
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
+  useSafeTranslation: () => ({
+    t: (key: string, params?: { date?: string }) => (params?.date ? `${key}:${params.date}` : key),
+    i18n: { language: 'en' }
+  })
+}));
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key })
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { username: 'root' } })
 }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ feConfigs: {} })
+  useSystemStore: () => ({ feConfigs: mocks.feConfigs })
 }));
 vi.mock('@/web/core/ai/model/api', () => ({
   putUpdateModelOrder: mocks.save,
@@ -192,6 +199,9 @@ vi.mock('@/pageComponents/model/ModelChannelModal', () => ({ default: () => null
 vi.mock('@/pageComponents/model/ModelEditModal', () => ({ default: () => null }));
 vi.mock('@/pageComponents/model/JsonModelConfigModal', () => ({ default: () => null }));
 vi.mock('@/pageComponents/model/DefaultModelModal', () => ({ default: () => null }));
+vi.mock('@/pageComponents/model/ModelDeprecationHistoryModal', () => ({
+  default: () => React.createElement('div', { role: 'dialog' }, 'notice-history')
+}));
 
 const models: ModelConfigListItem[] = ['A', 'B', 'C'].map((model, index) => ({
   modelId: `68ad85a7463006c963799a0${index}`,
@@ -267,6 +277,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.feConfigs.isProService = true;
   mocks.dnd = undefined;
   mocks.activeDragRubric = undefined;
   mocks.addModelDisabled = undefined;
@@ -300,6 +311,41 @@ afterAll(() => {
 });
 
 describe('ModelConfigTable sorting', () => {
+  it('hides notification history without a Pro service and keeps system model management available', async () => {
+    mocks.feConfigs.isProService = false;
+    await act(async () => button('cancel_sort').click());
+    expect(host.textContent).not.toContain('config_model:model_deprecation.history_title');
+    expect(host.textContent).toContain('config_model:create_model');
+    expect(button('custom_sort').disabled).toBe(false);
+  });
+
+  it('shows dates only for active warnings and opens notification history directly', async () => {
+    await act(async () => button('cancel_sort').click());
+    const plannedDeprecationAt = new Date('2099-03-30T16:00:00Z');
+    await act(async () =>
+      mocks.setMockModels?.([
+        { ...models[0], isUpcomingDeprecation: true, plannedDeprecationAt },
+        { ...models[1], isActive: false, isUpcomingDeprecation: true, plannedDeprecationAt },
+        { ...models[2], isUpcomingDeprecation: false, plannedDeprecationAt }
+      ])
+    );
+    const rows = host.querySelectorAll('tbody tr');
+    expect(rows[0].textContent).toContain('common:model.deprecation_date:2099-03-31');
+    expect(rows[1].textContent).toContain('config_model:replace_inactive');
+    expect(rows[1].textContent).not.toContain('2099-03-31');
+    expect(rows[2].textContent).not.toContain('2099-03-31');
+    expect(rows[2].textContent).not.toContain('common:model.upcoming_deprecation');
+    const history = Array.from(host.querySelectorAll('button')).find(
+      (item) => item.textContent === 'config_model:model_deprecation.history_title'
+    );
+    await act(async () => history!.click());
+    expect(host.querySelector('[role=dialog]')?.textContent).toBe('notice-history');
+
+    mocks.feConfigs.isProService = false;
+    await act(async () => mocks.setMockModels?.([...models]));
+    expect(host.querySelector('[role=dialog]')).toBeNull();
+  });
+
   it('submits the complete dragged model order', async () => {
     expect(sortNames()).toEqual(['B', 'A', 'C']);
     await act(async () => button('save_sort').click());

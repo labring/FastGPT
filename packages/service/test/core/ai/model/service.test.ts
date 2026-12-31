@@ -1,13 +1,28 @@
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import { AIModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import {
+  ImportedSystemModelSchema,
+  UpdateSystemModelsWithJsonBodySchema
+} from '@fastgpt/global/openapi/core/ai/model/api';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { clearTeamAuditCollection, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { modelIssueScanMQService } from '@fastgpt/dal/redis/bullmq/services/modelIssueScan';
 import { withChannelWriteLock } from '@fastgpt/service/core/ai/model/channel/lock';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { findDeletedModelSummaries } from '@fastgpt/service/core/ai/model/deleted';
+import {
+  iterateScheduledSystemModels,
+  MAX_MODEL_DEPRECATION_CANDIDATES,
+  MAX_MODEL_DEPRECATION_NAME_BYTES,
+  syncScheduledModelDeprecations
+} from '@fastgpt/service/core/ai/model/deprecation';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
+import { formatDbModelToDocumentData } from '@fastgpt/service/core/ai/model/transform';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
@@ -56,9 +71,10 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const proxy = vi.hoisted(() => ({ append: vi.fn(), rename: vi.fn(), remove: vi.fn() }));
+vi.unmock('@fastgpt/service/support/user/audit/util');
 // 只替换渠道 I/O 边界，模型、版本和 ACL 更新均执行真实数据库实现。
 vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   appendModelsToChannels: proxy.append,
@@ -94,6 +110,384 @@ beforeEach(async () => {
   proxy.append.mockReset().mockResolvedValue({ addedModelsByChannel: [], failures: [] });
   proxy.rename.mockReset().mockResolvedValue(undefined);
   proxy.remove.mockReset().mockResolvedValue(undefined);
+});
+
+describe('scheduled system model deprecation', () => {
+  const scope = { scope: ModelScopeEnum.system } as const;
+  const deadline = new Date('2027-03-31T00:00:00+08:00');
+  const warning = new Date('2027-01-30T10:00:00+08:00');
+  const shutdown = new Date('2027-03-31T10:00:00+08:00');
+  const soon = new Date('2027-01-25T00:00:00+08:00');
+
+  beforeEach(async () => {
+    await clearTeamAuditCollection();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T08:00:00+08:00'));
+    vi.spyOn(modelIssueScanMQService, 'deliverPending').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('commits and audits each transition once and returns only models in the reminder window', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: deadline, isUpcomingDeprecation: true }
+    });
+    const info = vi.spyOn(getLogger(LogCategories.MODULE.AI.MODEL), 'info');
+    const catalog = injectRepo(AIModelCatalogRepoToken);
+    const planned = { _id: modelId, plannedDeprecationAt: deadline };
+    expect(await syncScheduledModelDeprecations(new Date('2027-01-29T10:00:00+08:00'))).toEqual([]);
+    expect(await catalog.readRevision({ scope })).toBe(1);
+
+    vi.setSystemTime(warning);
+    expect(await syncScheduledModelDeprecations(warning)).toEqual([]);
+    expect(
+      await syncScheduledModelDeprecations(new Date('2027-03-01T10:00:00+08:00'))
+    ).toMatchObject([{ ...planned, isUpcomingDeprecation: true }]);
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toMatchObject([
+      { modelId, isUpcomingDeprecation: true, plannedDeprecationAt: deadline }
+    ]);
+    // 日期零点不会改变开关，直到定时扫描实际提交。
+    vi.setSystemTime(deadline);
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+    vi.setSystemTime(shutdown);
+    await expect(
+      Promise.all([
+        syncScheduledModelDeprecations(shutdown),
+        syncScheduledModelDeprecations(shutdown)
+      ])
+    ).resolves.toEqual([[], []]);
+    expect(info).toHaveBeenCalledTimes(2);
+    const auditRepo = injectRepo(TeamAuditRepoToken);
+    const { total, list: audits } = await auditRepo.findAdminPage({});
+    expect(total).toBe(2);
+    expect(audits.toReversed()).toMatchObject([
+      {
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        scope: 'system',
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+        metadata: { action: 'warn' }
+      },
+      {
+        scope: 'system',
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
+        resources: [{ id: modelId, name: draft.name }],
+        metadata: {
+          trigger: 'system-cron',
+          action: 'disable',
+          isActive: 'false',
+          plannedDeprecationAt: deadline.toISOString()
+        }
+      }
+    ]);
+    expect(audits.every(({ tmbId }) => !tmbId)).toBe(true);
+    const status = { events: [AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS] };
+    expect(await auditRepo.countAdminLogs(status)).toBe(1);
+    const ids = await auditRepo.findAdminLogIds(status);
+    expect(ids).toEqual([audits[0]._id]);
+    expect(await auditRepo.findAdminLogsByIds({ ids })).toEqual([audits[0]]);
+    expect(info).toHaveBeenLastCalledWith('Scheduled system model status changed', {
+      trigger: 'system-cron',
+      modelId,
+      action: 'disable',
+      plannedDeprecationAt: deadline,
+      changedAt: shutdown
+    });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: deadline,
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    expect(await catalog.readRevision({ scope })).toBe(3);
+    expect(await catalog.listPendingIssueScans(scope)).toMatchObject([
+      {
+        revision: 2,
+        changes: [{ modelId, initialStatus: 'active', nextStatus: 'upcoming_deprecation' }]
+      },
+      {
+        revision: 3,
+        changes: [{ modelId, initialStatus: 'upcoming_deprecation', nextStatus: 'disabled' }]
+      }
+    ]);
+    expect(modelIssueScanMQService.deliverPending).toHaveBeenCalledTimes(2);
+
+    await updateModelStatus({ ...owner, modelIds: [modelId], isActive: true });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: null,
+      isActive: true
+    });
+  });
+
+  it('keeps an undated legacy warning until explicitly cleared and rejects nonfuture dates', async () => {
+    const legacy = await insertAIModelRawDoc({ ...draft, isUpcomingDeprecation: true });
+    const modelId = legacy._id.toHexString();
+    await updateModel({
+      ...owner,
+      modelId,
+      modelData: { ...draft, name: 'Edited', isUpcomingDeprecation: false }
+    });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      name: 'Edited',
+      isUpcomingDeprecation: true
+    });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: null,
+      isUpcomingDeprecation: false
+    });
+    const today = new Date('2027-01-01T00:00:00+08:00');
+    await expect(
+      updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: today } })
+    ).rejects.toThrow('error_future_deadline');
+    await expect(
+      createModel({ ...owner, modelData: { ...draft, model: 'past', plannedDeprecationAt: today } })
+    ).rejects.toThrow('error_future_deadline');
+    expect(await countAIModelDocs({})).toBe(1);
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+  });
+
+  it('recalculates warning on reactivation and skips rescheduled or deleted models', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: soon }
+    });
+    const plain = await createModel({ ...owner, modelData: { ...draft, model: 'plain' } });
+    const modelIds = [modelId, plain.modelId];
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isUpcomingDeprecation: true });
+    await updateModelStatus({ ...owner, modelIds, isActive: false });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: false,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: soon
+    });
+    expect(await findAIModelDocById(plain.modelId)).toMatchObject({ isActive: false });
+    await updateModelStatus({ ...owner, modelIds, isActive: true });
+    await updateModel({ ...owner, modelId, modelData: { ...draft, name: 'Edited' } });
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: true,
+      plannedDeprecationAt: soon
+    });
+    await updateModel({
+      ...owner,
+      modelId,
+      modelData: { ...draft, plannedDeprecationAt: deadline }
+    });
+    expect(await syncScheduledModelDeprecations(soon)).toEqual([]);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: false,
+      plannedDeprecationAt: deadline
+    });
+    await deleteModels({ ...owner, modelIds: [modelId] });
+    expect(await syncScheduledModelDeprecations(shutdown)).toEqual([]);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      deleteTime: expect.any(Date),
+      plannedDeprecationAt: null
+    });
+    expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope })).toBe(7);
+  });
+
+  it('round-trips disabled history via JSON while ordinary edits still require future dates', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, isActive: false, plannedDeprecationAt: soon }
+    });
+    vi.setSystemTime(deadline);
+    const stored = await findAIModelDocById(modelId);
+    const exported = ImportedSystemModelSchema.parse({
+      ...formatDbModelToDocumentData(stored!),
+      modelId
+    });
+    expect(exported.plannedDeprecationAt).toEqual(soon);
+    await clearAIModelCollections();
+    const parsed = UpdateSystemModelsWithJsonBodySchema.parse({
+      config: JSON.stringify([exported])
+    });
+    await importSystemModels(parsed);
+    const [restored] = await findAIModelDocs({ deleteTime: null });
+    expect(restored).toMatchObject({
+      plannedDeprecationAt: soon,
+      isActive: false,
+      isUpcomingDeprecation: false
+    });
+    await expect(
+      updateModel({
+        ...owner,
+        modelId: restored._id,
+        modelData: { ...draft, isActive: false, plannedDeprecationAt: soon }
+      })
+    ).rejects.toThrow('error_future_deadline');
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+  });
+
+  it('rolls back a failed transition and suppresses audit, revision and scans for stale dates', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: deadline }
+    });
+    const catalog = resolveRepoInstance(AIModelCatalogRepoToken);
+    const info = vi.spyOn(getLogger(LogCategories.MODULE.AI.MODEL), 'info');
+    vi.spyOn(catalog, 'appendPendingIssueScan').mockRejectedValueOnce(new Error('scan failed'));
+    await expect(syncScheduledModelDeprecations(shutdown)).rejects.toThrow('scan failed');
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+
+    // 模拟游标已读取到管理员改期前的旧快照，仓储须按下架日复核。
+    vi.spyOn(
+      resolveRepoInstance(AIModelRepoToken),
+      'iterateScheduledSystemModels'
+    ).mockImplementationOnce(async function* () {
+      yield { _id: modelId, name: draft.name, plannedDeprecationAt: soon };
+    });
+    expect(await syncScheduledModelDeprecations(shutdown)).toEqual([]);
+    expect(await catalog.readRevision({ scope })).toBe(1);
+    expect(await catalog.listPendingIssueScans(scope)).toEqual([]);
+    expect(modelIssueScanMQService.deliverPending).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    expect(await findTeamAuditDocs()).toEqual([]);
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
+  });
+
+  it('repairs a stale warning outside D-60 and catches up overdue shutdowns before returning candidates', async () => {
+    const far = await insertAIModelRawDoc({
+      ...draft,
+      plannedDeprecationAt: deadline,
+      isUpcomingDeprecation: true
+    });
+    const overdue = await insertAIModelRawDoc({
+      ...draft,
+      model: 'overdue',
+      plannedDeprecationAt: soon
+    });
+    await insertAIModelRawDoc({ ...draft, model: 'legacy', isUpcomingDeprecation: true });
+    const now = new Date('2027-01-26T10:00:00+08:00');
+    expect(await syncScheduledModelDeprecations(now)).toEqual([]);
+    expect(await findAIModelDocById(overdue._id)).toMatchObject({
+      isActive: false,
+      plannedDeprecationAt: soon,
+      isUpcomingDeprecation: false
+    });
+    expect(await findAIModelDocById(far._id)).toMatchObject({
+      isActive: true,
+      isUpcomingDeprecation: false
+    });
+    await syncScheduledModelDeprecations(now);
+    const catalog = injectRepo(AIModelCatalogRepoToken);
+    expect(await catalog.readRevision({ scope })).toBe(2);
+    expect(await catalog.listPendingIssueScans(scope)).toContainEqual(
+      expect.objectContaining({
+        changes: [
+          expect.objectContaining({
+            modelId: far._id.toHexString(),
+            initialStatus: 'upcoming_deprecation',
+            nextStatus: 'active'
+          })
+        ]
+      })
+    );
+  });
+
+  it('reloads the catalog once for eight committed changes across 109 scheduled models', async () => {
+    const repo = resolveRepoInstance(AIModelRepoToken);
+    await repo.createMany({
+      items: Array.from({ length: 109 }, (_, i) => ({
+        ...draft,
+        model: `model-${i}`,
+        plannedDeprecationAt: i < 8 ? soon : deadline
+      }))
+    });
+    const read = vi.spyOn(repo, 'listByScope');
+    expect(await syncScheduledModelDeprecations(soon)).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toHaveLength(101);
+    expect(
+      await findTeamAuditDocs({ event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS })
+    ).toHaveLength(8);
+    await syncScheduledModelDeprecations(soon);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes committed changes when the next cursor read fails', async () => {
+    const { modelId } = await createModel({
+      ...owner,
+      modelData: { ...draft, plannedDeprecationAt: soon }
+    });
+    vi.spyOn(
+      resolveRepoInstance(AIModelRepoToken),
+      'iterateScheduledSystemModels'
+    ).mockImplementationOnce(async function* () {
+      yield { _id: modelId, name: draft.name, plannedDeprecationAt: soon };
+      throw new Error('cursor interrupted');
+    });
+    await expect(syncScheduledModelDeprecations(shutdown)).rejects.toThrow('cursor interrupted');
+    expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    expect(await syncScheduledModelDeprecations(shutdown)).toEqual([]);
+    expect(await findTeamAuditDocs()).toHaveLength(1);
+  });
+
+  it.each([
+    { count: MAX_MODEL_DEPRECATION_CANDIDATES + 1, name: 'model' },
+    { count: 2, name: '模'.repeat(Math.floor(MAX_MODEL_DEPRECATION_NAME_BYTES / 4)) }
+  ])(
+    'rejects oversized reminder snapshots without skipping later shutdowns ($count models)',
+    async ({ count, name }) => {
+      const { modelId } = await createModel({
+        ...owner,
+        modelData: { ...draft, plannedDeprecationAt: soon }
+      });
+      vi.spyOn(
+        resolveRepoInstance(AIModelRepoToken),
+        'iterateScheduledSystemModels'
+      ).mockImplementationOnce(async function* () {
+        for (let i = 0; i < count; i++) {
+          yield {
+            _id: new Types.ObjectId().toHexString(),
+            name,
+            plannedDeprecationAt: deadline,
+            isUpcomingDeprecation: true
+          };
+        }
+        yield { _id: modelId, name: draft.name, plannedDeprecationAt: soon };
+      });
+      await expect(
+        syncScheduledModelDeprecations(new Date('2027-03-01T10:00:00+08:00'))
+      ).rejects.toThrow(RangeError);
+      expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: false });
+      expect(getCachedSystemModelHandle()?.getActiveModels()).toEqual([]);
+    }
+  );
+
+  it('imports dates and flags independently, retaining omitted fields on an existing model', async () => {
+    const foreignId = new Types.ObjectId().toString();
+    await importSystemModels({
+      config: [
+        { ...draft, modelId: foreignId, plannedDeprecationAt: soon, isUpcomingDeprecation: false }
+      ]
+    });
+    const [stored] = await Array.fromAsync(iterateScheduledSystemModels());
+    expect(stored._id).not.toBe(foreignId);
+    expect(stored.isUpcomingDeprecation).toBe(false);
+
+    const { isActive: _isActive, ...fields } = draft;
+    const entry = { ...fields, modelId: stored._id };
+    await importSystemModels({ config: [{ ...entry, isUpcomingDeprecation: true }] });
+    expect(await findAIModelDocById(stored._id)).toMatchObject({
+      isActive: true,
+      plannedDeprecationAt: soon,
+      isUpcomingDeprecation: true
+    });
+    await importSystemModels({ config: [{ ...entry, plannedDeprecationAt: null }] });
+    expect(await findAIModelDocById(stored._id)).toMatchObject({
+      isActive: true,
+      plannedDeprecationAt: null,
+      isUpcomingDeprecation: true
+    });
+    expect(await Array.fromAsync(iterateScheduledSystemModels())).toEqual([]);
+  });
 });
 
 describe('model lifecycle', () => {

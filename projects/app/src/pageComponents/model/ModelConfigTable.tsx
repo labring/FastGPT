@@ -41,8 +41,9 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import AddModel from './AddModel';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
-import TestModeBetaTag from '@/components/core/ai/TestModeBetaTag';
 import DeprecationTag from '@/components/core/ai/DeprecationTag';
+import TestModeBetaTag from '@/components/core/ai/TestModeBetaTag';
+import { formatDeprecationDate } from '@fastgpt/global/core/ai/model/deprecation';
 import ModelCapabilityTags from '@/components/core/ai/ModelCapabilityTags';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import ModelTabHeader from '@/components/core/ai/ModelTabHeader';
@@ -58,7 +59,6 @@ import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import JsonModelConfigModal from './JsonModelConfigModal';
 import DefaultModelModal from './DefaultModelModal';
-import ModelDeprecationInformModal from './ModelDeprecationInformModal';
 import ModelDeprecationHistoryModal from './ModelDeprecationHistoryModal';
 import ModelListFilters from '@/components/core/ai/ModelListFilters';
 import { useToast } from '@fastgpt/web/hooks/useToast';
@@ -178,6 +178,30 @@ const SortModelRow = ({
 };
 SortModelRow.displayName = 'SortModelRow';
 
+const ModelTableStatusTag = ({ model }: { model: ModelConfigListItem }) => {
+  const { t } = useSafeTranslation();
+  if (model.scope === ModelScopeEnum.system) {
+    if (!model.isActive) {
+      return (
+        <MyTag colorSchema="gray" fontSize="10px" flexShrink={0}>
+          {t('config_model:replace_inactive')}
+        </MyTag>
+      );
+    }
+    if (model.isUpcomingDeprecation) {
+      if (!model.plannedDeprecationAt) return <DeprecationTag size="sm" />;
+      return (
+        <MyTag type="fill" colorSchema="lightRed" fontSize="10px" px={2} flexShrink={0}>
+          {t('common:model.deprecation_date', {
+            date: formatDeprecationDate(model.plannedDeprecationAt)
+          })}
+        </MyTag>
+      );
+    }
+  }
+  return model.testMode ? <TestModeBetaTag /> : null;
+};
+
 const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: ChannelType }) => {
   const { t, i18n } = useSafeTranslation();
   const { toast } = useToast();
@@ -185,6 +209,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
   const { feConfigs } = useSystemStore();
   const isTeam = channelType === 'team';
   const showBilling = !isTeam && !!feConfigs?.isPlus;
+  const showDeprecationHistory = feConfigs?.isProService && feConfigs.isPlus;
   const tableColumnCount = 2 + (showBilling ? 1 : 0) + (isTeam ? 1 : 0) + 1 + 1 + 1;
 
   const {
@@ -365,11 +390,6 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
     isOpen: isOpenDefaultModel
   } = useDisclosure();
   const {
-    isOpen: isOpenDeprecationInform,
-    onOpen: onOpenDeprecationInform,
-    onClose: onCloseDeprecationInform
-  } = useDisclosure();
-  const {
     isOpen: isOpenDeprecationHistory,
     onOpen: onOpenDeprecationHistory,
     onClose: onCloseDeprecationHistory
@@ -474,7 +494,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                 : !isTeam && isRoot
                   ? [
                       'repeat(2, minmax(0, 1fr))',
-                      `repeat(${feConfigs?.isPlus ? 5 : 4}, minmax(0, 1fr))`
+                      `repeat(${showDeprecationHistory ? 5 : 4}, minmax(0, 1fr))`
                     ]
                   : ['repeat(2, minmax(0, 1fr))', 'repeat(2, minmax(0, 1fr))']
             }
@@ -523,16 +543,16 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                 </Button>
                 {!isTeam && isRoot && (
                   <>
-                    {feConfigs?.isPlus && (
+                    {showDeprecationHistory && (
                       <Button
                         size={'sm'}
                         w={'100%'}
                         minW={0}
                         px={[2, 4]}
                         variant={'whiteBase'}
-                        onClick={onOpenDeprecationInform}
+                        onClick={onOpenDeprecationHistory}
                       >
-                        {t('config_model:model_deprecation.send_entry')}
+                        {t('config_model:model_deprecation.history_title')}
                       </Button>
                     )}
                     <Button
@@ -824,24 +844,16 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                                 <Flex alignItems={'center'} gap={1} minW={0} flex={'1 1 0'}>
                                   <CopyBox
                                     minW={0}
-                                    flex={'1 1 auto'}
+                                    flex={'0 1 auto'}
                                     value={showModelId ? item.model : item.name}
                                     data-row-action
                                     color={'myGray.900'}
                                     fontWeight={'500'}
-                                    noOfLines={1}
+                                    showOnlyWhenOverflow
                                   >
                                     {showModelId ? item.model : item.name}
                                   </CopyBox>
-                                  {item.scope === ModelScopeEnum.system &&
-                                    item.isUpcomingDeprecation === true && (
-                                      <DeprecationTag size={'sm'} />
-                                    )}
-                                  {item.testMode &&
-                                    !(
-                                      item.scope === ModelScopeEnum.system &&
-                                      item.isUpcomingDeprecation === true
-                                    ) && <TestModeBetaTag />}
+                                  <ModelTableStatusTag model={item} />
                                   {isTeam && item.scope === ModelScopeEnum.system && (
                                     <MyTag type={'borderFill'} colorSchema={'gray'}>
                                       {t('config_model:system_model_tag')}
@@ -1033,17 +1045,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
           onSuccess={refreshModels}
         />
       )}
-      {isOpenDeprecationInform && (
-        <ModelDeprecationInformModal
-          models={modelItems}
-          onClose={onCloseDeprecationInform}
-          onShowHistory={() => {
-            onCloseDeprecationInform();
-            onOpenDeprecationHistory();
-          }}
-        />
-      )}
-      {isOpenDeprecationHistory && (
+      {showDeprecationHistory && isOpenDeprecationHistory && (
         <ModelDeprecationHistoryModal models={modelItems} onClose={onCloseDeprecationHistory} />
       )}
       <BatchDeleteConfirmModal isLoading={deletingModels} />

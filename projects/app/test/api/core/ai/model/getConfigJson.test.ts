@@ -88,6 +88,7 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
       scope: 'system',
       sortOrder: 123,
       isActive: true,
+      plannedDeprecationAt: new Date('2027-03-31T00:00:00+08:00'),
       requestUrl: 'https://example.com/v1',
       requestAuth: 'secret-token',
       inputPrice: 1,
@@ -111,6 +112,7 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
       expect.objectContaining({
         modelId: String(modelId),
         model: 'exported-model',
+        plannedDeprecationAt: '2027-03-30T16:00:00.000Z',
         type: ModelTypeEnum.llm,
         provider: 'OpenAI',
         requestUrl: 'https://example.com/v1',

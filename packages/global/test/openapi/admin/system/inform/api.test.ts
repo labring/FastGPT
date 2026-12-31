@@ -40,6 +40,33 @@ describe('CreateModelDeprecationInformBodySchema', () => {
 });
 
 describe('ListModelDeprecationInformResponseSchema', () => {
+  it('preserves model-level deadlines in a daily batch alongside the overall cutoff', () => {
+    const models = [campaignId, '68ad85a7463006c963799a06'];
+    const history = {
+      id: campaignId,
+      models,
+      plannedDeprecationAt: '2027-04-07T00:00:00+08:00',
+      modelSchedules: [
+        {
+          modelId: models[0],
+          name: 'A',
+          plannedDeprecationAt: '2027-03-31T00:00:00+08:00',
+          daysRemaining: 23
+        },
+        {
+          modelId: models[1],
+          name: 'B',
+          plannedDeprecationAt: '2027-04-07T00:00:00+08:00',
+          daysRemaining: 30
+        }
+      ],
+      createdAt: '2027-03-08T02:00:00.000Z',
+      runs: []
+    };
+    const response = ListModelDeprecationInformResponseSchema.parse({ total: 1, list: [history] });
+    expect(response.list).toEqual([history]);
+  });
+
   it('uses shared pagination and accepts an empty history', () => {
     expect(ListModelDeprecationInformQuerySchema.parse({ pageNum: 2, pageSize: 10 })).toMatchObject(
       {

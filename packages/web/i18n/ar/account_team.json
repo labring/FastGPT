@@ -669,6 +669,7 @@
   "audit_model_field_provider": "المزوّد",
   "audit_model_field_isActive": "حالة التفعيل",
   "audit_model_field_isUpcomingDeprecation": "قريب الإيقاف",
+  "audit_model_field_plannedDeprecationAt": "تاريخ الإيقاف",
   "audit_model_field_testMode": "وضع الاختبار",
   "audit_model_field_pricing": "إعدادات التسعير",
   "audit_model_field_config": "معاملات النموذج",

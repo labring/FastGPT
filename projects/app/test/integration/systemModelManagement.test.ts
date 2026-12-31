@@ -12,6 +12,10 @@ import {
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  getDeprecationDayStart,
+  MODEL_DEPRECATION_DAY_MS
+} from '@fastgpt/global/core/ai/model/deprecation';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { getSupportedReasoningEfforts } from '@fastgpt/global/core/ai/llm/utils';
 import {
@@ -512,7 +516,10 @@ describe('system model management integration: MongoDB transactions and runtime 
     const removed = await createSystemModel({ modelData: createDraft('lifecycle-removed') });
     expect(enqueue).not.toHaveBeenCalled();
 
-    await updateSystemModel({ modelId, modelData: { ...draft, isUpcomingDeprecation: true } });
+    const plannedDeprecationAt = getDeprecationDayStart(
+      new Date(Date.now() + 45 * MODEL_DEPRECATION_DAY_MS)
+    );
+    await updateSystemModel({ modelId, modelData: { ...draft, plannedDeprecationAt } });
     const firstCommitRevision = await readSystemCatalogRevision();
     expect(changesAt(0)).toMatchObject({
       [modelId]: {
