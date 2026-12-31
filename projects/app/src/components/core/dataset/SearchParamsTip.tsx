@@ -42,7 +42,9 @@ const SearchParamsTip = ({
   queryExtensionModel?: string;
   showTagFilter?: boolean;
   collectionFilterMatch?:
-    AppDatasetSearchParamsType['collectionFilterMatch'] | ReferenceItemValueType | [];
+    | AppDatasetSearchParamsType['collectionFilterMatch']
+    | ReferenceItemValueType
+    | [];
 }) => {
   const { t } = useTranslation();
   const detailState = useModelSummary({

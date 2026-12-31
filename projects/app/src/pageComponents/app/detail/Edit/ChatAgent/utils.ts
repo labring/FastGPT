@@ -225,7 +225,8 @@ export const appWorkflow2AgentForm = ({
 
       // Skills configuration
       const skills = inputMap.get(NodeInputKeyEnum.skills) as
-        SelectedAgentSkillItemType[] | undefined;
+        | SelectedAgentSkillItemType[]
+        | undefined;
       if (skills && skills.length > 0) {
         defaultAppForm.selectedAgentSkills = skills;
       }

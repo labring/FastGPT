@@ -342,26 +342,26 @@ export const dispatchDatasetSearch = async (
     });
     const childrenResponses: ChatHistoryItemResType[] = [];
     let childrenResponsePoints = 0;
-      // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
-      if (autoFilterExtract) {
-        const { result, model } = autoFilterExtract;
-        const { totalPoints } = formatModelChars2Points({
-          model,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-          cacheReadTokens: result.cacheReadTokens,
-          cacheCreationTokens: result.cacheCreationTokens
-        });
-        nodeUsages.push({
-          totalPoints: result.usedUserOpenAIKey ? 0 : totalPoints,
-          moduleName: i18nT('workflow:collection_filter_model'),
-          modelId: model.modelId,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-          cacheReadTokens: result.cacheReadTokens,
-          cacheCreationTokens: result.cacheCreationTokens
-        });
-      }
+    // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
+    if (autoFilterExtract) {
+      const { result, model } = autoFilterExtract;
+      const { totalPoints } = formatModelChars2Points({
+        model,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        cacheReadTokens: result.cacheReadTokens,
+        cacheCreationTokens: result.cacheCreationTokens
+      });
+      nodeUsages.push({
+        totalPoints: result.usedUserOpenAIKey ? 0 : totalPoints,
+        moduleName: i18nT('workflow:collection_filter_model'),
+        modelId: model.modelId,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        cacheReadTokens: result.cacheReadTokens,
+        cacheCreationTokens: result.cacheCreationTokens
+      });
+    }
 
     if (queryExtensionResult && extensionModelData) {
       const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {

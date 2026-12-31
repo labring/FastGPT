@@ -397,9 +397,6 @@ export const dispatchAgentDatasetSearch = async ({
       datasetSearchExtensionModel: extensionModelData,
       datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
       onStageUsage: searchUsageCollector.recordStageUsage,
-      collectionFilterMatch: formatCollectionFilterMatchParam({
-        value: datasetParams.collectionFilterMatch
-      }),
       collectionFilterMatch: effectiveCollectionFilterMatch,
       readableCollectionIdList,
       metadataFilterEnabled: isProVersion(),

@@ -1,7 +1,12 @@
 import type { ModelTypeEnum } from '../../ai/constants';
 import type { AutoRerankStatus } from '../../dataset/search/utils';
 export type WorkflowModelFeature =
-  'query_extension' | 'question_guide' | 'rerank' | 'tts' | 'node_model' | 'collection_filter';
+  | 'query_extension'
+  | 'question_guide'
+  | 'rerank'
+  | 'tts'
+  | 'node_model'
+  | 'collection_filter';
 
 export type WorkflowModelValidationIssue = {
   code: 'model_unavailable' | 'model_required';
