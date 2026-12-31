@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Box, Flex } from '@chakra-ui/react';
+import { Box } from '@chakra-ui/react';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
@@ -12,6 +12,7 @@ import {
 import { isTagFilterOpWithoutValue } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { responseRowValueBoxStyles } from './Row';
 
 type TagFilterValue = NonNullable<ChatHistoryItemResType['collectionFilterMatch']>;
 type TagFilterCondition = TagFilterValue['conditions'][number];
@@ -38,13 +39,7 @@ const formatConditionValue = (condition: TagFilterCondition) => {
 };
 
 /** 日志详情中展示标签过滤条件（自动过滤时展示引擎生成的过滤条件）。 */
-const TagFilterConditions = ({
-  value,
-  filterTime
-}: {
-  value?: TagFilterValue | null;
-  filterTime?: number;
-}) => {
+const TagFilterConditions = ({ value }: { value?: TagFilterValue | null }) => {
   const { t } = useSafeTranslation();
   const conditions = value?.conditions ?? [];
   const logic = value?.logic || 'AND';
@@ -72,18 +67,14 @@ const TagFilterConditions = ({
   if (renderedConditions.length === 0) return null;
 
   const showLogic = renderedConditions.length > 1;
-  const formattedFilterTime =
-    typeof filterTime === 'number' && Number.isFinite(filterTime)
-      ? Number(filterTime.toFixed(2))
-      : undefined;
 
   return (
-    <Box>
-      {formattedFilterTime !== undefined && (
-        <Flex justifyContent={'flex-end'} fontSize={'xs'} color={'myGray.500'} mb={1}>
-          {formattedFilterTime}s
-        </Flex>
-      )}
+    <Box
+      {...responseRowValueBoxStyles}
+      borderRadius={'6px'}
+      fontSize={'12px'}
+      data-testid="core-chat-components-whole-response-modal-tag-filter-box"
+    >
       <Box
         display={'grid'}
         gridTemplateColumns={showLogic ? 'auto auto auto 1fr' : 'auto auto 1fr'}

@@ -66,6 +66,8 @@ describe('WholeResponseContent automatic tag filter log', () => {
     expect(html).toContain('>9<');
     expect(html).toContain('AND');
     expect(html).toContain('1.23s');
+    expect(html).toContain('core-chat-components-whole-response-modal-tag-filter-box');
+    expect(html).toContain('core-chat-components-whole-response-modal-tag-filter-time');
   });
 
   it('renders tool plugin collectionFilterMatch from toolRes when top-level field is absent', () => {
