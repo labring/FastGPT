@@ -27,14 +27,11 @@ type ResponseDataType = {
   data: any;
 };
 
-type APIFileListResponse = {
-  id: string;
-  parentId: ParentIdType;
-  name: string;
-  type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
-  hasChild?: boolean;
+/** 只保留可判等的原始时间值；无效或缺失时间省略字段，由同步侧退回正文哈希 */
+const normalizeApiFileRemoteTime = (value: unknown): string | number | undefined => {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return undefined;
 };
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
@@ -142,7 +139,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     searchKey?: string;
     parentId?: ParentIdType;
   }) => {
-    const files = await request<APIFileListResponse>(
+    // 协议约定：一次请求返回该目录的完整列表，缺项会被同步侧当作删除
+    const files = await request<unknown>(
       `/v1/file/list`,
       {
         searchKey,
@@ -150,7 +148,6 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       },
       'POST'
     );
-
     if (!Array.isArray(files)) {
       return Promise.reject('Invalid file list format');
     }
@@ -158,13 +155,20 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       return Promise.reject('Invalid file data format');
     }
 
-    const formattedFiles = files.map((file) => ({
-      ...file,
-      rawId: file.id,
-      // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
-      // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
-      hasChild: file.hasChild ?? file.type === 'folder'
-    }));
+    const formattedFiles = files.map((file) => {
+      const { updateTime, createTime, ...rest } = file;
+      const normalizedUpdateTime = normalizeApiFileRemoteTime(updateTime);
+      const normalizedCreateTime = normalizeApiFileRemoteTime(createTime);
+      return {
+        ...rest,
+        rawId: file.id,
+        // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
+        // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
+        hasChild: file.hasChild ?? file.type === 'folder',
+        ...(normalizedUpdateTime !== undefined ? { updateTime: normalizedUpdateTime } : {}),
+        ...(normalizedCreateTime !== undefined ? { createTime: normalizedCreateTime } : {})
+      };
+    });
 
     return formattedFiles;
   };
@@ -176,7 +180,9 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     customPdfParse,
     sangforFileParseConfig,
     datasetId,
-    usageId
+    usageId,
+    // 默认读缓存；同步必须传 false，预览链接不变但内容可能已换，命中旧缓存会把新版本当成未变化
+    allowRawTextCache = true
   }: {
     teamId: string;
     tmbId: string;
@@ -185,6 +191,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     sangforFileParseConfig?: IultmzhFileParseConfigType;
     datasetId: string;
     usageId?: string;
+    allowRawTextCache?: boolean;
   }): Promise<ApiFileReadContentResponseType> => {
     const data = await request<
       {
@@ -208,11 +215,13 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       const fallbackTitle = title || (await getFallbackTitle({ apiFileId, previewUrl }));
 
       // Get from buffer
-      const rawTextBuffer = await getS3RawTextSource().getRawTextBuffer({
-        sourceId: previewUrl,
-        customPdfParse,
-        sangforFileParseConfig
-      });
+      const rawTextBuffer = allowRawTextCache
+        ? await getS3RawTextSource().getRawTextBuffer({
+            sourceId: previewUrl,
+            customPdfParse,
+            sangforFileParseConfig
+          })
+        : undefined;
       if (rawTextBuffer) {
         return {
           title: title || rawTextBuffer.filename || fallbackTitle,
@@ -279,6 +288,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       );
 
       if (fileData) {
+        const updateTime = normalizeApiFileRemoteTime(fileData.updateTime);
+        const createTime = normalizeApiFileRemoteTime(fileData.createTime);
         return toApiDatasetSuccess({
           id: fileData.id,
           rawId: apiFileId,
@@ -288,8 +299,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           // 与 listFiles 同一口径。同步拿它当根种子：漏了 hasChild 会退化为 false，
           // 子树不再被遍历 → 后代全部落入删除集，整棵删掉
           hasChild: fileData.hasChild ?? fileData.type === 'folder',
-          updateTime: fileData.updateTime,
-          createTime: fileData.createTime,
+          ...(updateTime !== undefined ? { updateTime } : {}),
+          ...(createTime !== undefined ? { createTime } : {}),
           // 原样透出，由权限同步层做逐项校验；缺失即外部未提供权限
           ...(Array.isArray(fileData.permissions) ? { permissions: fileData.permissions } : {})
         });

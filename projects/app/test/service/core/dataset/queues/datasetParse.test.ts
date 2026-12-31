@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
 import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset/collection/sortKey';
 import { streamDatasetBackupCsvBatches } from '@fastgpt/service/core/dataset/read';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -60,7 +61,9 @@ const createParse = async ({
   imageIndex = false,
   autoIndexes = false,
   collectionType = DatasetCollectionTypeEnum.file,
-  trainingType = DatasetCollectionDataProcessModeEnum.chunk
+  trainingType = DatasetCollectionDataProcessModeEnum.chunk,
+  apiFileId,
+  apiDatasetServer
 }: {
   agentModelId?: string;
   vlmModelId?: string;
@@ -72,6 +75,8 @@ const createParse = async ({
   autoIndexes?: boolean;
   collectionType?: DatasetCollectionTypeEnum;
   trainingType?: DatasetCollectionDataProcessModeEnum;
+  apiFileId?: string;
+  apiDatasetServer?: DatasetSchemaType['apiDatasetServer'];
 } = {}) => {
   const user = await getRootUser();
   const dataset = DatasetSchema.parse(
@@ -84,7 +89,8 @@ const createParse = async ({
         vlmModelId,
         audioModelId,
         videoModelId,
-        vectorModelId
+        vectorModelId,
+        apiDatasetServer
       }
     })
   );
@@ -98,6 +104,7 @@ const createParse = async ({
         nameSortKey: buildDatasetCollectionNameSortKey('source'),
         type: collectionType,
         fileId: `dataset/${dataset._id}/test-file`,
+        apiFileId,
         trainingType,
         paragraphChunkAIMode,
         imageIndex,
@@ -198,6 +205,22 @@ describe('prepareDatasetCollectionParse model validation', () => {
     await expect(parse()).rejects.toThrow();
     expect(mocks.read).not.toHaveBeenCalled();
     expect(mocks.paragraph).not.toHaveBeenCalled();
+  });
+
+  it('API 文件解析强制读取最新正文，避免旧缓存污染增量同步', async () => {
+    const parse = await createParse({
+      collectionType: DatasetCollectionTypeEnum.apiFile,
+      apiFileId: 'remote-doc',
+      apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } }
+    });
+    await parse();
+    expect(mocks.read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'apiFile',
+        sourceId: 'remote-doc',
+        allowRawTextCache: false
+      })
+    );
   });
 });
 
