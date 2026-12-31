@@ -101,6 +101,39 @@ const parseOptionalOrigin = (value?: string) => {
   }
 };
 
+/** 来源协议对应的默认端口：浏览器 Origin 解析后不含默认端口，转发主机需按同一规则归一化。 */
+const DEFAULT_PORT_BY_PROTOCOL: Record<string, string> = {
+  'http:': '80',
+  'https:': '443'
+};
+
+/** 拆分主机与端口，兼容 IPv6 字面量（如 `[::1]:8080`）。 */
+const splitHostAndPort = (host: string): { hostname: string; port?: string } => {
+  if (host.startsWith('[')) {
+    const closingIndex = host.indexOf(']');
+    if (closingIndex === -1) return { hostname: host };
+    const hostname = host.slice(0, closingIndex + 1);
+    const rest = host.slice(closingIndex + 1);
+    return rest.startsWith(':') && rest.length > 1
+      ? { hostname, port: rest.slice(1) }
+      : { hostname };
+  }
+  const separatorIndex = host.lastIndexOf(':');
+  if (separatorIndex === -1) return { hostname: host };
+  return { hostname: host.slice(0, separatorIndex), port: host.slice(separatorIndex + 1) };
+};
+
+/**
+ * 按来源协议归一化请求主机：浏览器 Origin 解析后省略默认端口（http 的 80、https 的 443），
+ * 受信代理显式转发 `example.com:443` 时需省略同一默认端口才能保持同站判定；
+ * 非默认端口原样保留，仍与来源主机严格区分。
+ */
+const normalizeRequestHost = (host: string, protocol: string): string => {
+  const { hostname, port } = splitHostAndPort(host);
+  if (!port) return host;
+  return port === DEFAULT_PORT_BY_PROTOCOL[protocol] ? hostname : host;
+};
+
 /** 严格校验请求来自浏览器同源上下文（不放行原生 Header 通道）。 */
 const assertBrowserOriginHeaders = (req: NodeHttpRequest) => {
   if (
@@ -115,9 +148,9 @@ const assertBrowserOriginHeaders = (req: NodeHttpRequest) => {
     if (!['http:', 'https:'].includes(sourceUrl.protocol))
       throw new Error('Invalid origin protocol');
     const configuredOrigin = parseOptionalOrigin(getSystemInstanceConfig().site.publicUrl);
-    // Behind a trusted reverse proxy (e.g. BFF proxy on another port) req.headers.host is the
-    // upstream origin, while the browser Origin carries the public host. Only trust
-    // X-Forwarded-Host from explicitly configured trusted proxies and validate host characters.
+
+    // 信任条件：仅当连接对端属于受信代理（TRUSTED_PROXY_ENABLE 已开启且对端命中白名单）时，
+    // 才采纳 X-Forwarded-Host；否则只读 Host，避免客户端伪造转发头放宽同源校验。
     const forwardedHostRaw = isRequestFromTrustedProxy(req)
       ? req.headers['x-forwarded-host']
       : undefined;
@@ -125,7 +158,13 @@ const assertBrowserOriginHeaders = (req: NodeHttpRequest) => {
       typeof forwardedHostRaw === 'string' ? forwardedHostRaw.split(',')[0]?.trim() : undefined;
     const safeForwardedHost =
       forwardedHost && /^[^/\s\\?#@]+$/.test(forwardedHost) ? forwardedHost : undefined;
-    const requestHost = safeForwardedHost || req.headers.host;
+
+    // 比较规则：来源主机取浏览器 Origin/Referer 解析结果，请求主机取受信转发主机或 Host，
+    // 两者按来源协议归一化默认端口后严格比较，非默认端口仍需完全一致。
+    const rawRequestHost = safeForwardedHost || req.headers.host;
+    const requestHost = rawRequestHost
+      ? normalizeRequestHost(rawRequestHost, sourceUrl.protocol)
+      : undefined;
     if (
       (!configuredOrigin || sourceUrl.origin !== configuredOrigin) &&
       sourceUrl.host !== requestHost
