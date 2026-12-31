@@ -24,24 +24,52 @@ const WORKER_NETWORK_ERROR_PATTERN = new RegExp(
   `\\b(?:${WORKER_NETWORK_ERROR_CODES.join('|')})\\b`
 );
 
-type WorkerSerializedErrorKind = 'UserError' | 'UserConfigError' | 'ServerConfigError';
+type WorkerSerializedErrorKind = 'Error' | 'UserError' | 'UserConfigError' | 'ServerConfigError';
 
 /**
  * 跨 `worker_threads` 结构化克隆透传的可序列化错误元数据。
  * 仅保留纯原始字符串字段，避免不可克隆对象导致 `postMessage` 抛错。
+ * 除业务错误子类外，也会为携带 `code` 或 `cause.code` 的 `Error` 实例保留错误码，
+ * 防止同一网络/系统错误跨线程丢 `code` 后被误判。
  */
 export type WorkerErrorMeta = {
   kind: WorkerSerializedErrorKind;
   message: string;
   displayMessage?: string;
   stack?: string;
+  code?: string;
+  causeCode?: string;
+};
+
+type WorkerErrorIdentity =
+  | { kind: 'error'; message: string; stack?: string }
+  | { kind: 'string'; value: string };
+
+/**
+ * 主线程回调（`loadFile` / `uploadFile`）失败时的原始错误快照。
+ * 仅在旧协议（终态未显式返回 `expectedTaskError`）且能关联到同一次回调错误时用于兼容兜底。
+ */
+export type WorkerCallbackErrorSnapshot = {
+  expectedTaskError: boolean;
+  errorMeta?: WorkerErrorMeta;
+  identity?: WorkerErrorIdentity;
 };
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isWorkerSerializedErrorKind = (value: unknown): value is WorkerSerializedErrorKind =>
-  value === 'UserError' || value === 'UserConfigError' || value === 'ServerConfigError';
+  value === 'Error' ||
+  value === 'UserError' ||
+  value === 'UserConfigError' ||
+  value === 'ServerConfigError';
+
+const readErrorCode = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null || !('code' in value)) {
+    return undefined;
+  }
+  return typeof value.code === 'string' && value.code.length > 0 ? value.code : undefined;
+};
 
 const parseWorkerErrorMeta = (value: unknown): WorkerErrorMeta | undefined => {
   if (!isPlainRecord(value)) return undefined;
@@ -49,6 +77,8 @@ const parseWorkerErrorMeta = (value: unknown): WorkerErrorMeta | undefined => {
   const message = 'message' in value ? value.message : undefined;
   const displayMessage = 'displayMessage' in value ? value.displayMessage : undefined;
   const stack = 'stack' in value ? value.stack : undefined;
+  const code = 'code' in value ? value.code : undefined;
+  const causeCode = 'causeCode' in value ? value.causeCode : undefined;
 
   if (!isWorkerSerializedErrorKind(kind) || typeof message !== 'string') {
     return undefined;
@@ -59,23 +89,65 @@ const parseWorkerErrorMeta = (value: unknown): WorkerErrorMeta | undefined => {
   if (stack !== undefined && typeof stack !== 'string') {
     return undefined;
   }
+  if (code !== undefined && typeof code !== 'string') {
+    return undefined;
+  }
+  if (causeCode !== undefined && typeof causeCode !== 'string') {
+    return undefined;
+  }
+  if (kind === 'Error' && code === undefined && causeCode === undefined) {
+    return undefined;
+  }
 
   return {
     kind,
     message,
     ...(displayMessage !== undefined ? { displayMessage } : {}),
-    ...(stack !== undefined ? { stack } : {})
+    ...(stack !== undefined ? { stack } : {}),
+    ...(code !== undefined ? { code } : {}),
+    ...(causeCode !== undefined ? { causeCode } : {})
   };
 };
 
-const isMatchingClonedWorkerError = (error: unknown, meta: WorkerErrorMeta): boolean => {
-  if (!(error instanceof Error) || error.message !== meta.message) {
+const isSameWorkerCallbackError = (
+  candidate: unknown,
+  snapshot: WorkerCallbackErrorSnapshot
+): boolean => {
+  const { identity } = snapshot;
+  if (!identity) return false;
+  if (identity.kind === 'string') {
+    return candidate === identity.value;
+  }
+  if (!(candidate instanceof Error) || candidate.message !== identity.message) {
     return false;
   }
-  if (meta.stack !== undefined && error.stack !== undefined && error.stack !== meta.stack) {
-    return false;
+  return identity.stack !== undefined
+    ? candidate.stack === identity.stack
+    : candidate.stack === undefined;
+};
+
+const cloneStandardErrorWithCode = (
+  source: Error,
+  options: { message?: string; cause?: unknown; code?: string; stack?: string }
+): Error => {
+  const message = options.message ?? source.message;
+  const errorOptions = options.cause !== undefined ? { cause: options.cause } : undefined;
+  const cloned =
+    source instanceof TypeError
+      ? new TypeError(message, errorOptions)
+      : source instanceof RangeError
+        ? new RangeError(message, errorOptions)
+        : new Error(message, errorOptions);
+  if (source.name && cloned.name !== source.name) {
+    cloned.name = source.name;
   }
-  return true;
+  if (options.code !== undefined) {
+    Object.assign(cloned, { code: options.code });
+  }
+  if (options.stack !== undefined) {
+    cloned.stack = options.stack;
+  }
+  return cloned;
 };
 
 /**
@@ -151,14 +223,18 @@ export const isExpectedWorkerTaskError = (error: unknown): boolean => {
 };
 
 /**
- * 在跨线程发送前提取 `UserError` / `UserConfigError` / `ServerConfigError` 的可克隆元数据。
+ * 在跨线程发送前提取业务错误或携带 `code`/`cause.code` 的 `Error` 的可克隆元数据。
  *
- * 子类顺序与响应层保持一致：`ServerConfigError` > `UserConfigError` > `UserError`。
+ * 子类顺序与响应层保持一致：`ServerConfigError` > `UserConfigError` > `UserError` > `Error`。
  * 仅信任带 brand 的真实 `ServerConfigError`，防止普通对象通过伪造 `name` 冒充服务端配置错误。
  */
-export const extractWorkerErrorMeta = (error: unknown): WorkerErrorMeta | undefined => {
+const extractWorkerErrorMeta = (error: unknown): WorkerErrorMeta | undefined => {
   try {
     if (typeof error !== 'object' || error === null) return undefined;
+
+    const code = error instanceof Error ? readErrorCode(error) : undefined;
+    const cause = 'cause' in error ? error.cause : undefined;
+    const causeCode = cause instanceof Error ? readErrorCode(cause) : undefined;
 
     const kind: WorkerSerializedErrorKind | undefined = (() => {
       if (isServerConfigError(error)) return 'ServerConfigError';
@@ -168,6 +244,9 @@ export const extractWorkerErrorMeta = (error: unknown): WorkerErrorMeta | undefi
         ('name' in error && typeof error.name === 'string' && error.name === 'UserError')
       ) {
         return 'UserError';
+      }
+      if (error instanceof Error && (code !== undefined || causeCode !== undefined)) {
+        return 'Error';
       }
       return undefined;
     })();
@@ -184,11 +263,44 @@ export const extractWorkerErrorMeta = (error: unknown): WorkerErrorMeta | undefi
       kind,
       message,
       ...(displayMessage !== undefined ? { displayMessage } : {}),
-      ...(stack !== undefined ? { stack } : {})
+      ...(stack !== undefined ? { stack } : {}),
+      ...(code !== undefined ? { code } : {}),
+      ...(causeCode !== undefined ? { causeCode } : {})
     };
   } catch {
     return undefined;
   }
+};
+
+/**
+ * 在主线程回调失败处捕获原始错误的分类、元数据与指纹快照。
+ */
+export const createWorkerCallbackErrorSnapshot = (error: unknown): WorkerCallbackErrorSnapshot => {
+  const expectedTaskError = isExpectedWorkerTaskError(error);
+  const errorMeta = extractWorkerErrorMeta(error);
+  const identity: WorkerErrorIdentity | undefined = (() => {
+    try {
+      if (error instanceof Error) {
+        return {
+          kind: 'error',
+          message: error.message,
+          ...(typeof error.stack === 'string' ? { stack: error.stack } : {})
+        };
+      }
+      if (typeof error === 'string') {
+        return { kind: 'string', value: error };
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  return {
+    expectedTaskError,
+    ...(errorMeta ? { errorMeta } : {}),
+    ...(identity ? { identity } : {})
+  };
 };
 
 /**
@@ -214,30 +326,31 @@ export const createWorkerTaskErrorPayload = (
 
 /**
  * 在跨线程接收端根据 `errorMeta` 还原 `UserError` / `UserConfigError` / `ServerConfigError` 实例，
- * 保留原始 `displayMessage`、`stack` 与 `cause`；无有效元数据时原样返回 `error`。
+ * 或为跨线程丢失 `code` / `cause.code` 的 `Error` 补回结构化错误码；无有效元数据时原样返回 `error`。
  */
 export const restoreWorkerTaskError = ({
   error,
-  errorMeta,
-  fallbackErrorMeta
+  errorMeta
 }: {
   error: unknown;
   errorMeta?: unknown;
-  fallbackErrorMeta?: WorkerErrorMeta;
 }): unknown => {
-  const resolvedMeta =
-    parseWorkerErrorMeta(errorMeta) ??
-    (fallbackErrorMeta && isMatchingClonedWorkerError(error, fallbackErrorMeta)
-      ? fallbackErrorMeta
-      : undefined);
-
+  const resolvedMeta = parseWorkerErrorMeta(errorMeta);
   if (!resolvedMeta) return error;
 
-  const cause =
+  const rawCause =
     typeof error === 'object' && error !== null && 'cause' in error && error.cause !== undefined
       ? error.cause
       : undefined;
-  const errorOptions = cause !== undefined ? { cause } : undefined;
+  const restoredCause =
+    resolvedMeta.causeCode !== undefined && rawCause instanceof Error
+      ? cloneStandardErrorWithCode(rawCause, {
+          cause: 'cause' in rawCause ? rawCause.cause : undefined,
+          code: resolvedMeta.causeCode,
+          stack: rawCause.stack
+        })
+      : rawCause;
+  const errorOptions = restoredCause !== undefined ? { cause: restoredCause } : undefined;
 
   const restored = (() => {
     switch (resolvedMeta.kind) {
@@ -251,8 +364,27 @@ export const restoreWorkerTaskError = ({
         return new UserConfigError(resolvedMeta.message, resolvedMeta.displayMessage, errorOptions);
       case 'UserError':
         return new UserError(resolvedMeta.message, resolvedMeta.displayMessage, errorOptions);
+      case 'Error': {
+        if (error instanceof Error) {
+          return cloneStandardErrorWithCode(error, {
+            message: resolvedMeta.message,
+            cause: restoredCause,
+            code: resolvedMeta.code,
+            stack: resolvedMeta.stack ?? error.stack
+          });
+        }
+        const plainError = new Error(resolvedMeta.message, errorOptions);
+        if (resolvedMeta.code !== undefined) {
+          Object.assign(plainError, { code: resolvedMeta.code });
+        }
+        return plainError;
+      }
     }
   })();
+
+  if (resolvedMeta.kind !== 'Error' && resolvedMeta.code !== undefined) {
+    Object.assign(restored, { code: resolvedMeta.code });
+  }
 
   const stack = resolvedMeta.stack ?? (error instanceof Error ? error.stack : undefined);
   if (stack !== undefined) {
@@ -260,4 +392,48 @@ export const restoreWorkerTaskError = ({
   }
 
   return restored;
+};
+
+/**
+ * 在主线程 `completeTask` 统一收口终态错误还原与日志分级判定。
+ *
+ * 判定表（优先级由高到低）：
+ * 1. 终态消息显式携带布尔 `expectedTaskError`（含 `false`）→ 以终态分类为准，不继承旧回调标记，也不回退旧回调元数据；
+ * 2. 终态缺失 `expectedTaskError`（旧协议/简易 worker），且终态错误能关联到同一次回调错误 → 复用回调快照的 `expectedTaskError` 与 `errorMeta`（兼容 `UserError` 及跨线程丢 `code` 的同一网络错误）；
+ * 3. 终态缺失 `expectedTaskError` 且无法关联到回调错误（例如 worker 捕获回调错误后改抛新异常）→ 保守归类为非预期错误（`false`）。
+ */
+export const resolveWorkerTaskFailure = ({
+  error,
+  expectedTaskError,
+  errorMeta,
+  callbackError
+}: {
+  error: unknown;
+  expectedTaskError?: unknown;
+  errorMeta?: unknown;
+  callbackError?: WorkerCallbackErrorSnapshot;
+}): {
+  error: unknown;
+  isExpected: boolean;
+} => {
+  const hasExplicitClassification = typeof expectedTaskError === 'boolean';
+  const matchesCallbackError =
+    !hasExplicitClassification &&
+    callbackError !== undefined &&
+    isSameWorkerCallbackError(error, callbackError);
+
+  const effectiveErrorMeta =
+    parseWorkerErrorMeta(errorMeta) ?? (matchesCallbackError ? callbackError.errorMeta : undefined);
+
+  return {
+    error: restoreWorkerTaskError({
+      error,
+      errorMeta: effectiveErrorMeta
+    }),
+    isExpected: hasExplicitClassification
+      ? expectedTaskError
+      : matchesCallbackError
+        ? callbackError.expectedTaskError
+        : false
+  };
 };

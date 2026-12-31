@@ -7,9 +7,9 @@ import { getLogger, LogCategories } from '../common/logger';
 import { getSystemMemoryInfo } from '../common/system/resource';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
 import {
-  extractWorkerErrorMeta,
-  isExpectedWorkerTaskError,
-  restoreWorkerTaskError,
+  createWorkerCallbackErrorSnapshot,
+  resolveWorkerTaskFailure,
+  type WorkerCallbackErrorSnapshot,
   type WorkerErrorMeta
 } from './utils/error';
 import { parseWorkerLogPayload } from './utils/logger';
@@ -171,11 +171,10 @@ type WorkerRunTaskType<T> = WorkerTaskLogContext & {
   abortController?: AbortController;
   lastLoggedResourceBytes: number;
   /**
-   * 主线程在失败发生处（此时错误尚未跨线程、仍是原始对象）判定的预期任务错误与错误元数据。
-   * 兼容未透传 errorMeta/expectedTaskError 的旧 worker 或简易测试脚本。
+   * 主线程回调（loadFile / uploadFile）在失败发生处（错误尚未跨线程）记录的错误快照。
+   * 仅在旧 worker 终态缺失 `expectedTaskError` 且能关联到同一次回调错误时兜底。
    */
-  expectedTaskError?: boolean;
-  handlerErrorMeta?: WorkerErrorMeta;
+  callbackError?: WorkerCallbackErrorSnapshot;
   resolve: (e: any) => void;
   reject: (e: any) => void;
 };
@@ -1111,19 +1110,18 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       this.releaseReservedResourceBytes(task.resourceBytes);
     }
 
-    const taskError =
+    const taskFailure =
       result.type === 'error'
-        ? restoreWorkerTaskError({
+        ? resolveWorkerTaskFailure({
             error: result.data,
+            expectedTaskError: result.expectedTaskError,
             errorMeta: result.errorMeta,
-            fallbackErrorMeta: task.handlerErrorMeta
+            callbackError: task.callbackError
           })
         : undefined;
 
-    if (result.type === 'error') {
-      // 汇总主线程失败处与 worker 发送前（尚未结构化克隆时）判定的预期错误结果。
-      const isExpected = task.expectedTaskError === true || result.expectedTaskError === true;
-      const logFn = isExpected
+    if (taskFailure) {
+      const logFn = taskFailure.isExpected
         ? this.logger.warn.bind(this.logger)
         : this.logger.error.bind(this.logger);
 
@@ -1135,7 +1133,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         taskType: task.taskType,
         taskResourceBytes: task.resourceBytes,
         executionDurationMs: durationMs,
-        error: taskError,
+        error: taskFailure.error,
         ...this.getPoolSnapshot(resourceSnapshot)
       });
     }
@@ -1152,7 +1150,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     if (result.type === 'success') {
       task.resolve(result.data);
     } else {
-      task.reject(taskError);
+      task.reject(taskFailure?.error);
     }
 
     if (deleteReason) {
@@ -1253,14 +1251,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     handler(data)
       .then((result) => reply({ type: 'uploadFileResult', payload: result }))
       .catch((error) => {
-        const errorMeta = extractWorkerErrorMeta(error);
+        const callbackError = createWorkerCallbackErrorSnapshot(error);
         if (task) {
-          if (isExpectedWorkerTaskError(error)) {
-            task.expectedTaskError = true;
-          }
-          task.handlerErrorMeta = errorMeta;
+          task.callbackError = callbackError;
         }
-        reply({ type: 'uploadFileError', payload: error, errorMeta });
+        reply({ type: 'uploadFileError', payload: error, errorMeta: callbackError.errorMeta });
       });
   }
 
@@ -1398,10 +1393,9 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       })
       .catch((error) => {
         // 预期内的失败（用户业务异常、网络/DNS 故障）降级为 warn，不区分任务来源：
-        // 来源相关的处理由上游调用方负责。判定与元数据提取在此进行：此刻 error 尚未跨线程，instanceof 与 cause 都有效。
-        task.expectedTaskError = isExpectedWorkerTaskError(error);
-        const errorMeta = extractWorkerErrorMeta(error);
-        task.handlerErrorMeta = errorMeta;
+        // 来源相关的处理由上游调用方负责。快照在此记录：此刻 error 尚未跨线程，instanceof、code 与 cause 都有效。
+        const callbackError = createWorkerCallbackErrorSnapshot(error);
+        task.callbackError = callbackError;
 
         this.logger.warn('Worker task file source failed', {
           eventName:
@@ -1416,7 +1410,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           materializeDurationMs: Date.now() - materializeStartedAt,
           error
         });
-        reply({ type: 'loadFileError', data: error, errorMeta });
+        reply({ type: 'loadFileError', data: error, errorMeta: callbackError.errorMeta });
       });
   }
 
