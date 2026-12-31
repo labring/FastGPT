@@ -256,6 +256,64 @@ describe('dispatchAgentDatasetSearch', () => {
     );
   });
 
+  it('reads the automatic tag filter catalog from the native datasets only', async () => {
+    isProVersionMock.mockReturnValue(true);
+    // 外部库没有本地标签目录：抽取只按原生库读取，避免对外部库的空目录查询。
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'native_1', type: DatasetTypeEnum.dataset, vectorModel: 'embedding-model' },
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    extractMetadataFilterMock.mockResolvedValue({
+      value: { logic: 'AND', mode: 'auto', conditions: [] },
+      filter: '{"tags":{"$and":[]}}',
+      requestId: 'req-auto-native',
+      seconds: 0.2,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'native_1',
+            name: 'Native 1',
+            vectorModel: { model: 'embedding-model' }
+          },
+          {
+            datasetId: 'ext_1',
+            name: 'External 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetIds: ['native_1'] })
+    );
+  });
+
   it('skips extraction when auto filter is explicitly closed (open:false)', async () => {
     isProVersionMock.mockReturnValue(true);
     defaultSearchDatasetDataMock.mockResolvedValue({

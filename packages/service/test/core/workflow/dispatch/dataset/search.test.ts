@@ -530,6 +530,80 @@ describe('dispatchDatasetSearch', () => {
     );
   });
 
+  it('reads the automatic tag filter catalog from the native datasets only', async () => {
+    isProVersionMock.mockReturnValue(true);
+    // 外部库没有本地标签目录：抽取只按原生库读取，避免对外部库的空目录查询。
+    // 原生库 + 外部库混选：模型解析会走默认重排模型，缺失时报错，这里补上重排模型。
+    loadWorkflowAutoRerankModelResourceMock.mockResolvedValueOnce({
+      modelId: 'rerank-default',
+      model: 'bge-reranker',
+      name: 'Default Reranker',
+      provider: 'Cohere',
+      type: ModelTypeEnum.rerank,
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: {}
+    });
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      {
+        _id: 'native_1',
+        type: DatasetTypeEnum.dataset,
+        vectorModel: 'embedding-model',
+        vlmModel: 'gpt-vision'
+      },
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    loadWorkflowModelResourceMock.mockResolvedValue({
+      modelId: '68ad85a7463006c963799a02',
+      model: 'gpt-query',
+      name: 'gpt-query name',
+      type: 'llm',
+      config: {}
+    });
+    extractMetadataFilterMock.mockResolvedValue({
+      value: { logic: 'AND', mode: 'auto', conditions: [] },
+      filter: '{"tags":{"$and":[]}}',
+      requestId: 'req-auto-native',
+      seconds: 0.2,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 5,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [
+            createSelectedDataset({ datasetId: 'native_1' }),
+            createSelectedDataset({ datasetId: 'ext_1' })
+          ],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetIds: ['native_1'] })
+    );
+  });
+
   it('skips automatic tag filter extraction when auto mode is closed (open:false)', async () => {
     isProVersionMock.mockReturnValue(true);
     defaultSearchDatasetDataMock.mockResolvedValue({

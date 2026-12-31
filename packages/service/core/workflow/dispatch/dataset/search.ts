@@ -248,7 +248,8 @@ export const dispatchDatasetSearch = async (
         });
         const extracted = await extractMetadataFilter({
           query: textQueries.join('\n'),
-          datasetIds: resolvedDatasetIds,
+          // 标签目录只存在于本地原生库：外部库没有本地标签，按原生库读取目录即可，避免对外部库的空目录查询。
+          datasetIds: nativeDatasetIds,
           model: filterModel,
           teamId,
           userKey: externalProvider.openaiAccount,

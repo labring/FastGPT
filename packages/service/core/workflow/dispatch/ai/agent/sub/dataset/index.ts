@@ -343,7 +343,8 @@ export const dispatchAgentDatasetSearch = async ({
         const extracted = await extractMetadataFilter({
           // 自动标签条件来自用户的原始问题：Agent 生成的工具检索词往往会去掉“标签=值”约束只留正文关键词。
           query: userQuery || query || '',
-          datasetIds: resolvedDatasetIds,
+          // 标签目录只存在于本地原生库：外部库没有本地标签，按原生库读取目录即可，避免对外部库的空目录查询。
+          datasetIds: nativeDatasetIds,
           model: llmModel,
           // 与工作流检索节点一致：标签目录按应用所属团队读取（跨团队共享/代跑时用户团队可能读不到标签）。
           teamId: effectiveAppTeamId,
