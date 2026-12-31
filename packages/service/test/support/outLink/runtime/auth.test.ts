@@ -5,6 +5,7 @@ import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { InitOutLinkChatQuerySchema } from '@fastgpt/global/openapi/core/chat/outLink/api';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 vi.unmock('@fastgpt/service/common/response');
@@ -39,6 +40,7 @@ import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { createApiEntry } from '@fastgpt/service/common/http/entry';
 import type { ApiI18n } from '@fastgpt/service/common/i18n/request';
 import { jsonRes } from '@fastgpt/service/common/response';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authOutLinkInit, authOutLinkLimit } from '@fastgpt/service/support/outLink/runtime/auth';
 
 const requestI18n: ApiI18n = async (_ctx, next) => next();
@@ -46,11 +48,13 @@ const requestI18n: ApiI18n = async (_ctx, next) => next();
 const createUpstreamAxiosError = ({
   status,
   code,
-  responseStatus
+  responseStatus,
+  cause
 }: {
   status?: number;
   code?: string;
   responseStatus?: number;
+  cause?: Error;
 }) => {
   const headers = new AxiosHeaders({
     authorization: 'Bearer secret-upstream-credential'
@@ -77,17 +81,34 @@ const createUpstreamAxiosError = ({
   if (status !== undefined) {
     error.status = status;
   }
+  if (cause !== undefined) {
+    error.cause = cause;
+  }
   return error;
 };
 
-const invokeThroughApiEntry = async (fn: () => Promise<unknown>) => {
+const invokeThroughApiEntry = async (
+  fn: (req: ReturnType<typeof createNextHttpContext>['req']) => Promise<unknown>,
+  options: {
+    url?: string;
+    query?: ReturnType<typeof createNextHttpContext>['req']['query'];
+    redactQueryParams?: string[];
+  } = {}
+) => {
   const { req, res } = createNextHttpContext({
     method: 'GET',
-    url: '/api/core/chat/outLink/init'
+    url: options.url ?? '/api/core/chat/outLink/init',
+    query: options.query
   });
   const jsonSpy = vi.spyOn(res, 'json');
 
-  await createApiEntry({ requestI18n })(fn)(req, res);
+  await createApiEntry({
+    requestI18n,
+    redactQueryParams: options.redactQueryParams
+  })(async (incomingReq) => fn(incomingReq as ReturnType<typeof createNextHttpContext>['req']))(
+    req,
+    res
+  );
 
   return {
     statusCode: res.statusCode,
@@ -414,6 +435,164 @@ describe('authOutLinkInit', () => {
       expect(loggerMocks.error).not.toHaveBeenCalled();
     }
   );
+
+  it('redacts outLinkAuthData from 401 business error logs on real GET query while passing exact token to hook', async () => {
+    const syntheticVisitorToken = 'synthetic-visitor-token-marker-9445';
+    const rawOutLinkAuthData = JSON.stringify({
+      shareId: 'share-init-1',
+      outLinkUid: syntheticVisitorToken
+    });
+    const url = `/api/core/chat/outLink/init?chatId=chat-1&outLinkAuthData=${encodeURIComponent(rawOutLinkAuthData)}`;
+
+    axiosMock.mockRejectedValueOnce(
+      createUpstreamAxiosError({ status: 401, responseStatus: 401, code: 'ERR_BAD_REQUEST' })
+    );
+
+    const apiResult = await invokeThroughApiEntry(
+      async (req) => {
+        const { outLinkAuthData } = parseApiInput({
+          req,
+          querySchema: InitOutLinkChatQuerySchema
+        }).query;
+        return authOutLinkInit({
+          tokenUrl: 'https://auth.internal.example.com/private-path',
+          outLinkUid: outLinkAuthData.outLinkUid
+        });
+      },
+      {
+        url,
+        query: {
+          chatId: 'chat-1',
+          outLinkAuthData: rawOutLinkAuthData
+        }
+      }
+    );
+
+    expect(apiResult.statusCode).toBe(401);
+    expect(apiResult.body).toMatchObject({
+      code: 505003,
+      statusText: OutLinkErrEnum.unAuthUser
+    });
+    expect(axiosMock).toHaveBeenCalledExactlyOnceWith({
+      baseURL: 'https://auth.internal.example.com/private-path',
+      url: '/shareAuth/init',
+      method: 'POST',
+      data: {
+        token: syntheticVisitorToken
+      }
+    });
+    expect(loggerMocks.error).not.toHaveBeenCalled();
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+    expect(loggerMocks.info).toHaveBeenCalledWith(
+      'API response error',
+      expect.objectContaining({
+        url: '/api/core/chat/outLink/init?chatId=chat-1&outLinkAuthData=REDACTED',
+        code: 505003,
+        statusText: OutLinkErrEnum.unAuthUser
+      })
+    );
+    const allLogs = JSON.stringify([
+      loggerMocks.info.mock.calls,
+      loggerMocks.warn.mock.calls,
+      loggerMocks.error.mock.calls,
+      loggerMocks.debug.mock.calls
+    ]);
+    expect(allLogs).not.toContain(syntheticVisitorToken);
+    expect(allLogs).not.toContain('share-init-1');
+  });
+
+  it('distinguishes local system resource exhaustion (EMFILE/cause -> 500/error, redacted) from upstream ECONNREFUSED (502/warn)', async () => {
+    const syntheticVisitorToken = 'synthetic-emfile-visitor-token-9445';
+    const rawOutLinkAuthData = JSON.stringify({
+      shareId: 'share-emfile-1',
+      outLinkUid: syntheticVisitorToken
+    });
+    const url = `/api/core/chat/outLink/init?outLinkAuthData=${encodeURIComponent(rawOutLinkAuthData)}`;
+
+    const runWithUpstreamError = async (upstreamError: unknown) => {
+      vi.clearAllMocks();
+      axiosMock.mockRejectedValueOnce(upstreamError);
+      return invokeThroughApiEntry(
+        () =>
+          authOutLinkInit({
+            tokenUrl: 'https://auth.internal.example.com/private-path',
+            outLinkUid: syntheticVisitorToken
+          }),
+        { url }
+      );
+    };
+
+    // 1. 对照组：上游连接拒绝 ECONNREFUSED 仍归一化为 502 / warn。
+    const refusedResult = await runWithUpstreamError(
+      createUpstreamAxiosError({ code: 'ECONNREFUSED' })
+    );
+    expect(refusedResult.statusCode).toBe(502);
+    expect(refusedResult.body).toMatchObject({ code: 502 });
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.error).not.toHaveBeenCalled();
+
+    // 2. 本机文件描述符耗尽（直接 code、ERR_NETWORK 包裹 cause、AggregateError.errors）均保留脱敏的 500 / error 告警路径。
+    const systemResourceCases = [
+      {
+        label: 'direct EMFILE on AxiosError',
+        expectedCode: 'EMFILE',
+        error: createUpstreamAxiosError({ code: 'EMFILE' })
+      },
+      {
+        label: 'EMFILE in AxiosError cause under ERR_NETWORK',
+        expectedCode: 'EMFILE',
+        error: createUpstreamAxiosError({
+          code: 'ERR_NETWORK',
+          cause: Object.assign(new Error('socket EMFILE https://auth.internal.example.com'), {
+            code: 'EMFILE'
+          })
+        })
+      },
+      {
+        label: 'ENOSPC inside AggregateError cause',
+        expectedCode: 'ENOSPC',
+        error: createUpstreamAxiosError({
+          code: 'ERR_NETWORK',
+          cause: new AggregateError([
+            Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+            Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+          ])
+        })
+      }
+    ];
+
+    for (const { expectedCode, error } of systemResourceCases) {
+      const result = await runWithUpstreamError(error);
+      expect(result.statusCode).toBe(500);
+      expect(result.body).toMatchObject({
+        code: 500,
+        statusText: 'error',
+        message: i18nT('common:api_error.request_failed')
+      });
+      expect(loggerMocks.warn).not.toHaveBeenCalled();
+      expect(loggerMocks.error).toHaveBeenCalledExactlyOnceWith(
+        'System unexpected error',
+        expect.objectContaining({
+          url: '/api/core/chat/outLink/init?outLinkAuthData=REDACTED',
+          error: expect.objectContaining({
+            code: expectedCode
+          })
+        })
+      );
+
+      const serialized = JSON.stringify([
+        result.body,
+        loggerMocks.info.mock.calls,
+        loggerMocks.warn.mock.calls,
+        loggerMocks.error.mock.calls
+      ]);
+      expect(serialized).not.toContain('auth.internal.example.com');
+      expect(serialized).not.toContain('secret-visitor-token');
+      expect(serialized).not.toContain('secret-upstream-credential');
+      expect(serialized).not.toContain('secret-upstream-body');
+      expect(serialized).not.toContain(syntheticVisitorToken);
+    }
+  });
 
   it('preserves ServerConfigError without downgrading instance proxy misconfiguration', async () => {
     const proxyError = new ServerConfigError('Invalid outbound proxy URL configuration');

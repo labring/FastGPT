@@ -69,6 +69,9 @@ function getRequestRoute(url: string) {
     .join('/');
 }
 
+/** 外链访客凭据通过 query 传递时在共享入口统一脱敏，避免进入请求/响应/错误日志。 */
+const DEFAULT_REDACT_QUERY_PARAMS = ['outLinkAuthData'];
+
 /** 将声明为敏感信息的 query 参数值替换后再用于日志和错误上下文。 */
 export function redactRequestUrl(url: string, redactQueryParams: string[]) {
   if (!url || redactQueryParams.length === 0) return url;
@@ -81,13 +84,15 @@ export function redactRequestUrl(url: string, redactQueryParams: string[]) {
   if (!query) return url;
 
   const params = new URLSearchParams(query);
+  let redacted = false;
   for (const name of redactQueryParams) {
     if (!params.has(name)) continue;
+    redacted = true;
     params.delete(name);
     params.append(name, 'REDACTED');
   }
 
-  return `${path}?${params.toString()}`;
+  return redacted ? `${path}?${params.toString()}` : url;
 }
 
 /**
@@ -108,6 +113,10 @@ export const createApiEntry = <
   redactQueryParams?: string[];
   requestI18n: ApiI18n;
 }) => {
+  const effectiveRedactQueryParams = Array.from(
+    new Set([...DEFAULT_REDACT_QUERY_PARAMS, ...redactQueryParams])
+  );
+
   return (...args: ApiHandler<any, Request, Response>[]): ApiHandler<any, Request, Response> => {
     const api = async function api(
       req: Omit<Request, 'body' | 'query'> & NodeApiRequest,
@@ -123,7 +132,7 @@ export const createApiEntry = <
       const responseLogger = getLogger(LogCategories.HTTP.RESPONSE);
 
       const url = req.url || '';
-      const logUrl = redactRequestUrl(url, redactQueryParams);
+      const logUrl = redactRequestUrl(url, effectiveRedactQueryParams);
       const route = getRequestRoute(url);
       const method = req.method?.toUpperCase() || '';
       const ip = getClientIpFromRequest(req);
