@@ -482,7 +482,6 @@
   "toolkit_batch_install": "批量安装",
   "toolkit_batch_install_update": "批量安装/更新",
   "toolkit_batch_refresh_failed": "操作已完成，但刷新插件列表失败，请手动刷新",
-  "toolkit_batch_status_unknown": "请求中断，部分插件安装状态无法确认，请先刷新列表核对后再重试",
   "toolkit_batch_unexecuted": "因前序批次异常而未执行",
   "toolkit_batch_update": "批量更新",
   "team_plugin_finalize_failed": "完成团队插件安装失败",

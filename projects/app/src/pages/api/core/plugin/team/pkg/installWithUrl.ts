@@ -103,7 +103,7 @@ const formatLocalWriteFailureReason = async ({
   if (error === TEAM_PLUGIN_SOURCE_INSTALL_FAILED_KEY) {
     return resolveI18nStringFromKey(TEAM_PLUGIN_SOURCE_VERIFY_FAILED_I18N_KEY);
   }
-  if (typeof error === 'string' && ERROR_RESPONSE[error]) {
+  if (typeof error === 'string' && Object.hasOwn(ERROR_RESPONSE, error)) {
     const message = ERROR_RESPONSE[error].message;
     return { en: message, 'zh-CN': message };
   }

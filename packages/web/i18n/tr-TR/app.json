@@ -482,7 +482,6 @@
   "toolkit_batch_install": "Toplu yükle",
   "toolkit_batch_install_update": "Toplu yükle/güncelle",
   "toolkit_batch_refresh_failed": "İşlem tamamlandı ancak eklenti listesi yenilenemedi. Lütfen manuel olarak yenileyin.",
-  "toolkit_batch_status_unknown": "İstek kesildi ve bazı eklentilerin kurulum durumu doğrulanamadı. Yeniden denemeden önce lütfen listeyi yenileyin.",
   "toolkit_batch_unexecuted": "Önceki grup başarısız olduğu için çalıştırılmadı",
   "toolkit_batch_update": "Toplu güncelle",
   "team_plugin_finalize_failed": "Takım eklentisi kurulumu tamamlanamadı",

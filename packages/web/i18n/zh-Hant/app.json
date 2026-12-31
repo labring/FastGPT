@@ -482,7 +482,6 @@
   "toolkit_batch_install": "批次安裝",
   "toolkit_batch_install_update": "批次安裝/更新",
   "toolkit_batch_refresh_failed": "操作已完成，但重新整理外掛清單失敗，請手動重新整理",
-  "toolkit_batch_status_unknown": "請求中斷，部分外掛安裝狀態無法確認，請先重新整理清單核對後再重試",
   "toolkit_batch_unexecuted": "因前序批次異常而未執行",
   "toolkit_batch_update": "批次更新",
   "team_plugin_finalize_failed": "完成團隊外掛安裝失敗",

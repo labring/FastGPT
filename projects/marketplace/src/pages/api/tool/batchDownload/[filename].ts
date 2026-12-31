@@ -97,6 +97,9 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
   try {
     const entries = await resolveBatchDownloadEntries({ toolIds, type });
     if (abortContext.signal.aborted || res.destroyed) {
+      if (!res.destroyed) {
+        res.destroy?.();
+      }
       return;
     }
 
@@ -105,6 +108,9 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
     firstStreamGuard = guardReadableBeforeConsume(firstStream);
     if (abortContext.signal.aborted || res.destroyed) {
       firstStreamGuard.destroySafely();
+      if (!res.destroyed) {
+        res.destroy?.();
+      }
       return;
     }
     const earlyFirstStreamError = firstStreamGuard.getEarlyError();
@@ -117,6 +123,9 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
       await increaseDownloadCount(entry.toolId, entry.type);
       if (abortContext.signal.aborted || res.destroyed) {
         firstStreamGuard.destroySafely();
+        if (!res.destroyed) {
+          res.destroy?.();
+        }
         return;
       }
       const earlyDuringCountError = firstStreamGuard.getEarlyError();
@@ -151,6 +160,9 @@ async function handler(req: ApiRequestProps, res: ApiResponseType): Promise<void
     firstStreamGuard?.destroySafely();
 
     if (abortContext.signal.aborted || res.destroyed) {
+      if (!res.destroyed) {
+        res.destroy?.();
+      }
       return;
     }
 

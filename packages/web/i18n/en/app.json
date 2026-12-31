@@ -482,7 +482,6 @@
   "toolkit_batch_install": "Batch Install",
   "toolkit_batch_install_update": "Batch Install/Update",
   "toolkit_batch_refresh_failed": "Installation finished, but refreshing the plugin list failed. Please refresh manually.",
-  "toolkit_batch_status_unknown": "Request interrupted and some plugins' status could not be confirmed. Please refresh the list before retrying.",
   "toolkit_batch_unexecuted": "Not executed because a previous batch failed",
   "toolkit_batch_update": "Batch Update",
   "team_plugin_finalize_failed": "Failed to finalize team plugin installation",

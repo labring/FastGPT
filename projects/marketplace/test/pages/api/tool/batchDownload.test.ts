@@ -456,6 +456,7 @@ describe('/api/tool/batchDownload/[filename]', () => {
       expect(uncaughtErrors).toEqual([]);
       expect(activeStream.destroyed).toBe(true);
       expect(downloadMocks.increaseDownloadCount).toHaveBeenCalledTimes(1);
+      expect(ctx.res.json).not.toHaveBeenCalled();
       expect(ctx.getRawResponseBuffer().length).toBe(0);
     } finally {
       process.off('uncaughtException', onUncaught);

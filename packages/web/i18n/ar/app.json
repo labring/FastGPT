@@ -481,7 +481,6 @@
   "toolkit_batch_install": "تثبيت دفعي",
   "toolkit_batch_install_update": "تثبيت/تحديث دفعي",
   "toolkit_batch_refresh_failed": "اكتملت العملية، لكن فشل تحديث قائمة الإضافات. يُرجى التحديث يدويًا.",
-  "toolkit_batch_status_unknown": "انقطع الطلب وتعذر تأكيد حالة تثبيت بعض الإضافات. يُرجى تحديث القائمة والتحقق قبل إعادة المحاولة.",
   "toolkit_batch_unexecuted": "لم يُنفَّذ بسبب فشل الدفعة السابقة",
   "toolkit_batch_update": "تحديث دفعي",
   "team_plugin_finalize_failed": "فشل إكمال تثبيت إضافة الفريق",

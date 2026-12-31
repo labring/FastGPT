@@ -599,7 +599,6 @@ export type AuditEventParamsType = {
   [AuditEventEnum.INSTALL_TEAM_PLUGIN]: {
     pluginId: string;
     version?: string;
-    source?: string;
   };
 };
 
