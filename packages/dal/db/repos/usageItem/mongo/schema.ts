@@ -62,7 +62,7 @@ const UsageItemMongoSchema = new Schema<UsageItemMongoDoc>(
     modelId: {
       type: String
     },
-    /** @deprecated 历史 usage 保留 model，不进行批量回填。 */
+    /** 历史名称快照，优先于当前模型名称。 */
     model: String
   },
   {

@@ -52,7 +52,7 @@ const filters = {
   projectName: 'App',
   unit: 'day' as const
 };
-const mapping = { appNameMap: {}, sourcesMap: {}, title: 'Time,Member' };
+const mapping = { objectMap: {}, categoryMap: {}, title: 'Time,Member,Type,Object,Tokens,Points' };
 
 const normalizeSubjectFilter = (
   subjectFilter?: UsageFilterOptionsBody['subjectFilter']

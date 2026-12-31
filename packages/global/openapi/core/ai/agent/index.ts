@@ -10,7 +10,7 @@ export const AgentPath: OpenAPIPath = {
   '/core/ai/agent/createQuestionGuide': {
     post: {
       summary: '创建问题引导',
-      description: '根据对话历史生成推荐的引导问题列表',
+      description: '按已授权应用生成引导问题并记录使用量。登录用户和团队 API Key 需传 appId。',
       tags: [DevApiTagsMap.aiCommon],
       requestBody: {
         content: {

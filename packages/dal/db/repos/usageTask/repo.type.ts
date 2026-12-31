@@ -1,45 +1,9 @@
 import z from 'zod';
-import {
-  normalizeEntityId,
-  EntityIdSchema,
-  EntityIdStringSchema
-} from '@fastgpt/global/common/string/entityId';
-import {
-  isLegacyUsageItemType,
-  SubmitUsageSchema,
-  TrainingUsageTypeSchema,
-  usageEvent,
-  usageMetrics
-} from '@fastgpt/global/support/wallet/usage/task';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import type { DbSession } from '../../types';
 
-// 旧训练任务允许同时携带多种增量。结算时依据主单分类二次校验，不能向新单写入旧格式。
-const historicalTraining = z.object({
-  ...usageMetrics,
-  totalTokens: z.never().optional(),
-  modelId: z.string().trim().min(1).transform(normalizeEntityId),
-  itemType: TrainingUsageTypeSchema.refine(isLegacyUsageItemType)
-});
-export const StoredUsageSchema = z.union([
-  SubmitUsageSchema,
-  z.object({
-    ...usageEvent,
-    usage: z.never().optional(),
-    usageId: EntityIdStringSchema,
-    detailMode: z.literal('aggregate'),
-    items: z.union([
-      z.tuple([historicalTraining], historicalTraining),
-      z.tuple([
-        z.object({
-          ...usageMetrics,
-          legacy: z.literal(true),
-          modelId: z.never().optional(),
-          itemType: TrainingUsageTypeSchema
-        })
-      ])
-    ])
-  })
-]);
+export const StoredUsageSchema = SubmitUsageSchema;
 export type StoredUsage = z.infer<typeof StoredUsageSchema>;
 export const PendingUsageSchema = z
   .object({

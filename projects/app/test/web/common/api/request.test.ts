@@ -301,7 +301,8 @@ describe('request utils', () => {
       const body = {
         dateStart: '2026-11-01T00:00:00Z',
         dateEnd: '2026-11-02T00:00:00Z',
-        unit: 'day' as const
+        unit: 'day' as const,
+        subjectFilter: { type: 'member' as const, ids: [] }
       };
       const oldList = getUserUsages(body).catch((error) => error);
       const oldDashboard = getDashboardData(body).catch((error) => error);
@@ -317,10 +318,22 @@ describe('request utils', () => {
       expect(maxQuantityMap['/proApi/support/wallet/usage/getUsage']).toHaveLength(1);
       expect(maxQuantityMap['/proApi/support/wallet/usage/getDashboardData']).toHaveLength(1);
 
-      pending[2].resolve({ data: { code: 200, data: { list: [], total: 0 } } });
-      pending[3].resolve({ data: { code: 200, data: [] } });
-      await expect(latestList).resolves.toEqual({ list: [], total: 0 });
-      await expect(latestDashboard).resolves.toEqual([]);
+      const context = {
+        canManageMembers: true,
+        scope: 'team',
+        subjectFilter: { type: 'member', ids: [] },
+        selectedItems: [],
+        notices: [],
+        selectionChanged: false,
+        scopeChanged: false,
+        resetPagination: false
+      };
+      const page = { list: [], total: 0, context };
+      const dashboard = { list: [], context };
+      pending[2].resolve({ data: { code: 200, data: page } });
+      pending[3].resolve({ data: { code: 200, data: dashboard } });
+      await expect(latestList).resolves.toEqual(page);
+      await expect(latestDashboard).resolves.toEqual(dashboard);
       expect(maxQuantityMap['/proApi/support/wallet/usage/getUsage']).toBeUndefined();
       expect(maxQuantityMap['/proApi/support/wallet/usage/getDashboardData']).toBeUndefined();
     } finally {

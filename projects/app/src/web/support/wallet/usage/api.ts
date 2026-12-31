@@ -64,9 +64,7 @@ export const getUserUsages = (data: GetUsageBodyType) =>
     }));
     return {
       ...normalized,
-      ...(normalized.context !== undefined
-        ? { context: normalizeUsageFilterContext(normalized.context) }
-        : {})
+      context: normalizeUsageFilterContext(normalized.context)
     };
   });
 
@@ -79,7 +77,6 @@ export const getDashboardData = (data: GetUsageDashboardBodyType) =>
       maxQuantity: 1
     }
   }).then((res) => {
-    if (Array.isArray(res)) return res;
     const valid = assertResponseObject(res, 'usage dashboard');
     return {
       ...valid,

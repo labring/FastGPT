@@ -1,5 +1,4 @@
 import {
-  isLegacyUsageItemType,
   UsageMeterWriteSchema,
   PlatformUsageMeterSchema
 } from '@fastgpt/global/support/wallet/usage/task';
@@ -42,25 +41,6 @@ const OptionalUsageItemTypeReadSchema = z
   });
 
 /**
- * 兼容历史三类 `modelId` 形态：
- * - 早期直接落库的 BSON `ObjectId` 对象 -> 小写 24-hex 字符串；
- * - 大小写 24-hex 字符串 -> 小写规范化；
- * - 早期非 ObjectId 模型名称字符串（如 `Text-Embedding-3-Small`）-> 原样保留。
- */
-const OptionalUsageModelIdReadSchema = z.preprocess((val) => {
-  if (val === null || val === undefined) {
-    return undefined;
-  }
-  if (typeof val === 'string') {
-    return normalizeEntityId(val);
-  }
-  if (typeof val === 'object' && 'toHexString' in val && typeof val.toHexString === 'function') {
-    return normalizeEntityId(String(val.toHexString()));
-  }
-  return val;
-}, z.string().optional());
-
-/**
  * 明确的缓存零值与缺省分开处理。
  */
 const OptionalUsedCacheTokensReadSchema = z
@@ -88,7 +68,7 @@ const UsageItemDomainBaseReadSchema = z.object({
   count: optionalNullToUndefined(z.number().finite()),
   relatedObjectType: UsageObjectReadSchema,
   relatedObjectId: optionalNullToUndefined(z.string()),
-  modelId: OptionalUsageModelIdReadSchema,
+  modelId: optionalNullToUndefined(z.string()),
   model: optionalNullToUndefined(z.string())
 });
 
@@ -126,42 +106,16 @@ export const UsageItemTrainingKeyReadSchema = UsageItemDomainBaseReadSchema.pick
 }).transform(({ usageId, ...key }) => ({ usageId, ...omitUndefinedFields(key) }));
 export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
 
-/**
- * 写入端模型键规范化（与 OptionalUsageModelIdReadSchema 保持单一等价语义）：
- * 合法 24-hex 实体 ID 统一落盘为小写；非 ObjectId 历史模型名称原样保留。
- */
-const UsageModelIdWriteSchema = z.string().transform(normalizeEntityId);
 const NonEmptyUsageModelIdWriteSchema = z.string().min(1).transform(normalizeEntityId);
-
-const legacyItem = z.object({
-  relatedObjectType: z.never().optional(),
-  relatedObjectId: z.never().optional(),
+const itemBase = z.object({
   _id: EntityIdStringSchema.optional(),
-  teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
   name: z.string().min(1),
-  amount: z.number().finite().default(0),
-  itemType: UsageItemTypeSchema.refine(isLegacyUsageItemType).optional(),
-  time: PersistedDateSchema.optional(),
-  inputTokens: z.number().finite().optional(),
-  outputTokens: z.number().finite().optional(),
-  totalTokens: z.number().finite().optional(),
-  cacheReadTokens: z.number().finite().optional(),
-  cacheCreationTokens: z.number().finite().optional(),
-  charsLength: z.number().finite().optional(),
-  duration: z.number().finite().optional(),
-  pages: z.number().finite().optional(),
-  count: z.number().finite().optional(),
-  modelId: UsageModelIdWriteSchema.optional(),
-  model: z.string().optional()
+  time: PersistedDateSchema.optional()
 });
-const itemBase = legacyItem.pick({ _id: true, usageId: true, name: true, time: true });
-export const CreateUsageItemWriteSchema = z.union([
-  itemBase
-    .extend({ teamId: EntityIdStringSchema, amount: z.number().nonnegative() })
-    .and(UsageMeterWriteSchema),
-  legacyItem
-]);
+export const CreateUsageItemWriteSchema = itemBase
+  .extend({ teamId: EntityIdStringSchema, amount: z.number().nonnegative() })
+  .and(UsageMeterWriteSchema);
 export const CreateUsageItemBatchWriteSchema = z.union([
   CreateUsageItemWriteSchema,
   itemBase.extend({ _id: EntityIdStringSchema }).and(PlatformUsageMeterSchema)
@@ -220,7 +174,7 @@ export const IncrementUsageItemWriteSchema = z
 export type IncrementUsageItemWriteInput = z.input<typeof IncrementUsageItemWriteSchema>;
 
 export type UsageItemRepository = {
-  /** @ob-pending [createMany.relatedObject] 保存关联对象类型和 ID，支持无团队和金额的标题明细 */
+  /** @ob-pending [createMany.relatedObject] 保存关联对象类型和 ID，支持无团队和金额的标题明细，按规范字符串匹配模型 */
   createMany: (
     params: { items: readonly CreateUsageItemWriteInput[] } & DbWriteOptions
   ) => Promise<number>;

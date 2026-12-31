@@ -19,6 +19,10 @@ import {
 } from '../repo.type';
 import { usageItemMongoCollection, type UsageItemMongoDoc } from './schema';
 
+// 非实体 ID 的模型键无法通过目录反查。另存显示名，保留原键供训练和汇总精确匹配。
+const modelSnapshot = (id?: string) =>
+  id && !isValidEntityId(id) && id !== MULTIPLE_USAGE_MODELS ? id : undefined;
+
 const USAGE_ITEM_FULL_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
   _id: 1,
   teamId: 1,
@@ -86,7 +90,6 @@ export class UsageItemMongoRepository
   ): UsageItemIncrementOperation {
     const parsed = IncrementUsageItemWriteSchema.parse(input);
     const upsert = parsed.upsertName !== undefined;
-    const hasEntityModelId = parsed.modelId !== undefined && isValidEntityId(parsed.modelId);
     const filter: mongo.Filter<mongo.Document> = {
       teamId: this.oid(parsed.teamId),
       usageId: this.oid(parsed.usageId),
@@ -95,19 +98,7 @@ export class UsageItemMongoRepository
       ...(parsed.relatedObjectType
         ? { relatedObjectType: parsed.relatedObjectType, relatedObjectId: parsed.relatedObjectId }
         : {}),
-      ...(parsed.modelId !== undefined
-        ? hasEntityModelId
-          ? {
-              // 与读端 OptionalUsageModelIdReadSchema 及写入端保持同一模型键等价规则：
-              // 24-hex ID 同时匹配存量大小写字符串（\A...\z 精确锚定，不匹配尾换行）与早期 BSON ObjectId，
-              // 避免 upsert 拆行；非 ID 模型名走精确等值匹配。通过原生 collection 执行避免 Mongoose 将 ObjectId 强转为字符串。
-              $or: [
-                { modelId: { $regex: `\\A${parsed.modelId}\\z`, $options: 'i' } },
-                { modelId: this.oid(parsed.modelId) }
-              ]
-            }
-          : { modelId: parsed.modelId }
-        : {})
+      ...(parsed.modelId !== undefined ? { modelId: parsed.modelId } : {})
     };
 
     const setStage: Record<string, unknown> = {
@@ -115,18 +106,17 @@ export class UsageItemMongoRepository
       amount: { $add: [{ $ifNull: ['$amount', 0] }, parsed.amountDelta] }
     };
 
-    if (hasEntityModelId && parsed.modelId !== undefined) {
-      // $or 非等值谓词不会被 MongoDB 自动回填到 upsert 新文档；
-      // 仅在插入时补足规范小写 ID，命中存量行只更新计量字段，保留原始类型与大小写。
-      setStage.modelId = { $ifNull: ['$modelId', { $literal: parsed.modelId }] };
-    }
-
     // 同一原子更新内读取旧模型。多模型为终态，后续乱序增量不能还原为单一模型。
     if (parsed.summaryModelId !== undefined) {
       const next = { $literal: parsed.summaryModelId };
       const mixed = { $ne: [{ $ifNull: ['$modelId', next] }, next] };
       setStage.modelId = { $cond: [mixed, MULTIPLE_USAGE_MODELS, next] };
-      setStage.model = { $cond: [mixed, '$$REMOVE', '$model'] };
+      const name = modelSnapshot(parsed.summaryModelId);
+      setStage.model = {
+        $cond: [mixed, '$$REMOVE', name ? { $ifNull: ['$model', { $literal: name }] } : '$model']
+      };
+    } else if (modelSnapshot(parsed.modelId)) {
+      setStage.model = { $ifNull: ['$model', { $literal: parsed.modelId }] };
     }
 
     if (parsed.upsertName !== undefined) {
@@ -204,7 +194,7 @@ export class UsageItemMongoRepository
         name: parsed.name,
         ...(parsed.amount !== undefined ? { amount: parsed.amount } : {}),
         time: parsed.time ?? now,
-        ...(parsed.itemType !== undefined ? { itemType: parsed.itemType } : {}),
+        itemType: parsed.itemType,
         ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
         ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
         ...(parsed.totalTokens !== undefined ? { totalTokens: parsed.totalTokens } : {}),
@@ -215,7 +205,7 @@ export class UsageItemMongoRepository
         ...(parsed.pages !== undefined ? { pages: parsed.pages } : {}),
         ...(parsed.count !== undefined ? { count: parsed.count } : {}),
         ...(parsed.modelId !== undefined ? { modelId: parsed.modelId } : {}),
-        ...(parsed.model !== undefined ? { model: parsed.model } : {})
+        ...(modelSnapshot(parsed.modelId) ? { model: parsed.modelId } : {})
       };
     });
 

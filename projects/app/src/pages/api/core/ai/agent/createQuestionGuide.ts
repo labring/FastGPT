@@ -4,32 +4,35 @@ import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/servi
 import type { NextApiResponse } from 'next';
 
 import { NextAPI } from '@/service/middleware/entry';
-import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
+import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { type ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
 import {
   CreateQuestionGuideBodySchema,
   CreateQuestionGuideResponseSchema,
   type CreateQuestionGuideResponseType
 } from '@fastgpt/global/openapi/core/ai/agent/api';
-import { type OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { createQuestionGuide } from '@fastgpt/service/core/ai/functions/createQuestionGuide';
-import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
-import { type AuthModeType } from '@fastgpt/service/support/permission/type';
 
 async function handler(
   req: ApiRequestProps,
   _res: NextApiResponse
 ): Promise<CreateQuestionGuideResponseType> {
-  const { messages } = parseApiInput({ req, bodySchema: CreateQuestionGuideBodySchema }).body;
-
-  const { tmbId, teamId, authType, isRoot, appId } = await authChatCert({
+  const { messages, appId, outLinkAuthData } = parseApiInput({
+    req,
+    bodySchema: CreateQuestionGuideBodySchema
+  }).body;
+  const { tmbId, teamId, authType, isRoot, sourceId, app } = await authChatTargetCrud({
     req,
     authToken: true,
-    authApiKey: true
+    authApiKey: true,
+    authAppApiKey: false,
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: appId,
+    outLinkAuthData
   });
   const modelHandle = await getTeamModelHandle({ teamId });
   const authorizedIds = await getAuthorizedModelIds({
@@ -46,7 +49,7 @@ async function handler(
     tmbId,
     model: qgModel,
     authType,
-    target: appId ? { type: ChatSourceTypeEnum.app, id: appId } : undefined
+    target: { type: ChatSourceTypeEnum.app, id: sourceId, name: app?.name }
   });
   const { result, ...usage } = await createQuestionGuide({
     messages: messages as ChatCompletionMessageParam[],
@@ -60,42 +63,3 @@ async function handler(
 }
 
 export default NextAPI(handler);
-
-/*
-  Abandoned
-  Different chat source
-  1. token (header)
-  2. apikey (header)
-  3. share page (body: outLinkAuthData)
-*/
-async function authChatCert(props: AuthModeType): Promise<{
-  teamId: string;
-  tmbId: string;
-  authType: AuthUserTypeEnum;
-  apikey: string;
-  isOwner: boolean;
-  canWrite: boolean;
-  isRoot?: boolean;
-  outLinkUid?: string;
-  appId?: string;
-}> {
-  const { shareId, outLinkUid } =
-    ((props.req as ApiRequestProps).body as { outLinkAuthData?: OutLinkChatAuthProps })
-      .outLinkAuthData || {};
-
-  if (shareId && outLinkUid) {
-    const { outLinkConfig, uid } = await authOutLink({ shareId, outLinkUid, req: props.req });
-
-    return {
-      appId: String(outLinkConfig.appId),
-      teamId: String(outLinkConfig.teamId),
-      tmbId: String(outLinkConfig.tmbId),
-      authType: AuthUserTypeEnum.outLink,
-      apikey: '',
-      isOwner: false,
-      canWrite: false,
-      outLinkUid: uid
-    };
-  }
-  return authCert(props);
-}

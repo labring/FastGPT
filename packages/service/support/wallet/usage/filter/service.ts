@@ -39,8 +39,7 @@ export type ResolveUsageScopeParams = {
   teamId: string;
   tmbId: string;
   canManageMembers: boolean;
-  subjectFilter?: UsageSubjectFilter;
-  teamMemberIds?: string[];
+  subjectFilter: UsageSubjectFilter;
   expectedScope?: 'team' | 'self';
   departmentDirectoryId?: string;
 };
@@ -50,15 +49,10 @@ export const resolveUsageScope = async ({
   teamId,
   tmbId,
   canManageMembers,
-  subjectFilter: rawSubjectFilter,
-  teamMemberIds,
+  subjectFilter: requestedFilter,
   expectedScope,
   departmentDirectoryId
 }: ResolveUsageScopeParams): Promise<UsageScopeResult> => {
-  const requestedFilter: UsageSubjectFilter = rawSubjectFilter ?? {
-    type: 'member',
-    ids: teamMemberIds ?? []
-  };
   const scopeChanged =
     expectedScope !== undefined && expectedScope !== (canManageMembers ? 'team' : 'self');
   const context = UsageFilterContextSchema.parse({
@@ -102,13 +96,11 @@ export const resolveUsageScope = async ({
     });
     const ids = [...members.keys()];
     const scope: ResolvedUsageScope =
-      rawSubjectFilter === undefined && teamMemberIds?.length === 0
-        ? { kind: 'none' }
-        : subjectFilter.ids.length === 0
-          ? { kind: 'all' }
-          : ids.length
-            ? { kind: 'members', ids: ids as [string, ...string[]] }
-            : { kind: 'none' };
+      subjectFilter.ids.length === 0
+        ? { kind: 'all' }
+        : ids.length
+          ? { kind: 'members', ids: ids as [string, ...string[]] }
+          : { kind: 'none' };
     return { scope, context, departments: [] };
   }
 

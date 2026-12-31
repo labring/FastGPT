@@ -1,9 +1,6 @@
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import {
-  UsageItemTypeEnum,
-  UsageSourceEnum,
-  UsageSourceMap
-} from '@fastgpt/global/support/wallet/usage/constants';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import type { LLMResponse } from '@fastgpt/service/core/ai/llm/request/types';
 import { submitNewUsage } from '@fastgpt/service/support/wallet/usage/submit';
@@ -62,7 +59,10 @@ export const submitEditorUsage = ({
   source: UsageSourceEnum.optimize_prompt | UsageSourceEnum.code_copilot;
 }) => {
   const { totalPoints } = formatModelChars2Points({ model, ...usage });
-  const appName = UsageSourceMap[source].label;
+  const isCodeCopilot = source === UsageSourceEnum.code_copilot;
+  const appName = isCodeCopilot
+    ? i18nT('common:support.wallet.usage.Code Copilot')
+    : i18nT('common:support.wallet.usage.Optimize Prompt');
 
   return submitNewUsage({
     teamId,
@@ -70,7 +70,7 @@ export const submitEditorUsage = ({
     appName,
     totalPoints,
     usageCategory: 'buildAssist',
-    usageScene: source === UsageSourceEnum.code_copilot ? 'codeCopilot' : 'promptOptimization',
+    usageScene: isCodeCopilot ? 'codeCopilot' : 'promptOptimization',
     sourceChannel: 'internal',
     ...target,
     source,

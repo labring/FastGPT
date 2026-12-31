@@ -107,5 +107,16 @@
   "migrations.20261229_cleanup_legacy_data.name": "Eski hatalı verileri temizle",
   "migrations.20261229_cleanup_legacy_data.description": "Yedek alın, App, Pro ve diğer tüm yazma süreçlerini yükseltip yeniden başlatın. Önceki yazma işlemleri bitince Sürüm Yükseltme bölümünden geçişi çalıştırın. Sistem ayarlarında, planlarda ve ekip aboneliklerinde dosya boyutu (MB) ve yükleme başına dosya sayısı yuvarlanır. Sistem alt sınırı 1’dir. Plan ve aboneliklerde 0 üst sınırı devralır.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "Dosya yükleme sınırlarını düzenle",
-  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi."
+  "migrations.20261229_cleanup_legacy_data.result": "{{scanned}} kayıt kontrol edildi, {{updated}} kayıt güncellendi.",
+  "migrations.20261230_migrate_usage_records.name": "Kullanım kayıtlarını taşı",
+  "migrations.20261230_migrate_usage_records.description": "Verileri yedekleyin. Eski sürümde bekleyen olayları işleyip eski faturaları kullanan eğitim, değerlendirme ve sohbetleri tamamlayın. App, Pro ve tüm yazıcı süreçlerini güncelleyip yeniden başlatın, eski düğümleri kapatın ve kullanım sorguları ile dışa aktarmayı duraklatın. Gömülü kopyalar korunur ve yeniden ücret alınmaz.",
+  "migrations.20261230_migrate_usage_records.result": "{{scanned}} fatura ve {{items}} bağımsız kalem kontrol edildi. {{updated}} fatura ve {{normalized}} kalem güncellendi, {{inserted}} kalem çıkarıldı. {{mixed}} faturada her iki biçim de vardı. Toplam {{restoredPoints}} puanlık {{restored}} fatura tekrar görünür oldu.",
+  "migrations.20261230_migrate_usage_records.preflight": "Bekleyen olayları ve devam edilebilir faturaları kontrol et",
+  "migrations.20261230_migrate_usage_records.items": "Bağımsız kalemleri doğrula ve standartlaştır",
+  "migrations.20261230_migrate_usage_records.bills": "Faturaları ve gömülü kalemleri dönüştür",
+  "migrations.20261230_migrate_usage_records.validation": "Sahipliği, kalemleri ve faturaları doğrula",
+  "migrations.20261230_cleanup_usage_lists.name": "Gömülü kullanım kopyalarını sil",
+  "migrations.20261230_cleanup_usage_lists.description": "Taşıma sonuçlarını ve her iki biçimi içeren faturaları kontrol edin. Yedeklerin geri yüklenebildiğini, tüm yazıcıların güncellendiğini ve eski düğümlerin kapatıldığını doğrulayın. Doğrulanmış gömülü kalemler ve boş diziler silinir. Otomatik geri alma yoktur.",
+  "migrations.20261230_cleanup_usage_lists.result": "{{cleaned}} faturanın gömülü kopyası silindi.",
+  "migrations.20261230_cleanup_usage_lists.cleanup": "Gömülü kopyaları doğrula ve sil"
 }

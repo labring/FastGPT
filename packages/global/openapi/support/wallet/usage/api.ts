@@ -34,24 +34,10 @@ import {
  * Tags: ['使用记录']
  * ============================================================================ */
 
-const noMixedSubjectFilter = (value: { subjectFilter?: unknown; teamMemberIds?: unknown }) =>
-  value.subjectFilter === undefined || value.teamMemberIds === undefined;
-const noMixedSubjectFilterError = {
-  path: ['teamMemberIds'],
-  message: 'Cannot mix subjectFilter and teamMemberIds'
-};
-
 const UsageFilterSchema = UsageCommonFiltersSchema.extend({
-  teamMemberIds: z
-    .array(ObjectIdSchema)
-    .optional()
-    .meta({
-      example: ['68ee0bd23d17260b7829b137'],
-      description: '团队成员 ID 筛选',
-      deprecated: true
-    }),
-  subjectFilter: UsageSubjectFilterSchema.optional().meta({
-    description: '按成员、部门或群组互斥筛选，不能与旧成员参数混传'
+  subjectFilter: UsageSubjectFilterSchema.meta({
+    description: '按成员、部门或群组筛选',
+    example: { type: 'member', ids: [] }
   }),
   expectedScope: UsageFilterScopeWriteSchema.optional().meta({
     description: '上次页面授权范围，用于检测权限变化'
@@ -81,8 +67,7 @@ const UsageItemSchema = z
     }),
     model: z.string().optional().meta({
       example: 'gpt-4o-mini',
-      description: '模型展示名称；旧记录为历史模型标识',
-      deprecated: true
+      description: '模型展示名称或已下架提示键'
     }),
     inputTokens: IntSchema.optional().meta({
       example: 1200,
@@ -107,8 +92,7 @@ const UsageItemSchema = z
       description: '时长（秒）；STT 为实际计费的音频时长'
     }),
     pages: IntSchema.optional().meta({ example: 3, description: '处理页数' }),
-    count: IntSchema.optional().meta({ example: 1, description: '处理次数' }),
-    tokens: IntSchema.optional().meta({ description: '旧版 token 统计字段', deprecated: true })
+    count: IntSchema.optional().meta({ example: 1, description: '处理次数' })
   })
   .meta({ description: '单条使用明细' });
 export type UsageItemResponseType = z.infer<typeof UsageItemSchema>;
@@ -139,6 +123,10 @@ export const UsageListItemSchema = z
       .string()
       .optional()
       .meta({ description: '触发时的对象名称', example: '客服助手' }),
+    relatedObjectNameIsKey: BoolSchema.optional().meta({
+      description: '关联对象名称为系统翻译键',
+      example: true
+    }),
     usageScene: UsageSceneReadSchema.meta({ description: '二级使用场景', example: 'appUsage' }),
     totalTokens: IntSchema.optional().meta({
       description: '主单 Token 汇总，历史单可能缺省',
@@ -153,31 +141,22 @@ export type UsageListItemResponseType = z.infer<typeof UsageListItemSchema>;
 
 export const GetUsageBodySchema = createPaginationSchema({
   ...UsageFilterSchema.shape,
-  summaryOnly: BoolSchema.optional().meta({
-    description: '仅返回主单，旧客户端默认携带明细',
-    example: true
-  }),
   usageId: ObjectIdSchema.optional().meta({
-    description: '按当前团队与成员权限一次返回同一快照的主单和明细，与 summaryOnly=true 互斥',
+    description: '指定时按当前团队与成员权限返回同一快照的主单和明细，省略时仅返回主单',
     example: '68ee0bd23d17260b7829b139'
   })
 })
-  .refine((body) => !(body.usageId && body.summaryOnly), {
-    path: ['usageId'],
-    message: 'Detail and summary modes are exclusive'
-  })
   .refine(validUsageCategories, {
     path: ['usageScenes'],
     message: 'Invalid usage scene'
   })
-  .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({
     description: '使用明细筛选和分页参数'
   });
 export type GetUsageBodyType = z.infer<typeof GetUsageBodySchema>;
 export const GetUsageResponseSchema = PaginationResponseSchema(UsageListItemSchema)
   .extend({
-    context: UsageFilterContextSchema.optional().meta({ description: '最新筛选上下文' })
+    context: UsageFilterContextSchema.meta({ description: '最新筛选上下文' })
   })
   .meta({
     description: '使用明细分页列表'
@@ -201,7 +180,6 @@ export const GetUsageDashboardBodySchema = UsageFilterSchema.extend({
     path: ['usageScenes'],
     message: 'Invalid usage subcategory'
   })
-  .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用趋势统计参数' });
 export type GetUsageDashboardBodyType = z.infer<typeof GetUsageDashboardBodySchema>;
 
@@ -215,18 +193,11 @@ const UsageDashboardListSchema = z.array(GetUsageDashboardResponseItemSchema).me
   description: '使用趋势统计列表'
 });
 export const GetUsageDashboardResponseSchema = z
-  .union([
-    z
-      .object({
-        list: UsageDashboardListSchema,
-        context: UsageFilterContextSchema.meta({ description: '最新筛选上下文' })
-      })
-      .meta({ description: '使用趋势统计结果与最新筛选上下文' }),
-    UsageDashboardListSchema
-  ])
-  .meta({
-    description: '传入 subjectFilter 时返回统计列表与筛选上下文；旧调用保持统计数组结构'
-  });
+  .object({
+    list: UsageDashboardListSchema,
+    context: UsageFilterContextSchema.meta({ description: '最新筛选上下文' })
+  })
+  .meta({ description: '使用趋势统计结果与最新筛选上下文' });
 export type GetUsageDashboardResponseType = z.infer<typeof GetUsageDashboardResponseSchema>;
 
 /** 导出使用记录的签票请求体。POST /api/proApi/support/wallet/usage/exportUsage/getDownloadTicket */
@@ -239,31 +210,26 @@ export const ExportUsageBodySchema = UsageFilterSchema.extend({
     example: '2026-01-08T00:00:00+08:00',
     description: '导出结束时间（包含），按自带偏移解释；无偏移时按服务器时区'
   }),
-  appNameMap: z.record(z.string(), z.string()).meta({
-    example: { 'core.app.Question Guide': '问题引导' },
-    description: '应用名称翻译映射'
+  objectMap: z.record(z.string(), z.string()).meta({
+    example: { 'common:core.app.Question Guide': '问题引导' },
+    description: '标准系统对象名称翻译'
   }),
-  categoryMap: z
-    .record(z.string(), z.string())
-    .optional()
+  categoryMap: z.record(z.string(), z.string()).meta({
+    description: '类别、场景及网页入口文案',
+    example: { debug: '调试', node: '节点调试', web: '在线使用' }
+  }),
+  title: z
+    .string()
+    .refine((title) => title.split(',').length === 6, 'Expected six usage columns')
     .meta({
-      description: '类型文案映射，提供时按列表六列导出',
-      example: { debug: '调试', node: '节点调试' }
-    }),
-  sourcesMap: z.record(z.string(), z.object({ label: z.string() })).meta({
-    example: { fastgpt: { label: '在线对话' } },
-    description: '使用来源翻译映射'
-  }),
-  title: z.string().meta({
-    example: '时间,成员,类型,关联对象,Token 消耗,AI 积分消耗',
-    description: '使用英文逗号分隔的表头'
-  })
+      example: '时间,成员,类型,关联对象,Token 消耗,AI 积分消耗',
+      description: '使用英文逗号分隔的六列表头'
+    })
 })
   .refine(validUsageCategories, {
     path: ['usageScenes'],
     message: 'Invalid usage subcategory'
   })
-  .refine(noMixedSubjectFilter, noMixedSubjectFilterError)
   .meta({ description: '使用记录导出参数' });
 export type ExportUsageBodyType = z.infer<typeof ExportUsageBodySchema>;
 

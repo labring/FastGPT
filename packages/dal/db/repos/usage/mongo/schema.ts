@@ -16,6 +16,7 @@ export type UsageMongoDoc = {
   relatedObjectType?: string;
   relatedObjectId?: string;
   relatedObjectName?: string;
+  relatedObjectNameIsKey?: boolean;
   sourceChannel?: string;
   totalTokens?: number;
   totalPoints?: number;
@@ -24,8 +25,6 @@ export type UsageMongoDoc = {
   skillId?: Types.ObjectId;
   datasetId?: Types.ObjectId;
   trainingCollectionId?: Types.ObjectId;
-  /** @deprecated 历史内嵌明细，仅保留只读兼容；新写统一落 `usage_items`。 */
-  list?: unknown[];
   createdAt?: Date;
   __v?: number;
 };
@@ -34,7 +33,6 @@ export type UsageMongoDoc = {
  * 保持与存量 `usages` 物理模型完全一致：
  * - 保留默认 `versionKey`（`__v`），供训练账单零积分写入与明细补齐共享文档级锁；
  * - 保留 `timestamps: { updatedAt: 'time' }`，与旧写入路径语义等价；
- * - 保留 `list: { type: Array }`，维持新写账单默认落盘 `list: []` 的既有 BSON 形状。
  */
 const UsageMongoSchema = new Schema<UsageMongoDoc>(
   {
@@ -60,6 +58,7 @@ const UsageMongoSchema = new Schema<UsageMongoDoc>(
     relatedObjectType: String,
     relatedObjectId: String,
     relatedObjectName: String,
+    relatedObjectNameIsKey: Boolean,
     totalTokens: Number,
     totalPoints: Number,
     time: {
@@ -82,9 +81,6 @@ const UsageMongoSchema = new Schema<UsageMongoDoc>(
     trainingCollectionId: {
       type: Schema.Types.ObjectId,
       select: false
-    },
-    list: {
-      type: Array
     }
   },
   {

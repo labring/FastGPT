@@ -436,6 +436,17 @@ const parseHashToRunState = (fields: Record<string, string>): WorkflowRunState |
   };
 };
 
+/** 只读遍历仍可跨代续跑的单号，包括停机交接给下一代的定时任务。 */
+export async function* iterateRecoverableUsageIds(batchSize: number) {
+  const prefix = createRedisLogicalKey({ namespace: WORKFLOW_RUN_STATE_PREFIX });
+  for await (const keys of redisCacheAdapter.iterateByPrefix({ prefix, batchSize })) {
+    for (const key of keys) {
+      const state = parseHashToRunState(await redisCacheAdapter.getHashAll(key));
+      if (state?.usageId && state.phase !== 'terminal_sealed') yield state.usageId;
+    }
+  }
+}
+
 const parseTupleState = ({
   result,
   fallbackEpoch,

@@ -40,12 +40,25 @@ const createController = (
   directoryId: '',
   options: [],
   directory: {
+    list: [],
+    total: 0,
+    hasMore: false,
+    context: {
+      canManageMembers: true,
+      scope: 'team',
+      subjectFilter: { type: 'department', ids: [] },
+      selectedItems: [],
+      notices: [],
+      selectionChanged: false,
+      scopeChanged: false,
+      resetPagination: false
+    },
     breadcrumbs: [{ id: '', name: 'Team' }]
   },
   requestParams: {
     dateStart: '2026-11-01T00:00:00.000Z',
     dateEnd: '2026-11-03T00:00:00.000Z',
-    sources: undefined,
+    sourceChannel: undefined,
     projectName: undefined,
     subjectFilter: { type: 'department', ids: [] },
     expectedScope: 'team'
@@ -59,7 +72,21 @@ const createController = (
   searchOptions: vi.fn(),
   navigate: vi.fn(),
   loadMore: vi.fn(),
+  scrollProps: {
+    disabled: false,
+    hasMore: false,
+    isInitialLoading: false,
+    isLoadingMore: false,
+    error: null,
+    isEmpty: false,
+    loadMore: vi.fn(),
+    retry: vi.fn(),
+    showNoMoreTip: false,
+    showPaginationTip: true,
+    EmptyTip: null
+  },
   fetchUsages: vi.fn(),
+  fetchDetail: vi.fn(),
   fetchDashboard: vi.fn(),
   exportUsage: vi.fn(),
   ...overrides

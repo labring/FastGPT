@@ -125,7 +125,13 @@ it('honors the first training bill and rejects attempts to overwrite it', async 
         teamId: scope.teamId,
         tmbId: scope.tmbId,
         totalPoints: 0,
-        source: UsageSourceEnum.training
+        source: UsageSourceEnum.training,
+        datasetId: scope.datasetId,
+        usageCategory: 'dataset',
+        usageScene: 'training',
+        sourceChannel: 'internal',
+        relatedObjectType: 'dataset',
+        relatedObjectId: scope.datasetId
       }
     });
   const [first, other] = await Promise.all([createBill(), createBill()]);

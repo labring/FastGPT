@@ -23,8 +23,10 @@ import {
   type ChatNodeUsageType,
   type ModelCallUsage
 } from '@fastgpt/global/support/wallet/bill/type';
-import type { ConcatUsageProps } from '@fastgpt/global/support/wallet/usage/api';
-import { TrainingUsageTypeSchema } from '@fastgpt/global/support/wallet/usage/task';
+import {
+  TrainingUsageTypeSchema,
+  type UsageItemIncrement
+} from '@fastgpt/global/support/wallet/usage/task';
 import {
   TeamUsageOriginSchema,
   type TeamUsageOrigin
@@ -166,16 +168,15 @@ export const createChatUsageRecord = async ({
         );
     if (
       !bill ||
+      bill.teamId !== normalizeEntityId(teamId) ||
       bill.tmbId !== normalizeEntityId(tmbId) ||
       bill.appId !== parsedOrigin.appId ||
       bill.skillId !== parsedOrigin.skillId ||
-      (bill.usageCategory
-        ? bill.usageCategory !== parsedOrigin.usageCategory ||
-          bill.usageScene !== parsedOrigin.usageScene ||
-          bill.relatedObjectType !== parsedOrigin.relatedObjectType ||
-          bill.relatedObjectId !== parsedOrigin.relatedObjectId ||
-          bill.sourceChannel !== parsedOrigin.sourceChannel
-        : bill.source !== parsedOrigin.source)
+      bill.usageCategory !== parsedOrigin.usageCategory ||
+      bill.usageScene !== parsedOrigin.usageScene ||
+      bill.relatedObjectType !== parsedOrigin.relatedObjectType ||
+      bill.relatedObjectId !== parsedOrigin.relatedObjectId ||
+      bill.sourceChannel !== parsedOrigin.sourceChannel
     )
       throw new Error('Invalid usage owner or target');
     return bill._id;
@@ -332,20 +333,23 @@ export const pushChatItemUsage = async (
         ...summarizeUsage(nodeUsages)
       }
     ];
-  const items = nodeUsages.map((item) => ({
-    summaryId: item.summaryId,
-    itemType: item.itemType,
-    ...getChargeTarget(item),
-    totalTokens: usageTokens(item),
-    moduleName: item.moduleName,
-    amount: item.totalPoints,
-    modelId: item.modelId,
-    inputTokens: item.inputTokens,
-    outputTokens: item.outputTokens,
-    cacheReadTokens: item.cacheReadTokens,
-    cacheCreationTokens: item.cacheCreationTokens,
-    pages: item.pages
-  }));
+  const items = nodeUsages.map((item) => {
+    if (item.itemType === undefined) throw new Error('Missing usage charge type');
+    return {
+      summaryId: item.summaryId,
+      itemType: item.itemType,
+      ...getChargeTarget(item),
+      totalTokens: usageTokens(item),
+      moduleName: item.moduleName,
+      amount: item.totalPoints,
+      modelId: item.modelId,
+      inputTokens: item.inputTokens,
+      outputTokens: item.outputTokens,
+      cacheReadTokens: item.cacheReadTokens,
+      cacheCreationTokens: item.cacheCreationTokens,
+      pages: item.pages
+    };
+  });
   const [first, ...rest] = items;
   if (first)
     await submitUsage({
@@ -478,9 +482,11 @@ export const buildUsageItemIncrementInput = ({
   duration,
   pages,
   count
-}: ConcatUsageProps): IncrementUsageItemWriteInput => {
+}: UsageItemIncrement): IncrementUsageItemWriteInput => {
   const names: Partial<Record<UsageItemTypeEnum, string>> = trainingUsageItemNames;
-  const upsertName = modelId ? names[itemType] : undefined;
+  const upsertName = names[itemType];
+  // 同一训练项允许多个模型，缺少模型键时按类型更新会把费用计入另一行。
+  if (upsertName !== undefined && !modelId) throw new Error('Missing training model');
   const usedCacheReadTokens = getUsedCacheTokens(cacheReadTokens);
   const usedCacheCreationTokens = getUsedCacheTokens(cacheCreationTokens);
 
@@ -504,106 +510,43 @@ export const buildUsageItemIncrementInput = ({
   };
 };
 
-export type TrainingUsageModelRef = { modelId: string } | { model: string };
-
-/** 统一业务建单、补齐明细与历史迁移的六类训练计费项定义，按调用方传入的模型引用形态保留字段类型。 */
-export const buildTrainingUsageItems = <T extends TrainingUsageModelRef>({
-  teamId,
-  usageId,
-  vector,
-  agent,
-  vlm
-}: {
-  teamId: string;
-  usageId: string;
-  vector: T;
-  agent?: T;
-  vlm?: T;
-}) => [
-  {
-    teamId,
-    usageId,
-    itemType: UsageItemTypeEnum.training_vector,
-    name: trainingUsageItemNames[UsageItemTypeEnum.training_vector],
-    ...vector,
-    amount: 0,
-    inputTokens: 0
-  },
-  ...(agent
-    ? [
-        {
-          teamId,
-          usageId,
-          itemType: UsageItemTypeEnum.training_paragraph,
-          name: trainingUsageItemNames[UsageItemTypeEnum.training_paragraph],
-          ...agent,
-          amount: 0,
-          inputTokens: 0,
-          outputTokens: 0
-        },
-        {
-          teamId,
-          usageId,
-          itemType: UsageItemTypeEnum.training_qa,
-          name: trainingUsageItemNames[UsageItemTypeEnum.training_qa],
-          ...agent,
-          amount: 0,
-          inputTokens: 0,
-          outputTokens: 0
-        },
-        {
-          teamId,
-          usageId,
-          itemType: UsageItemTypeEnum.training_autoIndex,
-          name: trainingUsageItemNames[UsageItemTypeEnum.training_autoIndex],
-          ...agent,
-          amount: 0,
-          inputTokens: 0,
-          outputTokens: 0
-        }
-      ]
-    : []),
-  ...(vlm
-    ? [
-        {
-          teamId,
-          usageId,
-          itemType: UsageItemTypeEnum.training_imageIndex,
-          name: trainingUsageItemNames[UsageItemTypeEnum.training_imageIndex],
-          ...vlm,
-          amount: 0,
-          inputTokens: 0,
-          outputTokens: 0
-        },
-        {
-          teamId,
-          usageId,
-          itemType: UsageItemTypeEnum.training_imageParse,
-          name: trainingUsageItemNames[UsageItemTypeEnum.training_imageParse],
-          ...vlm,
-          amount: 0,
-          inputTokens: 0,
-          outputTokens: 0
-        }
-      ]
-    : [])
-];
-
-/** 统一业务建单与补齐明细的训练计费项（运行时严格使用模型 ID）。 */
+/** 建单和补齐明细都按阶段、实际模型预建，后续模型切换再按需新增。 */
 export const getTrainingUsageItems = ({
   teamId,
   usageId,
   vectorModelId,
   agentModelId,
   vllmModelId
-}: TrainingUsageModelIds & { teamId: string; usageId: string }) =>
-  buildTrainingUsageItems({
-    teamId,
-    usageId,
-    vector: { modelId: vectorModelId },
-    ...(agentModelId ? { agent: { modelId: agentModelId } } : {}),
-    ...(vllmModelId ? { vlm: { modelId: vllmModelId } } : {})
-  });
+}: TrainingUsageModelIds & { teamId: string; usageId: string }) => {
+  const item = (itemType: keyof typeof trainingUsageItemNames, modelId: string) =>
+    ({
+      teamId,
+      usageId,
+      itemType,
+      name: trainingUsageItemNames[itemType],
+      modelId,
+      amount: 0,
+      inputTokens: 0,
+      // 向量仅有输入，预建行的总量确定为 0。其他已编号行在实际计量前保留缺省。
+      ...(itemType === UsageItemTypeEnum.training_vector ? { totalTokens: 0 } : { outputTokens: 0 })
+    }) as const;
+  return [
+    item(UsageItemTypeEnum.training_vector, vectorModelId),
+    ...(agentModelId
+      ? [
+          item(UsageItemTypeEnum.training_paragraph, agentModelId),
+          item(UsageItemTypeEnum.training_qa, agentModelId),
+          item(UsageItemTypeEnum.training_autoIndex, agentModelId)
+        ]
+      : []),
+    ...(vllmModelId
+      ? [
+          item(UsageItemTypeEnum.training_imageIndex, vllmModelId),
+          item(UsageItemTypeEnum.training_imageParse, vllmModelId)
+        ]
+      : [])
+  ];
+};
 
 /** 文档账单绑定或追加工作时，在同一事务内按阶段和模型补齐预建明细。 */
 export const ensureTrainingUsageItems = async (

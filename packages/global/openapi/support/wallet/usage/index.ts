@@ -28,14 +28,14 @@ export const WalletUsagePath: OpenAPIPath = {
   ...createExportPaths({
     path: exportPaths.exportUsage,
     summary: '导出使用记录',
-    description: '按筛选条件导出团队积分使用记录 XLSX 文件',
+    description: '按筛选条件导出时间、成员、类型、关联对象、Token 消耗和积分消耗六列 XLSX',
     tags: [DevApiTagsMap.walletUsage],
     body: ExportUsageBodySchema
   }),
   '/proApi/support/wallet/usage/getDashboardData': {
     post: {
       summary: '获取使用趋势数据',
-      description: '按时间范围、成员和来源汇总团队积分使用趋势',
+      description: '按时间、成员、类别、场景和入口汇总团队积分，返回列表与筛选上下文',
       tags: [DevApiTagsMap.walletUsage],
       requestBody: {
         content: { 'application/json': { schema: GetUsageDashboardBodySchema } }
@@ -52,7 +52,7 @@ export const WalletUsagePath: OpenAPIPath = {
   '/proApi/support/wallet/usage/getUsage': {
     post: {
       summary: '获取使用记录',
-      description: '分页查询团队积分使用明细，并返回来源成员和模块消耗信息',
+      description: '默认分页查询团队主单，指定 usageId 时复核成员权限并返回同一快照的主单与明细',
       tags: [DevApiTagsMap.walletUsage],
       requestBody: {
         content: { 'application/json': { schema: GetUsageBodySchema } }

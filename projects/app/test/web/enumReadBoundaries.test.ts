@@ -441,9 +441,13 @@ describe('frontend HTTP read boundary enum normalization', () => {
         resetPagination: false
       }
     });
-    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    const usages = await getUserUsages({
+      pageNum: 1,
+      pageSize: 20,
+      subjectFilter: { type: 'member', ids: [] }
+    });
     expect(usages.list[0]?.source).toBe(UNKNOWN_ENUM_VALUE);
-    expect(usages.list[0]?.sourceMember.status).toBe('waiting');
+    expect(usages.list[0]?.sourceMember?.status).toBe('waiting');
     expect(usages.context?.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     mocks.post.mockResolvedValueOnce({
@@ -460,13 +464,12 @@ describe('frontend HTTP read boundary enum normalization', () => {
       }
     });
     const dashboard = await getDashboardData({
+      subjectFilter: { type: 'member', ids: [] },
       dateStart: '2026-01-01T00:00:00Z',
       dateEnd: '2026-01-02T00:00:00Z',
       unit: 'day'
     });
-    expect(!Array.isArray(dashboard) && dashboard.context.selectedItems[0]?.status).toBe(
-      UNKNOWN_ENUM_VALUE
-    );
+    expect(dashboard.context.selectedItems[0]?.status).toBe(UNKNOWN_ENUM_VALUE);
 
     mocks.post.mockResolvedValueOnce({
       context: {
@@ -2426,7 +2429,11 @@ describe('frontend HTTP read boundary enum normalization', () => {
       list: [],
       context: buildContext()
     });
-    const usages = await getUserUsages({ pageNum: 1, pageSize: 20 });
+    const usages = await getUserUsages({
+      pageNum: 1,
+      pageSize: 20,
+      subjectFilter: { type: 'member', ids: [] }
+    });
     expect(usages.context?.scope).toBe('self');
     expect(usages.context?.notices).toEqual(['GROUP_INVALID', UNKNOWN_ENUM_VALUE]);
 
@@ -2435,12 +2442,13 @@ describe('frontend HTTP read boundary enum normalization', () => {
       context: buildContext({ scope: 'team', notices: ['FUTURE_ONLY'] })
     });
     const dashboard = await getDashboardData({
+      subjectFilter: { type: 'member', ids: [] },
       dateStart: '2026-01-01T00:00:00Z',
       dateEnd: '2026-01-02T00:00:00Z',
       unit: 'day'
     });
-    expect(!Array.isArray(dashboard) && dashboard.context.scope).toBe('team');
-    expect(!Array.isArray(dashboard) && dashboard.context.notices).toEqual([UNKNOWN_ENUM_VALUE]);
+    expect(dashboard.context.scope).toBe('team');
+    expect(dashboard.context.notices).toEqual([UNKNOWN_ENUM_VALUE]);
 
     mocks.post.mockResolvedValueOnce({
       context: buildContext(),

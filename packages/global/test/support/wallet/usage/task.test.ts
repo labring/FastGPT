@@ -126,10 +126,19 @@ describe('usage event contracts', () => {
   });
 
   it.each([Item.training_audioParse, Item.training_videoParse])(
-    'accepts legacy media item %i and restricts its aggregation to training',
+    'requires a model for both append and aggregate of published media item %i',
     (itemType) => {
       const event = { teamId: id, eventId: id, usageId: id, occurredAt: new Date() };
-      const media = { itemType, amount: 0, moduleName: 'media' };
+      const media = { itemType, amount: 0, moduleName: 'media', modelId: 'model' };
+      for (const detailMode of ['append', 'aggregate']) {
+        expect(
+          SubmitUsageSchema.safeParse({
+            ...event,
+            detailMode,
+            items: [{ ...media, modelId: undefined }]
+          }).success
+        ).toBe(false);
+      }
       expect(
         SubmitUsageSchema.safeParse({ ...event, detailMode: 'append', items: [media] }).success
       ).toBe(true);
@@ -144,6 +153,22 @@ describe('usage event contracts', () => {
       expect(aggregate(Item.agentCall)).toBe(false);
     }
   );
+
+  it('rejects unclassified orders, untyped charges and mismatched totals before registration', () => {
+    const event = { eventId: id, teamId: id, occurredAt: new Date() };
+    const base = { moduleName: 'Chat', amount: 1 };
+    const usage = { appName: 'App', tmbId: id, source: 'fastgpt', totalPoints: 1 };
+    for (const input of [
+      { detailMode: 'create', usage },
+      {
+        detailMode: 'create',
+        usage: { ...usage, ...run, totalPoints: 0, list: [{ ...base, ...chat }] }
+      },
+      { detailMode: 'append', usageId: id, items: [base] },
+      { detailMode: 'append', usageId: id, items: [{ ...base, ...chat, model: 'alias' }] }
+    ])
+      expect(SubmitUsageSchema.safeParse({ ...event, ...input }).success).toBe(false);
+  });
 
   it('uses per-call totals and preserves explicit zero', () => {
     expect(sumUsageTokens([{}, { inputTokens: 0 }, { outputTokens: 0 }])).toBeUndefined();

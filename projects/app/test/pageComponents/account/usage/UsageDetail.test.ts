@@ -26,14 +26,18 @@ const renderTable = (
   list: UsageListItemResponseType['list'],
   {
     source = UsageSourceEnum.fastgpt,
+    sourceChannel,
     totalTokens
-  }: Partial<Pick<UsageListItemResponseType, 'source' | 'totalTokens'>> = {}
+  }: Partial<Pick<UsageListItemResponseType, 'source' | 'sourceChannel' | 'totalTokens'>> = {}
 ) => {
   const usage: UsageListItemResponseType = {
     id: '68ad85a7463006c963799a07',
     time: new Date('2026-11-12T00:00:00Z'),
-    appName: 'support.wallet.usage.Whisper',
+    appName: 'Original name',
+    relatedObjectName: 'common:support.wallet.usage.Whisper',
+    relatedObjectNameIsKey: true,
     source,
+    sourceChannel,
     totalTokens,
     totalPoints: list.reduce((sum, item) => sum + item.amount, 0),
     list,
@@ -124,6 +128,22 @@ it('replaces points with token totals only for an entire free record with token 
   expect(cells).toEqual(['187', '1', '813', '—']);
 });
 
+it.each([
+  { amount: 2, totalTokens: undefined, expected: '2', label: 'account_info:ai_points' },
+  { amount: 0, totalTokens: undefined, expected: '100', label: 'account_usage:token' },
+  { amount: 0, totalTokens: 0, expected: '0', label: 'account_info:ai_points' }
+])(
+  'chooses one metric from the order before showing its 100-token charge ($amount, $totalTokens)',
+  ({ amount, totalTokens, label, expected }) => {
+    const { headers, cells } = renderTable(
+      [{ moduleName: '回答', amount, totalTokens: 100, inputTokens: 80, outputTokens: 20 }],
+      { totalTokens }
+    );
+    expect(headers[1]).toBe(label);
+    expect(cells).toEqual([expected, '80', '20']);
+  }
+);
+
 it('keeps points when both totals are zero', () => {
   const { headers, cells } = renderTable([{ moduleName: 'Chat', amount: 0, totalTokens: 0 }], {
     totalTokens: 0
@@ -136,7 +156,7 @@ describe('UsageDetail STT quantities', () => {
   it('uses known detail totals when the record has no stored total, leaving missing totals blank', () => {
     const { headers, cells } = renderTable([
       { moduleName: 'STT', amount: 0, totalTokens: 77 },
-      { moduleName: 'Old STT', amount: 0, tokens: 23 },
+      { moduleName: 'Old STT', amount: 0, totalTokens: 23 },
       {
         moduleName: 'Aggregate',
         amount: 0,
@@ -160,13 +180,14 @@ describe('UsageDetail STT quantities', () => {
     { inputTokens: 125, outputTokens: 0 },
     { inputTokens: 0, outputTokens: 17 },
     { inputTokens: 0, outputTokens: 0 }
-  ])('keeps split counters and uses their legacy total only when positive: %j', (quantities) => {
+  ])('keeps split counters and uses the stored total only when positive: %j', (quantities) => {
     const { headers, cells } = renderTable([
       {
         moduleName: 'common:support.wallet.usage.Whisper',
         modelId: 'model-1',
         chargeItem: 'stt',
         amount: 0,
+        totalTokens: quantities.inputTokens + quantities.outputTokens,
         ...quantities
       }
     ]);
@@ -186,7 +207,7 @@ describe('UsageDetail STT quantities', () => {
 
   it('keeps missing quantities distinct from zero when historical and new usage share a table', () => {
     const { headers, cells } = renderTable([
-      { moduleName: 'Old STT', amount: 1.25, tokens: 77 },
+      { moduleName: 'Old STT', amount: 1.25, totalTokens: 77 },
       { moduleName: 'New STT', amount: 1, duration: 3 },
       { moduleName: 'Duration STT', amount: 0, duration: 0 }
     ]);
@@ -206,13 +227,15 @@ it('uses single-direction vector counts without joining partial counters on aggr
       chargeItem: 'training_vector',
       itemType: UsageItemTypeEnum.training_vector,
       amount: 0,
-      inputTokens: 30
+      inputTokens: 30,
+      totalTokens: 30
     },
     {
       moduleName: 'account_usage:embedding_index',
       chargeItem: 'embedding',
       amount: 0,
-      inputTokens: 21
+      inputTokens: 21,
+      totalTokens: 21
     },
     {
       moduleName: 'account_usage:qa',
@@ -232,7 +255,7 @@ it('preserves model names, unavailable models and historical model identifiers',
   const { models } = renderTable([
     { moduleName: 'Deleted', amount: 0, model: 'account_usage:model_unavailable' },
     { moduleName: 'Current', amount: 0, model: 'M' },
-    { moduleName: 'Old', amount: 0, modelId: 'legacy-model' }
+    { moduleName: 'Old', amount: 0, model: 'legacy-model' }
   ]);
   expect(models).toEqual(['模型不可用', 'M', 'legacy-model']);
 });
@@ -299,14 +322,13 @@ describe('UsageDetail cache token columns', () => {
     expect(cells).toEqual(['1', '128', '2', '0']);
   });
 
-  it('renders common:UnKnow when usage source is unknown or an unrecognized cross-version string', () => {
-    expect(
-      renderTable([{ moduleName: 'Chat', amount: 1 }], { source: UNKNOWN_ENUM_VALUE }).bodyText
-    ).toContain('common:UnKnow');
-    expect(
-      renderTable([{ moduleName: 'Chat', amount: 1 }], {
-        source: 'future_source' as UsageListItemResponseType['source']
-      }).bodyText
-    ).toContain('common:UnKnow');
+  it('uses the confirmed channel for unknown sources and leaves missing channels blank', () => {
+    const items = [{ moduleName: 'Chat', amount: 1 }];
+    const web = renderTable(items, { source: UNKNOWN_ENUM_VALUE, sourceChannel: 'web' });
+    expect(web.bodyText).toContain('account_usage:channel_web');
+    expect(web.bodyText).toContain('common:core.chat.logs.online');
+    const missing = renderTable(items, { source: UsageSourceEnum.api });
+    expect(missing.bodyText).not.toContain('API');
+    expect(missing.bodyText).toContain('—');
   });
 });

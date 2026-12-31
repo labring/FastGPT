@@ -1,10 +1,10 @@
 import React from 'react';
 import { Button, type ButtonProps } from '@chakra-ui/react';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
-import { usageLabels, UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
+import { usageLabels } from '@fastgpt/global/support/wallet/usage/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { usageObjectLabels } from './usageObject';
+import { usageObjectKeys } from '@fastgpt/global/support/wallet/usage/display';
 import type { UsageFilterController } from './useUsageFilterController';
 
 export const usageColumns = [
@@ -37,14 +37,9 @@ const UsageExportButton = ({
       }
       onConfirm={() =>
         controller.exportUsage({
-          appNameMap: Object.fromEntries(
-            Array.from(usageObjectLabels, ([name, key]) => [name, t(key)])
-          ),
+          objectMap: Object.fromEntries(usageObjectKeys.map((key) => [key, t(key)])),
           categoryMap: Object.fromEntries(
             Object.entries(usageLabels).map(([key, label]) => [key, t(label)])
-          ),
-          sourcesMap: Object.fromEntries(
-            Object.entries(UsageSourceMap).map(([key, config]) => [key, { label: t(config.label) }])
           ),
           title: usageColumns.map((key) => t(key)).join(',')
         })

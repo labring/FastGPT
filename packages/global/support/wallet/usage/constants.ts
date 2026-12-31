@@ -22,74 +22,6 @@ export enum UsageSourceEnum {
   assist_generate_skill = 'assist_generate_skill'
 }
 
-export const UsageSourceMap = {
-  [UsageSourceEnum.fastgpt]: {
-    label: i18nT('common:core.chat.logs.online')
-  },
-  [UsageSourceEnum.api]: {
-    label: 'API'
-  },
-  [UsageSourceEnum.shareLink]: {
-    label: i18nT('common:core.chat.logs.free_login')
-  },
-  [UsageSourceEnum.training]: {
-    label: i18nT('common:dataset.Training Name')
-  },
-  [UsageSourceEnum.cronJob]: {
-    label: i18nT('common:cron_job_run_app')
-  },
-  [UsageSourceEnum.feishu]: {
-    label: i18nT('account_usage:feishu')
-  },
-  [UsageSourceEnum.official_account]: {
-    label: i18nT('account_usage:official_account')
-  },
-  [UsageSourceEnum.share]: {
-    label: i18nT('account_usage:share')
-  },
-  [UsageSourceEnum.wecom]: {
-    label: i18nT('account_usage:wecom')
-  },
-  [UsageSourceEnum.wechat]: {
-    label: i18nT('account_usage:wechat')
-  },
-  [UsageSourceEnum.dingtalk]: {
-    label: i18nT('account_usage:dingtalk')
-  },
-  [UsageSourceEnum.pdfParse]: {
-    label: i18nT('account_usage:pdf_parse')
-  },
-  [UsageSourceEnum.mcp]: {
-    label: i18nT('account_usage:mcp')
-  },
-  [UsageSourceEnum.mcpPublish]: {
-    label: i18nT('account_usage:mcp_publish')
-  },
-  [UsageSourceEnum.plugin]: {
-    label: i18nT('account_usage:plugin')
-  },
-  [UsageSourceEnum.evaluation]: {
-    label: i18nT('account_usage:evaluation')
-  },
-  [UsageSourceEnum.optimize_prompt]: {
-    label: i18nT('common:support.wallet.usage.Optimize Prompt')
-  },
-  [UsageSourceEnum.code_copilot]: {
-    label: i18nT('common:support.wallet.usage.Code Copilot')
-  },
-  [UsageSourceEnum.assist_generate_skill]: {
-    label: i18nT('common:support.wallet.usage.Assist Generate Skill')
-  }
-};
-
-/** 获取使用来源展示文案键；未识别或跨版本未知来源统一回退为通用未知文案。 */
-export const getUsageSourceLabel = (source?: string): string => {
-  if (source && Object.hasOwn(UsageSourceMap, source)) {
-    return UsageSourceMap[source as UsageSourceEnum].label;
-  }
-  return i18nT('common:UnKnow');
-};
-
 export enum UsageItemTypeEnum {
   training_vector = 1,
   training_qa = 2,
@@ -183,6 +115,7 @@ export const usageObjectTypes = [
 ] as const;
 
 export const usageLabels = {
+  web: i18nT('common:core.chat.logs.online'),
   appRun: i18nT('account_usage:category_appRun'),
   buildAssist: i18nT('account_usage:category_buildAssist'),
   debug: i18nT('account_usage:category_debug'),
@@ -206,22 +139,22 @@ export const usageLabels = {
   indexBuild: i18nT('account_usage:category_indexBuild'),
   fileParse: i18nT('account_usage:category_fileParse'),
   chatTitle: i18nT('account_usage:category_chatTitle')
-} satisfies Record<UsageCategory | UsageScene, string>;
+} satisfies Record<UsageCategory | UsageScene | 'web', string>;
 
 export const channelLabels = {
   internal: i18nT('account_usage:channel_internal'),
   web: i18nT('account_usage:channel_web'),
-  api: UsageSourceMap.api.label,
-  share: UsageSourceMap.share.label,
-  cronJob: UsageSourceMap.cronJob.label,
-  mcp: UsageSourceMap.mcp.label,
-  mcp_publish: UsageSourceMap.mcp_publish.label,
-  wechat: UsageSourceMap.wechat.label,
-  wecom: UsageSourceMap.wecom.label,
-  feishu: UsageSourceMap.feishu.label,
-  dingtalk: UsageSourceMap.dingtalk.label,
-  official_account: UsageSourceMap.official_account.label,
-  plugin: UsageSourceMap.plugin.label
+  api: 'API',
+  share: i18nT('account_usage:share'),
+  cronJob: i18nT('common:cron_job_run_app'),
+  mcp: i18nT('account_usage:mcp'),
+  mcp_publish: i18nT('account_usage:mcp_publish'),
+  wechat: i18nT('account_usage:wechat'),
+  wecom: i18nT('account_usage:wecom'),
+  feishu: i18nT('account_usage:feishu'),
+  dingtalk: i18nT('account_usage:dingtalk'),
+  official_account: i18nT('account_usage:official_account'),
+  plugin: i18nT('account_usage:plugin')
 } satisfies Record<(typeof usageChannels)[number], string>;
 
 export const chargeLabels = {
@@ -266,19 +199,18 @@ export const formatUsageType = (
   {
     usageCategory,
     usageScene,
-    source
+    sourceChannel
   }: {
     usageCategory?: UsageCategory;
     usageScene?: UsageScene;
-    source: string;
+    sourceChannel?: (typeof usageChannels)[number];
   },
-  translate: (key: string) => string
+  label: (key: keyof typeof usageLabels) => string
 ) => {
-  if (!usageCategory) return translate(getUsageSourceLabel(source));
-  const label = translate(usageLabels[usageCategory]);
+  if (!usageCategory) return sourceChannel === 'web' ? label('web') : '—';
   return usageScene && usageScene !== usageCategory
-    ? [label, translate(usageLabels[usageScene])].join(usageTypeSeparator)
-    : label;
+    ? [label(usageCategory), label(usageScene)].join(usageTypeSeparator)
+    : label(usageCategory);
 };
 
 /** 仅用于汇总明细，不参与模型查找或计价。 */
