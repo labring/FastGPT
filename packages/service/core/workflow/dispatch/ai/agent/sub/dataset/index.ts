@@ -12,7 +12,8 @@ import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
 import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   formatCollectionFilterMatchParam,
-  isActiveAutoDatasetTagFilterValue
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -327,9 +328,15 @@ export const dispatchAgentDatasetSearch = async ({
       vlmModel: vlmModelData
     });
 
-    let effectiveCollectionFilterMatch = formatCollectionFilterMatchParam({
-      value: datasetParams.collectionFilterMatch
-    });
+    // 自动标记只是「按问题生成条件」的开关，不是静态过滤条件：
+    // 直接透传会让检索侧按「有过滤」记录性能指标，只有抽取成功后才有可下发的过滤值。
+    let effectiveCollectionFilterMatch = isAutoDatasetTagFilterValue(
+      datasetParams.collectionFilterMatch
+    )
+      ? undefined
+      : formatCollectionFilterMatchParam({
+          value: datasetParams.collectionFilterMatch
+        });
     let autoCollectionFilterMatch:
       | {
           logic: 'AND' | 'OR';

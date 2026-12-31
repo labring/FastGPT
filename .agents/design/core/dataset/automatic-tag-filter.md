@@ -24,8 +24,8 @@
 
 ## 3. 检索接入与计费
 
-- 工作流检索节点（`dispatch/dataset/search.ts`）：`isProVersion() && isActiveAutoDatasetTagFilterValue(collectionFilterMatch) && nativeDatasetIds.length > 0` 时用 `loadWorkflowModelResource(collectionFilterModelId)` 取模型，`query = textQueries.join('\n')`、`datasetIds = nativeDatasetIds`（标签目录只存在于本地原生库，外部库不做空目录查询），抽取一次；只选外部库时没有本地标签目录、纯图片检索时没有可抽取的文本问题，两种情况都不加载标签模型也不发起抽取；成功写入 `nodeResponse.collectionFilterMatch = { ...value, mode: 'auto', filterTime }`。抽取用量与检索阶段共用 `createDatasetSearchUsageCollector` 账源，两处 dispatch 只关联模型并整体登记 `usage`，由归集器统一按 `modelCallCharges` 展开上游调用明细（总 token 以上游返回为准而非输入输出之和），积分以 `formatModelChars2Points` 计入 `nodeUsages`（用户 Key 时积分 0）。
-- Agent 普通检索（`dispatch/ai/agent/sub/dataset/index.ts`）：主模型 `llmModel`，`query = userQuery || query || ''`，标签目录按 `effectiveAppTeamId = appTeamId || teamId` 读取，且只按原生库读取（与工作流检索节点同一口径），只选外部库时不加载标签模型也不发起抽取；成功写入 `nodeResponse.collectionFilterMatch`，抽取 usage 计入 `usages`。
+- 工作流检索节点（`dispatch/dataset/search.ts`）：`isProVersion() && isActiveAutoDatasetTagFilterValue(collectionFilterMatch) && nativeDatasetIds.length > 0` 时用 `loadWorkflowModelResource(collectionFilterModelId)` 取模型，`query = textQueries.join('\n')`、`datasetIds = nativeDatasetIds`（标签目录只存在于本地原生库，外部库不做空目录查询），抽取一次；只选外部库时没有本地标签目录、纯图片检索时没有可抽取的文本问题，两种情况都不加载标签模型也不发起抽取；自动标记本身不是静态过滤条件，只有抽取成功后才有可下发给召回侧的过滤值；成功写入 `nodeResponse.collectionFilterMatch = { ...value, mode: 'auto', filterTime }`。抽取用量与检索阶段共用 `createDatasetSearchUsageCollector` 账源，两处 dispatch 只关联模型并整体登记 `usage`，由归集器统一按 `modelCallCharges` 展开上游调用明细（总 token 以上游返回为准而非输入输出之和），积分以 `formatModelChars2Points` 计入 `nodeUsages`（用户 Key 时积分 0）。
+- Agent 普通检索（`dispatch/ai/agent/sub/dataset/index.ts`）：主模型 `llmModel`，`query = userQuery || query || ''`，标签目录按 `effectiveAppTeamId = appTeamId || teamId` 读取，且只按原生库读取（与工作流检索节点同一口径），只选外部库时不加载标签模型也不发起抽取；自动标记同样不下发为静态过滤条件；成功写入 `nodeResponse.collectionFilterMatch`，抽取 usage 计入 `usages`。
 - 非 Pro 不抽取；`metadataFilterEnabled` 继续传给 `defaultSearchDatasetData`。
 
 ## 4. 原生 UI

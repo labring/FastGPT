@@ -7,7 +7,10 @@ import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { stripExternalTargetFingerprint } from '../../../../common/response/externalQuote';
 import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
-import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
+import {
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
@@ -227,8 +230,13 @@ export const dispatchDatasetSearch = async (
       vlmModel
     });
 
+    // 自动标记只是「按问题生成条件」的开关，不是静态过滤条件：
+    // 直接透传会让检索侧按「有过滤」记录性能指标，只有抽取成功后才有可下发的过滤值。
     let effectiveCollectionFilterMatch: string | undefined =
-      typeof collectionFilterMatch === 'string' ? collectionFilterMatch : undefined;
+      typeof collectionFilterMatch === 'string' &&
+      !isAutoDatasetTagFilterValue(collectionFilterMatch)
+        ? collectionFilterMatch
+        : undefined;
     let autoCollectionFilterMatch:
       | {
           logic: 'AND' | 'OR';

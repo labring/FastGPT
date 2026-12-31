@@ -668,6 +668,10 @@ describe('dispatchDatasetSearch', () => {
 
     expect(loadWorkflowModelResourceMock).not.toHaveBeenCalled();
     expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+    // 自动标记不是静态过滤条件：不下发给召回侧，避免被记成「有过滤」。
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: undefined })
+    );
   });
 
   it('skips automatic tag filter extraction when auto mode is closed (open:false)', async () => {
