@@ -181,9 +181,6 @@ const omitHeaderSecret = <T extends Record<string, unknown>>(value: T): T => {
 };
 
 const formatLegacyMcpToolDataValue = (value: Record<string, unknown>): Record<string, unknown> => {
-  if (value.headerSecret === undefined || value.headerSecret === null) {
-    return value;
-  }
   const parsed = parseLegacyMcpHeaderSecret(value.headerSecret);
   if (!parsed) {
     return omitHeaderSecret(value);
@@ -196,9 +193,6 @@ const formatLegacyMcpToolDataValue = (value: Record<string, unknown>): Record<st
 };
 
 const maskLegacyMcpToolDataValue = (value: Record<string, unknown>): Record<string, unknown> => {
-  if (value.headerSecret === undefined || value.headerSecret === null) {
-    return value;
-  }
   const parsed = parseLegacyMcpHeaderSecret(value.headerSecret);
   if (!parsed) {
     return omitHeaderSecret(value);
@@ -1162,10 +1156,6 @@ const hydrateLegacyMcpToolDataValue = ({
   value: Record<string, unknown>;
   previousValue?: unknown;
 }): Record<string, unknown> => {
-  if (value.headerSecret === undefined || value.headerSecret === null) {
-    return value;
-  }
-
   const prevRecord = isPlainRecord(previousValue) ? previousValue : undefined;
   const prevParsed =
     prevRecord?.headerSecret !== undefined
