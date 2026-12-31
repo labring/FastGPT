@@ -13,7 +13,7 @@ import {
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import {
   workflowDatasetParamModelSlots,
   workflowSystemModelSlots

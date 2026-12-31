@@ -9,7 +9,7 @@ import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../../core/workflow/
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
-import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
+import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter/normalizer';
 
 /** 工作流模型格式化与导出共用的最小模型目录项契约。 */
 export type WorkflowModelCatalogItem = {

@@ -17,13 +17,13 @@ import {
   DatasetSearchModeEnum,
   DatasetTagFilterLogicEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { createEmptyTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
-  createEmptyTagFilterValue,
   getNextDatasetTagFilterValue,
   isActiveAutoDatasetTagFilterValue,
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import {
   datasetTagFilterValueDesc,
   FlowNodeInputTypeEnum

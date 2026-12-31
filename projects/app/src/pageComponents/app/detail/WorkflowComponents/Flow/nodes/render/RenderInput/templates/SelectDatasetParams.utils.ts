@@ -7,7 +7,7 @@ import {
   isValidReferenceValueFormat,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
-import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { DeepReadonly } from '@fastgpt/global/core/workflow/editor/types';
 import { DatasetSearchModule } from '@fastgpt/global/core/workflow/template/system/datasetSearch';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';

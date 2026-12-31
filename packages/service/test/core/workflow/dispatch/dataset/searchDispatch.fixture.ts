@@ -1,6 +1,5 @@
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -18,9 +17,6 @@ import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils
  */
 export type DatasetSearchDispatchProps = Parameters<typeof dispatchDatasetSearch>[0];
 export type DatasetSearchNodeParams = DatasetSearchDispatchProps['params'];
-
-/** Agent 工具检索入参：与应用表单的知识库检索参数同源。 */
-export type AgentDatasetParams = AppFormEditFormType['dataset'];
 
 /** 构造检索节点运行时节点：字段与 RuntimeNodeItemType 必填项一致。 */
 export const createDatasetSearchRuntimeNode = (
@@ -101,15 +97,6 @@ export const createDatasetSearchDispatchProps = ({
     ...overrides
   };
 };
-
-/** Agent 工具检索参数：与应用表单同源的完整结构。 */
-export const createAgentDatasetParams = (
-  overrides: Partial<AgentDatasetParams> = {}
-): AgentDatasetParams => ({
-  datasets: [],
-  searchMode: DatasetSearchModeEnum.embedding,
-  ...overrides
-});
 
 /** 构造类型完整的 LLM 模型数据：测试不再用 as any 强转残缺对象。 */
 export const createTestLLMModelData = (

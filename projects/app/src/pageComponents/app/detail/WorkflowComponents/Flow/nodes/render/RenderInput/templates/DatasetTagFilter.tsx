@@ -8,11 +8,13 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   createEmptyTagFilterValue,
+  type DatasetTagFilterRawValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import {
   getNextDatasetTagFilterValue,
   isDatasetTagFilterOpen,
-  normalizeLegacyDatasetTagFilterValue,
-  type DatasetTagFilterRawValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+  normalizeLegacyDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { useReference } from './Reference';
 import { getStaticDatasetIds } from './SelectDatasetParams.utils';

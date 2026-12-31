@@ -7,7 +7,7 @@ import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { isAutoDatasetReRank } from '@/web/core/dataset/search';
 import type { AppDatasetSearchParamsType } from '@fastgpt/global/core/app/type';
 import type { ReferenceItemValueType } from '@fastgpt/global/core/workflow/type/io';

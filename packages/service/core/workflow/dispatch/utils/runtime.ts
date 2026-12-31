@@ -38,7 +38,7 @@ import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import {
   formatCollectionFilterMatchParam,
   isActiveAutoDatasetTagFilterValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { replaceEditorVariable } from './replaceEditorVariable';
 
 type RuntimeReferenceGraph = {

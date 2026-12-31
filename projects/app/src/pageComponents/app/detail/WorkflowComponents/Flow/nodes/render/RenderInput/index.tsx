@@ -18,7 +18,7 @@ import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/refe
 import {
   isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 
 const RenderList: Record<
