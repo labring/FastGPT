@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import type { DatasetCollectionTagV2Record } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
 import { getLowestReasoningEffort } from '@fastgpt/global/core/ai/llm/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   DatasetTagFilterValueSchema,
@@ -11,8 +12,8 @@ import { serializeDatasetTagFilterValue } from '@fastgpt/global/core/dataset/sea
 import { formatTagOptionKey } from '@fastgpt/global/core/dataset/search/tagFilter/uiUtils';
 import { tagFilterOperators } from '@fastgpt/global/core/dataset/constants';
 import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
-import type { ModelCallUsage } from '@fastgpt/global/support/wallet/bill/type';
 import { createLLMResponse } from '../llm/request/createLLMResponse';
+import type { LLMResponse } from '../llm/request/types';
 import { parseJsonArgs } from '../utils';
 import { countGptMessagesTokens } from '../../../common/string/tiktoken';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -44,22 +45,22 @@ type MetadataFilterRawValue = {
 
 const MetadataFilterResultSchema = {
   parse(value: unknown): MetadataFilterRawValue | undefined {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    const input = value as Record<string, unknown>;
-    if (input.logic !== 'AND' && input.logic !== 'OR') return;
-    if (!Array.isArray(input.conditions)) return;
+    // 外层结构用共享的类型守卫收窄，避免手写对象判断与整对象强转。
+    if (!isPlainRecord(value)) return;
+    if (value.logic !== 'AND' && value.logic !== 'OR') return;
+    if (!Array.isArray(value.conditions)) return;
+    const rawConditions: unknown[] = value.conditions;
     return {
-      logic: input.logic,
+      logic: value.logic,
       // 外部数据边界逐行校验：只有能定位到标签与操作符的条件行才进入归一化，
       // 形如 { invalid: true } 的对象不构成条件，直接丢弃而不是当成空条件行。
-      conditions: input.conditions.flatMap((item): MetadataFilterRawCondition[] => {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-        const condition = item as Record<string, unknown>;
-        const tag = typeof condition.tag === 'string' ? condition.tag : '';
-        const tagType = typeof condition.tagType === 'string' ? condition.tagType : '';
-        const op = typeof condition.op === 'string' ? condition.op : '';
+      conditions: rawConditions.flatMap((item): MetadataFilterRawCondition[] => {
+        if (!isPlainRecord(item)) return [];
+        const tag = typeof item.tag === 'string' ? item.tag : '';
+        const tagType = typeof item.tagType === 'string' ? item.tagType : '';
+        const op = typeof item.op === 'string' ? item.op : '';
         if (!tag.trim() || !tagType.trim() || !op.trim()) return [];
-        return [{ tag, tagType, op, value: condition.value }];
+        return [{ tag, tagType, op, value: item.value }];
       })
     };
   }
@@ -74,16 +75,11 @@ export type MetadataFilterExtractResult = {
   filter?: string;
   requestId: string;
   seconds: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
   /**
-   * 上游返回的调用明细：上游明确给出的总 token 必须原样透传，
-   * 归集器按明细展开后不再用输入输出重算，避免账单总量被低估。
+   * 模型用量：直接沿用 `LLMResponse['usage']` 契约，
+   * 上游调用明细由归集器统一展开，调用方不再平行复制 token 字段。
    */
-  calls?: ModelCallUsage[];
-  usedUserOpenAIKey: boolean;
+  usage: LLMResponse['usage'];
 };
 
 /** 标签目录读取的并发上限：多库同时全量读取会压垮 DB，按批次串行推进。 */
@@ -128,17 +124,24 @@ const listTagDefinitions = async ({
   let exceeded = false;
 
   // 能力检测：受限读取目前只有 Mongo 提供；缺失时降级为全量读取。
-  // 两条路径的结论一致——超限判定始终由本层按返回条数完成。
-  const readCatalog = (datasetId: string) =>
-    repo.listForCatalog
-      ? repo.listForCatalog({
-          teamId,
-          datasetId,
-          // 多读一条用于判断单库是否超限：读取量在仓储端即被截断。
-          limit: MAX_TAGS_PER_DATASET + 1,
-          maxOptions: MAX_METADATA_FILTER_OPTIONS
-        })
-      : repo.listByDataset({ teamId, datasetId });
+  // 两条路径的结论一致——超限信号由仓储按原始行数给出，脏行不会占用判定额度。
+  const readCatalog = async (
+    datasetId: string
+  ): Promise<{ definitions: DatasetCollectionTagV2Record[]; exceeded: boolean }> => {
+    if (repo.listForCatalog) {
+      const result = await repo.listForCatalog({
+        teamId,
+        datasetId,
+        // 读取量在仓储端即被截断：仓储多读一条按原始行数判定是否超限。
+        limit: MAX_TAGS_PER_DATASET,
+        maxOptions: MAX_METADATA_FILTER_OPTIONS
+      });
+      return { definitions: result.rows, exceeded: result.exceeded };
+    }
+    // 受限读取缺失时安全降级为全量读取，并按返回条数自行判定超限。
+    const definitions = await repo.listByDataset({ teamId, datasetId });
+    return { definitions, exceeded: definitions.length > MAX_TAGS_PER_DATASET };
+  };
 
   // 分批读取：限制同时在途的读取数量，避免多库全量读取压垮 DB。
   for (let index = 0; index < datasetIds.length; index += MAX_TAG_CATALOG_CONCURRENCY) {
@@ -148,13 +151,13 @@ const listTagDefinitions = async ({
     const batch = datasetIds.slice(index, index + MAX_TAG_CATALOG_CONCURRENCY);
     const batchDefinitions = await Promise.all(batch.map((datasetId) => readCatalog(datasetId)));
 
-    for (const definitions of batchDefinitions) {
+    for (const catalog of batchDefinitions) {
       // 单库标签过多时不做静默截断，直接判定目录超预算。
-      if (definitions.length > MAX_TAGS_PER_DATASET) {
+      if (catalog.exceeded) {
         exceeded = true;
         break;
       }
-      for (const definition of definitions) {
+      for (const definition of catalog.definitions) {
         const key = formatTagOptionKey(definition.tag, definition.tagType);
         if (!unique.has(key)) unique.set(key, definition);
       }
@@ -373,13 +376,8 @@ export const extractMetadataFilter = async ({
   const usageResult = {
     requestId,
     seconds: +((Date.now() - startedAt) / 1000).toFixed(2),
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    cacheReadTokens: usage.cacheReadTokens,
-    cacheCreationTokens: usage.cacheCreationTokens,
-    // 上游调用明细原样透传：归集器据此保留上游明确给出的总 token。
-    ...(usage.calls?.length ? { calls: usage.calls } : {}),
-    usedUserOpenAIKey: usage.usedUserOpenAIKey
+    // 用量整体透传：上游调用明细与 token 字段由归集器统一展开，调用方不再平行复制。
+    usage
   };
 
   // 空回答、非法 JSON 或已取消：只返回用量，不产出过滤条件。

@@ -467,9 +467,11 @@ describe('dispatchDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
       requestId: 'req-auto-wf',
       seconds: 0.4,
-      inputTokens: 20,
-      outputTokens: 10,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 20,
+        outputTokens: 10,
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
@@ -580,9 +582,11 @@ describe('dispatchDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
       requestId: 'req-auto-fail',
       seconds: 0.4,
-      inputTokens: 20,
-      outputTokens: 10,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 20,
+        outputTokens: 10,
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockRejectedValue(new Error('recall failed'));
 
@@ -634,9 +638,11 @@ describe('dispatchDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
       requestId: 'req-auto-user-key',
       seconds: 0.4,
-      inputTokens: 20,
-      outputTokens: 10,
-      usedUserOpenAIKey: true
+      usage: {
+        inputTokens: 20,
+        outputTokens: 10,
+        usedUserOpenAIKey: true
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
@@ -693,11 +699,13 @@ describe('dispatchDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
       requestId: 'req-auto-total',
       seconds: 0.4,
-      inputTokens: 5,
-      outputTokens: 2,
-      // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
-      calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 5,
+        outputTokens: 2,
+        // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
+        calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],

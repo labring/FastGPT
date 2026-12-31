@@ -257,15 +257,10 @@ export const dispatchDatasetSearch = async (
 
         // 模型返回即登记抽取用量：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗。
         if (extracted) {
+          // 用量整体透传：调用明细由归集器统一展开，此处只关联模型。
           searchUsageCollector.recordCollectionFilterUsage({
             model: filterModel,
-            inputTokens: extracted.inputTokens,
-            outputTokens: extracted.outputTokens,
-            cacheReadTokens: extracted.cacheReadTokens,
-            cacheCreationTokens: extracted.cacheCreationTokens,
-            // 上游调用明细原样透传：归集器据此保留上游明确给出的总 token。
-            ...(extracted.calls?.length ? { calls: extracted.calls } : {}),
-            usedUserOpenAIKey: extracted.usedUserOpenAIKey
+            usage: extracted.usage
           });
         }
 

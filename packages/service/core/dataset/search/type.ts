@@ -15,6 +15,7 @@ import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import type { ExternalDatasetSearchTarget } from './externalDataset';
+import type { LLMResponse } from '../../ai/llm/request/types';
 
 export type DatasetSearchActor = { teamId: string; tmbId: string; isRoot: boolean };
 
@@ -122,13 +123,11 @@ export type DatasetSearchEmbeddingUsage = {
 /** 自动标签过滤抽取的模型用量：模型返回即登记，与检索阶段共用同一账源结算。 */
 export type DatasetSearchCollectionFilterUsage = {
   model: LLMModelDataType;
-  inputTokens: number;
-  outputTokens?: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-  /** 上游调用明细：保留上游明确给出的总 token，避免按输入输出重算总量。 */
-  calls?: ModelCallUsage[];
-  usedUserOpenAIKey?: boolean;
+  /**
+   * 模型用量：直接沿用 `LLMResponse['usage']` 契约，
+   * 上游调用明细由归集器统一展开，避免各入口平行复制 token 字段。
+   */
+  usage: LLMResponse['usage'];
 };
 
 /** 检索各已完成阶段的增量用量，供入口统一归集并在成功/失败/取消任一出口恰好结算一次。 */

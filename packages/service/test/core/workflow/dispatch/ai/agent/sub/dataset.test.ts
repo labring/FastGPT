@@ -193,9 +193,11 @@ describe('dispatchAgentDatasetSearch', () => {
       filter: autoFilterJson,
       requestId: 'req-auto-1',
       seconds: 0.25,
-      inputTokens: 10,
-      outputTokens: 8,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
@@ -309,9 +311,11 @@ describe('dispatchAgentDatasetSearch', () => {
       filter: autoFilterJson,
       requestId: 'req-auto-string',
       seconds: 0.3,
-      inputTokens: 9,
-      outputTokens: 5,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 9,
+        outputTokens: 5,
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
@@ -374,9 +378,11 @@ describe('dispatchAgentDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
       requestId: 'req-auto-fail',
       seconds: 0.25,
-      inputTokens: 10,
-      outputTokens: 8,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockRejectedValue(new Error('external search rejected'));
 
@@ -425,11 +431,13 @@ describe('dispatchAgentDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
       requestId: 'req-auto-total',
       seconds: 0.25,
-      inputTokens: 5,
-      outputTokens: 2,
-      // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
-      calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 5,
+        outputTokens: 2,
+        // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
+        calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
+        usedUserOpenAIKey: false
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],
@@ -491,9 +499,11 @@ describe('dispatchAgentDatasetSearch', () => {
       filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
       requestId: 'req-auto-user-key',
       seconds: 0.25,
-      inputTokens: 10,
-      outputTokens: 8,
-      usedUserOpenAIKey: true
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: true
+      }
     });
     defaultSearchDatasetDataMock.mockResolvedValue({
       searchRes: [],

@@ -97,8 +97,11 @@ describe('extractMetadataFilter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     repoOptions.hasBoundedCatalogRead = true;
-    // 默认走受限读取路径；底层行为与全量读取一致，便于断言读取参数。
-    listForCatalogMock.mockImplementation(async (input) => listByDatasetMock(input));
+    // 默认走受限读取路径：按仓储契约返回行数与超限信号，便于断言读取参数。
+    listForCatalogMock.mockImplementation(async (input: { limit: number }) => {
+      const rows = await listByDatasetMock(input);
+      return { rows: rows.slice(0, input.limit), exceeded: rows.length > input.limit };
+    });
     listByDatasetMock.mockResolvedValue([]);
   });
 
@@ -198,11 +201,13 @@ describe('extractMetadataFilter', () => {
     });
     expect(result).toMatchObject({
       requestId: 'req-tag-filter-1',
-      inputTokens: 30,
-      outputTokens: 12,
-      cacheReadTokens: 4,
-      cacheCreationTokens: 2,
-      usedUserOpenAIKey: false
+      usage: {
+        inputTokens: 30,
+        outputTokens: 12,
+        cacheReadTokens: 4,
+        cacheCreationTokens: 2,
+        usedUserOpenAIKey: false
+      }
     });
     expect(result?.seconds).toBeGreaterThanOrEqual(0);
   });
@@ -240,8 +245,8 @@ describe('extractMetadataFilter', () => {
     // 解析失败不再丢弃已产生的用量：调用方仍需结算这次抽取消耗。
     expect(invalid?.value).toBeUndefined();
     expect(invalid?.filter).toBeUndefined();
-    expect(invalid?.inputTokens).toBe(30);
-    expect(invalid?.outputTokens).toBe(12);
+    expect(invalid?.usage.inputTokens).toBe(30);
+    expect(invalid?.usage.outputTokens).toBe(12);
 
     createLLMResponseMock.mockResolvedValueOnce(llmResponse(''));
     const empty = await extractMetadataFilter({
@@ -252,7 +257,7 @@ describe('extractMetadataFilter', () => {
     });
     expect(empty?.value).toBeUndefined();
     expect(empty?.filter).toBeUndefined();
-    expect(empty?.inputTokens).toBe(30);
+    expect(empty?.usage.inputTokens).toBe(30);
   });
 
   it('returns the model usage without a filter when the flow is cancelled after the model returns', async () => {
@@ -273,8 +278,8 @@ describe('extractMetadataFilter', () => {
 
     expect(cancelled?.value).toBeUndefined();
     expect(cancelled?.filter).toBeUndefined();
-    expect(cancelled?.inputTokens).toBe(30);
-    expect(cancelled?.outputTokens).toBe(12);
+    expect(cancelled?.usage.inputTokens).toBe(30);
+    expect(cancelled?.usage.outputTokens).toBe(12);
   });
 
   it('honors aborted signals before calling the model', async () => {
@@ -344,6 +349,25 @@ describe('extractMetadataFilter', () => {
       teamId: 'team_1'
     });
 
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('degrades to no filtering when the bounded read reports the raw row count exceeded the limit', async () => {
+    // 仓储在解析之前按原始行数给出超限信号：脏行占用读取额度时不能被当成完整目录。
+    listForCatalogMock.mockResolvedValue({
+      rows: Array.from({ length: 100 }, (_, index) => tagRecord({ tag: '标签' + index })),
+      exceeded: true
+    });
+
+    const result = await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    // 目录不完整时不调用模型，也不靠继续读取补足。
     expect(result).toBeUndefined();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
@@ -437,7 +461,7 @@ describe('extractMetadataFilter', () => {
       teamId: 'team_1'
     });
 
-    expect(result?.calls).toEqual([{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }]);
+    expect(result?.usage.calls).toEqual([{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }]);
   });
 
   it('reads the tag catalog with a row limit and stops the batch loop once a dataset exceeds it', async () => {
@@ -458,11 +482,11 @@ describe('extractMetadataFilter', () => {
     expect(createLLMResponseMock).not.toHaveBeenCalled();
     // 单库超限后不再派发后续批次：只读完第一批（并发上限 4）。
     expect(listForCatalogMock).toHaveBeenCalledTimes(4);
-    // 读取量在仓储端即被限制：上限 + 1 多读一条用于判断超限。
+    // 读取量在仓储端即被限制：仓储多读一条按原始行数判定超限。
     expect(listForCatalogMock).toHaveBeenCalledWith({
       teamId: 'team_1',
       datasetId: 'dataset_1',
-      limit: 101,
+      limit: 100,
       maxOptions: 50
     });
   });
