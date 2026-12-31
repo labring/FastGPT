@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getBusinessErrorHttpStatus,
   getErrorMessage,
   getErrText,
   isExpectedBusinessError,
@@ -12,10 +13,12 @@ import {
 } from '@fastgpt/global/common/error/utils';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
 
 describe('getErrText', () => {
   it('maps the moderation uninstall refusal string to the admin i18n key', () => {
@@ -212,6 +215,52 @@ describe('ServerConfigError & isServerConfigError', () => {
       isServerConfigError(Object.assign(new Error('boom'), { name: 'ServerConfigError' }))
     ).toBe(false);
   });
+});
+
+describe('getBusinessErrorHttpStatus & isExpectedBusinessError', () => {
+  it.each([
+    {
+      error: new ServerConfigError(ModelErrEnum.unExist, 'Model is disabled'),
+      expectedStatus: 500
+    },
+    { error: new UserConfigError('invalid key'), expectedStatus: 400 },
+    { error: new UserConfigError(CommonErrEnum.pdfParseFailed), expectedStatus: 400 },
+    {
+      error: { name: 'UserConfigError', message: CommonErrEnum.pdfParseFailed },
+      expectedStatus: 400
+    },
+    { error: DatasetErrEnum.unExist, expectedStatus: 404 },
+    { error: TeamErrEnum.aiPointsNotEnough, expectedStatus: 402 },
+    { error: new UserError(TeamErrEnum.aiPointsNotEnough), expectedStatus: 402 },
+    {
+      error: new ChatGeneratingConflictError({ responseChatItemId: 'item-1' }),
+      expectedStatus: 409
+    },
+    {
+      error: {
+        statusText: TeamErrEnum.aiPointsNotEnough,
+        code: ERROR_RESPONSE[TeamErrEnum.aiPointsNotEnough].code
+      },
+      expectedStatus: 402
+    },
+    { error: DatasetErrEnum.externalChunkNotConfigured, expectedStatus: 503 },
+    { error: CommonErrEnum.pdfParseFailed, expectedStatus: 500 },
+    { error: new UserError(CommonErrEnum.pdfParseFailed), expectedStatus: 500 },
+    { error: { name: 'UserError', message: CommonErrEnum.pdfParseFailed }, expectedStatus: 500 },
+    { error: new UserError('链接超出使用限制'), expectedStatus: 400 },
+    { error: { name: 'UserError', message: 'cross-bundle error' }, expectedStatus: 400 },
+    { error: new Error('unexpected runtime failure'), expectedStatus: 500 },
+    { error: OutLinkErrEnum.mcpWorkflowFailed, expectedStatus: 500 },
+    { error: 'unregistered plain error', expectedStatus: 500 },
+    { error: null, expectedStatus: 500 },
+    { error: undefined, expectedStatus: 500 }
+  ])(
+    'resolves business HTTP status $expectedStatus and derives isExpectedBusinessError consistently',
+    ({ error, expectedStatus }) => {
+      expect(getBusinessErrorHttpStatus(error)).toBe(expectedStatus);
+      expect(isExpectedBusinessError(error)).toBe(expectedStatus >= 400 && expectedStatus < 500);
+    }
+  );
 });
 
 describe('isExpectedBusinessError', () => {

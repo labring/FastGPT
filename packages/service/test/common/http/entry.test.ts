@@ -12,6 +12,7 @@ import {
   WorkflowTransportError
 } from '@fastgpt/service/core/workflow/transport/errors';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
   FASTGPT_ERROR_RETRYABLE_HEADER,
@@ -625,6 +626,39 @@ describe('createApiEntry response lifecycle', () => {
         error: DatasetErrEnum.unExist
       })
     );
+    expect(httpErrorLoggerMocks.info.mock.calls[0]?.[1]).not.toHaveProperty('otel');
+  });
+
+  it('marks otel: false on info logs when UserConfigError is thrown after headers sent', async () => {
+    tracingMocks.setSpanError.mockClear();
+    tracingMocks.setAttribute.mockClear();
+    httpErrorLoggerMocks.info.mockClear();
+    httpErrorLoggerMocks.error.mockClear();
+    const { req, res } = createHttpObjects();
+    const configError = new UserConfigError(CommonErrEnum.pdfParseFailed, 'Invalid key', {
+      cause: new Error('upstream rejected key')
+    });
+
+    await createApiEntry({ requestI18n })(async () => {
+      res.write('partial');
+      throw configError;
+    })(req, res);
+
+    expect(res.headersSent).toBe(true);
+    expect(res.destroyed).toBe(true);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(tracingMocks.setSpanError).not.toHaveBeenCalled();
+    expect(tracingMocks.setAttribute).toHaveBeenCalledWith('http.response.status_code', 200);
+    expect(httpErrorLoggerMocks.error).not.toHaveBeenCalled();
+    expect(httpErrorLoggerMocks.info).toHaveBeenCalledWith(
+      'API response stream failed',
+      expect.objectContaining({
+        url: '/api/test',
+        statusCode: 400,
+        error: configError,
+        otel: false
+      })
+    );
   });
 
   it.each([
@@ -633,35 +667,48 @@ describe('createApiEntry response lifecycle', () => {
       throwError: () => {
         throw DatasetErrEnum.unExist;
       },
-      expectedStatus: 404
+      expectedStatus: 404,
+      expectLocalOnly: false
     },
     {
       name: 'UserConfigError (400)',
       throwError: () => {
         throw new UserConfigError('Invalid API key');
       },
-      expectedStatus: 400
+      expectedStatus: 400,
+      expectLocalOnly: true
+    },
+    {
+      name: 'UserConfigError wrapping 500 registered code (400)',
+      throwError: () => {
+        throw new UserConfigError(CommonErrEnum.pdfParseFailed, 'Invalid config');
+      },
+      expectedStatus: 400,
+      expectLocalOnly: true
     },
     {
       name: 'unregistered UserError (400)',
       throwError: () => {
         throw new UserError('链接超出使用限制');
       },
-      expectedStatus: 400
+      expectedStatus: 400,
+      expectLocalOnly: false
     },
     {
       name: 'ApiHttpError 409',
       throwError: () => {
         throw new ApiHttpError(409, 'Revision conflict');
       },
-      expectedStatus: 409
+      expectedStatus: 409,
+      expectLocalOnly: false
     },
     {
       name: 'API input ZodError (400)',
       throwError: (req: NodeApiRequest) => {
         parseApiInput({ req, bodySchema: z.object({ value: z.string() }) });
       },
-      expectedStatus: 400
+      expectedStatus: 400,
+      expectLocalOnly: false
     },
     {
       name: 'WorkflowTransportError 404',
@@ -673,11 +720,12 @@ describe('createApiEntry response lifecycle', () => {
           message: 'Dataset not found'
         });
       },
-      expectedStatus: 404
+      expectedStatus: 404,
+      expectLocalOnly: false
     }
   ])(
     'logs info and skips span error when client disconnects before headers and throws $name',
-    async ({ throwError, expectedStatus }) => {
+    async ({ throwError, expectedStatus, expectLocalOnly }) => {
       tracingMocks.setSpanError.mockClear();
       tracingMocks.setAttribute.mockClear();
       httpErrorLoggerMocks.info.mockClear();
@@ -701,9 +749,13 @@ describe('createApiEntry response lifecycle', () => {
         'API request failed after connection closed',
         expect.objectContaining({
           url: '/api/test',
-          statusCode: expectedStatus
+          statusCode: expectedStatus,
+          ...(expectLocalOnly ? { otel: false } : {})
         })
       );
+      if (!expectLocalOnly) {
+        expect(httpErrorLoggerMocks.info.mock.calls[0]?.[1]).not.toHaveProperty('otel');
+      }
     }
   );
 

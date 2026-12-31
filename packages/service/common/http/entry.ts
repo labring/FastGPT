@@ -1,10 +1,5 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import {
-  getRegisteredErrorResponseEntry,
-  isExpectedBusinessError,
-  isServerConfigError,
-  isUserConfigError
-} from '@fastgpt/global/common/error/utils';
+import { getBusinessErrorHttpStatus, isUserConfigError } from '@fastgpt/global/common/error/utils';
 import { FASTGPT_PRO_TOKEN_HEADER } from '@fastgpt/global/common/system/constants';
 import { isAxiosError } from 'axios';
 import { jsonRes } from '../response';
@@ -84,69 +79,48 @@ function getRequestRoute(url: string) {
 /**
  * 对响应已开始或连接已关闭时捕获的异常做轻量分级，复用于日志级别、Span 错误标记与未发头时的状态码属性。
  *
- * 判定优先级与正常 `createApiEntry` + `processError` 路径保持一致：
- * 1. `ApiHttpError`：按声明的 `statusCode` 判定（4xx 为预期客户端错误，5xx 为服务端错误）；
- * 2. 显式 API 入参 `ApiRequestInputParseError`：400（预期）；普通内部 `ZodError`：500（非预期）；
- * 3. `WorkflowServiceUnavailableError`：503（非预期）；`WorkflowTransportError`：按 `httpStatus` 判定；
- * 4. `ServerConfigError`：500（非预期，必须先于 `UserError` 与 `ERROR_RESPONSE`）；
- * 5. `UserConfigError`：400（预期，优先于其包装的 `ERROR_RESPONSE`）；
- * 6. 已登记 `ERROR_RESPONSE`（含 `ChatGeneratingConflictError`、字符串码、`new UserError(code)` 等）：按 `httpStatus` 判定；
- * 7. 其余命中 `isExpectedBusinessError(error)` 的未登记 `UserError`：归为预期 400；
- * 8. 其他未知异常：500（非预期）。
+ * HTTP 入口仅处理协议特例（`ApiHttpError`、API 入参 `ZodError`、工作流传输错误），
+ * 业务错误优先级（`ServerConfigError` / `UserConfigError` / `ERROR_RESPONSE` / 未登记 `UserError`）
+ * 统一委托给共享的 `getBusinessErrorHttpStatus`，保证与 `isExpectedBusinessError` 同源。
  */
 function classifyClosedResponseError(error: unknown): {
   statusCode: number;
   isExpectedClientError: boolean;
 } {
-  if (isApiHttpError(error)) {
-    return {
-      statusCode: error.statusCode,
-      isExpectedClientError: error.statusCode >= 400 && error.statusCode < 500
-    };
-  }
+  const statusCode = (() => {
+    if (isApiHttpError(error)) {
+      return error.statusCode;
+    }
 
-  if (getZodParseErrorInputSource(error)) {
-    return { statusCode: 400, isExpectedClientError: true };
-  }
-  if (error instanceof ZodError) {
-    return { statusCode: 500, isExpectedClientError: false };
-  }
+    if (getZodParseErrorInputSource(error)) {
+      return 400;
+    }
+    if (error instanceof ZodError) {
+      return 500;
+    }
 
-  if (isWorkflowServiceUnavailableError(error)) {
-    return { statusCode: error.httpStatus, isExpectedClientError: false };
-  }
-  if (isWorkflowTransportError(error)) {
-    const statusCode =
-      typeof error.httpStatus === 'number' && error.httpStatus >= 400 && error.httpStatus <= 599
+    if (isWorkflowServiceUnavailableError(error)) {
+      return typeof error.httpStatus === 'number' &&
+        error.httpStatus >= 500 &&
+        error.httpStatus <= 599
+        ? error.httpStatus
+        : 503;
+    }
+    if (isWorkflowTransportError(error)) {
+      return typeof error.httpStatus === 'number' &&
+        error.httpStatus >= 400 &&
+        error.httpStatus <= 599
         ? error.httpStatus
         : 500;
-    return {
-      statusCode,
-      isExpectedClientError: statusCode >= 400 && statusCode < 500
-    };
-  }
+    }
 
-  if (isServerConfigError(error)) {
-    return { statusCode: 500, isExpectedClientError: false };
-  }
-  if (isUserConfigError(error)) {
-    return { statusCode: 400, isExpectedClientError: true };
-  }
+    return getBusinessErrorHttpStatus(error);
+  })();
 
-  const registeredEntry = getRegisteredErrorResponseEntry(error);
-  if (registeredEntry !== undefined) {
-    const statusCode = registeredEntry.httpStatus;
-    return {
-      statusCode,
-      isExpectedClientError: statusCode >= 400 && statusCode < 500
-    };
-  }
-
-  if (isExpectedBusinessError(error)) {
-    return { statusCode: 400, isExpectedClientError: true };
-  }
-
-  return { statusCode: 500, isExpectedClientError: false };
+  return {
+    statusCode,
+    isExpectedClientError: statusCode >= 400 && statusCode < 500
+  };
 }
 
 /** 将声明为敏感信息的 query 参数值替换后再用于日志和错误上下文。 */
@@ -304,7 +278,9 @@ export const createApiEntry = <
                   const logPayload = {
                     url: logUrl,
                     statusCode,
-                    error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+                    error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error,
+                    // 直接调用 info 会跳过服务端 Logger 代理对 error/warn 附加的 otel: false，显式保留用户配置错误仅本地记录。
+                    ...(isUserConfigError(error) ? { otel: false } : {})
                   };
 
                   if (isExpectedClientError) {

@@ -194,32 +194,45 @@ export const getRegisteredErrorResponseEntry = (error: unknown) => {
 };
 
 /**
- * 判断错误是否为可预期的业务/用户侧错误，供日志分级使用。
+ * 解析业务/用户侧错误对应的标准 HTTP 状态码（单事实源，供日志分级与断连状态码映射共用）。
  *
  * 判定优先级：
- * 1. `ServerConfigError` 显式保留为服务端故障（false）；
- * 2. `UserConfigError` 显式归类为用户配置错误（true）；
- * 3. 已登记在 `ERROR_RESPONSE` 的错误（含包装了登记码的普通 `UserError`）按登记项 `httpStatus` 判定（仅 4xx 返回 true，5xx 保留 error）；
- * 4. 未登记在 `ERROR_RESPONSE` 的普通 `UserError`（含跨 bundle 同名对象）返回 true；
- * 5. 其余未知异常返回 false。
+ * 1. `ServerConfigError`：显式保留为服务端故障 `500`；
+ * 2. `UserConfigError`：显式归类为用户配置错误 `400`（优先于其包装的 `ERROR_RESPONSE`）；
+ * 3. 已登记在 `ERROR_RESPONSE` 的错误（含 `ChatGeneratingConflictError`、字符串码、包装了登记码的普通 `UserError`）：按登记项 `httpStatus` 判定；
+ * 4. 未登记在 `ERROR_RESPONSE` 的普通 `UserError`（含跨 bundle 同名对象）：归类为 `400`；
+ * 5. 其余未知异常：`500`。
  */
-export const isExpectedBusinessError = (error: unknown): boolean => {
+export const getBusinessErrorHttpStatus = (error: unknown): number => {
   if (isServerConfigError(error)) {
-    return false;
+    return 500;
   }
   if (isUserConfigError(error)) {
-    return true;
+    return 400;
   }
   const registeredEntry = getRegisteredErrorResponseEntry(error);
   if (registeredEntry !== undefined) {
-    return registeredEntry.httpStatus >= 400 && registeredEntry.httpStatus < 500;
+    return typeof registeredEntry.httpStatus === 'number' &&
+      registeredEntry.httpStatus >= 400 &&
+      registeredEntry.httpStatus <= 599
+      ? registeredEntry.httpStatus
+      : 500;
   }
-  if (error instanceof UserError) {
-    return true;
+  if (
+    error instanceof UserError ||
+    (typeof error === 'object' && error !== null && 'name' in error && error.name === 'UserError')
+  ) {
+    return 400;
   }
-  return (
-    typeof error === 'object' && error !== null && 'name' in error && error.name === 'UserError'
-  );
+  return 500;
+};
+
+/**
+ * 判断错误是否为可预期的业务/用户侧错误，由 `getBusinessErrorHttpStatus` 派生（仅 4xx 返回 true）。
+ */
+export const isExpectedBusinessError = (error: unknown): boolean => {
+  const httpStatus = getBusinessErrorHttpStatus(error);
+  return httpStatus >= 400 && httpStatus < 500;
 };
 
 /**
