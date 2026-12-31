@@ -131,8 +131,9 @@ export type ListDatasetCollectionTagsV2ByDatasetInput = {
 /**
  * 受限目录读取结果。
  * `rows` 为解析后的标签定义行（最多 `limit` 行）；
- * `exceeded` 在解析之前按原始行数判定：脏行不会占用超限判定的额度，
+ * `exceeded` 由实现在解析之前按原始行数判定：脏行不会占用超限判定的额度，
  * 原始行数已超过 `limit` 时为 true，调用方据此直接降级为无过滤。
+ * 空作用域与非法 ID 返回 `{ rows: [], exceeded: false }`。
  */
 export type ListDatasetCollectionTagsV2ForCatalogResult = {
   rows: DatasetCollectionTagV2Record[];
@@ -142,7 +143,9 @@ export type ListDatasetCollectionTagsV2ForCatalogResult = {
 /**
  * 按规模限制读取标签目录（自动标签过滤构造目录专用）。
  * `limit` 为最多返回的标签定义行数，`maxOptions` 为单个标签最多返回的选项数；
- * 仓储内部多读一条用于判定原始行数是否超限，调用方按 `exceeded` 直接降级。
+ * 实现需内部多读一条用于判定原始行数是否超限，调用方按 `exceeded` 直接降级。
+ * 读取按作用域内唯一的 `tag` 升序，便于命中 `(teamId, datasetId, tag)` 复合索引早停；
+ * 本集合无软删字段；事务可选，传入时按会话方言校验。
  */
 export type ListDatasetCollectionTagsV2ForCatalogInput = {
   teamId: string;
@@ -222,7 +225,9 @@ export type DatasetCollectionTagV2Repository = {
   /**
    * 按行数与选项规模限制读取标签目录（自动标签过滤构造目录专用）。
    * 可选方法：当前仅 Mongo 实现，调用方必须显式做能力检测，
-   * 缺失时安全降级为 `listByDataset` 全量读取并自行按返回条数判定超限。
+   * 缺失时安全降级为 `listByDataset` 全量读取并自行按解析后条数判定超限。
+   * 实现约定：按作用域内唯一的 `tag` 升序读取并内部多读一条判定原始行数超限；
+   * 空作用域与非法 ID 返回 `{ rows: [], exceeded: false }`；本集合无软删字段；事务可选。
    */
   listForCatalog?: (
     input: ListDatasetCollectionTagsV2ForCatalogInput

@@ -32,7 +32,7 @@
 
 - `DatasetParamsModal` 三态选择；应用/Agent 及 Agent 节点内联弹窗使用 `workflow:tag_filter_auto_tip_no_model`，工作流节点卡片与搜索参数弹窗使用 `workflow:tag_filter_auto_tip`（四语言文案与产品补丁一致，原 `tag_filter_auto_tip_agent` 已移除）。
 - `WholeResponseContent` 读取 `collectionFilterMatch ?? toolRes.collectionFilterMatch`；`Row` 支持 `labelRight`，耗时位于「自动生成标签过滤条件」标题行右侧；`TagFilterConditions` 外层复用 `responseRowValueBoxStyles`，与其它字段值框同款；文案 `chat:auto_generated_tag_filter` =「自动生成标签过滤条件」。
-- 日志条件行逐行校验：除标签/字段与操作符外，还按操作符与字段类型校验值（对象值、缺值的有值操作符、非法数组元素整行跳过，不再渲染 `[object Object]` 或空行），无值操作符（`$empty`/`$notEmpty`）与引用行保留。
+- 日志条件行逐行校验：除标签/字段与操作符外，取值形态按标签类型判定（与抽取层 `normalizeConditionValue` 同口径）——number 只接受有限数字或非空数值字符串，datetime 只接受有限数字或可解析日期字符串，array 接受非空字符串列表（元素逐个校验）或单个非空字符串，string 与未知类型只接受非空字符串；对象值、数组越界值与缺值的有值操作符整行跳过（不再渲染 `[object Object]`、越界数组或空行），无值操作符（`$empty`/`$notEmpty`）与引用行保留。
 - 原生 `$eq` 文案为「等于」；原生多轮工具清单未暴露 `collectionFilterMatch` 控件。
 
 ## 5. 测试与验证结果
@@ -45,5 +45,5 @@
 1. 标签目录为所选知识库并集；现有 DSL 无 dataset scope，单库特有标签可能作用于其他知识库。
 2. 插件边界（agent-builder 的 assistant/agentic 路由）自动抽取未接入引擎 `usagePush`；引擎内两个 dispatch 路径已计费。
 3. 抽取调用未设置独立短超时，沿用 `createLLMResponse` 默认超时。
-5. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行会占用判定额度，适配时需在 OB 实现里同样补齐 `{ rows, exceeded }`。建议按 P1 排入 `needs-oceanbase-adapt`。
+5. `DatasetCollectionTagV2Repo.listForCatalog` 为可选能力（Type 2）：**OceanBase 适配待办**，本 PR 不混入 OB 实现。OceanBase 主方言下调用方降级为 `listByDataset` 全量读取，并按解析后的返回条数判定超限——原始行数信号在 OB 侧暂不可得，脏行在解析阶段已被跳过，回退路径的计数可能低估原始规模；适配时需在 OB 实现里同样补齐 `{ rows, exceeded }` 并恢复相同边界测试。建议按 P1 排入 `needs-oceanbase-adapt`。
 4. Agent 节点模板保留的隐藏 `collectionFilterModelId` 输入当前不被 `isWorkflowSystemModelInput` 消费（运行取主模型）。

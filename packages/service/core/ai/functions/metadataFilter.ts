@@ -124,7 +124,8 @@ const listTagDefinitions = async ({
   let exceeded = false;
 
   // 能力检测：受限读取目前只有 Mongo 提供；缺失时降级为全量读取。
-  // 两条路径的结论一致——超限信号由仓储按原始行数给出，脏行不会占用判定额度。
+  // 两条路径的判定口径不同：受限读取由仓储按解析前的原始行数给出超限信号（脏行同样计入），
+  // 回退路径只能按解析后的返回条数判定，脏行在解析阶段已被跳过，计数可能低估原始规模。
   const readCatalog = async (
     datasetId: string
   ): Promise<{ definitions: DatasetCollectionTagV2Record[]; exceeded: boolean }> => {
