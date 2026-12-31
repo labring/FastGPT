@@ -95,7 +95,7 @@ describe('sandbox getTicket API', () => {
       permission: 'write',
       expectedPermission: 'write',
       target: 'appId',
-      proxy: 'ws://proxy.example.com/prefix///',
+      proxy: '  ws://proxy.example.com/prefix///?stale=1  ',
       path: '/prefix/fs'
     },
     {
@@ -134,8 +134,9 @@ describe('sandbox getTicket API', () => {
         workspaceRoot: '/workspace',
         sessionWorkDirectory: '/workspace/sessions/chat-1'
       });
-      expect(url.origin).toBe(new URL(scenario.proxy).origin);
+      expect(url.origin).toBe(new URL(scenario.proxy.trim()).origin);
       expect(url.pathname).toBe(scenario.path);
+      expect(url.searchParams.has('stale')).toBe(false);
       expect(payload).toMatchObject({
         sourceType,
         sourceId: appId,

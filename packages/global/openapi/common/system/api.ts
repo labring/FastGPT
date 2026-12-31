@@ -112,7 +112,8 @@ const ClientFeConfigsSchema = FastGPTFeConfigsSchema.partial()
 export const GetSystemInitDataResponseSchema = z.object({
   bufferId: z.string().optional().meta({
     example: 'system-config-20260811',
-    description: '当前系统配置缓存标识；未登录时以 unAuth_v13_sso_ 开头，包含 SSO 能力状态'
+    description:
+      '当前系统配置缓存标识；未登录时以 unAuth_v14_sso_ 开头，包含 SSO 与前端配置投影版本状态'
   }),
   feConfigs: ClientFeConfigsSchema.optional().meta({
     description:

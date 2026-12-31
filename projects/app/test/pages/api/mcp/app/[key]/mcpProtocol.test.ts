@@ -1,7 +1,11 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { getCurrentRequestOrigins } from '@fastgpt/service/common/http/requestContext';
+import { getCurrentSandboxPreviewMode } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 /**
  * 使用真实 MCP SDK + 真实 Node HTTP 验证协议层行为。
@@ -43,9 +47,7 @@ vi.mock('@/service/support/mcp/auth', () => ({
   getMcpAuthProxyFromHeaders: mocks.getMcpAuthProxyFromHeaders
 }));
 
-type ApiHandler = (req: any, res: any) => Promise<void> | void;
-
-let handler: ApiHandler;
+let handler: typeof import('@/pages/api/mcp/app/[key]/mcp').default;
 let httpServer: HttpServer;
 let endpoint: string;
 
@@ -68,28 +70,22 @@ const postJsonRpc = (body: unknown, headers: Record<string, string>) =>
 beforeAll(async () => {
   // setup 会通过 Mongo 提前加载采集器；重载后才能观察本文件注入的日志输出端。
   vi.resetModules();
-  handler = (await import('@/pages/api/mcp/app/[key]/mcp')).default as ApiHandler;
+  handler = (await import('@/pages/api/mcp/app/[key]/mcp')).default;
 
   httpServer = createServer(async (req, res) => {
-    Object.assign(res, {
-      status(code: number) {
-        res.statusCode = code;
-        return res;
+    await apiResolver(
+      req,
+      res,
+      { key: 'test-key' },
+      { default: handler },
+      {
+        dev: false,
+        previewModeId: '',
+        previewModeEncryptionKey: '',
+        previewModeSigningKey: ''
       },
-      json(body: unknown) {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify(body));
-      }
-    });
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const raw = Buffer.concat(chunks).toString('utf8');
-
-    // 模拟 Next 在进入 handler 前注入的 query / body
-    (req as any).query = { key: 'test-key' };
-    (req as any).body = raw ? JSON.parse(raw) : undefined;
-
-    await handler(req, res);
+      false
+    );
   });
 
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
@@ -189,7 +185,18 @@ describe('mcp app handler with the real MCP SDK', () => {
   });
 
   it('waits for the tool result and records a successful profile', async () => {
-    mocks.callMcpServerTool.mockResolvedValue('tool result');
+    const config = getTestInstanceConfig();
+    const prev = [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl];
+    onTestFinished(() => {
+      [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl] = prev;
+    });
+    config.site.publicUrl = 'https://app.example.com';
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://mcp-edge.example.com/sub';
+    let observed: { origins?: readonly string[]; mode: string } | undefined;
+    mocks.callMcpServerTool.mockImplementation(async () => {
+      observed = { origins: getCurrentRequestOrigins(), mode: getCurrentSandboxPreviewMode() };
+      return 'tool result';
+    });
 
     const response = await postJsonRpc(
       {
@@ -198,13 +205,21 @@ describe('mcp app handler with the real MCP SDK', () => {
         method: 'tools/call',
         params: { name: 'search', arguments: { q: 'x' } }
       },
-      { accept: 'application/json, text/event-stream', 'x-fastgpt-profile': '1' }
+      {
+        accept: 'application/json, text/event-stream',
+        'x-fastgpt-profile': '1',
+        'x-forwarded-host': 'mcp-edge.example.com'
+      }
     );
 
     expect(response.status).toBe(200);
     const text = await response.text();
     expect(text).toContain('tool result');
     expect(mocks.callMcpServerTool).toHaveBeenCalledOnce();
+    expect(observed).toEqual({
+      origins: expect.arrayContaining(['http://mcp-edge.example.com']),
+      mode: 'download'
+    });
 
     expect(getProfilePayloads()).toEqual([expect.objectContaining({ kind: 'mcp', ok: true })]);
   });

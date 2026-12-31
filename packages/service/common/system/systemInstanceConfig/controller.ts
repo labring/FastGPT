@@ -5,6 +5,7 @@ import {
   normalizeDocumentParseUrl,
   resolveSomarkBaseUrl
 } from '@fastgpt/global/common/system/config/schemas/providers';
+import { isValidAgentSandboxProxyUrl } from '@fastgpt/global/common/system/config/schemas/subservice';
 import {
   type SystemInstanceConfigDomainKey,
   type SystemInstanceConfigDomainMap,
@@ -397,6 +398,32 @@ const assertDocumentParseCredentialGroups = ({
   }
 };
 
+/** 校验 Agent Sandbox 代理写入边界：保留未改动存量旧地址，对新增/变更非空地址禁止账密、query 与 hash。 */
+const assertAgentSandboxProxyUrls = (
+  existingOverrides: Record<string, unknown>,
+  submittedOverrides: Record<string, unknown>
+) => {
+  const readUrl = (src: Record<string, unknown>, field: 'wsUrl' | 'previewUrl') => {
+    const proxy = isRecord(src.agentSandbox) ? src.agentSandbox.proxy : undefined;
+    return isRecord(proxy) && typeof proxy[field] === 'string' ? proxy[field] : undefined;
+  };
+  const issues = (['wsUrl', 'previewUrl'] as const).flatMap((field) => {
+    const submitted = readUrl(submittedOverrides, field);
+    const unchanged = submitted?.trim() === (readUrl(existingOverrides, field) ?? '').trim();
+    if (submitted === undefined || unchanged || isValidAgentSandboxProxyUrl(field, submitted)) {
+      return [];
+    }
+    return [
+      {
+        code: 'custom' as const,
+        path: ['agentSandbox', 'proxy', field],
+        message: `Expected a valid ${field === 'wsUrl' ? 'WS(S)' : 'HTTP(S)'} base URL without credentials, query or fragment`
+      }
+    ];
+  });
+  if (issues.length > 0) throw new ZodError(issues);
+};
+
 export type BatchUpdateItemInput = {
   domain: SystemInstanceConfigDomainKey;
   expectedRevision: number;
@@ -679,6 +706,9 @@ export const batchUpdateDomainConfigs = async (
     let parsedOverrides;
     let effectiveConfig;
     try {
+      if (domain === 'subservice') {
+        assertAgentSandboxProxyUrls(existingDecryptedOverrides, submittedOverrides);
+      }
       parsedOverrides = parseDomainOverrides({ domain, overrides: mergedOverrides });
       effectiveConfig = resolveDomainEffectiveConfig({ domain, overrides: parsedOverrides });
     } catch (error) {

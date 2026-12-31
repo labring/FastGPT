@@ -25,8 +25,9 @@ const createStreamResponse = () => ({
   data: Readable.from([Buffer.from([0x89, 0x50, 0x4e, 0x47])])
 });
 
-const { getImageBuffer, isTrustedOriginUrl } =
+const { getImageBase64, getImageBuffer, isTrustedOriginUrl } =
   await import('@fastgpt/service/common/file/image/utils');
+const { providerImageMimeTypes } = await import('@fastgpt/global/common/file/image/utils');
 
 describe('isTrustedOriginUrl', () => {
   it('matches only the configured origin', () => {
@@ -65,5 +66,26 @@ describe('getImageBuffer trusted origin', () => {
 
     expect(axiosGetMock).toHaveBeenCalledTimes(1);
     expect(axiosWithoutSSRFGetMock).not.toHaveBeenCalled();
+  });
+
+  it('sniffs PNG magic bytes when download-only proxy responds with octet-stream and attachment', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    axiosWithoutSSRFGetMock.mockResolvedValueOnce({
+      status: 200,
+      headers: {
+        'content-length': String(pngBytes.length),
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="chart.png"'
+      },
+      data: Readable.from([pngBytes])
+    });
+
+    const result = await getImageBase64('http://10.0.0.5:8080/sandbox/preview/s/chart.png', {
+      trustedOrigin: 'http://10.0.0.5:8080/sandbox',
+      allowedMimeTypes: providerImageMimeTypes
+    });
+
+    expect(result.mime).toBe('image/png');
+    expect(result.completeBase64).toBe(`data:image/png;base64,${pngBytes.toString('base64')}`);
   });
 });

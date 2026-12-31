@@ -4,7 +4,8 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 const previewMock = vi.hoisted(() => ({
   resolveSandboxPreviewPath: vi.fn(),
   createSandboxPreviewSession: vi.fn(),
-  buildSandboxPreviewFileUrl: vi.fn()
+  buildSandboxPreviewFileUrl: vi.fn(),
+  getCurrentSandboxPreviewMode: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', () => previewMock);
@@ -36,6 +37,7 @@ const createSandboxInstance = () =>
 describe('sandboxGetFileUrlTool', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    previewMock.getCurrentSandboxPreviewMode.mockReturnValue('preview');
     previewMock.resolveSandboxPreviewPath.mockImplementation((filePath: string) => {
       const relativePath = filePath.replace(/^\/workspace\//, '');
       return {
@@ -164,5 +166,49 @@ describe('sandboxGetFileUrlTool', () => {
       })
     ).rejects.toThrow('Sandbox preview file not found');
     expect(previewMock.createSandboxPreviewSession).not.toHaveBeenCalled();
+  });
+
+  it('fails fast in disabled mode without waking the sandbox or creating a session', async () => {
+    previewMock.getCurrentSandboxPreviewMode.mockReturnValue('disabled');
+
+    const result = await sandboxGetFileUrlTool.execute({
+      sandboxInstance: createSandboxInstance(),
+      params: { paths: ['report/chart.png'] }
+    });
+
+    expect(result.response).toContain('disabled');
+    expect(ensureAvailable).not.toHaveBeenCalled();
+    expect(getFileInfo).not.toHaveBeenCalled();
+    expect(previewMock.createSandboxPreviewSession).not.toHaveBeenCalled();
+  });
+
+  it('marks session downloadOnly, adds download notice, and preserves image_url in download mode', async () => {
+    previewMock.getCurrentSandboxPreviewMode.mockReturnValue('download');
+    getFileInfo.mockResolvedValue(
+      new Map([['/workspace/sessions/chat-1/report/chart.png', { isDirectory: false }]])
+    );
+
+    const result = await sandboxGetFileUrlTool.execute({
+      sandboxInstance: createSandboxInstance(),
+      params: { paths: ['report/chart.png'] }
+    });
+
+    expect(previewMock.createSandboxPreviewSession).toHaveBeenCalledWith(
+      expect.objectContaining({ downloadOnly: true })
+    );
+    expect(JSON.parse(result.response)).toMatchObject({
+      mode: 'download',
+      notice: expect.stringContaining('Content-Disposition: attachment'),
+      files: [
+        { fileUrl: 'preview:/workspace/sessions/chat-1/report/chart.png', filename: 'chart.png' }
+      ]
+    });
+    expect(result.content).toEqual([
+      { type: 'text', text: result.response },
+      {
+        type: 'image_url',
+        image_url: { url: 'preview:/workspace/sessions/chat-1/report/chart.png' }
+      }
+    ]);
   });
 });

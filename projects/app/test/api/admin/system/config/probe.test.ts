@@ -57,18 +57,33 @@ describe('admin subservice probe', () => {
   });
 
   it.each([
-    ['agentSandboxWsProxy', 'wss://proxy.test/base', 'wsUrl'],
-    ['agentSandboxPreviewProxy', 'https://preview.test/base', 'previewUrl']
-  ] as const)(
-    'authorizes %s without reading or accepting proxy secrets',
-    async (service, url, key) => {
+    { service: 'agentSandboxWsProxy' as const, rawUrl: 'wss://proxy.test/base', key: 'wsUrl' },
+    {
+      service: 'agentSandboxWsProxy' as const,
+      rawUrl: '  WSS://proxy.test/base  ',
+      key: 'wsUrl'
+    },
+    {
+      service: 'agentSandboxPreviewProxy' as const,
+      rawUrl: 'https://preview.test/base',
+      key: 'previewUrl'
+    },
+    {
+      service: 'agentSandboxPreviewProxy' as const,
+      rawUrl: '  HTTPS://preview.test/base  ',
+      key: 'previewUrl'
+    }
+  ])(
+    'authorizes $service without reading or accepting proxy secrets ($rawUrl)',
+    async ({ service, rawUrl, key }) => {
+      const url = rawUrl.trim();
       const controller = await vi.importActual<
         typeof import('@fastgpt/service/common/system/systemInstanceConfig/controller')
       >('@fastgpt/service/common/system/systemInstanceConfig/controller');
       mocks.edition.mockImplementation((args) =>
         controller.findOverridesNotAllowedByEdition({ ...args, edition: 'community' })
       );
-      await expect(call({ service, url })).resolves.toMatchObject({ connected: true });
+      await expect(call({ service, url: rawUrl })).resolves.toMatchObject({ connected: true });
       expect(mocks.edition).toHaveBeenCalledWith({
         domain: 'subservice',
         submittedOverrides: { agentSandbox: { proxy: { [key]: url } } }

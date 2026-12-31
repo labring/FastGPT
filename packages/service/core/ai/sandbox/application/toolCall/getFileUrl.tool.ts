@@ -10,6 +10,7 @@ import { ensureSandboxAvailableWithSignal, throwIfSandboxToolAborted } from './u
 import {
   buildSandboxPreviewFileUrl,
   createSandboxPreviewSession,
+  getCurrentSandboxPreviewMode,
   resolveSandboxPreviewPath
 } from '../preview';
 import type { ChatCompletionToolMessageContentPart } from '@fastgpt/global/core/ai/llm/type';
@@ -31,6 +32,13 @@ export const sandboxGetFileUrlTool = defineTool({
   zodSchema: SandboxGetFileUrlToolSchema,
   skipEnsureAvailable: true,
   execute: async ({ sandboxInstance, params, signal }) => {
+    const previewMode = getCurrentSandboxPreviewMode();
+    if (previewMode === 'disabled') {
+      return {
+        response: 'Sandbox file URL tool is disabled because preview URL is not configured.'
+      };
+    }
+
     if (params.paths.length === 0) {
       return { response: '[]' };
     }
@@ -61,12 +69,14 @@ export const sandboxGetFileUrlTool = defineTool({
 
     throwIfSandboxToolAborted(signal);
 
+    const isDownloadOnly = previewMode === 'download';
     const sessionId = await createSandboxPreviewSession({
       sandboxId,
       sourceType,
       sourceId,
       userId,
-      chatId
+      chatId,
+      ...(isDownloadOnly ? { downloadOnly: true } : {})
     });
     const result = files.map(({ relativePath }) => ({
       fileUrl: buildSandboxPreviewFileUrl({
@@ -76,10 +86,21 @@ export const sandboxGetFileUrlTool = defineTool({
       filename: path.posix.basename(relativePath)
     }));
 
+    const response = JSON.stringify(
+      isDownloadOnly
+        ? {
+            mode: 'download',
+            notice:
+              'These URLs force attachment download (Content-Disposition: attachment). Share them as download links only (e.g. [filename](url)); do not use them for inline HTML preview or Markdown image embedding (![img](url)).',
+            files: result
+          }
+        : result
+    );
+
     // content 必须以承载原 response 的 text part 打头（保留全部文件的 filename/fileUrl，
     // 供下一轮压缩与展示使用），图片文件再以 image_url part 追加作为视觉输入。
     const content: ChatCompletionToolMessageContentPart[] = [
-      { type: 'text', text: JSON.stringify(result) },
+      { type: 'text', text: response },
       ...result
         .filter(({ filename }) => isProviderImageFilePath(filename))
         .map<ChatCompletionToolMessageContentPart>(({ fileUrl }) => ({
@@ -89,7 +110,7 @@ export const sandboxGetFileUrlTool = defineTool({
     ];
 
     return {
-      response: JSON.stringify(result),
+      response,
       content
     };
   }

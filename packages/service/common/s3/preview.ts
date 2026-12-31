@@ -1,4 +1,11 @@
 import path from 'node:path';
+import {
+  hostMatchesHttpUrlEndpoint,
+  parseHostHeaderToken,
+  parseHttpUrlEndpoint,
+  type ParsedHostHeader,
+  type ParsedHttpUrlEndpoint
+} from '@fastgpt/global/common/string/url';
 import { serviceEnv } from '../../env';
 import {
   getHeaderValue,
@@ -15,18 +22,6 @@ export type FilePreviewCandidate = {
   filenames?: Array<string | undefined>;
 };
 
-type ParsedUrlEndpoint = {
-  protocol: 'http:' | 'https:';
-  hostname: string;
-  port: string;
-};
-
-type ParsedHostHeader = {
-  hostname: string;
-  port: string;
-};
-
-const SAFE_HOST_HEADER_REGEX = /^[^/\s\\?#@,]+$/;
 const ACTIVE_FILE_EXTENSIONS = new Set([
   '.html',
   '.htm',
@@ -37,60 +32,6 @@ const ACTIVE_FILE_EXTENSIONS = new Set([
   '.xsl',
   '.xslt'
 ]);
-
-const parseUrlEndpoint = (rawUrl?: string): ParsedUrlEndpoint | undefined => {
-  const normalized = rawUrl?.trim();
-  if (!normalized) return undefined;
-
-  try {
-    const parsed = new URL(normalized);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
-
-    return {
-      protocol: parsed.protocol,
-      hostname: parsed.hostname.toLowerCase(),
-      port: parsed.port
-    };
-  } catch {
-    return undefined;
-  }
-};
-
-const parseHostHeader = (rawHost?: string): ParsedHostHeader | undefined => {
-  const trimmed = rawHost?.trim();
-  if (!trimmed || !SAFE_HOST_HEADER_REGEX.test(trimmed) || trimmed.endsWith(':')) {
-    return undefined;
-  }
-
-  try {
-    const parsed = new URL(`http://${trimmed}`);
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.pathname !== '/' ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return undefined;
-    }
-
-    const explicitPort = trimmed.match(/:(\d+)$/)?.[1] ?? '';
-    return {
-      hostname: parsed.hostname.toLowerCase(),
-      port: explicitPort
-    };
-  } catch {
-    return undefined;
-  }
-};
-
-const hostMatchesEndpoint = (candidate: ParsedHostHeader, endpoint: ParsedUrlEndpoint): boolean => {
-  if (candidate.hostname !== endpoint.hostname) return false;
-  if (!candidate.port) return endpoint.port === '';
-
-  const expectedPort = endpoint.port || (endpoint.protocol === 'https:' ? '443' : '80');
-  return candidate.port === expectedPort;
-};
 
 /** 识别浏览器可作为文档打开的内容，兼容多文件名/多 MIME 候选与历史对象。 */
 export const isActiveFilePreview = ({
@@ -142,7 +83,7 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
   if (secFetchSite === 'same-origin') return false;
 
   const instanceConfig = getSystemInstanceConfig();
-  const publicSiteEndpoint = parseUrlEndpoint(instanceConfig.site.publicUrl);
+  const publicSiteEndpoint = parseHttpUrlEndpoint(instanceConfig.site.publicUrl);
   if (!publicSiteEndpoint) return false;
 
   const mainHostnames = new Set<string>([publicSiteEndpoint.hostname]);
@@ -150,18 +91,18 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
     instanceConfig.site.customSharePageDomain,
     instanceConfig.site.customApiDomain
   ]) {
-    const endpoint = parseUrlEndpoint(rawMainUrl);
+    const endpoint = parseHttpUrlEndpoint(rawMainUrl);
     if (endpoint) {
       mainHostnames.add(endpoint.hostname);
     }
   }
 
-  const independentFileEndpoints: ParsedUrlEndpoint[] = [];
+  const independentFileEndpoints: ParsedHttpUrlEndpoint[] = [];
   for (const rawFileUrl of [
     instanceConfig.storage.fileDomain,
     serviceEnv.FILE_DOWNLOAD_PUBLIC_URL_PREFIX
   ]) {
-    const endpoint = parseUrlEndpoint(rawFileUrl);
+    const endpoint = parseHttpUrlEndpoint(rawFileUrl);
     if (endpoint && !mainHostnames.has(endpoint.hostname)) {
       independentFileEndpoints.push(endpoint);
     }
@@ -170,7 +111,7 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
   if (independentFileEndpoints.length === 0) return false;
 
   const rawHost = getHeaderValue(req.headers, 'host');
-  const parsedHost = parseHostHeader(rawHost);
+  const parsedHost = parseHostHeaderToken(rawHost);
   if (!parsedHost || mainHostnames.has(parsedHost.hostname)) return false;
 
   const rawForwardedHost = getHeaderValue(req.headers, 'x-forwarded-host');
@@ -181,7 +122,7 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    const parsedHops = hops.map((hop) => parseHostHeader(hop));
+    const parsedHops = hops.map((hop) => parseHostHeaderToken(hop));
     if (
       parsedHops.length === 0 ||
       parsedHops.some((hop) => !hop || mainHostnames.has(hop.hostname))
@@ -192,7 +133,9 @@ export const isIndependentFileDomainRequest = (req?: RequestWithClientIp): boole
   }
 
   const candidateHost = forwardedHostCandidate ?? parsedHost;
-  return independentFileEndpoints.some((endpoint) => hostMatchesEndpoint(candidateHost, endpoint));
+  return independentFileEndpoints.some((endpoint) =>
+    hostMatchesHttpUrlEndpoint(candidateHost, endpoint)
+  );
 };
 
 /**

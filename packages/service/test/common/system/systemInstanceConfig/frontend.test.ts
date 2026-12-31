@@ -207,6 +207,50 @@ describe('buildSystemFrontendConfig', () => {
       }
     });
     expect(buildSystemFrontendConfig(enabled).show_agent_sandbox).toBe(true);
+    // site.publicUrl 未配置时即使配置了 customApiDomain 或携带跨源 requestOrigins 也必须 fail-closed 降级。
+    expect(buildSystemFrontendConfig(enabled).agentSandboxPreviewEnabled).toBe(false);
+    expect(
+      buildSystemFrontendConfig(enabled, { requestOrigins: ['https://app.example.test'] })
+        .agentSandboxPreviewEnabled
+    ).toBe(false);
+    const customDomainOnly = resolveSystemInstanceConfig({
+      site: { publicUrl: '', customApiDomain: 'https://api.example.test' },
+      subservice: {
+        agentSandbox: {
+          ...enabled.subservice.agentSandbox,
+          proxy: {
+            ...enabled.subservice.agentSandbox.proxy,
+            previewUrl: 'https://app.example.test/sandbox'
+          }
+        }
+      }
+    });
+    expect(buildSystemFrontendConfig(customDomainOnly).agentSandboxPreviewEnabled).toBe(false);
+
+    const configuredSite = resolveSystemInstanceConfig({
+      site: { publicUrl: 'https://app.example.test' },
+      subservice: { agentSandbox: enabled.subservice.agentSandbox }
+    });
+    expect(
+      buildSystemFrontendConfig(configuredSite, { requestOrigins: ['https://app.example.test'] })
+        .agentSandboxPreviewEnabled
+    ).toBe(true);
+    expect(
+      buildSystemFrontendConfig(configuredSite, {
+        requestOrigins: ['https://preview.example.test']
+      }).agentSandboxPreviewEnabled
+    ).toBe(false);
+
+    const noPreview = resolveSystemInstanceConfig({
+      site: { publicUrl: 'https://app.example.test' },
+      subservice: {
+        agentSandbox: {
+          ...enabled.subservice.agentSandbox,
+          proxy: { ...enabled.subservice.agentSandbox.proxy, previewUrl: '' }
+        }
+      }
+    });
+    expect(buildSystemFrontendConfig(noPreview).agentSandboxPreviewEnabled).toBe(false);
   });
 
   it('projects allowMemberEditName only for Pro and pins it to true in Community', () => {

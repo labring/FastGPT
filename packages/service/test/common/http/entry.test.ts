@@ -43,12 +43,15 @@ vi.unmock('@fastgpt/service/common/response');
 vi.unmock('@fastgpt/service/common/logger');
 
 import { createApiEntry, redactRequestUrl } from '@fastgpt/service/common/http/entry';
+import { getCurrentRequestOrigins } from '@fastgpt/service/common/http/requestContext';
 import { isProfiling, profileStage } from '@fastgpt/service/common/profiling';
 import { REQUEST_PROFILE_HEADER } from '@fastgpt/service/common/http/requestProfile';
 import { createApiI18n } from '@fastgpt/service/common/i18n/request';
+import { getCurrentSandboxPreviewMode } from '@fastgpt/service/core/ai/sandbox/application/preview';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { jsonRes } from '@fastgpt/service/common/response';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 describe('redactRequestUrl', () => {
   it('redacts every declared query value while preserving non-sensitive parameters', () => {
@@ -538,4 +541,40 @@ describe('createApiEntry response lifecycle', () => {
       expect(res.json).not.toHaveBeenCalled();
     }
   );
+
+  it('isolates HTTP request origins across concurrent requests in AsyncLocalStorage', async () => {
+    const config = getTestInstanceConfig();
+    const prev = [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl];
+    onTestFinished(() => {
+      [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl] = prev;
+    });
+    config.site.publicUrl = 'https://app.example.com';
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://sandbox.example.com/sub';
+    let entered = 0;
+    const barrier = Promise.withResolvers<void>();
+    const api = createApiEntry({ requestI18n })(async () => {
+      if (++entered === 2) barrier.resolve();
+      await barrier.promise;
+      return { origins: getCurrentRequestOrigins(), mode: getCurrentSandboxPreviewMode() };
+    });
+    const [cross, same] = [createHttpObjects(), createHttpObjects()];
+    cross.req.headers.host = 'app.example.com';
+    Object.assign(same.req.headers, {
+      host: 'internal:3000',
+      'x-forwarded-host': 'sandbox.example.com'
+    });
+    await Promise.all([api(cross.req, cross.res), api(same.req, same.res)]);
+    expect(getCurrentRequestOrigins()).toBeUndefined();
+    expect(cross.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { origins: ['http://app.example.com'], mode: 'preview' } })
+    );
+    expect(same.res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          origins: ['http://internal:3000', 'http://sandbox.example.com'],
+          mode: 'download'
+        }
+      })
+    );
+  });
 });

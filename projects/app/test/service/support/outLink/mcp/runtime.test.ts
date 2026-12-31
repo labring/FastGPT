@@ -1,6 +1,6 @@
 import { createServer, type Server as HttpServer, type RequestListener } from 'node:http';
 import { createRequire } from 'node:module';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -32,6 +32,9 @@ import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
 import { OutLinkMcpStreamableErrorSchema } from '@fastgpt/global/openapi/support/outLink/api';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { getCurrentRequestOrigins } from '@fastgpt/service/common/http/requestContext';
+import { getCurrentSandboxPreviewMode } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
@@ -803,6 +806,56 @@ describe('OutLink single-app MCP runtime', () => {
         }
       }
     );
+
+    it('propagates HTTP request origins via context from outLink MCP and toolCall routes into dispatchWorkFlow', async () => {
+      const config = getTestInstanceConfig();
+      const prev = [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl];
+      onTestFinished(() => {
+        [config.site.publicUrl, config.subservice.agentSandbox.proxy.previewUrl] = prev;
+      });
+      config.site.publicUrl = 'https://app.example.com';
+      config.subservice.agentSandbox.proxy.previewUrl = 'https://outlink-mcp.example.com/sub';
+
+      const observed: Array<{ origins?: readonly string[]; mode: string }> = [];
+      mocks.dispatchWorkFlow.mockImplementation(async () => {
+        observed.push({
+          origins: getCurrentRequestOrigins(),
+          mode: getCurrentSandboxPreviewMode()
+        });
+        return workflowResult;
+      });
+      const client = new Client({ name: 'outlink-origin-test', version: '1' });
+      onTestFinished(() => client.close());
+      await client.connect(
+        createTransport('streamable', { 'x-forwarded-host': 'outlink-mcp.example.com' }),
+        { timeout: 3000 }
+      );
+      await expect(
+        client.callTool(
+          { name: mockOutLink.app.toolName, arguments: { question: 'hello' } },
+          undefined,
+          { timeout: 3000 }
+        )
+      ).resolves.toMatchObject({ isError: false });
+
+      const response = await fetch(
+        new URL('/api/support/outLink/mcp/toolCall', mocks.backend.origin),
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-host': 'app.example.com' },
+          body: JSON.stringify({
+            shareId: mockOutLink.shareId,
+            toolName: mockOutLink.app.toolName,
+            inputs: { question: 'hello' }
+          })
+        }
+      );
+      expect(response.status).toBe(200);
+      expect(observed).toEqual([
+        { origins: expect.arrayContaining(['http://outlink-mcp.example.com']), mode: 'download' },
+        { origins: expect.arrayContaining(['http://app.example.com']), mode: 'preview' }
+      ]);
+    });
 
     it('rejects a client configured to send SSE messages to a different publishing link', async () => {
       const client = new Client({ name: 'outlink-test', version: '1' });

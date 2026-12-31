@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectionMongo } from '../../../../common/mongo';
+import { runWithHttpRequestContext } from '../../../../common/http/requestContext';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import {
   getSystemConfigRuntimeState,
@@ -317,6 +318,33 @@ describe('SystemInstanceConfigManager', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('computes request-scoped agentSandboxPreviewEnabled and version without mutating shared context', () => {
+    const cfg = resolveSystemInstanceConfig({ site: { publicUrl: 'https://app.example.com' } });
+    Object.assign(cfg.subservice.agentSandbox, {
+      enabled: true,
+      proxy: {
+        wsUrl: 'wss://sandbox.example.com/sub',
+        previewUrl: 'https://sandbox.example.com/sub',
+        secret: 'proxy_secret_32_characters_minimum'
+      }
+    });
+    global.systemInstanceConfig = cfg;
+    const baseContext = { ...getSystemConfigRuntimeState().frontendContext };
+
+    const cross = systemInstanceConfig.getClientConfig({
+      requestOrigins: ['https://app.example.com']
+    });
+    const same = runWithHttpRequestContext(
+      { requestOrigins: ['https://sandbox.example.com'] },
+      () => systemInstanceConfig.getClientConfig()
+    );
+    expect(cross.feConfigs.agentSandboxPreviewEnabled).toBe(true);
+    expect(same.feConfigs.agentSandboxPreviewEnabled).toBe(false);
+    expect(same.version).not.toBe(cross.version);
+    expect(systemInstanceConfig.getClientConfig().feConfigs.agentSandboxPreviewEnabled).toBe(true);
+    expect(getSystemConfigRuntimeState().frontendContext).toEqual(baseContext);
   });
 
   it('rejects a failed license source across refreshes without rejecting a newer activation', async () => {

@@ -11,9 +11,28 @@ import { createAskUserAgentTool } from '../../domain/systemTool/ask';
 import { createSetPlanAgentTool, createUpdatePlanAgentTool } from '../../domain/systemTool/plan';
 import { createReadFilesTool } from '../../domain/systemTool/readFile';
 import { createAgentLoopSandboxTools } from '../../domain/systemTool/sandbox';
+import { SANDBOX_GET_FILE_URL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools/getFileUrl';
+import { getCurrentSandboxPreviewMode } from '../../../../sandbox/application/preview';
 import { createDatasetSearchTool } from '../../domain/systemTool/datasetSearch';
 import { createReadToolOutputTool } from '../../domain/systemTool/toolOutput';
 import { AgentUsageModuleName } from '../../domain/usage';
+
+const SANDBOX_DOWNLOAD_URL_TOOL_DESC =
+  '为虚拟机 workspace 中的指定文件返回 2 小时有效期的附件下载链接（强制下载，不可用于网页在线预览或 Markdown 图片内嵌）';
+
+const resolveAgentLoopSandboxTools = () => {
+  const mode = getCurrentSandboxPreviewMode();
+  const tools = createAgentLoopSandboxTools();
+  if (mode === 'disabled') {
+    return tools.filter((tool) => tool.function.name !== SANDBOX_GET_FILE_URL_TOOL_NAME);
+  }
+  if (mode !== 'download') return tools;
+  return tools.map((tool) =>
+    tool.function.name === SANDBOX_GET_FILE_URL_TOOL_NAME
+      ? { ...tool, function: { ...tool.function, description: SANDBOX_DOWNLOAD_URL_TOOL_DESC } }
+      : tool
+  );
+};
 
 /**
  * result.usages 是只读观测汇总，供 workflow 节点输出 token/points 摘要。
@@ -108,7 +127,7 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
           }
         : {}),
       ...(runtime.systemTools?.sandbox?.enabled
-        ? { sandboxTools: createAgentLoopSandboxTools() }
+        ? { sandboxTools: resolveAgentLoopSandboxTools() }
         : {}),
       ...(runtime.systemTools?.readFile?.enabled
         ? {

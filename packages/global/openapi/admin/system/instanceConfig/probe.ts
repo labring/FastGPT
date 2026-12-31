@@ -4,6 +4,7 @@ import { DevApiTagsMap } from '../../../tag';
 import { IntSchema } from '../../../../common/zod';
 import { fallbackEnum, strictEnum } from '../../../../common/zod/enum';
 import { isValidServiceBaseUrl } from '../../../../common/string/url';
+import { isValidWsServiceBaseUrl } from '../../../../core/ai/sandbox/preview';
 
 /* ============================================================================
  * API: 后端探测目标 URL 连通性
@@ -42,7 +43,7 @@ export const isCredentialProbeService = (
 
 export const ProbeConnectionBodySchema = z
   .object({
-    url: z.string().url().meta({
+    url: z.string().trim().url().meta({
       description:
         '待测试的基地址，不含凭据、查询参数或片段；WebSocket 代理使用 WS(S)，其余服务使用 HTTP(S)',
       example: 'http://sandbox:3002'
@@ -78,7 +79,7 @@ export const ProbeConnectionBodySchema = z
     (body) => {
       if (body.service === undefined) return true;
       if (body.service === 'agentSandboxWsProxy') {
-        return /^wss?:/.test(body.url) && isValidServiceBaseUrl(body.url.replace(/^ws/, 'http'));
+        return isValidWsServiceBaseUrl(body.url);
       }
       return isValidServiceBaseUrl(body.url);
     },

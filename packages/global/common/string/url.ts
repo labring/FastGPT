@@ -52,6 +52,123 @@ export const ensureHttpProtocol = (url?: string): string => {
 
 export const stripUrlTrailingSlash = (value?: string) => value?.replace(/\/+$/, '') || '';
 
+export type ParsedHttpUrlEndpoint = {
+  protocol: 'http:' | 'https:';
+  hostname: string;
+  port: string;
+  origin: string;
+};
+
+export type ParsedHostHeader = {
+  hostname: string;
+  port: string;
+};
+
+const MAX_HOST_HEADER_LEN = 300;
+const MAX_FORWARDED_HOST_TAIL_HOPS = 15;
+const BAD_HOST_HEADER_RE = /[/?#@,\s\\\u0000-\u001f\u007f]/;
+
+/** 归一化主机名（小写、剥离 IPv6 方括号与 FQDN 尾点），供同源/跨源主机比对复用。 */
+const normalizeHostname = (hostname: string): string =>
+  hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+
+/** 解析合法 HTTP(S) URL 的协议、归一化主机名、显式端口与 origin。 */
+export const parseHttpUrlEndpoint = (rawUrl?: string): ParsedHttpUrlEndpoint | undefined => {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) return undefined;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.origin || parsed.origin === 'null') return undefined;
+    const hostname = normalizeHostname(parsed.hostname);
+    if (!hostname) return undefined;
+
+    return {
+      protocol: parsed.protocol,
+      hostname,
+      port: parsed.port,
+      origin: parsed.origin
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+/** 解析单个 HTTP Host 头段（`host[:port]`），拒绝路径/凭据/逗号/控制字符并规范化显式端口。 */
+export const parseHostHeaderToken = (rawHost?: string): ParsedHostHeader | undefined => {
+  const trimmed = typeof rawHost === 'string' ? rawHost.trim() : '';
+  if (
+    !trimmed ||
+    trimmed.length > MAX_HOST_HEADER_LEN ||
+    trimmed.endsWith(':') ||
+    BAD_HOST_HEADER_RE.test(trimmed)
+  ) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return undefined;
+    }
+
+    const hostname = normalizeHostname(parsed.hostname);
+    if (!hostname) return undefined;
+    return {
+      hostname,
+      port: parsed.port || (/:(\d+)$/.test(trimmed) ? '80' : '')
+    };
+  } catch {
+    return undefined;
+  }
+};
+
+/** 判断已解析的 Host 头与 HTTP(S) URL 端点是否命中同一主机及有效端口。 */
+export const hostMatchesHttpUrlEndpoint = (
+  candidate: ParsedHostHeader,
+  endpoint: ParsedHttpUrlEndpoint
+): boolean => {
+  if (candidate.hostname !== endpoint.hostname) return false;
+  if (!candidate.port) return endpoint.port === '';
+
+  const expectedPort = endpoint.port || (endpoint.protocol === 'https:' ? '443' : '80');
+  return candidate.port === expectedPort;
+};
+
+/** 从 HTTP 请求头提取候选站点源（Origin、首跳 Host 与 X-Forwarded-Host 首跳及末 15 跳）。 */
+export const extractRequestOrigins = (
+  headers?: Record<string, string | string[] | undefined>
+): string[] => {
+  if (!headers) return [];
+  const read = (key: string) =>
+    (Array.isArray(headers[key]) ? headers[key] : headers[key] ? [headers[key]] : [])
+      .flatMap((value) => value.split(','))
+      .map((value) => value.trim())
+      .filter(Boolean);
+  const out = new Set<string>();
+  const originEndpoint = parseHttpUrlEndpoint(read('origin')[0]);
+  if (originEndpoint) out.add(originEndpoint.origin);
+  const forwarded = read('x-forwarded-host');
+  const tail = forwarded.length
+    ? [forwarded[0], ...forwarded.slice(-MAX_FORWARDED_HOST_TAIL_HOPS)]
+    : [];
+  for (const host of [...read('host').slice(0, 1), ...tail]) {
+    if (parseHostHeaderToken(host)) out.add(`http://${host.toLowerCase()}`);
+  }
+  return [...out];
+};
+
 const ALLOWED_PROTOCOLS = new Set(['http', 'https', 'mailto', 'tel', 'cite', 'quote']);
 
 /**

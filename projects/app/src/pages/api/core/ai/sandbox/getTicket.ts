@@ -32,7 +32,7 @@ async function handler(
   if (!proxyUrl) {
     throw new ApiHttpError(500, 'Agent Sandbox WebSocket proxy URL is not configured');
   }
-  const wsUrl = new URL(proxyUrl);
+  const wsUrl = new URL(proxyUrl.trim());
   const {
     customUid,
     authProxy,
@@ -90,6 +90,7 @@ async function handler(
 
   // 使用配置中的公开代理地址，保留部署路径前缀；Ticket 与请求通道绑定。
   wsUrl.pathname = `${wsUrl.pathname.replace(/\/+$/, '')}/${channel}`;
+  wsUrl.search = '';
   wsUrl.hash = '';
   wsUrl.searchParams.set('ticket', ticket);
 

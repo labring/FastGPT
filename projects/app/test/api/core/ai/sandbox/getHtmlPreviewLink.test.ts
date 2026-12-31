@@ -1,6 +1,7 @@
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   authSandboxRuntimeSession: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', async (importOri
 }));
 
 import apiHandler from '@/pages/api/core/ai/sandbox/getHtmlPreviewLink';
+import { runWithHttpRequestContext } from '@fastgpt/service/common/http/requestContext';
 import { SandboxPreviewSessionLimitError } from '@fastgpt/service/core/ai/sandbox/application/preview';
 
 const handler = apiHandler as (
@@ -53,8 +55,14 @@ const createReq = (filePath = 'dist/index.html') =>
   }) as any;
 
 describe('sandbox getHtmlPreviewLink API', () => {
+  const originalPublicUrl = getTestInstanceConfig().site.publicUrl;
+  const originalPreviewUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
+      'https://agent-proxy.example.com/sandbox';
     mocks.authSandboxRuntimeSession.mockResolvedValue({
       uid: 'user-1',
       sourceType: ChatSourceTypeEnum.app,
@@ -87,6 +95,11 @@ describe('sandbox getHtmlPreviewLink API', () => {
     mocks.createSandboxPreviewFileUrl.mockResolvedValue(
       'https://agent-proxy.example.com/preview/a12345678901234567890123/dist/index.html'
     );
+  });
+
+  afterEach(() => {
+    getTestInstanceConfig().site.publicUrl = originalPublicUrl;
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = originalPreviewUrl;
   });
 
   it('returns a direct proxy URL without reading or uploading the HTML file', async () => {
@@ -225,5 +238,25 @@ describe('sandbox getHtmlPreviewLink API', () => {
       statusCode: 429,
       message: 'Too many active preview links for this sandbox'
     });
+  });
+
+  it('fails fast with 400 before waking sandbox or writing Redis in disabled/download modes', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = '';
+    await expect(handler(createReq())).rejects.toMatchObject({ statusCode: 400 });
+
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
+      'https://app.example.com/sandbox';
+    await expect(handler(createReq())).rejects.toMatchObject({ statusCode: 400 });
+
+    getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl =
+      'https://agent-proxy.example.com/sandbox';
+    await expect(
+      runWithHttpRequestContext({ requestOrigins: ['http://agent-proxy.example.com'] }, () =>
+        handler(createReq())
+      )
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+    expect(mocks.createSandboxPreviewFileUrl).not.toHaveBeenCalled();
   });
 });

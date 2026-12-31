@@ -44,6 +44,7 @@ import type {
   HistoricalChatItemType
 } from '@fastgpt/global/core/chat/type';
 import { concatHistories } from '@fastgpt/global/core/chat/utils';
+import { runWithHttpRequestContext } from '../../../common/http/requestContext';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { processError } from '../../../common/response';
 import {
@@ -826,7 +827,14 @@ export const runRealtimeWorkerLifecycle = async ({
   /** 可选覆盖交接入队回执丢失时的任务存在性探测（单测可注入桩函数）。 */
   hasHandoffJob?: (params: { runId: string; epoch: number }) => Promise<boolean>;
 }): Promise<void> => {
-  return runWithTraceCarrier(input.requestContext, async () => {
+  const restoredRequestOrigins =
+    input.requestContext.requestOrigins ??
+    (input.requestContext.requestOrigin ? [input.requestContext.requestOrigin] : undefined);
+  const runWithContext = <T>(fn: () => T) =>
+    runWithTraceCarrier(input.requestContext, () =>
+      runWithHttpRequestContext({ requestOrigins: restoredRequestOrigins }, fn)
+    );
+  return runWithContext(async () => {
     const leaseLostController = new AbortController();
     const isLeaseLost = () =>
       leaseLostController.signal.aborted || Boolean(leaseLostSignal?.aborted);

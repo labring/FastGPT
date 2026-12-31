@@ -2,7 +2,7 @@ import { validateHeaderValue } from 'node:http';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import jwt from 'jsonwebtoken';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   authAgentSandboxProxy: vi.fn(),
@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   exec: vi.fn(),
   getEndpoint: vi.fn(),
   getSandboxClient: vi.fn(),
+  loggerDebug: vi.fn(),
+  loggerInfo: vi.fn(),
   loggerError: vi.fn(),
+  nextApiOptions: new Map<string, unknown>(),
   readFiles: vi.fn(),
   resolveSandboxPreviewSession: vi.fn()
 }));
@@ -23,8 +26,8 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
     ...actual,
     getLogger: () => ({
       log: vi.fn(),
-      debug: vi.fn(),
-      info: vi.fn(),
+      debug: mocks.loggerDebug,
+      info: mocks.loggerInfo,
       warn: vi.fn(),
       error: mocks.loggerError
     })
@@ -32,7 +35,10 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
 });
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: vi.fn((handler) => handler)
+  NextAPI: vi.fn((handler, options) => {
+    mocks.nextApiOptions.set('opts', options);
+    return handler;
+  })
 }));
 
 vi.mock('@/service/core/sandbox/auth', () => ({
@@ -425,5 +431,83 @@ describe('sandbox verifyTicket API', () => {
       'Failed to read IDE Agent password'
     );
     expect(mocks.readFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('computes fail-closed downloadOnly for preview sessions and omits it for WS tickets', async () => {
+    const config = getTestInstanceConfig();
+    const prev = [
+      config.site.publicUrl,
+      config.site.customApiDomain,
+      config.subservice.agentSandbox.proxy.previewUrl
+    ] as const;
+    onTestFinished(() => {
+      [
+        config.site.publicUrl,
+        config.site.customApiDomain,
+        config.subservice.agentSandbox.proxy.previewUrl
+      ] = prev;
+    });
+    config.site.publicUrl = 'https://app.example.com';
+    config.site.customApiDomain = '';
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://preview.example.com:8443/sandbox';
+
+    expect((await handler(createReq(createTicket('fs')))).downloadOnly).toBeUndefined();
+    const callPreview = (inboundHost?: string | string[]) => {
+      const req = createPreviewReq();
+      if (inboundHost !== undefined) req.headers['x-proxy-request-host'] = inboundHost;
+      return handler(req);
+    };
+
+    await expect(callPreview('preview.example.com:8443')).resolves.toMatchObject({
+      downloadOnly: false
+    });
+    mocks.resolveSandboxPreviewSession.mockResolvedValueOnce({
+      ...previewContext,
+      downloadOnly: true
+    });
+    await expect(callPreview('preview.example.com:8443')).resolves.toMatchObject({
+      downloadOnly: true
+    });
+    for (const badHost of [
+      undefined,
+      'app.example.com',
+      'preview.example.com',
+      'app.example.com, preview.example.com:8443',
+      ['app.example.com', 'preview.example.com:8443']
+    ]) {
+      await expect(callPreview(badHost)).resolves.toMatchObject({ downloadOnly: true });
+    }
+    config.site.publicUrl = 'https://preview.example.com';
+    await expect(callPreview('preview.example.com:8443')).resolves.toMatchObject({
+      downloadOnly: true
+    });
+    config.site.publicUrl = '';
+    config.site.customApiDomain = 'https://api.example.com';
+    config.subservice.agentSandbox.proxy.previewUrl = 'https://app.example.com/sandbox';
+    await expect(callPreview('app.example.com')).resolves.toMatchObject({ downloadOnly: true });
+  });
+
+  it('configures NextAPI to redact ticket query parameter from logs (R5)', async () => {
+    expect(mocks.nextApiOptions.get('opts')).toEqual({ redactQueryParams: ['ticket'] });
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const { apiI18n } = await import('@/service/middleware/i18n');
+    const wrapped = createApiEntry<NextApiRequest, NextApiResponse>({
+      requestI18n: apiI18n,
+      redactQueryParams: ['ticket']
+    })(apiHandler);
+    const ticket = createTicket('fs');
+    const ctx = createNextHttpContext({
+      method: 'GET',
+      url: `/api/core/ai/sandbox/verifyTicket?ticket=${ticket}&forceRefresh=false`,
+      query: { ticket, forceRefresh: 'false' }
+    });
+    await wrapped(ctx.req, ctx.res);
+    const logged = JSON.stringify([
+      ...mocks.loggerDebug.mock.calls,
+      ...mocks.loggerInfo.mock.calls,
+      ...mocks.loggerError.mock.calls
+    ]);
+    expect(logged).not.toContain(ticket);
+    expect(logged).toContain('ticket=REDACTED');
   });
 });

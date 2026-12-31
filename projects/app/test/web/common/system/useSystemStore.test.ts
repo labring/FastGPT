@@ -65,7 +65,7 @@ describe('initStaticData through the real initialization pipeline', () => {
     mocks.referer = 'https://app.example.com/login';
     global.systemInitBufferId = 'config-1';
     global.systemVersion = '4.17.3';
-    serviceEnv.PRO_URL = 'https://pro.example.com';
+    Reflect.set(serviceEnv, 'PRO_URL', 'https://pro.example.com');
     setTestLicenseActive(true);
     const snapshot = getSystemInstanceConfig();
     snapshot.site.name = 'Custom FastGPT';
@@ -122,13 +122,14 @@ describe('initStaticData through the real initialization pipeline', () => {
 
   afterAll(() => {
     global.getSsoConfiguredHandler = originalSsoHandler;
-    serviceEnv.PRO_URL = originalProUrl;
+    Reflect.set(serviceEnv, 'PRO_URL', originalProUrl);
     useSystemStore.setState(initialState, true);
     vi.unstubAllGlobals();
   });
 
   it('replaces legacy data, retains cache hits and refreshes chat configuration and persistence on login/logout', async () => {
-    useSystemStore.setState({ initDataBufferId: 'unAuth_config-1', feConfigs: global.feConfigs });
+    const { sso: _sso, ...legacyFeConfigs } = global.feConfigs;
+    useSystemStore.setState({ initDataBufferId: 'unAuth_config-1', feConfigs: legacyFeConfigs });
 
     // 旧缓存必须被整体替换，返回值、Store 和持久化中都不能残留旧私有字段。
     const { feConfigs: publicConfig } = await clientInitData();
@@ -138,7 +139,7 @@ describe('initStaticData through the real initialization pipeline', () => {
     expect(publicConfig.limit).toEqual({ uploadFileMaxAmount: 7, uploadFileMaxSize: 32 });
     expect(publicConfig.limit?.uploadFileMaxSize).toBe(32);
     expect(useSystemStore.getState().feConfigs).toEqual(publicConfig);
-    expect(useSystemStore.getState().initDataBufferId).toBe(`unAuth_v13_sso_0_${configVersion}`);
+    expect(useSystemStore.getState().initDataBufferId).toBe(`unAuth_v14_sso_0_${configVersion}`);
     expect(JSON.parse(storage.get('globalStore')!).state.feConfigs).toEqual(publicConfig);
 
     const cached = await clientInitData();
@@ -171,15 +172,15 @@ describe('initStaticData through the real initialization pipeline', () => {
     const anonymous = await clientInitData();
     expect(anonymous.feConfigs).toEqual(publicConfig);
     expect(useSystemStore.getState().feConfigs).toEqual(publicConfig);
-    expect(useSystemStore.getState().initDataBufferId).toBe(`unAuth_v13_sso_0_${configVersion}`);
+    expect(useSystemStore.getState().initDataBufferId).toBe(`unAuth_v14_sso_0_${configVersion}`);
     expect(useSystemStore.getState().systemVersion).toBe('4.17.3');
     expect(JSON.parse(storage.get('globalStore')!).state.feConfigs).toEqual(publicConfig);
 
     expect(mocks.GET.mock.calls).toEqual(
       [
         'unAuth_config-1',
-        `unAuth_v13_sso_0_${configVersion}`,
-        `unAuth_v13_sso_0_${configVersion}`,
+        `unAuth_v14_sso_0_${configVersion}`,
+        `unAuth_v14_sso_0_${configVersion}`,
         configVersion,
         configVersion
       ].map((bufferId) => [{ url: '/common/system/getInitData', params: { bufferId } }])

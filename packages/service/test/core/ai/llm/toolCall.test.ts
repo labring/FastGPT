@@ -799,7 +799,7 @@ describe('promptToolCallMessageRewrite function tests', () => {
               {
                 type: 'image_url',
                 image_url: {
-                  url: 'https://sandbox-preview.example.com/preview/sandbox-1/session-1/a.png'
+                  url: 'https://sandbox-preview.example.com/preview/a12345678901234567890123/session-1/a.png'
                 }
               }
             ]
