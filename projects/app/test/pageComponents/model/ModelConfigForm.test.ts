@@ -157,14 +157,38 @@ const render = async ({
   return container.querySelector<HTMLInputElement>('input[name="pricing.unitPrice"]')!;
 };
 
-const fillAndBlur = async (field: HTMLInputElement, value: string) => {
+const fill = async (field: HTMLInputElement, value: string) => {
   await act(async () => {
     field.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+};
+
+const fillAndBlur = async (field: HTMLInputElement, value: string) => {
+  await fill(field, value);
   await act(async () => field.blur());
 };
+
+it.each([
+  ['maxToken', '500', '1000'],
+  ['batchSize', '0', '1'],
+  ['maxBatchToken', '1.5', '2']
+])('重排 %s 未失焦提交也拦截非法值，修正后允许保存', async (name, invalid, valid) => {
+  await render({ type: ModelTypeEnum.rerank });
+  const input = container.querySelector<HTMLInputElement>(`input[name="config.${name}"]`)!;
+  const submit = () => act(async () => container.querySelector('form')!.requestSubmit());
+  await fill(input, invalid);
+  expect(document.activeElement).toBe(input);
+  await submit();
+  expect(save).not.toHaveBeenCalled();
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+
+  await fill(input, valid);
+  await submit();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save.mock.calls[0][0].config).toMatchObject({ [name]: Number(valid) });
+});
 
 it('重排表单先显示两项单次限制，保留旧单条值且三项都能清空', async () => {
   await render({ type: ModelTypeEnum.rerank });

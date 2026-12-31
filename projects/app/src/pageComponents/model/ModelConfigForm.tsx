@@ -180,10 +180,19 @@ const RerankLimitField = ({
   min?: number;
 }) => {
   const { t } = useSafeTranslation();
-  const { field } = useController({ control, name });
+  const { field, fieldState } = useController({
+    control,
+    name,
+    // 回车提交时输入框可能尚未失焦，不能只依赖数字控件的范围修正。
+    rules: {
+      validate: (value) =>
+        value === undefined || Number.isNaN(value) || (Number.isSafeInteger(value) && value >= min)
+    }
+  });
   return (
     <Field label={label} tip={tip}>
       <MyNumberInput
+        isInvalid={fieldState.invalid}
         {...NumberInputStyles}
         inputFieldProps={{ ...NumberInputStyles.inputFieldProps, name, 'aria-label': label }}
         placeholder={t('common:Unlimited')}
