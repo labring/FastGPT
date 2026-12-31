@@ -23,9 +23,8 @@ concurrency:
       (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '/preview') &&
-        !startsWith(github.event.comment.body, '/preview push') &&
-        !startsWith(github.event.comment.body, '/preview/') &&
+        github.event.comment.user.type != 'Bot' &&
+        github.event.comment.body == '/preview' &&
         format('preview-fastgpt-build-{0}', github.event.issue.number)) ||
       format('preview-fastgpt-build-noop-{0}', github.run_id)
     }}
@@ -45,9 +44,8 @@ jobs:
       (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         contains(fromJSON('["MEMBER", "COLLABORATOR", "OWNER"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '/preview') &&
-        !startsWith(github.event.comment.body, '/preview push') &&
-        !startsWith(github.event.comment.body, '/preview/'))
+        github.event.comment.user.type != 'Bot' &&
+        github.event.comment.body == '/preview')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -127,7 +125,7 @@ jobs:
                 comment_id: comment.id
               });
               if (!liveComment.issue_url?.endsWith(`/issues/${issue.number}`) ||
-                  liveComment.body?.trim() !== '/preview' ||
+                  liveComment.body !== '/preview' ||
                   liveComment.user?.type === 'Bot' ||
                   !trustedAssociations.has(liveComment.author_association)) {
                 core.info('Comment is not an authorized /preview command; skipping preview build.');
@@ -213,134 +211,81 @@ jobs:
 
             const headSha = pr.head.sha;
             const publishedImages = new Set();
-            const existingArtifactImages = new Set();
+            const comments = images.length ? await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: pullNumber, per_page: 100
+            }) : [];
+            for (const { image } of images) {
+              if (comments.some((item) =>
+                item.user?.login === 'github-actions[bot]' &&
+                item.body?.includes(`<!-- fastgpt-preview-${image} -->`) &&
+                item.body.includes(`ghcr.io/${context.repo.owner}/fastgpt-pr:${image}_${headSha}`)
+              )) publishedImages.add(image);
+            }
 
-            if (images.length > 0) {
-              const comments = await github.paginate(github.rest.issues.listComments, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: pullNumber,
-                per_page: 100
+            // 按镜像选择来源。已发布的无需处理，未发布的复用同提交产物，缺失的由本次运行构建。
+            const pending = images.filter(({ image }) => !publishedImages.has(image));
+            const sources = new Map();
+            const metaName = `preview-build-meta-${pullNumber}-${headSha}`;
+            const collect = async (run) => {
+              if (run.id === context.runId || run.conclusion !== 'success') return;
+              if (run.event === 'pull_request') {
+                if (run.head_sha !== headSha || run.head_branch !== pr.head.ref ||
+                    run.head_repository?.id !== pr.head.repo.id) return;
+              } else if (run.event !== 'issue_comment' || run.head_branch !== context.payload.repository.default_branch ||
+                         run.path !== '.github/workflows/preview-fastgpt-build.yml') return;
+              const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+                ...context.repo, run_id: run.id, per_page: 100
               });
-              for (const img of images) {
-                const marker = `<!-- fastgpt-preview-${img.image} -->`;
-                const expectedRef = `ghcr.io/${context.repo.owner}/fastgpt-pr:${img.image}_${headSha}`;
-                const alreadyPublished = comments.some(
-                  (item) =>
-                    item.user?.login === 'github-actions[bot]' &&
-                    item.body?.includes(marker) &&
-                    item.body?.includes(expectedRef)
-                );
-                if (alreadyPublished) {
-                  publishedImages.add(img.image);
-                }
+              const names = new Set(artifacts.filter((item) => !item.expired).map((item) => item.name));
+              if (run.event === 'issue_comment' && !names.has(metaName)) return;
+              for (const { image } of pending) {
+                if (!sources.has(image) && names.has(`preview-${image}-image`)) sources.set(image, run.id);
               }
+            };
 
-              const remaining = images.filter((img) => !publishedImages.has(img.image));
-              if (remaining.length > 0) {
-                try {
-                  const matchedRunIds = new Set();
-                  const { data: prRuns } = await github.rest.actions.listWorkflowRuns({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    workflow_id: 'preview-fastgpt-build.yml',
-                    event: 'pull_request',
-                    head_sha: headSha,
-                    status: 'success',
-                    per_page: 20
+            if (pending.length) {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+                ...context.repo, workflow_id: 'preview-fastgpt-build.yml',
+                event: 'pull_request', head_sha: headSha, status: 'success', per_page: 100
+              });
+              for (const run of runs) {
+                if (sources.size === pending.length) break;
+                await collect(run);
+              }
+              // 评论运行的 head_sha 是默认分支。按 PR 和提交查元数据，不受其他 PR 评论数量影响。
+              if (sources.size < pending.length) {
+                const metadata = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+                  ...context.repo, name: metaName, per_page: 100
+                });
+                for (const item of metadata) {
+                  if (sources.size === pending.length) break;
+                  if (item.expired || item.name !== metaName || !item.workflow_run?.id) continue;
+                  const { data: run } = await github.rest.actions.getWorkflowRun({
+                    ...context.repo, run_id: item.workflow_run.id
                   });
-                  for (const run of prRuns.workflow_runs || []) {
-                    if (run.id === context.runId) continue;
-                    if (run.head_sha === headSha &&
-                        run.head_branch === pr.head.ref &&
-                        run.head_repository?.id === pr.head.repo.id) {
-                      matchedRunIds.add(run.id);
-                    }
-                  }
-
-                  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
-                  const expectedMetaName = `preview-build-meta-${pullNumber}-${headSha}`;
-                  const { data: commentRuns } = await github.rest.actions.listWorkflowRuns({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    workflow_id: 'preview-fastgpt-build.yml',
-                    event: 'issue_comment',
-                    status: 'success',
-                    per_page: 20
-                  });
-                  for (const run of commentRuns.workflow_runs || []) {
-                    if (run.id === context.runId) continue;
-                    if (Date.parse(run.created_at) < cutoffMs) continue;
-                    const { data: runArtifacts } = await github.rest.actions.listWorkflowRunArtifacts({
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      run_id: run.id,
-                      per_page: 100
-                    });
-                    const activeNames = new Set(
-                      (runArtifacts.artifacts || [])
-                        .filter((artifact) => !artifact.expired)
-                        .map((artifact) => artifact.name)
-                    );
-                    if (!activeNames.has(expectedMetaName)) continue;
-                    for (const img of remaining) {
-                      if (activeNames.has(`preview-${img.image}-image`)) {
-                        existingArtifactImages.add(img.image);
-                      }
-                    }
-                  }
-
-                  for (const runId of matchedRunIds) {
-                    const { data: runArtifacts } = await github.rest.actions.listWorkflowRunArtifacts({
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      run_id: runId,
-                      per_page: 100
-                    });
-                    const activeNames = new Set(
-                      (runArtifacts.artifacts || [])
-                        .filter((artifact) => !artifact.expired)
-                        .map((artifact) => artifact.name)
-                    );
-                    for (const img of remaining) {
-                      if (activeNames.has(`preview-${img.image}-image`)) {
-                        existingArtifactImages.add(img.image);
-                      }
-                    }
-                  }
-                } catch (error) {
-                  core.warning(`Unable to check previous preview build runs for deduplication: ${error.message}`);
+                  if (run.event === 'issue_comment') await collect(run);
                 }
               }
             }
 
-            const imagesToBuild = images.filter(
-              (img) => !publishedImages.has(img.image) && !existingArtifactImages.has(img.image)
-            );
-
-            if (publishedImages.size > 0) {
-              core.info(`Skipping already published preview images for ${headSha}: ${Array.from(publishedImages).join(', ')}`);
-            }
-            if (existingArtifactImages.size > 0) {
-              core.info(`Skipping preview images with existing build artifacts for ${headSha}: ${Array.from(existingArtifactImages).join(', ')}`);
-            }
-
-            const matrix = imagesToBuild.length > 0
-              ? { include: imagesToBuild }
-              : { include: [{ image: 'noop', image_name: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop' }] };
-
-            if (imagesToBuild.length > 0 && context.eventName === 'issue_comment') {
+            const imagesToBuild = pending.filter(({ image }) => !sources.has(image));
+            const matrix = imagesToBuild.length ? { include: imagesToBuild } : JSON.parse(noopMatrix);
+            // 即使全部复用，也要让本次命令在构建队列之后触发发布。
+            if (triggerCommentId && pending.length) {
+              for (const { image } of imagesToBuild) sources.set(image, context.runId);
               fs.writeFileSync(
                 path.join(process.env.RUNNER_TEMP_DIR, 'preview-build-meta.json'),
                 JSON.stringify({
                   event: 'issue_comment',
                   pr_number: pr.number,
-                  head_sha: pr.head.sha,
+                  head_sha: headSha,
                   head_ref: pr.head.ref,
                   head_repo_id: pr.head.repo.id,
-                  trigger_comment_id: triggerCommentId
+                  trigger_comment_id: triggerCommentId,
+                  sources: Object.fromEntries(sources)
                 })
               );
+              core.setOutput('has_plan', 'true');
             }
 
             core.info(`Preview images selected to build: ${imagesToBuild.map((image) => image.image).join(', ') || 'none'}`);
@@ -352,7 +297,7 @@ jobs:
 
       # 元数据产物在检出 PR 代码前由可信步骤固化，供 workflow_run 阶段的发布任务复核。
       - name: Upload preview build metadata
-        if: github.event_name == 'issue_comment' && steps.preview_matrix.outputs.should_build == 'true'
+        if: steps.preview_matrix.outputs.has_plan == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: preview-build-meta-${{ steps.preview_matrix.outputs.pr_number }}-${{ steps.preview_matrix.outputs.head_sha }}

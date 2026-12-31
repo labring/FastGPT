@@ -9,11 +9,7 @@ on:
       - '**/*.cts'
       - '!deploy/**'
       - '!document/**'
-      - 'packages/dal/**'
-      - 'packages/global/**'
-      - 'packages/service/**'
-      - 'packages/web/**'
-      - 'packages/workflow-core/**'
+      - 'packages/**'
       - 'cli/**'
       - 'projects/app/**'
       - 'sdk/**'
@@ -34,6 +30,9 @@ on:
       - 'lint-staged.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
+      - '.github/workflows/preview-fastgpt-build.yml'
+      - '.github/workflows/preview-fastgpt-push.yml'
+      - '.github/workflows/preview-pro.yml'
   workflow_dispatch:
     inputs:
       mode:

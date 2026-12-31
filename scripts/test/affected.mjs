@@ -299,11 +299,24 @@ const isSetupHarnessFile = (filePath) =>
   matchesPrefix(filePath, 'packages/dal/db/testing') ||
   matchesPrefix(filePath, 'packages/dal/testing');
 
+const PREVIEW_WORKFLOWS = [
+  '.github/workflows/preview-fastgpt-build.yml',
+  '.github/workflows/preview-fastgpt-push.yml',
+  '.github/workflows/preview-pro.yml',
+  '.github/workflows/test-fastgpt.yaml',
+  '.forgejo/workflows/test-fastgpt.yaml'
+];
+
 /**
  * 显式声明通过 `fs.readFile*` / `readdir*` 扫描源码或静态资产的非 import 依赖测试。
  * 与 `test/scripts/affected.test.ts` 的自检联动，避免新增架构守卫测试时静默漏测。
  */
 export const IMPLICIT_DEPENDENCY_RULES = [
+  {
+    id: 'preview-workflows',
+    tests: ['test/scripts/preview.test.ts'],
+    match: (file) => PREVIEW_WORKFLOWS.includes(file)
+  },
   {
     id: 'dal-schema-drift-guard',
     tests: ['packages/dal/test/db/schema-drift-guard.test.ts'],
@@ -694,6 +707,7 @@ const SCOPE_EXTRA_CHECK_RULES = {
 };
 
 const PLANNER_GUARD_PREFIXES = [
+  ...PREVIEW_WORKFLOWS,
   'scripts/test',
   'test/scripts',
   'test/testRunner.test.ts',
