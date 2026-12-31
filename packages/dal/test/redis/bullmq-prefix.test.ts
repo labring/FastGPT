@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import { RedisRuntime, type RedisClient } from '../../redis/runtime';
+import Redis from 'ioredis';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RedisClient } from '../../redis/types';
+import { RedisRuntime } from '../../redis/runtime/connection';
 import { getBullMQPrefix } from '../../redis/bullmq/options';
+import { RedisBullMQRuntime } from '../../redis/bullmq/runtime';
 
 const { queueCtorMock, workerCtorMock } = vi.hoisted(() => ({
   queueCtorMock: vi.fn(),
@@ -29,46 +32,57 @@ vi.mock('bullmq', async () => {
   return { Queue: MockQueue, Worker: MockWorker };
 });
 
-import { BullMQQueueManager } from '../../redis/bullmq/queue-manager';
-import { BullMQWorkerManager } from '../../redis/bullmq/worker-manager';
-
-const createRuntimeMock = () => {
-  const runtime = new RedisRuntime({ redisUrl: 'redis://localhost' });
-  const stubClient: Pick<RedisClient, never> = {};
-  vi.spyOn(runtime, 'createQueueConnection').mockReturnValue(stubClient as RedisClient);
-  vi.spyOn(runtime, 'createWorkerConnection').mockReturnValue(stubClient as RedisClient);
-  return runtime;
-};
-
 const silentLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
+/** 惰性连接的真实 ioredis 客户端：满足连接契约，测试结束统一断开。 */
+const createdClients: Redis[] = [];
+const createLazyClient = (): RedisClient => {
+  const client = new Redis({ lazyConnect: true });
+  createdClients.push(client);
+  return client;
+};
+
+/** 走生产入口 RedisBullMQRuntime：队列前缀由运行时统一解析后传给管理器。 */
+const createBullMQRuntime = () => {
+  const redisRuntime = new RedisRuntime({ redisUrl: 'redis://localhost' });
+  vi.spyOn(redisRuntime, 'createQueueConnection').mockImplementation(createLazyClient);
+  vi.spyOn(redisRuntime, 'createWorkerConnection').mockImplementation(createLazyClient);
+  vi.spyOn(redisRuntime, 'releaseConnection').mockResolvedValue(undefined);
+
+  return new RedisBullMQRuntime({
+    redisRuntime,
+    logger: silentLogger,
+    closeTimeoutMs: 1000
+  });
+};
+
 describe('BullMQ optional queue prefix', () => {
-  it('normalizes BULLMQ_QUEUE_PREFIX values', () => {
-    expect(getBullMQPrefix(undefined)).toBeUndefined();
-    expect(getBullMQPrefix('   ')).toBeUndefined();
-    expect(getBullMQPrefix(' bull_local ')).toBe('bull_local');
+  afterEach(async () => {
+    // 恢复宿主环境变量：用例内的缺省/空白/有效值不能影响其他用例。
+    vi.unstubAllEnvs();
+    await Promise.all(createdClients.splice(0).map((client) => client.disconnect()));
   });
 
-  it('passes configured prefix to both Queue and Worker and honors explicit override', async () => {
+  it('normalizes BULLMQ_QUEUE_PREFIX values', () => {
+    vi.stubEnv('BULLMQ_QUEUE_PREFIX', undefined);
+    expect(getBullMQPrefix()).toBeUndefined();
+
+    vi.stubEnv('BULLMQ_QUEUE_PREFIX', '   ');
+    expect(getBullMQPrefix()).toBeUndefined();
+
+    vi.stubEnv('BULLMQ_QUEUE_PREFIX', ' bull_local ');
+    expect(getBullMQPrefix()).toBe('bull_local');
+  });
+
+  it('passes the configured prefix to both Queue and Worker and honors explicit override', async () => {
+    vi.stubEnv('BULLMQ_QUEUE_PREFIX', 'bull_local_e2e_test');
     queueCtorMock.mockClear();
     workerCtorMock.mockClear();
-    const queueManager = new BullMQQueueManager({
-      redisRuntime: createRuntimeMock(),
-      logger: silentLogger,
-      closeTimeoutMs: 1000,
-      queuePrefix: 'bull_local_e2e_test'
-    });
-    const workerManager = new BullMQWorkerManager({
-      redisRuntime: createRuntimeMock(),
-      logger: silentLogger,
-      closeTimeoutMs: 1000,
-      workerLifecycle: { restartOnClose: false, resumeOnPause: false, restartDelayMs: 100 },
-      getState: () => 'running',
-      queuePrefix: 'bull_local_e2e_test'
-    });
+
+    const bullMQRuntime = createBullMQRuntime();
     try {
-      queueManager.getQueue('workflowRealtime');
-      workerManager.getWorker('workflowRealtime', async () => null);
+      bullMQRuntime.getQueue('workflowRealtime');
+      bullMQRuntime.getWorker('workflowRealtime', async () => null);
 
       expect(queueCtorMock).toHaveBeenCalledWith(
         'workflowRealtime',
@@ -79,30 +93,27 @@ describe('BullMQ optional queue prefix', () => {
         expect.objectContaining({ prefix: 'bull_local_e2e_test' })
       );
 
-      queueManager.getQueue('explicitQueue', { prefix: 'custom_explicit' });
+      bullMQRuntime.getQueue('explicitQueue', { prefix: 'custom_explicit' });
       expect(queueCtorMock).toHaveBeenLastCalledWith(
         'explicitQueue',
         expect.objectContaining({ prefix: 'custom_explicit' })
       );
     } finally {
-      await queueManager.close();
-      await workerManager.close();
+      await bullMQRuntime.close();
     }
   });
 
-  it('omits prefix option when queuePrefix is undefined so BullMQ keeps default bull prefix', async () => {
+  it('omits the prefix option when the environment variable is unset so BullMQ keeps the default bull prefix', async () => {
+    vi.stubEnv('BULLMQ_QUEUE_PREFIX', undefined);
     queueCtorMock.mockClear();
-    const queueManager = new BullMQQueueManager({
-      redisRuntime: createRuntimeMock(),
-      logger: silentLogger,
-      closeTimeoutMs: 1000
-    });
+
+    const bullMQRuntime = createBullMQRuntime();
     try {
-      expect(queueManager.getQueue('workflowRealtime')).toBeTruthy();
+      expect(bullMQRuntime.getQueue('workflowRealtime')).toBeTruthy();
       const lastOpts = queueCtorMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
       expect('prefix' in lastOpts).toBe(false);
     } finally {
-      await queueManager.close();
+      await bullMQRuntime.close();
     }
   });
 });
