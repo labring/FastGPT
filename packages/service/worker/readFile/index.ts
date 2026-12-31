@@ -244,11 +244,13 @@ const startReadTask = async ({
 const finishReadTask = ({
   id,
   state,
+  taskContext,
   cleanup,
   taskPromise
 }: {
   id: string;
   state: ReadTaskState;
+  taskContext: ActiveReadTaskContext;
   cleanup: () => void;
   taskPromise: Promise<ReadFileResponse>;
 }) => {
@@ -256,16 +258,14 @@ const finishReadTask = ({
   const runCleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    if (activeTaskContext === taskContext) {
+      activeTaskContext = undefined;
+    }
     cleanup();
   };
 
   const postTaskResult = (
-    payload:
-      | {
-          type: 'success';
-          data: ReadFileResponse & { sourceMetadata?: MaterializedWorkerFile['metadata'] };
-        }
-      | { type: 'error'; data: unknown }
+    payload: { type: 'success'; data: ReadFileResponse } | { type: 'error'; data: unknown }
   ) => {
     const processingDurationMs =
       state.processingStartedAt === undefined
@@ -341,12 +341,8 @@ if (parentPort) {
     finishReadTask({
       id: props.id,
       state,
-      cleanup: () => {
-        if (activeTaskContext === taskContext) {
-          activeTaskContext = undefined;
-        }
-        uploadFileHandler.cleanup();
-      },
+      taskContext,
+      cleanup: uploadFileHandler.cleanup,
       taskPromise
     });
   });

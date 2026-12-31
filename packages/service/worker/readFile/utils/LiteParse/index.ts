@@ -108,6 +108,8 @@ const loadLiteParseWasm = () => {
       liteParseWasmModulePromise = undefined;
       if (isLiteParseWasmRuntimeError(error)) {
         markLiteParseWasmPoisoned();
+      } else if (!isLiteParseWasmPoisoned()) {
+        liteParseWasmLoaded = false;
       }
       throw new Error('LiteParse WASM initialization failed', { cause: error });
     }

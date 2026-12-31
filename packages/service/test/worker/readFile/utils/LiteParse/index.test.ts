@@ -384,4 +384,27 @@ describe('readPdfByLiteParse', () => {
     expect(mockLiteParseFree).not.toHaveBeenCalled();
     expect(freshIsPoisoned()).toBe(true);
   });
+
+  it('WASM 初始化抛出非 RuntimeError 失败时复位已加载标记，不误吞后续无关 WASM 异常', async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    const {
+      handleEscapedLiteParseWasmTrap: freshHandleEscapedTrap,
+      isLiteParseWasmPoisoned: freshIsPoisoned,
+      readPdfByLiteParse: freshReadPdfByLiteParse
+    } = await import('@fastgpt/service/worker/readFile/utils/LiteParse');
+
+    mockLiteParseInit.mockRejectedValueOnce(new WebAssembly.CompileError('invalid wasm'));
+
+    await expect(
+      freshReadPdfByLiteParse({
+        extension: 'pdf',
+        encoding: 'utf-8',
+        buffer: Buffer.from('pdf')
+      })
+    ).rejects.toThrow('LiteParse WASM initialization failed');
+
+    expect(freshIsPoisoned()).toBe(false);
+    expect(freshHandleEscapedTrap(new WebAssembly.RuntimeError('unreachable'))).toBe('unhandled');
+  });
 });

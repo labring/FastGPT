@@ -58,8 +58,20 @@ const triggerRealWasmUnreachable = () => {
 type WorkerMessage = {
   id: string;
   type: string;
+  requestId?: string;
   data?: unknown;
   recycleWorker?: boolean;
+};
+
+const exposeTriggerGc = (): (() => void) => {
+  v8.setFlagsFromString('--expose_gc');
+  const maybeGc: unknown = vm.runInNewContext('gc');
+  if (typeof maybeGc !== 'function') {
+    throw new Error('Expected V8 gc function to be exposed');
+  }
+  return () => {
+    maybeGc();
+  };
 };
 
 const isEscapedTrapLog = (msg: WorkerMessage, stage?: 'active_parse' | 'background'): boolean => {
@@ -77,6 +89,7 @@ const isEscapedTrapLog = (msg: WorkerMessage, stage?: 'active_parse' | 'backgrou
 
 type WorkerHarness = {
   port: MessagePort;
+  dispatchWorkerMessage: (message: unknown) => void;
   messages: WorkerMessage[];
   addedUncaughtListeners: NodeJS.UncaughtExceptionListener[];
   addedUnhandledListeners: NodeJS.UnhandledRejectionListener[];
@@ -151,6 +164,9 @@ const setupReadFileWorkerHarness = async (): Promise<WorkerHarness> => {
 
   return {
     port: channel.port1,
+    dispatchWorkerMessage: (message: unknown) => {
+      channel.port2.emit('message', message);
+    },
     messages,
     addedUncaughtListeners,
     addedUnhandledListeners,
@@ -281,14 +297,7 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
   it('PDF.js 回退期间 FinalizationRegistry 触发二次 WASM trap 时仅告警抑制，不中断当前任务', async () => {
     const activeHarness = await setupReadFileWorkerHarness();
     harness = activeHarness;
-    v8.setFlagsFromString('--expose_gc');
-    const maybeGc: unknown = vm.runInNewContext('gc');
-    if (typeof maybeGc !== 'function') {
-      throw new Error('Expected V8 gc function to be exposed');
-    }
-    const triggerGc = () => {
-      maybeGc();
-    };
+    const triggerGc = exposeTriggerGc();
 
     let resolveFinalizerRan!: () => void;
     const finalizerRan = new Promise<void>((resolve) => {
@@ -519,5 +528,56 @@ describe('readFile worker escaped LiteParse WASM trap guard', () => {
     expect(() => uncaughtListener(unrelatedWasmError, 'uncaughtException')).toThrow(
       unrelatedWasmError
     );
+  });
+
+  it('finishReadTask 挂接清理时不得通过外层闭包滞留输入 Buffer', async () => {
+    const activeHarness = await setupReadFileWorkerHarness();
+    harness = activeHarness;
+    const triggerGc = exposeTriggerGc();
+
+    // 1x1 透明 PNG base64，用于在 decodeRawTextBuffer 完成后暂停在图片上传阶段。
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    let bufferRef!: WeakRef<ArrayBuffer>;
+    (() => {
+      const mdBytes = Buffer.from(`before ![img](data:image/png;base64,${tinyPngBase64}) after`);
+      const inputBuffer = mdBytes.buffer.slice(
+        mdBytes.byteOffset,
+        mdBytes.byteOffset + mdBytes.byteLength
+      );
+      bufferRef = new WeakRef(inputBuffer);
+      activeHarness.dispatchWorkerMessage({
+        id: 'worker-gc-buffer',
+        extension: 'md',
+        encoding: 'utf-8',
+        buffer: inputBuffer,
+        bufferSize: inputBuffer.byteLength,
+        imageKeyOptions: { prefix: 'test-prefix' }
+      });
+    })();
+
+    const uploadMsg = await activeHarness.waitForMessage((msg) => msg.type === 'uploadFile');
+    expect(uploadMsg.requestId).toBeTruthy();
+
+    // 跨事件循环 turn 后多次触发 GC：输入 Buffer 已完成解码且任务仍在等待图片上传，
+    // 若 parentPort message 回调内存在存活内联闭包则会共享 FunctionContext 导致无法回收。
+    for (let i = 0; i < 5 && bufferRef.deref() !== undefined; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      triggerGc();
+    }
+    expect(bufferRef.deref()).toBeUndefined();
+
+    activeHarness.port.postMessage({
+      id: 'worker-gc-buffer',
+      type: 'uploadFileResult',
+      requestId: uploadMsg.requestId,
+      data: { key: 'uploaded/image.png', previewUrl: 'https://example.com/image.png' }
+    });
+
+    const result = await activeHarness.waitForResult();
+    expect(result).toMatchObject({
+      id: 'worker-gc-buffer',
+      type: 'success'
+    });
   });
 });
