@@ -138,7 +138,7 @@ export const ModelDeprecationInformHistoryItemSchema = z.object({
     .array(ModelDeprecationScheduleSchema)
     .optional()
     .meta({
-      description: '每日自动汇总的各模型下架时间及提醒节点。旧版计划使用统一截止时间',
+      description: '本次扫描时各模型的下架时间及剩余天数。旧版计划使用统一截止时间',
       example: [
         {
           modelId: '68ad85a7463006c963799a05',

@@ -84,7 +84,6 @@ describe('SmsTemplateExampleButton', () => {
       React.createElement(React.Fragment, null, mocks.lastTooltipLabel)
     );
     expect(tooltip).toContain(template);
-    expect(tooltip).toContain('admin:model_deprecation_sms_variables');
     mocks.lastButtonProps?.onClick?.();
     expect(mocks.copyData).toHaveBeenCalledWith(template);
   });

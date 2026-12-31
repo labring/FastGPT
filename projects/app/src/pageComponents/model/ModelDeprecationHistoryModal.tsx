@@ -1,12 +1,16 @@
 import { Box, Button, Flex, HStack, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
-import { formatDeprecationDate } from '@fastgpt/global/core/ai/model/deprecation';
+import { formatDateWithOffset } from '@fastgpt/global/common/time/fixedOffset';
+import {
+  formatDeprecationDate,
+  MODEL_DEPRECATION_OFFSET
+} from '@fastgpt/global/core/ai/model/deprecation';
 import type {
   ModelDeprecationInformHistoryItemType,
   ModelDeprecationInformHistoryRunType
 } from '@fastgpt/global/openapi/admin/system/inform/api';
 import type { ModelConfigListItem } from '@fastgpt/global/openapi/core/ai/model/api';
-import { ModelDeprecationInformChannelEnum } from '@fastgpt/global/support/user/inform/constants';
+import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -27,13 +31,12 @@ import {
 } from '@/web/admin/system/inform/api';
 
 const historyColumns = [
-  { key: 'models', width: '24%' },
-  { key: 'plannedDate', width: '17%' },
-  { key: 'channels', width: '17%' },
-  { key: 'sendTimes', width: '28%' },
+  { key: 'models', width: '31%' },
+  { key: 'plannedDate', width: '18%' },
+  { key: 'sendTimes', width: '37%' },
   { key: 'actions', width: '14%' }
 ] as const;
-const historyTableMinWidth = '960px';
+const historyTableMinWidth = '720px';
 
 /** 重试链只展示末端轮次，并按链起点的计划发送时间排序。 */
 export const getLatestModelDeprecationRuns = (runs: ModelDeprecationInformHistoryRunType[]) => {
@@ -77,26 +80,16 @@ const ModelDeprecationHistoryModal = ({
     refresh,
     paginationProps
   } = usePagination(postListModelDeprecationInforms);
+  const isEmpty = !loading && !data.length;
   const modelNames = React.useMemo(
     () => new Map(models.map((model) => [model.modelId, model.name || model.model])),
     [models]
   );
-  const channelLabels: Record<ModelDeprecationInformChannelEnum, string> = {
-    [ModelDeprecationInformChannelEnum.inApp]: t('config_model:model_deprecation.channel_in_app'),
-    [ModelDeprecationInformChannelEnum.email]: t('config_model:model_deprecation.channel_email'),
-    [ModelDeprecationInformChannelEnum.sms]: t('config_model:model_deprecation.channel_sms')
-  };
-
   return (
     <MyModal
       title={t('config_model:model_deprecation.history_title')}
       onClose={onClose}
       w={'860px'}
-      footer={
-        <Button minW={'64px'} onClick={onClose}>
-          {t('config_model:model_deprecation.done')}
-        </Button>
-      }
       bodyStyles={{ overflow: 'hidden' }}
     >
       <FixedTableLayout
@@ -111,7 +104,7 @@ const ModelDeprecationHistoryModal = ({
           borderRadius: 'lg',
           boxShadow: 'none'
         }}
-        bodyProps={{ flex: '1 1 0', minH: 0, overflow: 'auto' }}
+        bodyProps={isEmpty ? { display: 'flex', alignItems: 'center' } : undefined}
         footer={
           total > pageSize ? (
             <Flex px={4} py={3} justifyContent="flex-end">
@@ -130,15 +123,12 @@ const ModelDeprecationHistoryModal = ({
               ))}
             </colgroup>
             <Thead>
-              <Tr bg={'myGray.100'}>
+              <Tr bg={'myGray.100'} whiteSpace="normal">
                 <Th fontSize={'xs'} color={'myGray.600'} px={6}>
                   {t('config_model:model_deprecation.models')}
                 </Th>
                 <Th fontSize={'xs'} color={'myGray.600'} px={3}>
                   {t('config_model:model_deprecation.planned_date')}
-                </Th>
-                <Th fontSize={'xs'} color={'myGray.600'} px={3}>
-                  {t('config_model:model_deprecation.channel')}
                 </Th>
                 <Th fontSize={'xs'} color={'myGray.600'} px={3}>
                   {t('config_model:model_deprecation.send_time')}
@@ -151,15 +141,8 @@ const ModelDeprecationHistoryModal = ({
           </Table>
         )}
         renderBody={() =>
-          !loading && !data.length ? (
-            <Flex
-              h={'calc(400px - 41px)'}
-              alignItems={'center'}
-              justifyContent={'center'}
-              color={'myGray.500'}
-            >
-              {t('config_model:model_deprecation.no_history')}
-            </Flex>
+          isEmpty ? (
+            <EmptyTip text={t('config_model:model_deprecation.no_history')} mt={0} py={0} />
           ) : (
             <Table minW={historyTableMinWidth} w={'100%'} sx={{ tableLayout: 'fixed' }}>
               <colgroup>
@@ -180,7 +163,6 @@ const ModelDeprecationHistoryModal = ({
                       key={item.id}
                       item={item}
                       modelNames={modelNames}
-                      channelLabels={channelLabels}
                       onRefresh={() => void refresh()}
                     />
                   ))
@@ -194,7 +176,7 @@ const ModelDeprecationHistoryModal = ({
   );
 };
 
-/** 用统一换行列表表达模型和渠道，三行以上由 tooltip 承载完整内容。 */
+/** 旧计划按行显示模型，三行以上由 tooltip 承载完整内容。 */
 const HistoryLines = ({ values }: { values: string[] }) => {
   const text = values.length ? values.join('\n') : '-';
   return (
@@ -217,12 +199,10 @@ const HistoryLines = ({ values }: { values: string[] }) => {
 export const HistoryRow = ({
   item,
   modelNames,
-  channelLabels,
   onRefresh
 }: {
   item: ModelDeprecationInformHistoryItemType;
   modelNames: Map<string, string>;
-  channelLabels: Record<ModelDeprecationInformChannelEnum, string>;
   onRefresh: () => void;
 }) => {
   const { t } = useSafeTranslation();
@@ -251,15 +231,6 @@ export const HistoryRow = ({
       date: formatDeprecationDate(plannedDeprecationAt)
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  const channels = Array.from(
-    new Set(
-      item.runs
-        .flatMap((run) => run.channels ?? [])
-        .map((channel) =>
-          channel === UNKNOWN_ENUM_VALUE ? t('common:UnKnow') : channelLabels[channel]
-        )
-    )
-  );
   // Pro 侧恢复/重发/终止入口均先通过 findById 严格校验整份计划；任一轮次存在跨版本未知枚举时仅保留只读查看与失败明细。
   const hasUnknownPlanEnum = item.runs.some(
     (run) =>
@@ -300,16 +271,17 @@ export const HistoryRow = ({
           )}
         </Td>
         <Td verticalAlign={'middle'} px={3}>
-          {schedules?.length
-            ? schedules.map(({ modelId, date }) => (
-                <Box key={modelId} lineHeight="1.5" whiteSpace="nowrap" dir="ltr">
-                  {date}
-                </Box>
-              ))
-            : item.plannedDeprecationAt.replace('T', ' ')}
-        </Td>
-        <Td verticalAlign={'middle'} px={3}>
-          <HistoryLines values={channels} />
+          {schedules?.length ? (
+            schedules.map(({ modelId, date }) => (
+              <Box key={modelId} lineHeight="1.5" whiteSpace="nowrap" dir="ltr">
+                {date}
+              </Box>
+            ))
+          ) : (
+            <Box as="time" dateTime={item.plannedDeprecationAt} dir="ltr">
+              {item.plannedDeprecationAt.slice(0, 10)}
+            </Box>
+          )}
         </Td>
         <Td verticalAlign={'middle'} px={3}>
           <Flex direction={'column'} gap={'2px'}>
@@ -336,6 +308,11 @@ export const HistoryRow = ({
           {canTerminate ? (
             <Button
               size={'md'}
+              maxW="100%"
+              px={2}
+              whiteSpace="normal"
+              h="auto"
+              minH={9}
               variant={'whiteBase'}
               isLoading={terminating}
               onClick={() => {
@@ -409,16 +386,22 @@ const RunStatus = ({
           : statusLabels[run.status];
 
   return (
-    <HStack gap={'8px'} alignItems={'center'} minH={'20px'}>
+    <HStack gap={'8px'} alignItems={'center'} minH={'20px'} flexWrap={'wrap'}>
       <Box
-        w={'11ch'}
+        whiteSpace={'nowrap'}
         flexShrink={0}
         color={'myGray.600'}
         fontSize={'sm'}
         lineHeight={'20px'}
         dir="ltr"
       >
-        {time ? formatDeprecationDate(time) : '-'}
+        {time
+          ? formatDateWithOffset({
+              time,
+              offset: MODEL_DEPRECATION_OFFSET,
+              format: 'YYYY-MM-DD HH:mm'
+            })
+          : '-'}
       </Box>
       <MyTooltip label={statusLabel} isDisabled={run.failureCount === 0} placement={'top'}>
         <Box

@@ -1026,7 +1026,6 @@
   "model_not_exist": "Model bulunamadı",
   "model.upcoming_deprecation": "Yakında kullanımdan kalkacak",
   "model.deprecation_date": "{{date}} kaldırılır",
-  "model.deprecation_tip": "Bu model {{date}} tarihinde kullanımdan kaldırılacak.",
   "invalid_value": "Geçersiz değer",
   "model_disabled": "{{model}} devre dışı bırakıldı",
   "model_capability_disabled_prefix": "Yetenek kapalı: {{model}}",

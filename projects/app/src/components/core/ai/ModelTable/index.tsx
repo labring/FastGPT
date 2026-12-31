@@ -37,7 +37,7 @@ import dynamic from 'next/dynamic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import ModelListFilters from '../ModelListFilters';
 import ModelCapabilityTags from '../ModelCapabilityTags';
-import { ModelTableStatusTag } from '../DeprecationTag';
+import TestModeBetaTag from '../TestModeBetaTag';
 import ModelTabHeader from '@/components/core/ai/ModelTabHeader';
 import ModelScopeCell from '../ModelScopeCell';
 import { useModelTableFormat } from '../hooks/useModelTableFormat';
@@ -123,10 +123,9 @@ const ModelTable = ({
   useEffect(() => {
     scrollToTop();
   }, [modelType, provider, search, scrollToTop]);
-  // 可用模型的首列同时显示名称、系统标记和下架日期，长翻译也要为模型名留出空间。
-  const columnWidths = permissionConfig ? [350, 180, 180, 180, 240] : [320, 160, 300];
+  const columnWidths = permissionConfig ? [304, 180, 180, 180, 240] : [320, 160, 300];
   const tableColumnCount = columnWidths.length;
-  const tableMinW = permissionConfig ? '1130px' : '790px';
+  const tableMinW = permissionConfig ? '1080px' : '790px';
   const columnGroup = (
     <colgroup>
       {columnWidths.map((width, index) => (
@@ -207,13 +206,7 @@ const ModelTable = ({
                     <HStack>
                       <Avatar src={item.avatar} w={'1.2rem'} />
                       <Flex alignItems={'center'} gap={1} minW={0}>
-                        <CopyBox
-                          value={item.name}
-                          data-row-action
-                          color={'myGray.900'}
-                          minW={0}
-                          showOnlyWhenOverflow
-                        >
+                        <CopyBox value={item.name} data-row-action color={'myGray.900'}>
                           {item.name}
                         </CopyBox>
                         {item.scope === ModelScopeEnum.system && (
@@ -227,14 +220,11 @@ const ModelTable = ({
                             fontSize={'10px'}
                             lineHeight={'14px'}
                             fontWeight={500}
-                            flexShrink={0}
                           >
                             {t('config_model:system_model_tag')}
                           </MyTag>
                         )}
-                        <ModelTableStatusTag
-                          model={permissionConfig ? item : { testMode: item.testMode }}
-                        />
+                        {item.testMode && <TestModeBetaTag />}
                       </Flex>
                     </HStack>
                     <ModelCapabilityTags

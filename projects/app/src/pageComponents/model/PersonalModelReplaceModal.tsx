@@ -34,7 +34,6 @@ import {
   type PersonalReplacementSelection
 } from './personalReplacement';
 import { getReplacementSourceDisplay } from './replacementSourceDisplay';
-import DeprecationTag from '@/components/core/ai/DeprecationTag';
 
 const pageSize = 30;
 const columns = 'minmax(0, 44%) minmax(0, 1fr)';
@@ -49,6 +48,11 @@ const slotText = {
   audio: i18nT('config_model:personal_audio_slot'),
   video: i18nT('config_model:personal_video_slot'),
   embedding: i18nT('config_model:personal_embedding_slot')
+};
+const statusText = {
+  invalid: i18nT('config_model:replace_inactive'),
+  disabled: i18nT('config_model:replace_inactive'),
+  upcoming_deprecation: i18nT('config_model:replace_upcoming_tab')
 };
 const statusOrder = { invalid: 0, disabled: 1, upcoming_deprecation: 2, [UNKNOWN_ENUM_VALUE]: 3 };
 
@@ -500,25 +504,21 @@ const ModelIssueResource = ({
                     {name}
                   </Text>
                 </MyTooltip>
-                {issue.status === 'upcoming_deprecation' ? (
-                  <DeprecationTag size="sm" plannedDeprecationAt={issue.plannedDeprecationAt} />
-                ) : (
-                  issue.status !== UNKNOWN_ENUM_VALUE && (
-                    <Box
-                      as={'span'}
-                      px={2}
-                      py={1}
-                      borderRadius={'sm'}
-                      fontSize={'10px'}
-                      lineHeight={'14px'}
-                      color={'red.600'}
-                      bg={'red.50'}
-                      flexShrink={0}
-                      whiteSpace={'nowrap'}
-                    >
-                      {t('config_model:replace_inactive')}
-                    </Box>
-                  )
+                {issue.status !== UNKNOWN_ENUM_VALUE && (
+                  <Box
+                    as={'span'}
+                    px={2}
+                    py={1}
+                    borderRadius={'sm'}
+                    fontSize={'10px'}
+                    lineHeight={'14px'}
+                    color={'red.600'}
+                    bg={'red.50'}
+                    flexShrink={0}
+                    whiteSpace={'nowrap'}
+                  >
+                    {t(statusText[issue.status])}
+                  </Box>
                 )}
               </Flex>
               {modelType ? (

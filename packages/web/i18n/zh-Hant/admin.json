@@ -822,7 +822,6 @@
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "系統產生 OpenAPI Key 時的統一前綴（預設 fastgpt）。修改僅對後續新建立的 API Key 生效，已產生的歷史 Key 不受影響。",
   "system_wide_chat_requests_per_minute_limit_plan_limits_take": "單個團隊每分鐘預設對話請求上限，設為 0 表示不限流（若團隊套餐已設定獨立 QPM 限制則優先依套餐執行）",
   "model_deprecation_chinese_template": "模型下架通知",
-  "model_deprecation_sms_variables": "${count} 代表團隊仍在使用的待下架模型數量，${time} 代表其中最早的下架日期。",
   "binding_notification_chinese_template": "綁定通知",
   "end_time": "結束時間",
   "edit": "編輯",

@@ -117,17 +117,15 @@ describe('useModelSummary request lifecycle', () => {
     render('a');
     mocks.effect?.();
     await flush();
-    const plannedDeprecationAt = new Date('2027-03-30T16:00:00Z');
     render('a').setFromCatalog({
       modelId: 'b',
       name: 'Catalog B',
       avatar: 'b.svg',
-      isUpcomingDeprecation: true,
-      plannedDeprecationAt
+      isUpcomingDeprecation: true
     });
     expect(render('b')).toMatchObject({
       loading: false,
-      detail: { modelId: 'b', name: 'Catalog B', isUpcomingDeprecation: true, plannedDeprecationAt }
+      detail: { modelId: 'b', name: 'Catalog B', isUpcomingDeprecation: true }
     });
     mocks.effect?.();
     await flush();

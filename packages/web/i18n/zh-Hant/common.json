@@ -1026,7 +1026,6 @@
   "model_not_exist": "模型不存在",
   "model.upcoming_deprecation": "即將下架",
   "model.deprecation_date": "{{date}} 下架",
-  "model.deprecation_tip": "此模型將於 {{date}} 下架。",
   "invalid_value": "無效值",
   "model_disabled": "{{model}}已停用",
   "model_capability_disabled_prefix": "能力未開啟 {{model}}",

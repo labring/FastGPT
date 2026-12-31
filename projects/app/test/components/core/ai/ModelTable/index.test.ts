@@ -19,10 +19,7 @@ vi.mock('@/web/core/ai/model/useModelQuery', () => ({ useModelQuery: mocks.useMo
 vi.mock('@fastgpt/web/hooks/useRequest', () => ({ useRequest: mocks.useRequest }));
 vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }));
 vi.mock('next-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: { date?: string }) => (params?.date ? `${key}:${params.date}` : key),
-    i18n: { language: 'en' }
-  })
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
 }));
 vi.mock('@fastgpt/web/hooks/useVirtualView', () => ({
   useVirtualListView: ({ data }: { data: unknown[] }) => ({
@@ -35,8 +32,8 @@ vi.mock('@fastgpt/web/components/common/FixedTable', () => ({
   FixedTableLayout: ({ renderBody }: { renderBody: () => React.ReactNode }) => renderBody()
 }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/hooks/useCopyData', () => ({
-  useCopyData: () => ({ copyData: vi.fn() })
+vi.mock('@fastgpt/web/components/common/String/CopyBox', () => ({
+  default: ({ value }: { value: string }) => React.createElement('span', null, value)
 }));
 vi.mock('@/components/core/ai/ModelListFilters', () => ({ default: () => null }));
 vi.mock('@/components/core/ai/ModelScopeCell', () => ({ default: () => null }));
@@ -92,11 +89,10 @@ const renderTable = (permissionConfig: boolean) => {
   );
   dom.window.document.querySelectorAll('style').forEach((style) => style.remove());
   const rows = Array.from(dom.window.document.querySelectorAll('tbody tr'));
-  const names = rows.map((row) => row.querySelector('td button[data-row-action]')?.textContent);
-  const labels = rows.map((row) => row.querySelector('td')?.textContent);
+  const names = rows.map((row) => row.querySelector('td span')?.textContent);
   const creators = rows.map((row) => row.querySelectorAll('td')[2]?.textContent);
   dom.window.close();
-  return { names, creators, labels };
+  return { names, creators };
 };
 
 describe('ModelTable display ordering', () => {
@@ -136,32 +132,5 @@ describe('ModelTable display ordering', () => {
     expect(names).toEqual(['system-a', 'system-b']);
     expect(mocks.useModelQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
     expect(mocks.useRequest).toHaveBeenCalledWith(mocks.getPublicModelCatalog, { manual: false });
-  });
-
-  it('uses the warning flag for member tags and never shows warnings on public pricing', () => {
-    const scheduled = {
-      ...models[4],
-      testMode: true,
-      plannedDeprecationAt: '2099-03-30T16:00:00Z'
-    };
-    const catalog = {
-      providers,
-      models: [
-        { ...scheduled, isUpcomingDeprecation: true },
-        { ...models[5], testMode: true, isUpcomingDeprecation: true },
-        { ...scheduled, modelId: 'later', isUpcomingDeprecation: false }
-      ]
-    };
-    mocks.useModelQuery.mockReturnValue({ data: catalog });
-    mocks.useRequest.mockReturnValue({ data: catalog });
-    const member = renderTable(true);
-    expect(member.labels[0]).toContain('common:model.deprecation_date:2099-03-31');
-    expect(member.labels[1]).toContain('common:model.upcoming_deprecation');
-    expect(member.labels.slice(0, 2).join('')).not.toContain('Beta');
-    expect(member.labels[2]).not.toContain('deprecation');
-    expect(member.labels[2]).toContain('Beta');
-    const price = renderTable(false);
-    expect(price.labels.join('')).not.toContain('deprecation');
-    expect(price.labels[0]).toContain('Beta');
   });
 });

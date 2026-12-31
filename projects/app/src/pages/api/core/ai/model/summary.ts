@@ -68,8 +68,6 @@ export async function handler(
       return {
         modelId,
         isUpcomingDeprecation: isSystemModel(model) ? model.isUpcomingDeprecation : undefined,
-        plannedDeprecationAt:
-          isPermitted && isSystemModel(model) ? model.plannedDeprecationAt : undefined,
         type: model.type,
         ...(model.type === ModelTypeEnum.llm && {
           vision: Boolean(model.config.vision),

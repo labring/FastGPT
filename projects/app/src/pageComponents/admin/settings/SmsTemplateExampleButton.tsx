@@ -44,11 +44,6 @@ const SmsTemplateExampleButton = ({ templateKey }: { templateKey: SmsTemplateExa
       label={
         <Box>
           <Box color={'myGray.900'}>{template}</Box>
-          {templateKey === 'modelDeprecation' && (
-            <Box mt={1.5} fontSize="xs" color="myGray.600">
-              {t('admin:model_deprecation_sms_variables')}
-            </Box>
-          )}
           <Box mt={1.5} fontSize={'xs'} color={'myGray.500'}>
             {t('admin:click_to_copy_sms_example')}
           </Box>

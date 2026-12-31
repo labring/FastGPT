@@ -1026,7 +1026,6 @@
   "model_not_exist": "Model does not exist",
   "model.upcoming_deprecation": "Upcoming deprecation",
   "model.deprecation_date": "Retires {{date}}",
-  "model.deprecation_tip": "This model will be retired on {{date}}.",
   "invalid_value": "Invalid value",
   "model_disabled": "{{model}} has been disabled",
   "model_capability_disabled_prefix": "Capability disabled {{model}}",

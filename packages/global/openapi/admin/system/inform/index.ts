@@ -95,7 +95,8 @@ export const AdminInformPath: OpenAPIPath = {
     post: {
       summary: '创建模型下架通知计划（已停用）',
       deprecated: true,
-      description: '旧版手动创建入口已停用。请在系统模型上设置下架日期，由系统每日汇总通知',
+      description:
+        '旧版手动创建入口已停用。请在系统模型上设置下架日期，由商业版每天扫描两次并汇总通知',
       tags: [DevApiTagsMap.adminInform],
       requestBody: {
         content: {

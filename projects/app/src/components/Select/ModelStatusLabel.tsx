@@ -80,7 +80,7 @@ export const ModelStatusLabel = ({
           (detail.status === 'disabled' || isCapabilityUnavailable)
         ) && (
           <Box mr={2}>
-            <DeprecationTag size="sm" plannedDeprecationAt={detail.plannedDeprecationAt} />
+            <DeprecationTag size={'sm'} />
           </Box>
         )}
     </Flex>

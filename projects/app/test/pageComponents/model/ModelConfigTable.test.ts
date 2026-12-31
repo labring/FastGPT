@@ -47,12 +47,13 @@ vi.mock('@chakra-ui/react', async (importOriginal) => ({
     )
 }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
+  useSafeTranslation: () => ({
+    t: (key: string, params?: { date?: string }) => (params?.date ? `${key}:${params.date}` : key),
+    i18n: { language: 'en' }
+  })
 }));
 vi.mock('next-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: { date?: string }) => (params?.date ? `${key}:${params.date}` : key)
-  })
+  useTranslation: () => ({ t: (key: string) => key })
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { username: 'root' } })

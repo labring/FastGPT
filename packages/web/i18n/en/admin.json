@@ -822,7 +822,6 @@
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "Unified prefix for generated OpenAPI Keys (default fastgpt). Changes apply only to newly created keys; existing keys are unaffected.",
   "system_wide_chat_requests_per_minute_limit_plan_limits_take": "Default chat requests per minute limit per Team; set to 0 for no limit (Team Plan QPM limits take precedence when configured)",
   "model_deprecation_chinese_template": "Model Deprecation",
-  "model_deprecation_sms_variables": "${count} is the number of models nearing deprecation that the team still uses. ${time} is the earliest deprecation date.",
   "binding_notification_chinese_template": "Binding Notification",
   "end_time": "End Time",
   "edit": "Edit",

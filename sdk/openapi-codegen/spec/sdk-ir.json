@@ -41764,25 +41764,6 @@
                                   "description": "模型是否即将下架"
                                 },
                                 {
-                                  "name": "plannedDeprecationAt",
-                                  "schema": {
-                                    "kind": "union",
-                                    "variants": [
-                                      {
-                                        "kind": "primitive",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "kind": "primitive",
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                  },
-                                  "required": false,
-                                  "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                },
-                                {
                                   "name": "testMode",
                                   "schema": {
                                     "kind": "primitive",
@@ -42209,25 +42190,6 @@
                                   "description": "模型是否即将下架"
                                 },
                                 {
-                                  "name": "plannedDeprecationAt",
-                                  "schema": {
-                                    "kind": "union",
-                                    "variants": [
-                                      {
-                                        "kind": "primitive",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "kind": "primitive",
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                  },
-                                  "required": false,
-                                  "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                },
-                                {
                                   "name": "testMode",
                                   "schema": {
                                     "kind": "primitive",
@@ -42498,25 +42460,6 @@
                                   "description": "模型是否即将下架"
                                 },
                                 {
-                                  "name": "plannedDeprecationAt",
-                                  "schema": {
-                                    "kind": "union",
-                                    "variants": [
-                                      {
-                                        "kind": "primitive",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "kind": "primitive",
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                  },
-                                  "required": false,
-                                  "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                },
-                                {
                                   "name": "testMode",
                                   "schema": {
                                     "kind": "primitive",
@@ -42737,25 +42680,6 @@
                                   },
                                   "required": false,
                                   "description": "模型是否即将下架"
-                                },
-                                {
-                                  "name": "plannedDeprecationAt",
-                                  "schema": {
-                                    "kind": "union",
-                                    "variants": [
-                                      {
-                                        "kind": "primitive",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "kind": "primitive",
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                  },
-                                  "required": false,
-                                  "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                                 },
                                 {
                                   "name": "testMode",
@@ -43046,25 +42970,6 @@
                                   },
                                   "required": false,
                                   "description": "模型是否即将下架"
-                                },
-                                {
-                                  "name": "plannedDeprecationAt",
-                                  "schema": {
-                                    "kind": "union",
-                                    "variants": [
-                                      {
-                                        "kind": "primitive",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "kind": "primitive",
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                                  },
-                                  "required": false,
-                                  "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                                 },
                                 {
                                   "name": "testMode",
@@ -44090,25 +43995,6 @@
                             "description": "模型是否即将下架"
                           },
                           {
-                            "name": "plannedDeprecationAt",
-                            "schema": {
-                              "kind": "union",
-                              "variants": [
-                                {
-                                  "kind": "primitive",
-                                  "type": "string"
-                                },
-                                {
-                                  "kind": "primitive",
-                                  "type": "null"
-                                }
-                              ],
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                            },
-                            "required": false,
-                            "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                          },
-                          {
                             "name": "status",
                             "schema": {
                               "kind": "literal",
@@ -44143,25 +44029,6 @@
                             },
                             "required": false,
                             "description": "模型是否即将下架"
-                          },
-                          {
-                            "name": "plannedDeprecationAt",
-                            "schema": {
-                              "kind": "union",
-                              "variants": [
-                                {
-                                  "kind": "primitive",
-                                  "type": "string"
-                                },
-                                {
-                                  "kind": "primitive",
-                                  "type": "null"
-                                }
-                              ],
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                            },
-                            "required": false,
-                            "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                           },
                           {
                             "name": "type",
@@ -85886,25 +85753,6 @@
                               "description": "模型是否即将下架"
                             },
                             {
-                              "name": "plannedDeprecationAt",
-                              "schema": {
-                                "kind": "union",
-                                "variants": [
-                                  {
-                                    "kind": "primitive",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "kind": "primitive",
-                                    "type": "null"
-                                  }
-                                ],
-                                "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                              },
-                              "required": false,
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                            },
-                            {
                               "name": "testMode",
                               "schema": {
                                 "kind": "primitive",
@@ -86331,25 +86179,6 @@
                               "description": "模型是否即将下架"
                             },
                             {
-                              "name": "plannedDeprecationAt",
-                              "schema": {
-                                "kind": "union",
-                                "variants": [
-                                  {
-                                    "kind": "primitive",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "kind": "primitive",
-                                    "type": "null"
-                                  }
-                                ],
-                                "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                              },
-                              "required": false,
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                            },
-                            {
                               "name": "testMode",
                               "schema": {
                                 "kind": "primitive",
@@ -86620,25 +86449,6 @@
                               "description": "模型是否即将下架"
                             },
                             {
-                              "name": "plannedDeprecationAt",
-                              "schema": {
-                                "kind": "union",
-                                "variants": [
-                                  {
-                                    "kind": "primitive",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "kind": "primitive",
-                                    "type": "null"
-                                  }
-                                ],
-                                "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                              },
-                              "required": false,
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                            },
-                            {
                               "name": "testMode",
                               "schema": {
                                 "kind": "primitive",
@@ -86859,25 +86669,6 @@
                               },
                               "required": false,
                               "description": "模型是否即将下架"
-                            },
-                            {
-                              "name": "plannedDeprecationAt",
-                              "schema": {
-                                "kind": "union",
-                                "variants": [
-                                  {
-                                    "kind": "primitive",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "kind": "primitive",
-                                    "type": "null"
-                                  }
-                                ],
-                                "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                              },
-                              "required": false,
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                             },
                             {
                               "name": "testMode",
@@ -87168,25 +86959,6 @@
                               },
                               "required": false,
                               "description": "模型是否即将下架"
-                            },
-                            {
-                              "name": "plannedDeprecationAt",
-                              "schema": {
-                                "kind": "union",
-                                "variants": [
-                                  {
-                                    "kind": "primitive",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "kind": "primitive",
-                                    "type": "null"
-                                  }
-                                ],
-                                "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                              },
-                              "required": false,
-                              "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                             },
                             {
                               "name": "testMode",
@@ -88212,25 +87984,6 @@
                         "description": "模型是否即将下架"
                       },
                       {
-                        "name": "plannedDeprecationAt",
-                        "schema": {
-                          "kind": "union",
-                          "variants": [
-                            {
-                              "kind": "primitive",
-                              "type": "string"
-                            },
-                            {
-                              "kind": "primitive",
-                              "type": "null"
-                            }
-                          ],
-                          "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                        },
-                        "required": false,
-                        "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                      },
-                      {
                         "name": "status",
                         "schema": {
                           "kind": "literal",
@@ -88265,25 +88018,6 @@
                         },
                         "required": false,
                         "description": "模型是否即将下架"
-                      },
-                      {
-                        "name": "plannedDeprecationAt",
-                        "schema": {
-                          "kind": "union",
-                          "variants": [
-                            {
-                              "kind": "primitive",
-                              "type": "string"
-                            },
-                            {
-                              "kind": "primitive",
-                              "type": "null"
-                            }
-                          ],
-                          "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
-                        },
-                        "required": false,
-                        "description": "系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空"
                       },
                       {
                         "name": "type",

@@ -822,7 +822,6 @@
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "البادئة الموحّدة لمفاتيح OpenAPI المُنشأة (الافتراضي fastgpt). تنطبق التغييرات على المفاتيح الجديدة فقط، ولا تتأثر المفاتيح الحالية.",
   "system_wide_chat_requests_per_minute_limit_plan_limits_take": "الحد الافتراضي لطلبات المحادثة في الدقيقة لكل فريق؛ عيّنه إلى 0 لعدم التحديد (تسري حدود QPM في باقة الفريق أولًا عند ضبطها)",
   "model_deprecation_chinese_template": "إيقاف النموذج",
-  "model_deprecation_sms_variables": "يشير ${count} إلى عدد النماذج التي لا يزال الفريق يستخدمها وستتوقف قريبًا، ويشير ${time} إلى أقرب تاريخ إيقاف بينها.",
   "binding_notification_chinese_template": "إشعار الربط",
   "end_time": "وقت الانتهاء",
   "edit": "تعديل",

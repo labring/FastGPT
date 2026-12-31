@@ -19,8 +19,8 @@ vi.mock('react', async (importOriginal) => ({
 }));
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, params?: { model?: string; date?: string }) =>
-      params?.date ? `${key}:${params.date}` : params?.model ? `${key}:${params.model}` : key,
+    t: (key: string, params?: { model: string }) =>
+      params?.model ? `${key}:${params.model}` : key,
     i18n: { language: 'en' }
   })
 }));
@@ -43,7 +43,6 @@ vi.mock('@/web/core/ai/model/useModelList', () => ({
               provider: 'OpenAI',
               isActive: true,
               isUpcomingDeprecation: mocks.listIsUpcomingDeprecation,
-              plannedDeprecationAt: '2099-03-30T16:00:00Z',
               config: { voices: [{ label: 'First voice', value: 'first' }] }
             }
           ]
@@ -62,8 +61,7 @@ vi.mock('@/web/core/ai/model/useModelSummary', () => ({
           modelId,
           name: 'Default TTS',
           status: mocks.status,
-          isUpcomingDeprecation: mocks.isUpcomingDeprecation,
-          plannedDeprecationAt: '2099-03-30T16:00:00Z'
+          isUpcomingDeprecation: mocks.isUpcomingDeprecation
         }
       : undefined,
     loading: false,
@@ -109,8 +107,7 @@ vi.mock('@/components/core/app/Tip', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 // 此处验证模型选择与状态，避免手动执行 effect 时引入 Tooltip 的 DOM 测量。
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
-  default: ({ children, label }: React.PropsWithChildren<{ label?: string }>) =>
-    React.createElement('span', { title: label }, children)
+  default: ({ children }: { children: React.ReactNode }) => children
 }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Image/MyImage', () => ({ default: () => null }));
@@ -192,6 +189,5 @@ describe('TTSSelect actual selection and display', () => {
     );
 
     expect(html.match(/common:model\.upcoming_deprecation/g)).toHaveLength(2);
-    expect(html.match(/common:model\.deprecation_tip:2099-03-31/g)).toHaveLength(2);
   });
 });

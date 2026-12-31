@@ -83,30 +83,6 @@ afterEach(() => {
 });
 
 describe('GET /api/core/ai/model/references/issues', () => {
-  it('adds the current date only to the warning shown for a personal replacement issue', async () => {
-    const owner = await getUser('model-issues-upcoming-owner');
-    const { llm } = getModelTestDefaults();
-    if (!llm) throw new Error('Expected the default language model');
-    const modelId = createEntityId();
-    const plannedDeprecationAt = new Date('2027-03-31T00:00:00+08:00');
-    addModelTestModel({ ...llm, modelId, isUpcomingDeprecation: true, plannedDeprecationAt });
-    await insertAppDocs([
-      {
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
-        name: 'Upcoming',
-        type: AppTypeEnum.workflow,
-        modelIssues: [{ modelId, status: 'upcoming_deprecation' }]
-      }
-    ]);
-    const { data } = await callIssues({
-      auth: owner,
-      query: { category: 'agent', pageSize: '10' }
-    });
-    expect(data.list[0].issues[0]).toMatchObject({ modelId, plannedDeprecationAt });
-    expect(data.models[0]).not.toHaveProperty('plannedDeprecationAt');
-  });
-
   it('short-circuits without resource ACL or model catalog reads and rejects an inactive member', async () => {
     const owner = await getUser('model-issues-empty-owner');
     const member = await getUser('model-issues-empty-member', owner.teamId);

@@ -83,9 +83,7 @@ const TTSSelect = ({
                   </Box>
                 </MyTooltip>
               </HStack>
-              {model.isUpcomingDeprecation === true && (
-                <DeprecationTag size="sm" plannedDeprecationAt={model.plannedDeprecationAt} />
-              )}
+              {model.isUpcomingDeprecation === true && <DeprecationTag size={'sm'} />}
             </HStack>
           ),
           value: model.modelId,

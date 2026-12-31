@@ -93,12 +93,11 @@ const renderHistoryRow = (
             id: 'plan',
             models: modelSchedules?.map(({ modelId }) => modelId) ?? [],
             modelSchedules,
-            plannedDeprecationAt: '2026-12-31',
+            plannedDeprecationAt: '2026-12-31T23:59:00-07:00',
             createdAt: '2026-01-01T00:00:00.000Z',
             runs
           },
           modelNames: new Map(),
-          channelLabels: { inApp: 'inApp', email: 'email', sms: 'sms' },
           onRefresh: vi.fn()
         })
       )
@@ -134,7 +133,7 @@ describe('history recovery', () => {
     const dom = new JSDOM(
       renderToStaticMarkup(
         renderHistoryRow(
-          [],
+          [run(0, ModelDeprecationInformRunKindEnum.delivery, '2027-03-08T10:05:00Z')],
           [
             {
               modelId: 'b',
@@ -153,11 +152,17 @@ describe('history recovery', () => {
       )
     );
     const cells = dom.window.document.querySelectorAll('td');
+    expect(cells).toHaveLength(4);
+    expect(cells[2].textContent).toContain('2027-03-08 18:05');
     expect(cells[0].textContent).toMatch(/Model A.*Model B/s);
     expect(cells[1].textContent).toMatch(/2027-03-31.*2027-04-07/s);
     expect(cells[1].textContent).not.toContain('2026-12-31');
     dom.window.close();
-    expect(renderToStaticMarkup(renderHistoryRow([]))).toContain('2026-12-31');
+    const legacy = new JSDOM(renderToStaticMarkup(renderHistoryRow([])));
+    const deadline = legacy.window.document.querySelector('time');
+    expect(deadline?.textContent).toBe('2026-12-31');
+    expect(deadline?.getAttribute('datetime')).toBe('2026-12-31T23:59:00-07:00');
+    legacy.window.close();
   });
 
   it.each([
@@ -210,7 +215,7 @@ describe('history recovery', () => {
       ])
     );
     expect(scheduledUnknownChannelHtml).not.toContain('config_model:model_deprecation.terminate');
-    expect(scheduledUnknownChannelHtml).toContain('common:UnKnow');
+    expect(scheduledUnknownChannelHtml).toContain('config_model:model_deprecation.waiting');
 
     // 2. 已完成且有失败记录的轮次含未知渠道：隐藏重发按钮，但保留失败计数查看入口
     mocks.buttons.length = 0;

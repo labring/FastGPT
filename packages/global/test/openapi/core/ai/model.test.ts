@@ -533,7 +533,7 @@ describe('admin system model API schemas', () => {
       plannedDeprecationAt: midnight.toISOString()
     });
     expect(candidate.isUpcomingDeprecation).toBe(true);
-    expect(candidate.plannedDeprecationAt).toEqual(midnight);
+    expect(candidate).not.toHaveProperty('plannedDeprecationAt');
 
     const currentValue = GetModelSummariesResponseSchema.parse({
       models: [
@@ -547,7 +547,7 @@ describe('admin system model API schemas', () => {
       ]
     });
     expect(currentValue.models[0].isUpcomingDeprecation).toBe(true);
-    expect(currentValue.models[0].plannedDeprecationAt).toEqual(midnight);
+    expect(currentValue.models[0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
   it('loads every core model route into the DevAPI document under model resources', () => {

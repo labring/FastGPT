@@ -8,7 +8,7 @@ import {
   ModelDeprecationInformRunStatusEnum
 } from './constants';
 
-/** 每日通知批次中每个模型的快照，剩余天数记录该模型命中的提醒节点。 */
+/** 扫描时的模型名称、下架日期和剩余天数。 */
 export const ModelDeprecationScheduleSchema = z.object({
   modelId: EntityIdStringSchema.meta({
     description: '系统模型 ID',

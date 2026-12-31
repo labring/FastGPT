@@ -41,7 +41,9 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import AddModel from './AddModel';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
-import { ModelTableStatusTag } from '@/components/core/ai/DeprecationTag';
+import DeprecationTag from '@/components/core/ai/DeprecationTag';
+import TestModeBetaTag from '@/components/core/ai/TestModeBetaTag';
+import { formatDeprecationDate } from '@fastgpt/global/core/ai/model/deprecation';
 import ModelCapabilityTags from '@/components/core/ai/ModelCapabilityTags';
 import { accountContentScrollStyles, accountPageRootStyles } from '@/pageComponents/account/styles';
 import ModelTabHeader from '@/components/core/ai/ModelTabHeader';
@@ -175,6 +177,30 @@ const SortModelRow = ({
   );
 };
 SortModelRow.displayName = 'SortModelRow';
+
+const ModelTableStatusTag = ({ model }: { model: ModelConfigListItem }) => {
+  const { t } = useSafeTranslation();
+  if (model.scope === ModelScopeEnum.system) {
+    if (!model.isActive) {
+      return (
+        <MyTag colorSchema="gray" fontSize="10px" flexShrink={0}>
+          {t('config_model:replace_inactive')}
+        </MyTag>
+      );
+    }
+    if (model.isUpcomingDeprecation) {
+      if (!model.plannedDeprecationAt) return <DeprecationTag size="sm" />;
+      return (
+        <MyTag type="fill" colorSchema="lightRed" fontSize="10px" px={2} flexShrink={0}>
+          {t('common:model.deprecation_date', {
+            date: formatDeprecationDate(model.plannedDeprecationAt)
+          })}
+        </MyTag>
+      );
+    }
+  }
+  return model.testMode ? <TestModeBetaTag /> : null;
+};
 
 const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: ChannelType }) => {
   const { t, i18n } = useSafeTranslation();
@@ -818,7 +844,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
                                 <Flex alignItems={'center'} gap={1} minW={0} flex={'1 1 0'}>
                                   <CopyBox
                                     minW={0}
-                                    flex={'1 1 auto'}
+                                    flex={'0 1 auto'}
                                     value={showModelId ? item.model : item.name}
                                     data-row-action
                                     color={'myGray.900'}

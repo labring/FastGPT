@@ -7,7 +7,6 @@ import {
   strictEnum
 } from '../../../../common/zod/enum';
 import { ModelScopeEnum } from '../../../../core/ai/constants';
-import { PlannedDeprecationAtSchema } from '../../../../core/ai/model/schema';
 import {
   datasetModelSlotValues,
   DatasetModelSlotWriteSchema,
@@ -149,7 +148,6 @@ const ModelReferenceSourceSchema = z.object({
     description: '模型类型'
   }),
   isActive: z.boolean().meta({ example: false, description: '模型是否启用，软删除模型为 false' }),
-  plannedDeprecationAt: PlannedDeprecationAtSchema,
   isUpcomingDeprecation: z
     .boolean()
     .optional()
@@ -260,7 +258,6 @@ export type GetModelIssuesQuery = z.infer<typeof GetModelIssuesQuerySchema>;
 
 const ModelIssueItemSchema = z.object({
   modelId: ModelIdSchema.meta({ example: 'model-a', description: '存在问题的模型 ID' }),
-  plannedDeprecationAt: PlannedDeprecationAtSchema,
   status: ModelIssueStatusReadSchema.meta({ example: 'invalid', description: '模型问题状态' }),
   slot: optionalFallbackEnum(datasetModelSlotValues).meta({
     example: 'agent',

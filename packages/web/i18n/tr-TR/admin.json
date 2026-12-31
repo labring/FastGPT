@@ -827,7 +827,6 @@
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "Sistemin oluşturduğu OpenAPI anahtarlarının ortak öneki (varsayılan fastgpt). Değişiklik yalnızca sonradan oluşturulan API anahtarlarına uygulanır, önceden oluşturulmuş anahtarlar etkilenmez.",
   "system_wide_chat_requests_per_minute_limit_plan_limits_take": "Takım başına dakika başına varsayılan sohbet isteği sınırı; 0 sınırsızdır (takım planında ayrı bir QPM sınırı varsa plan sınırı öncelikli uygulanır)",
   "model_deprecation_chinese_template": "Model kullanımdan kaldırma bildirimi",
-  "model_deprecation_sms_variables": "${count}, ekibin hâlâ kullandığı ve yakında kaldırılacak modellerin sayısını, ${time} ise bu modellerin en erken kaldırılma tarihini gösterir.",
   "binding_notification_chinese_template": "Bağlama bildirimi",
   "end_time": "Bitiş zamanı",
   "edit": "Düzenle",

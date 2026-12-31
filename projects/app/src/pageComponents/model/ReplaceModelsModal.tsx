@@ -989,7 +989,7 @@ const SourceModelSelector = ({
                     </MyTag>
                   ) : model.isUpcomingDeprecation ? (
                     <Box flexShrink={0} ml={2}>
-                      <DeprecationTag size="sm" plannedDeprecationAt={model.plannedDeprecationAt} />
+                      <DeprecationTag size="sm" />
                     </Box>
                   ) : null}
                 </Flex>

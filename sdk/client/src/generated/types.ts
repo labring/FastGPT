@@ -9484,8 +9484,6 @@ export type ModelsCatalogRes = {
           isActive?: boolean;
           /** 模型是否即将下架 */
           isUpcomingDeprecation?: boolean;
-          /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-          plannedDeprecationAt?: string | null;
           /** 是否为测试模式 */
           testMode?: boolean;
           /** LLM 每百万 Tokens 阶梯价格；缺省免费 */
@@ -9559,8 +9557,6 @@ export type ModelsCatalogRes = {
           isActive?: boolean;
           /** 模型是否即将下架 */
           isUpcomingDeprecation?: boolean;
-          /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-          plannedDeprecationAt?: string | null;
           /** 是否为测试模式 */
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
@@ -9609,8 +9605,6 @@ export type ModelsCatalogRes = {
           isActive?: boolean;
           /** 模型是否即将下架 */
           isUpcomingDeprecation?: boolean;
-          /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-          plannedDeprecationAt?: string | null;
           /** 是否为测试模式 */
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
@@ -9653,8 +9647,6 @@ export type ModelsCatalogRes = {
           isActive?: boolean;
           /** 模型是否即将下架 */
           isUpcomingDeprecation?: boolean;
-          /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-          plannedDeprecationAt?: string | null;
           /** 是否为测试模式 */
           testMode?: boolean;
           /** TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费 */
@@ -9709,8 +9701,6 @@ export type ModelsCatalogRes = {
           isActive?: boolean;
           /** 模型是否即将下架 */
           isUpcomingDeprecation?: boolean;
-          /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-          plannedDeprecationAt?: string | null;
           /** 是否为测试模式 */
           testMode?: boolean;
           /** STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费 */
@@ -9908,8 +9898,6 @@ export type ModelsSummaryRes = {
         modelId: string;
         /** 模型是否即将下架 */
         isUpcomingDeprecation?: boolean;
-        /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-        plannedDeprecationAt?: string | null;
         /** 模型不存在 */
         status: 'deleted';
       }
@@ -9918,8 +9906,6 @@ export type ModelsSummaryRes = {
         modelId: string;
         /** 模型是否即将下架 */
         isUpcomingDeprecation?: boolean;
-        /** 系统模型计划下架时间，按东八区所选日期零点保存。更新省略时保留，null 清空 */
-        plannedDeprecationAt?: string | null;
         /** 模型类型，用于应用资源校验；旧版响应可能不包含此字段 */
         type?: 'llm' | 'embedding' | 'tts' | 'stt' | 'rerank';
         /** 语言模型是否开启视觉能力；非语言模型或旧版响应不包含此字段 */

@@ -296,28 +296,25 @@ describe('ModelConfigForm comprehensive price', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('pricing.unitPrice');
   });
 
-  it('explains the reminder cutoff and still lets admins schedule tomorrow after the daily scan', async ({
+  it('lets Community admins schedule tomorrow without a cutoff message', async ({
     onTestFinished
   }) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
+    feConfigs.isProService = false;
     vi.setSystemTime(new Date('2027-03-30T10:01:00+08:00'));
     await render({ type: ModelTypeEnum.embedding, channelType: 'system' });
     const date = container.querySelector<HTMLInputElement>('input[type=date]')!;
     await fillAndBlur(date, '2027-03-31');
     expect(date.checkValidity()).toBe(true);
-    expect(document.getElementById(date.getAttribute('aria-describedby')!)?.textContent).toBe(
-      'config_model:model_deprecation.reminder_cutoff'
-    );
+    expect(date.hasAttribute('aria-describedby')).toBe(false);
     await act(async () => container.querySelector('form')!.requestSubmit());
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0][0].plannedDeprecationAt?.toISOString()).toBe(
       '2027-03-30T16:00:00.000Z'
     );
-    await fillAndBlur(date, '2027-04-01');
-    expect(container.textContent).not.toContain('config_model:model_deprecation.reminder_cutoff');
   });
 
   it('saves a date more than 90 days ahead at midnight UTC+8 without sending the warning flag', async () => {
@@ -344,11 +341,11 @@ describe('ModelConfigForm comprehensive price', () => {
       plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
       expected: '2099-03-31'
     },
-    { isProService: false, plannedDeprecationAt: null, expected: undefined },
+    { isProService: false, plannedDeprecationAt: null, expected: '' },
     {
       isProService: false,
       plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
-      expected: undefined
+      expected: '2099-03-31'
     }
   ])(
     'omits an untouched schedule and sends null only on clear (Pro $isProService, date $plannedDeprecationAt)',
@@ -363,8 +360,6 @@ describe('ModelConfigForm comprehensive price', () => {
       expect(container.querySelector<HTMLInputElement>('input[type=date]')?.value).toBe(expected);
       if (!plannedDeprecationAt)
         expect(container.textContent).toContain('common:model.upcoming_deprecation');
-      if (!isProService && plannedDeprecationAt)
-        expect(container.textContent).toContain('2099-03-31');
       await fillAndBlur(container.querySelector<HTMLInputElement>('input[name=name]')!, 'New name');
       await act(async () => container.querySelector('form')!.requestSubmit());
       await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
@@ -378,8 +373,7 @@ describe('ModelConfigForm comprehensive price', () => {
       );
       await act(async () => clear!.click());
       expect(container.textContent).not.toContain('common:model.upcoming_deprecation');
-      if (isProService)
-        expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
+      expect(container.textContent).toContain('config_model:model_deprecation.no_plan');
       await act(async () => container.querySelector('form')!.requestSubmit());
       await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
       expect(save.mock.calls[1][0].plannedDeprecationAt).toBeNull();
@@ -403,24 +397,20 @@ describe('ModelConfigForm comprehensive price', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
   });
 
-  it.each(['team', 'system'] as const)(
-    'strips inherited dates when creating a %s model without scheduling',
-    async (channelType) => {
-      feConfigs.isProService = channelType === 'team';
-      await render({
-        type: ModelTypeEnum.embedding,
-        channelType,
-        plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
-        isUpcomingDeprecation: true
-      });
-      expect(container.querySelector('input[name="plannedDeprecationAt"]')).toBeNull();
-      expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
-      await act(async () => container.querySelector('form')!.requestSubmit());
-      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
-      expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
-      expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
-    }
-  );
+  it('strips inherited dates and warning flags from team models', async () => {
+    await render({
+      type: ModelTypeEnum.embedding,
+      channelType: 'team',
+      plannedDeprecationAt: new Date('2099-03-30T16:00:00Z'),
+      isUpcomingDeprecation: true
+    });
+    expect(container.querySelector('input[name="plannedDeprecationAt"]')).toBeNull();
+    expect(container.querySelector('input[name="isUpcomingDeprecation"]')).toBeNull();
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
+    expect(save.mock.calls[0][0]).not.toHaveProperty('plannedDeprecationAt');
+  });
 
   it.each([
     [ModelTypeEnum.llm, 'auto'],
