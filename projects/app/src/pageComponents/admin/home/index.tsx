@@ -22,7 +22,14 @@ const PLACEHOLDER = '--';
 
 /** 管理员首页的 License 概览，按设计稿展示版本信息、租户信息、额度和授权能力。 */
 const AdminHome = () => {
-  const { licenseData, licenseLoading, feConfigs, systemVersion } = useSystemStore();
+  const {
+    licenseData,
+    licenseLoading,
+    licenseLoadFailed,
+    initLicenseData,
+    feConfigs,
+    systemVersion
+  } = useSystemStore();
   const { t } = useSafeTranslation();
   // 文案先通过静态字面量翻译，避免动态key被语言包清理遗漏；切换语言时同步重建。
   const functionCapabilityItems = useMemo(
@@ -117,6 +124,17 @@ const AdminHome = () => {
   // 状态徽标：四态各有文案与配色，「已到期」与「尚未激活」都不可授权，
   // 但前者需要指向续期、后者需要引导激活，因此分开呈现。
   const statusDisplay = licenseStatusDisplay[licenseStatus];
+
+  if (!isCommunityEdition && licenseLoadFailed && !licenseData) {
+    return (
+      <Flex h="100%" align="center" justify="center" direction="column" gap={3}>
+        <Box role="alert">{t('common:load_failed')}</Box>
+        <Button variant="whiteBase" isLoading={licenseLoading} onClick={initLicenseData}>
+          {t('common:refresh')}
+        </Button>
+      </Flex>
+    );
+  }
 
   return (
     <Box h="100%" overflow="auto" bg="white" color="myGray.900">

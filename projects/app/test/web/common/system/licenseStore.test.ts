@@ -80,6 +80,29 @@ describe('initLicenseData', () => {
     expect(useSystemStore.getState().licenseLoading).toBe(false);
   });
 
+  it('keeps the last license on refresh failure and clears it on confirmed inactivity', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const license = { company: 'Test', startTime: '2025-01-01', expiredTime: 'unlimited' };
+      useSystemStore.getState().initStaticData({ feConfigs: { isProService: true } });
+      mocks.getLicenseData
+        .mockResolvedValueOnce(license)
+        .mockRejectedValueOnce({ code: 502 })
+        .mockResolvedValueOnce(undefined);
+      const { initLicenseData } = useSystemStore.getState();
+      await initLicenseData();
+      await initLicenseData();
+      expect(useSystemStore.getState().licenseData).toEqual(license);
+      expect(useSystemStore.getState().licenseLoading).toBe(false);
+
+      await initLicenseData();
+      expect(useSystemStore.getState().licenseData).toBeUndefined();
+      expect(useSystemStore.getState().licenseLoadFailed).toBe(false);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('settles a failed Pro request without granting a license', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -88,6 +111,7 @@ describe('initLicenseData', () => {
       await useSystemStore.getState().initLicenseData();
       expect(useSystemStore.getState().licenseData).toBeUndefined();
       expect(useSystemStore.getState().licenseLoading).toBe(false);
+      expect(useSystemStore.getState().licenseLoadFailed).toBe(true);
     } finally {
       log.mockRestore();
     }

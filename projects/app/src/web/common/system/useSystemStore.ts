@@ -49,6 +49,7 @@ type State = {
   // License 激活状态（迁移自 pro/admin，开源版可提示购买商业版）
   licenseData?: LicenseDataType;
   licenseLoading: boolean;
+  licenseLoadFailed: boolean;
   initLicenseData: () => Promise<void>;
   clearLicenseData: () => void;
 
@@ -146,6 +147,7 @@ export const useSystemStore = create<State>()(
         // licenseLoading 初始为 true：未检测前视为加载中，避免已有 license 时刷新闪烁激活弹窗
         licenseData: undefined,
         licenseLoading: true,
+        licenseLoadFailed: false,
         async initLicenseData() {
           const requestVersion = ++licenseRequestVersion;
           // 社区版没有 Pro 服务，未知版本也不能提前发起请求。
@@ -153,6 +155,7 @@ export const useSystemStore = create<State>()(
             set((state) => {
               state.licenseData = undefined;
               state.licenseLoading = false;
+              state.licenseLoadFailed = false;
             });
             return;
           }
@@ -160,29 +163,31 @@ export const useSystemStore = create<State>()(
           set((state) => {
             state.licenseLoading = true;
           });
+          let licenseData: LicenseDataType | undefined;
+          let failed = false;
           try {
             const { getLicenseData } = await import('@/web/admin/license/api');
-            const licenseData = await getLicenseData();
+            licenseData = await getLicenseData();
+          } catch (error) {
+            failed = true;
+            console.error('Init license data failed', error);
+          } finally {
             set((state) => {
               // 初始化配置可能已切换到匿名或社区版，旧请求不能覆盖新的状态。
               if (requestVersion !== licenseRequestVersion || state.feConfigs.isProService !== true)
                 return;
-              state.licenseData = licenseData;
+              if (!failed) state.licenseData = licenseData;
+              state.licenseLoadFailed = failed;
               state.licenseLoading = false;
             });
-          } catch (error) {
-            set((state) => {
-              if (requestVersion !== licenseRequestVersion || state.feConfigs.isProService !== true)
-                return;
-              state.licenseData = undefined;
-              state.licenseLoading = false;
-            });
-            console.error('Init license data failed', error);
           }
         },
         clearLicenseData() {
+          licenseRequestVersion++;
           set((state) => {
             state.licenseData = undefined;
+            state.licenseLoading = false;
+            state.licenseLoadFailed = false;
           });
         },
 
@@ -229,6 +234,7 @@ export const useSystemStore = create<State>()(
               if (res.feConfigs.isProService !== true || previousIsProService !== true) {
                 state.licenseData = undefined;
                 state.licenseLoading = res.feConfigs.isProService !== false;
+                state.licenseLoadFailed = false;
               }
             }
             state.subPlans = res.subPlans ?? state.subPlans;
