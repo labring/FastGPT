@@ -233,10 +233,14 @@ describe('externalDataset search production orchestration', () => {
       rebuildingDatasetIds: new Set()
     });
     mocks.recallFromVectorStore.mockResolvedValue({ results: [] });
-    mocks.rerankDatasetWithSynonyms.mockImplementation(async ({ documents }) => ({
-      results: documents.map((doc: { id: string }) => ({ id: doc.id, score: 0.9 })),
-      inputTokens: 29
-    }));
+    mocks.rerankDatasetWithSynonyms.mockImplementation(async ({ documents, onBatchUsage }) => {
+      onBatchUsage?.(17);
+      onBatchUsage?.(12);
+      return {
+        results: documents.map((doc: { id: string }) => ({ id: doc.id, score: 0.9 })),
+        inputTokens: 29
+      };
+    });
   });
 
   it('partitions native and external datasets and recalls multiple external datasets in parallel', async () => {
@@ -652,6 +656,7 @@ describe('externalDataset search production orchestration', () => {
     ['cancelFailure', undefined],
     ['pluginFail', 'Upstream timeout'],
     ['rerankFail', 'Rerank service failed'],
+    ['laterBatchFail', 'Second batch failed'],
     ['success', undefined]
   ] as const)('accounts for completed hybrid retrieval stages on %s', async (scenario, error) => {
     mocks.queryExtension.mockResolvedValueOnce({
@@ -715,6 +720,12 @@ describe('externalDataset search production orchestration', () => {
     if (scenario === 'rerankFail') {
       mocks.rerankDatasetWithSynonyms.mockRejectedValueOnce(new Error('Rerank service failed'));
     }
+    if (scenario === 'laterBatchFail') {
+      mocks.rerankDatasetWithSynonyms.mockImplementationOnce(async ({ onBatchUsage }) => {
+        onBatchUsage(17);
+        throw new Error('Second batch failed');
+      });
+    }
 
     const collector = createDatasetSearchUsageCollector({
       embeddingModel,
@@ -751,6 +762,7 @@ describe('externalDataset search production orchestration', () => {
     expect(collector.toUsageItems().map((item) => `${item.phase}:${item.inputTokens}`)).toEqual([
       'embedding:37',
       ...(scenario === 'success' ? ['rerank:29'] : []),
+      ...(scenario === 'laterBatchFail' ? ['rerank:17'] : []),
       'queryExtension:120',
       'queryExtensionEmbedding:45',
       'imageCaption:80'
