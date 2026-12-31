@@ -34,7 +34,9 @@ const mocks = vi.hoisted(() => ({
   prepareWorkflowFileQuery: vi.fn(),
   fetchOpenAPISchemaByUrl: vi.fn(),
   debugPasswordStore: new Map<string, Record<string, { secret: string }>>(),
-  debugPasswordGetError: undefined as Error | undefined
+  debugPasswordGetError: undefined as Error | undefined,
+  debugPasswordSaveError: undefined as Error | undefined,
+  debugPasswordDeleteError: undefined as Error | undefined
 }));
 
 const debugVarKey = (scope: { tmbId: string; appId: string; sessionId: string }) =>
@@ -49,6 +51,7 @@ vi.mock('@fastgpt/dal/redis/workflow/debugVariables', () => ({
         sessionId: string;
         variables: Record<string, { secret: string }>;
       }) => {
+        if (mocks.debugPasswordSaveError) throw mocks.debugPasswordSaveError;
         mocks.debugPasswordStore.set(debugVarKey(params), params.variables);
       }
     ),
@@ -56,9 +59,10 @@ vi.mock('@fastgpt/dal/redis/workflow/debugVariables', () => ({
       if (mocks.debugPasswordGetError) throw mocks.debugPasswordGetError;
       return mocks.debugPasswordStore.get(debugVarKey(scope)) ?? null;
     }),
-    delete: vi.fn(async (scope: { tmbId: string; appId: string; sessionId: string }) =>
-      mocks.debugPasswordStore.delete(debugVarKey(scope))
-    )
+    delete: vi.fn(async (scope: { tmbId: string; appId: string; sessionId: string }) => {
+      if (mocks.debugPasswordDeleteError) throw mocks.debugPasswordDeleteError;
+      return mocks.debugPasswordStore.delete(debugVarKey(scope));
+    })
   }
 }));
 
@@ -155,9 +159,13 @@ describe('workflow debug API chatId', () => {
     vi.clearAllMocks();
     mocks.debugPasswordStore.clear();
     mocks.debugPasswordGetError = undefined;
+    mocks.debugPasswordSaveError = undefined;
+    mocks.debugPasswordDeleteError = undefined;
     mocks.authCert.mockResolvedValue({ tmbId: 'member-id' });
     mocks.authApp.mockResolvedValue({ app });
-    mocks.createChatUsageRecord.mockResolvedValue('generated-usage-id');
+    mocks.createChatUsageRecord.mockImplementation(
+      async (params?: { usageId?: string }) => params?.usageId ?? 'generated-usage-id'
+    );
     mocks.getAppDraftWorkflow.mockResolvedValue({
       nodes: [],
       edges: [],
@@ -925,11 +933,17 @@ describe('workflow debug API chatId', () => {
     });
     expect(clearMidReads).toEqual(['B', '', '']);
 
-    // Case 6: 第二步前缓存不可用（过期/清空、Redis 读取异常、跨用户、跨应用）-> 明确报错提示重填，绝不静默替换
-    const step2SessionId = case4.step1Res.usageId;
+    // Case 6: 第二步前缓存不可用（跨用户、跨应用、过期/清空、Redis 读取异常）-> 明确报错提示重填，绝不静默替换
+    const step2SessionId = clearStep2.usageId;
+    const activeScopeKey = debugVarKey({
+      tmbId: 'member-id',
+      appId,
+      sessionId: step2SessionId
+    });
+    expect(mocks.debugPasswordStore.has(activeScopeKey)).toBe(true);
     mocks.dispatchWorkFlow.mockClear();
 
-    // 6a. 跨用户
+    // 6a. 跨用户（原作用域快照仍然存在，验证按 tmbId 隔离而非空缓存）
     mocks.authCert.mockResolvedValueOnce({ tmbId: 'other-member' });
     await expect(
       callDebug({
@@ -941,7 +955,7 @@ describe('workflow debug API chatId', () => {
       })
     ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
 
-    // 6b. 跨应用
+    // 6b. 跨应用（原作用域快照仍然存在，验证按 appId 隔离而非空缓存）
     const otherAppId = '68ad85a7463006c963799a99';
     mocks.authApp.mockResolvedValueOnce({ app: { ...app, _id: otherAppId } });
     await expect(
@@ -953,6 +967,7 @@ describe('workflow debug API chatId', () => {
         usageId: step2SessionId
       })
     ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+    expect(mocks.debugPasswordStore.has(activeScopeKey)).toBe(true);
 
     // 6c. 缓存已过期/缺失
     mocks.debugPasswordStore.clear();
@@ -978,5 +993,325 @@ describe('workflow debug API chatId', () => {
       })
     ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('aborts debug step and invalidates stale snapshot when persisting or deleting password variable cache fails', async () => {
+    const draftChatConfig = {
+      variables: [
+        {
+          key: 'pwd',
+          label: 'Password',
+          description: '',
+          type: VariableInputEnum.password
+        }
+      ]
+    };
+    mocks.getAppDraftWorkflow.mockResolvedValue({
+      nodes: [],
+      edges: [],
+      chatConfig: draftChatConfig,
+      resources: []
+    });
+
+    const runRealVariableStep = async (
+      params: {
+        variables: Record<string, unknown>;
+        chatConfig?: typeof draftChatConfig;
+      },
+      onState?: (state: WorkflowVariableState) => Promise<void>
+    ) => {
+      const state = await WorkflowVariableState.create({
+        timezone: 'UTC',
+        runningAppInfo: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          name: app.name,
+          teamId: app.teamId,
+          tmbId: app.tmbId
+        },
+        uid: 'member-id',
+        chatId: 'debug-chat-1',
+        variablesConfig: params.chatConfig?.variables,
+        inputVariables: params.variables
+      });
+      if (onState) {
+        await onState(state);
+      }
+      return {
+        readPwd: state.get('pwd'),
+        newVariables: state.toStoreRecord()
+      };
+    };
+
+    // Case 1: 已有快照 A -> 第二步改为 B 时写入失败，必须中止本步成功响应并失效旧快照，避免第三步读回 A
+    {
+      mocks.debugPasswordStore.clear();
+      mocks.debugPasswordSaveError = undefined;
+      mocks.debugPasswordDeleteError = undefined;
+      const stepReads: unknown[] = [];
+      let stepIndex = 0;
+      mocks.dispatchWorkFlow.mockImplementation(
+        async (params: Parameters<typeof runRealVariableStep>[0]) => {
+          const currentStep = ++stepIndex;
+          const result = await runRealVariableStep(
+            params,
+            currentStep === 2
+              ? async (state) => {
+                  await state.set('pwd', 'B');
+                }
+              : undefined
+          );
+          stepReads.push(result.readPwd);
+          return {
+            debugResponse: {
+              memoryEdges: [],
+              memoryNodes: [],
+              entryNodeIds: ['node-next'],
+              nodeResponses: {}
+            },
+            newVariables: result.newVariables,
+            flatNodeResponses: []
+          };
+        }
+      );
+
+      mocks.createChatUsageRecord.mockResolvedValueOnce('usage-save-fail-update');
+      const step1Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: 'A' }
+        })
+      );
+      const scopeKey = debugVarKey({
+        tmbId: 'member-id',
+        appId,
+        sessionId: step1Res.usageId
+      });
+      expect(mocks.debugPasswordStore.has(scopeKey)).toBe(true);
+
+      const step2Data = createNextWorkflowDebugData({
+        debugData: {
+          runtimeNodes: [],
+          runtimeEdges: [],
+          entryNodeIds: ['node-1'],
+          variables: { pwd: 'A' },
+          chatId: 'debug-chat-1'
+        },
+        response: step1Res
+      });
+
+      const writeErr = new Error('redis write failed');
+      mocks.debugPasswordSaveError = writeErr;
+      await expect(
+        callDebug({
+          appId,
+          nodes: step2Data.runtimeNodes,
+          edges: step2Data.runtimeEdges,
+          variables: step2Data.variables,
+          usageId: step2Data.usageId,
+          chatId: step2Data.chatId
+        })
+      ).rejects.toMatchObject({
+        message: 'app:workflow_debug_secret_persist_failed',
+        cause: writeErr
+      });
+      expect(stepReads).toEqual(['A', 'B']);
+      expect(mocks.debugPasswordStore.has(scopeKey)).toBe(false);
+
+      // 即使调用方忽略失败继续用原 usageId 发起第三步，也必须报错提示重填，绝不读回旧值 A
+      mocks.debugPasswordSaveError = undefined;
+      mocks.dispatchWorkFlow.mockClear();
+      await expect(
+        callDebug({
+          appId,
+          nodes: step2Data.runtimeNodes,
+          edges: step2Data.runtimeEdges,
+          variables: { pwd: { secret: SecretMaskedValue } },
+          usageId: step1Res.usageId,
+          chatId: step2Data.chatId
+        })
+      ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    }
+
+    // Case 2: 已有快照 A -> 第二步显式清空 { value: '' } 时写入失败，必须中止响应并失效旧快照，避免 A -> '' -> A
+    {
+      mocks.debugPasswordStore.clear();
+      mocks.debugPasswordSaveError = undefined;
+      mocks.debugPasswordDeleteError = undefined;
+      const stepReads: unknown[] = [];
+      mocks.dispatchWorkFlow.mockImplementation(
+        async (params: Parameters<typeof runRealVariableStep>[0]) => {
+          const result = await runRealVariableStep(params);
+          stepReads.push(result.readPwd);
+          return {
+            debugResponse: {
+              memoryEdges: [],
+              memoryNodes: [],
+              entryNodeIds: ['node-next'],
+              nodeResponses: {}
+            },
+            newVariables: result.newVariables,
+            flatNodeResponses: []
+          };
+        }
+      );
+
+      mocks.createChatUsageRecord.mockResolvedValueOnce('usage-save-fail-clear');
+      const step1Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: 'A' }
+        })
+      );
+      const scopeKey = debugVarKey({
+        tmbId: 'member-id',
+        appId,
+        sessionId: step1Res.usageId
+      });
+      expect(mocks.debugPasswordStore.has(scopeKey)).toBe(true);
+
+      const writeErr = new Error('redis write failed on clear');
+      mocks.debugPasswordSaveError = writeErr;
+      await expect(
+        callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: { value: '' } },
+          usageId: step1Res.usageId
+        })
+      ).rejects.toMatchObject({
+        message: 'app:workflow_debug_secret_persist_failed',
+        cause: writeErr
+      });
+      expect(stepReads).toEqual(['A', '']);
+      expect(mocks.debugPasswordStore.has(scopeKey)).toBe(false);
+
+      // 即使继续用原 usageId 传占位符发起第三步，也必须报错提示重填，绝不回退到 A
+      mocks.debugPasswordSaveError = undefined;
+      mocks.dispatchWorkFlow.mockClear();
+      await expect(
+        callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: { secret: SecretMaskedValue } },
+          usageId: step1Res.usageId
+        })
+      ).rejects.toThrow(new UserConfigError(UNRESOLVED_MASKED_SECRET_ERROR));
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    }
+
+    // Case 3: 第二步写入失败且随后的旧快照失效清理也失败时，保留主写入异常而不被清理异常覆盖
+    {
+      mocks.debugPasswordStore.clear();
+      mocks.debugPasswordSaveError = undefined;
+      mocks.debugPasswordDeleteError = undefined;
+      mocks.dispatchWorkFlow.mockImplementation(
+        async (params: Parameters<typeof runRealVariableStep>[0]) => {
+          const result = await runRealVariableStep(params);
+          return {
+            debugResponse: {
+              memoryEdges: [],
+              memoryNodes: [],
+              entryNodeIds: ['node-next'],
+              nodeResponses: {}
+            },
+            newVariables: result.newVariables,
+            flatNodeResponses: []
+          };
+        }
+      );
+
+      mocks.createChatUsageRecord.mockResolvedValueOnce('usage-save-and-delete-fail');
+      const step1Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: 'A' }
+        })
+      );
+      const writeErr = new Error('redis write failed');
+      mocks.debugPasswordSaveError = writeErr;
+      mocks.debugPasswordDeleteError = new Error('redis delete also failed');
+      await expect(
+        callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: 'B' },
+          usageId: step1Res.usageId
+        })
+      ).rejects.toMatchObject({
+        message: 'app:workflow_debug_secret_persist_failed',
+        cause: writeErr
+      });
+    }
+
+    // Case 4: 已有快照 A -> 第二步变量字典移除密码项触发 cache.delete 且删除失败，必须中止本步响应
+    {
+      mocks.debugPasswordStore.clear();
+      mocks.debugPasswordSaveError = undefined;
+      mocks.debugPasswordDeleteError = undefined;
+      let stepIndex = 0;
+      mocks.dispatchWorkFlow.mockImplementation(
+        async (params: Parameters<typeof runRealVariableStep>[0]) => {
+          const currentStep = ++stepIndex;
+          if (currentStep === 1) {
+            const result = await runRealVariableStep(params);
+            return {
+              debugResponse: {
+                memoryEdges: [],
+                memoryNodes: [],
+                entryNodeIds: ['node-next'],
+                nodeResponses: {}
+              },
+              newVariables: result.newVariables,
+              flatNodeResponses: []
+            };
+          }
+          return {
+            debugResponse: {
+              memoryEdges: [],
+              memoryNodes: [],
+              entryNodeIds: ['node-next'],
+              nodeResponses: {}
+            },
+            newVariables: {},
+            flatNodeResponses: []
+          };
+        }
+      );
+
+      mocks.createChatUsageRecord.mockResolvedValueOnce('usage-delete-fail-empty');
+      const step1Res = WorkflowDebugResponseSchema.parse(
+        await callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: 'A' }
+        })
+      );
+      const deleteErr = new Error('redis delete failed');
+      mocks.debugPasswordDeleteError = deleteErr;
+      await expect(
+        callDebug({
+          appId,
+          nodes: [],
+          edges: [],
+          variables: { pwd: { secret: SecretMaskedValue } },
+          usageId: step1Res.usageId
+        })
+      ).rejects.toMatchObject({
+        message: 'app:workflow_debug_secret_persist_failed',
+        cause: deleteErr
+      });
+    }
   });
 });

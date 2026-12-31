@@ -77,29 +77,19 @@ export const extractOpenApiServerPath = (apiSchemaStr?: string): string => {
  */
 export const assertHttpToolSetParentCredentialTargetsAuthorized = ({
   savedToolSet,
-  targetBaseUrl,
-  targetApiSchemaStr,
   targetApiSchemaUrl,
   savedEffectiveBaseUrl,
   targetEffectiveBaseUrl,
   toolList
 }: {
   savedToolSet?: SavedHttpToolSetSecretConfig;
-  targetBaseUrl?: string;
-  targetApiSchemaStr?: string;
   targetApiSchemaUrl?: string;
-  savedEffectiveBaseUrl?: string;
-  targetEffectiveBaseUrl?: string;
+  savedEffectiveBaseUrl: string;
+  targetEffectiveBaseUrl: string;
   toolList: readonly { path?: string; headerSecret?: unknown }[];
 }): void => {
-  const effectiveSavedBaseUrl =
-    savedEffectiveBaseUrl !== undefined
-      ? savedEffectiveBaseUrl
-      : savedToolSet?.baseUrl.trim() || extractOpenApiServerPath(savedToolSet?.apiSchemaStr);
-  const effectiveTargetBaseUrl =
-    targetEffectiveBaseUrl !== undefined
-      ? targetEffectiveBaseUrl
-      : targetBaseUrl?.trim() || extractOpenApiServerPath(targetApiSchemaStr);
+  const effectiveSavedBaseUrl = savedEffectiveBaseUrl.trim();
+  const effectiveTargetBaseUrl = targetEffectiveBaseUrl.trim();
   const savedApiSchemaUrl = savedToolSet?.apiSchemaUrl?.trim() ?? '';
   const nextApiSchemaUrl = targetApiSchemaUrl?.trim() ?? '';
   const inheritingToolsWithPath = toolList.filter(
@@ -732,8 +722,6 @@ export const resolveHttpToolUpdateSecrets = async <
   if (parentUsedStored) {
     assertHttpToolSetParentCredentialTargetsAuthorized({
       savedToolSet,
-      targetBaseUrl: baseUrl,
-      targetApiSchemaStr: apiSchemaStr,
       savedEffectiveBaseUrl: savedBaseUrl,
       targetEffectiveBaseUrl: targetBaseUrl,
       toolList: formattedToolList

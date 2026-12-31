@@ -663,5 +663,6 @@
   "secret_source_version_reload_tip": "현재 편집 중인 버전을 사용할 수 없습니다. 페이지를 새로고침한 후 다시 저장해 주세요.",
   "http_tool_secret_ambiguous_match": "동일한 엔드포인트와 일치하는 저장된 HTTP 도구가 여러 개 있습니다. 인증 정보를 다시 입력해 주세요.",
   "secret_target_url_changed": "대상 URL이 변경되었습니다. 저장된 보안 정보 대신 인증 정보를 다시 입력해 주세요.",
-  "saved_secret_unavailable_reenter": "이 요청에 해당하는 저장된 인증 정보를 찾을 수 없습니다. 인증 정보를 다시 입력해 주세요."
+  "saved_secret_unavailable_reenter": "이 요청에 해당하는 저장된 인증 정보를 찾을 수 없습니다. 인증 정보를 다시 입력해 주세요.",
+  "workflow_debug_secret_persist_failed": "디버그 인증 정보 상태를 저장하지 못했습니다. 다음 단계로 계속할 수 없으니 디버그를 다시 시작하거나 인증 정보를 다시 입력해 주세요."
 }

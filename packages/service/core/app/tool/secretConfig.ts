@@ -871,13 +871,10 @@ const hydrateToolConfigHeaderSecrets = ({
       if (key === 'httpToolSet') {
         assertHttpToolSetParentCredentialTargetsAuthorized({
           savedToolSet: savedHttpToolSet,
-          targetBaseUrl: typeof current.baseUrl === 'string' ? current.baseUrl : undefined,
-          targetApiSchemaStr:
-            typeof current.apiSchemaStr === 'string' ? current.apiSchemaStr : undefined,
           targetApiSchemaUrl:
             typeof current.apiSchemaUrl === 'string' ? current.apiSchemaUrl : undefined,
-          savedEffectiveBaseUrl: prevBaseUrl,
-          targetEffectiveBaseUrl: nextBaseUrl,
+          savedEffectiveBaseUrl: prevBaseUrl ?? '',
+          targetEffectiveBaseUrl: nextBaseUrl ?? '',
           toolList: Array.isArray(current.toolList)
             ? current.toolList.filter(isPlainRecord).map((tool) => ({
                 path: typeof tool.path === 'string' ? tool.path : undefined,

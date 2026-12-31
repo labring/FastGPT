@@ -322,10 +322,13 @@ export const presignVariablesFileUrls = async ({
 }) => {
   if (!variables || !variableConfig) return variables;
 
-  const cloneVars: RuntimeVariableMap = maskChatPasswordVariables({
+  const maskedVars = maskChatPasswordVariables({
     variables,
     variableConfig
-  }) ?? { ...variables };
+  });
+  // 无密码变量时 maskChatPasswordVariables 会原样返回入参，这里确保顶层浅拷贝以防回写修改调用方对象。
+  const cloneVars: RuntimeVariableMap =
+    maskedVars && maskedVars !== variables ? maskedVars : { ...variables };
   const getPreviewUrl = createChatFilePreviewUrlGetter();
 
   await Promise.all(

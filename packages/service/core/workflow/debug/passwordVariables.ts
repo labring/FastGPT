@@ -4,6 +4,7 @@ import {
   type WorkflowDebugVariablesCache
 } from '@fastgpt/dal/redis/workflow/debugVariables';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { SecretMaskedValue } from '@fastgpt/global/common/secret/constants';
 import {
   isMaskedSecretValue,
@@ -20,6 +21,7 @@ import { UNRESOLVED_MASKED_SECRET_ERROR } from '../../../common/secret/utils';
 import { mergeChatRequestVariables } from '../../chat/utils';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
+const WORKFLOW_DEBUG_SECRET_PERSIST_ERROR = i18nT('app:workflow_debug_secret_persist_failed');
 
 type PasswordPluginInput = Pick<FlowNodeInputItemType, 'key' | 'renderTypeList' | 'defaultValue'>;
 
@@ -122,6 +124,7 @@ export const resolveWorkflowDebugRequestVariables = async ({
 /**
  * 持久化单步调试本步结束后的密码变量密文（按 `(tmbId, appId, sessionId)` 隔离），
  * 供「下一步」收到脱敏占位符时恢复。显式清空的密文（`encryptSecret('')`）会被保留，避免下一步退回默认值。
+ * 写入或清理失败时中止本步响应并尽力失效旧快照，避免下一步静默读回上一步的值。
  */
 export const persistWorkflowDebugPasswordVariables = async ({
   tmbId,
@@ -162,23 +165,41 @@ export const persistWorkflowDebugPasswordVariables = async ({
     try {
       await cache.save({ tmbId, appId, sessionId, variables: entries });
     } catch (error) {
-      logger.warn('Failed to persist workflow debug password variables to Redis', {
+      logger.error('Failed to persist workflow debug password variables to Redis', {
         tmbId,
         appId,
         sessionId,
         error
       });
+      // 写入结果未确认时尽力清理同会话旧快照，避免后续请求沿用上一步密文；清理失败不覆写主异常。
+      if (isContinuation) {
+        try {
+          await cache.delete({ tmbId, appId, sessionId });
+        } catch (deleteError) {
+          logger.warn(
+            'Failed to invalidate stale workflow debug password variables after save error',
+            {
+              tmbId,
+              appId,
+              sessionId,
+              error: deleteError
+            }
+          );
+        }
+      }
+      throw new Error(WORKFLOW_DEBUG_SECRET_PERSIST_ERROR, { cause: error });
     }
   } else if (isContinuation) {
     try {
       await cache.delete({ tmbId, appId, sessionId });
     } catch (error) {
-      logger.warn('Failed to delete workflow debug password variables from Redis', {
+      logger.error('Failed to delete workflow debug password variables from Redis', {
         tmbId,
         appId,
         sessionId,
         error
       });
+      throw new Error(WORKFLOW_DEBUG_SECRET_PERSIST_ERROR, { cause: error });
     }
   }
 };
