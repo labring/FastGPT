@@ -37,7 +37,7 @@ import {
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import {
   formatCollectionFilterMatchParam,
-  isAutoDatasetTagFilterValue
+  isActiveAutoDatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
 import { replaceEditorVariable } from './replaceEditorVariable';
 
@@ -435,7 +435,9 @@ export const getWorkflowNodeRunParams = ({
       // 自动过滤仅保存模式标记，需原样传给 dispatch 生成条件；静态条件仍按原逻辑序列化。
       value = {
         ...datasetParams,
-        collectionFilterMatch: isAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch)
+        collectionFilterMatch: isActiveAutoDatasetTagFilterValue(
+          datasetParams.collectionFilterMatch
+        )
           ? datasetParams.collectionFilterMatch
           : formatCollectionFilterMatchParam({
               value: datasetParams.collectionFilterMatch,
@@ -451,7 +453,7 @@ export const getWorkflowNodeRunParams = ({
     }
 
     if (input.key === NodeInputKeyEnum.collectionFilterMatch) {
-      const formatted = isAutoDatasetTagFilterValue(value)
+      const formatted = isActiveAutoDatasetTagFilterValue(value)
         ? value
         : formatCollectionFilterMatchParam({
             value,

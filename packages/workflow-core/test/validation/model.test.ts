@@ -244,6 +244,13 @@ describe('checkWorkflowModels', () => {
         : input
     );
     expect(check(makeDocument(manualFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+
+    const closedAutoFilter = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterMatch
+        ? { ...input, value: { logic: 'AND', mode: 'auto', conditions: [], open: false } }
+        : input
+    );
+    expect(check(makeDocument(closedAutoFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
   });
 
   it('keeps Web defaults for auxiliary slots and ignores retired search fields', () => {

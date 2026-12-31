@@ -32,11 +32,14 @@ const {
   defaultSearchDatasetDataMock,
   loadWorkflowDatasetResourcesMock,
   loadWorkflowAutoRerankModelResourceMock,
+  loadWorkflowModelResourceMock,
   listActiveDatasetsByIdsMock,
   findFirstDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
   getTeamModelHandleOverrideMock,
   usagePushMock,
+  extractMetadataFilterMock,
+  isProVersionMock,
   mockLogger,
   mockSystemModelHandle
 } = vi.hoisted(() => {
@@ -91,11 +94,14 @@ const {
     defaultSearchDatasetDataMock: vi.fn(),
     loadWorkflowDatasetResourcesMock: vi.fn(),
     loadWorkflowAutoRerankModelResourceMock: vi.fn(),
+    loadWorkflowModelResourceMock: vi.fn(),
     listActiveDatasetsByIdsMock: vi.fn(),
     findFirstDatasetSearchVlmModelMock: vi.fn(),
     formatModelChars2PointsMock: vi.fn(),
     getTeamModelHandleOverrideMock: vi.fn(),
     usagePushMock: vi.fn(),
+    extractMetadataFilterMock: vi.fn(),
+    isProVersionMock: vi.fn(() => false),
     mockLogger: {
       debug: vi.fn(),
       info: vi.fn(),
@@ -119,6 +125,15 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
   getLogger: () => mockLogger
 }));
 
+vi.mock('@fastgpt/service/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/system/constants')>()),
+  isProVersion: isProVersionMock
+}));
+
+vi.mock('@fastgpt/service/core/ai/functions/metadataFilter', () => ({
+  extractMetadataFilter: extractMetadataFilterMock
+}));
+
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
   defaultSearchDatasetData: async (props: DefaultSearchDatasetDataProps) => {
     const result = await defaultSearchDatasetDataMock(props);
@@ -131,11 +146,18 @@ vi.mock('@fastgpt/service/core/dataset/search/vlm', () => ({
   findFirstDatasetSearchVlmModel: findFirstDatasetSearchVlmModelMock
 }));
 
-vi.mock('@fastgpt/service/core/workflow/resource/service', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/resource/service')>()),
-  loadWorkflowDatasetResources: loadWorkflowDatasetResourcesMock,
-  loadWorkflowAutoRerankModelResource: loadWorkflowAutoRerankModelResourceMock
-}));
+vi.mock('@fastgpt/service/core/workflow/resource/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/workflow/resource/service')>();
+  return {
+    ...actual,
+    loadWorkflowDatasetResources: loadWorkflowDatasetResourcesMock,
+    loadWorkflowAutoRerankModelResource: loadWorkflowAutoRerankModelResourceMock,
+    loadWorkflowModelResource: async (
+      args: Parameters<typeof actual.loadWorkflowModelResource>[0]
+    ) => (await loadWorkflowModelResourceMock(args)) ?? actual.loadWorkflowModelResource(args)
+  };
+});
 
 vi.mock('@fastgpt/dal/db/container', async () => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -325,6 +347,9 @@ describe('dispatchDatasetSearch', () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+    isProVersionMock.mockReset().mockReturnValue(false);
+    extractMetadataFilterMock.mockReset();
+    loadWorkflowModelResourceMock.mockReset();
     findFirstDatasetSearchVlmModelMock.mockReturnValue({
       modelId: '68ad85a7463006c963799a03',
       model: 'vision-model',
@@ -421,6 +446,137 @@ describe('dispatchDatasetSearch', () => {
     expect(defaultSearchDatasetDataMock.mock.calls[0][0]).toMatchObject({
       collectionFilterMatch: '{"tags":{"$and":["legacy"]}}'
     });
+  });
+
+  it('extracts and bills automatic tag filters from stringified auto markers', async () => {
+    isProVersionMock.mockReturnValue(true);
+    loadWorkflowModelResourceMock.mockResolvedValue({
+      modelId: '68ad85a7463006c963799a02',
+      model: 'gpt-query',
+      name: 'gpt-query name',
+      type: 'llm',
+      config: {}
+    });
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '宁夏旅游' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
+      requestId: 'req-auto-wf',
+      seconds: 0.4,
+      inputTokens: 20,
+      outputTokens: 10,
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchDatasetSearch({
+      runningAppInfo: { teamId: 'team_1' },
+      runningUserInfo: { tmbId: 'tmb_1' },
+      externalProvider: {},
+      histories: [],
+      node: { name: 'Dataset Search' },
+      params: {
+        datasets: [{ datasetId: 'dataset_1' }],
+        similarity: 0.4,
+        limit: 5000,
+        userChatInput: 'query',
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        datasetSearchUsingExtensionQuery: false,
+        collectionFilterMatch: JSON.stringify({
+          logic: 'AND',
+          mode: 'auto',
+          conditions: []
+        }),
+        collectionFilterModelId: 'tag-model-1'
+      },
+      nodeSummary: createNodeSummary(),
+      usagePush: usagePushMock
+    } as any);
+
+    expect(loadWorkflowModelResourceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: 'tag-model-1' })
+    );
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'query',
+        datasetIds: ['dataset_1'],
+        teamId: 'team_1'
+      })
+    );
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        collectionFilterMatch: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}'
+      })
+    );
+    expect(result[DispatchNodeResponseKeyEnum.nodeResponse]?.collectionFilterMatch).toMatchObject({
+      mode: 'auto',
+      filterTime: 0.4,
+      conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '宁夏旅游' }]
+    });
+    const pushedUsages = usagePushMock.mock.calls.flatMap(([usages]) => usages);
+    expect(pushedUsages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: '68ad85a7463006c963799a02',
+          inputTokens: 20,
+          outputTokens: 10
+        })
+      ])
+    );
+  });
+
+  it('skips automatic tag filter extraction when auto mode is closed (open:false)', async () => {
+    isProVersionMock.mockReturnValue(true);
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchDatasetSearch({
+      runningAppInfo: { teamId: 'team_1' },
+      runningUserInfo: { tmbId: 'tmb_1' },
+      externalProvider: {},
+      histories: [],
+      node: { name: 'Dataset Search' },
+      params: {
+        datasets: [{ datasetId: 'dataset_1' }],
+        similarity: 0.4,
+        limit: 5000,
+        userChatInput: 'query',
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false,
+        datasetSearchUsingExtensionQuery: false,
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: [],
+          open: false
+        },
+        collectionFilterModelId: 'tag-model-1'
+      },
+      nodeSummary: createNodeSummary(),
+      usagePush: usagePushMock
+    } as any);
+
+    expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+    expect(loadWorkflowModelResourceMock).not.toHaveBeenCalled();
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: undefined })
+    );
   });
 
   it('adds query extension as a child node response of dataset search', async () => {

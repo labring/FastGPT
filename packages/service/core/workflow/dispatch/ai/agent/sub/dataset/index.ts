@@ -9,7 +9,10 @@ import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
-import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
+import {
+  formatCollectionFilterMatchParam,
+  isActiveAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
@@ -329,6 +332,7 @@ export const dispatchAgentDatasetSearch = async ({
     let effectiveCollectionFilterMatch = formatCollectionFilterMatchParam({
       value: datasetParams.collectionFilterMatch
     });
+    let autoFilterExtract: MetadataFilterExtractResult | undefined;
     let autoCollectionFilterMatch:
       | {
           logic: 'AND' | 'OR';
@@ -337,25 +341,21 @@ export const dispatchAgentDatasetSearch = async ({
           filterTime?: number;
         }
       | undefined;
-    if (
-      isProVersion() &&
-      datasetParams.collectionFilterMatch &&
-      typeof datasetParams.collectionFilterMatch === 'object' &&
-      !Array.isArray(datasetParams.collectionFilterMatch) &&
-      (datasetParams.collectionFilterMatch as { mode?: unknown }).mode === 'auto'
-    ) {
+    if (isProVersion() && isActiveAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch)) {
       try {
         const extracted = await extractMetadataFilter({
           // 自动标签条件来自用户的原始问题：Agent 生成的工具检索词往往会去掉“标签=值”约束只留正文关键词。
           query: userQuery || query || '',
           datasetIds: resolvedDatasetIds,
           model: llmModel,
-          teamId,
+          // 与工作流检索节点一致：标签目录按应用所属团队读取（跨团队共享/代跑时用户团队可能读不到标签）。
+          teamId: effectiveAppTeamId,
           userKey,
           signal: stopSignal
         });
         effectiveCollectionFilterMatch = extracted?.filter;
         if (extracted) {
+          autoFilterExtract = extracted;
           autoCollectionFilterMatch = {
             ...extracted.value,
             mode: 'auto',
@@ -431,15 +431,25 @@ export const dispatchAgentDatasetSearch = async ({
     let childrenResponsePoints = 0;
     let searchResults = searchRes;
 
-    if (queryExtensionResult && extensionModelData) {
-      const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
-        totalPoints: 0,
-        moduleName: i18nT('common:core.module.template.Query extension'),
-        modelId: extensionModelData.modelId,
-        inputTokens: queryExtensionResult.inputTokens,
-        outputTokens: queryExtensionResult.outputTokens,
-        cacheReadTokens: queryExtensionResult.cacheReadTokens,
-        cacheCreationTokens: queryExtensionResult.cacheCreationTokens
+      // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
+      if (autoFilterExtract) {
+        const { totalPoints } = formatModelChars2Points({
+          model: llmModel,
+          inputTokens: autoFilterExtract.inputTokens,
+          outputTokens: autoFilterExtract.outputTokens,
+          cacheReadTokens: autoFilterExtract.cacheReadTokens,
+          cacheCreationTokens: autoFilterExtract.cacheCreationTokens
+        });
+        usages.push({
+          totalPoints: autoFilterExtract.usedUserOpenAIKey ? 0 : totalPoints,
+          moduleName: i18nT('workflow:collection_filter_model'),
+          modelId: llmModel.modelId,
+          inputTokens: autoFilterExtract.inputTokens,
+          outputTokens: autoFilterExtract.outputTokens,
+          cacheReadTokens: autoFilterExtract.cacheReadTokens,
+          cacheCreationTokens: autoFilterExtract.cacheCreationTokens
+        });
+      }
       };
       childrenResponsePoints += childUsage.totalPoints;
       childrenResponses.push(

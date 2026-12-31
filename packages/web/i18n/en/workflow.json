@@ -420,9 +420,9 @@
   "workflow_builder_preview_flow": "Workflow preview",
   "collection_filter_model": "Tag model",
   "collection_filter_model_tip": "Model used to generate tag filter conditions from the user question",
-  "tag_filter_auto_tip": "Generate tag filter conditions from the user question",
+  "tag_filter_auto_tip": "Please ensure the selected knowledge bases do not contain tags with duplicate names to avoid generation deviations.",
+  "tag_filter_auto_tip_no_model": "Used to generate tag filtering conditions based on the user's query. Please ensure the selected knowledge bases do not contain tags with duplicate names to avoid generation deviations.",
   "tag_filter_closed": "Close",
   "tag_filter_auto": "Auto filtering",
-  "tag_filter_manual": "Manual input",
-  "tag_filter_auto_tip_agent": "Generate filter conditions from the user question and knowledge base tags, reusing the current Agent node's main model."
+  "tag_filter_manual": "Manual input"
 }

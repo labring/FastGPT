@@ -13,7 +13,7 @@ import {
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { isActiveAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter';
 import {
   workflowDatasetParamModelSlots,
   workflowSystemModelSlots
@@ -216,7 +216,9 @@ export const checkWorkflowModels = ({
       const enabled =
         modelIdKey === NodeInputKeyEnum.collectionFilterModelId
           ? hasDataset &&
-            isAutoDatasetTagFilterValue(inputMap.get(NodeInputKeyEnum.collectionFilterMatch)?.value)
+            isActiveAutoDatasetTagFilterValue(
+              inputMap.get(NodeInputKeyEnum.collectionFilterMatch)?.value
+            )
           : !featureKey || (hasDataset && Boolean(inputMap.get(featureKey)?.value));
       const isDatasetQueryExtension =
         node.flowNodeType === FlowNodeTypeEnum.datasetSearchNode &&
@@ -269,7 +271,9 @@ export const checkWorkflowModels = ({
           enabled:
             hasAgentDataset &&
             (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-              ? isAutoDatasetTagFilterValue(datasetParams[NodeInputKeyEnum.collectionFilterMatch])
+              ? isActiveAutoDatasetTagFilterValue(
+                  datasetParams[NodeInputKeyEnum.collectionFilterMatch]
+                )
               : slot.featureKey
                 ? Boolean(datasetParams[slot.featureKey])
                 : false),

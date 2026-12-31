@@ -125,6 +125,7 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
           hasExternalDataset={hasExternalDataset}
           showTagFilter={!!feConfigs?.isPlus}
           canSwitchTagFilterMode
+          autoTagFilterTip={t('workflow:tag_filter_auto_tip')}
           datasetIds={datasetIds}
           tagFilterReferenceList={referenceList}
           onClose={onClose}

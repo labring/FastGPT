@@ -15,6 +15,7 @@ import {
   formatCollectionFilterMatchParam,
   getNextDatasetTagFilterValue,
   getTagFilterOpsByCondition,
+  isActiveAutoDatasetTagFilterValue,
   isAutoDatasetTagFilterValue,
   intersectWorkflowTagOptions,
   isDatasetTagFilterOpen,
@@ -539,6 +540,23 @@ describe('isDatasetTagFilterOpen & getNextDatasetTagFilterValue', () => {
     );
     expect(isDatasetTagFilterOpen(autoFilter)).toBe(true);
     expect(isDatasetTagFilterOpen({ ...autoFilter, open: false })).toBe(false);
+    expect(isDatasetTagFilterOpen(serializedAutoWithModel)).toBe(true);
+    expect(isDatasetTagFilterOpen(JSON.stringify({ ...autoFilter, open: false }))).toBe(false);
+    // 关闭态 auto 标记（open:false）不应触发抽取/计费，也不应传给检索层。
+    expect(isActiveAutoDatasetTagFilterValue(autoFilter)).toBe(true);
+    expect(isActiveAutoDatasetTagFilterValue(serializedAutoWithModel)).toBe(true);
+    expect(isActiveAutoDatasetTagFilterValue({ ...autoFilter, open: false })).toBe(false);
+    expect(isActiveAutoDatasetTagFilterValue(JSON.stringify({ ...autoFilter, open: false }))).toBe(
+      false
+    );
+    expect(formatCollectionFilterMatchParam({ value: { ...autoFilter, open: false } })).toBe(
+      undefined
+    );
+    expect(
+      formatCollectionFilterMatchParam({
+        value: JSON.stringify({ ...autoFilter, open: false })
+      })
+    ).toBeUndefined();
 
     expect(
       getNextDatasetTagFilterValue({

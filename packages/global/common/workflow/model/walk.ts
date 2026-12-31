@@ -9,7 +9,7 @@ import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../../core/workflow/
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { isPlainRecord } from '../../system/utils';
-import { isAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
+import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
 import { getSelectedInputRenderType, nodeInputIsReference } from '../reference';
 import {
   collectAgentSelectedToolModelEntries,
@@ -295,7 +295,7 @@ export const walkWorkflowModelReferences = ({
             isEnabled:
               hasSelectedDatasets &&
               (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-                ? isAutoDatasetTagFilterValue(
+                ? isActiveAutoDatasetTagFilterValue(
                     paramsInput.value[NodeInputKeyEnum.collectionFilterMatch]
                   )
                 : paramsInput.value[slot.featureKey] === true),

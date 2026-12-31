@@ -68,7 +68,9 @@ export type DatasetParamsModalFormType = Omit<
   'collectionFilterMatch'
 > & {
   collectionFilterMatch?:
-    AppDatasetSearchParamsType['collectionFilterMatch'] | ReferenceItemValueType | [];
+    | AppDatasetSearchParamsType['collectionFilterMatch']
+    | ReferenceItemValueType
+    | [];
 };
 
 /** 提交前移除旧模型标识并归一化候选数，兼容清空或隐藏的数字字段。 */
@@ -630,7 +632,7 @@ const DatasetParamsModal = ({
                   </Box>
                 ) : isAutoTagFilter ? (
                   <Box mt={4} fontSize={'sm'} color={'myGray.500'}>
-                    {autoTagFilterTip ?? t('workflow:tag_filter_auto_tip')}
+                    {autoTagFilterTip ?? t('workflow:tag_filter_auto_tip_no_model')}
                   </Box>
                 ) : isTagFilterOpen ? (
                   <Box mt={4}>

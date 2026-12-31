@@ -421,8 +421,8 @@
   "tag_filter_closed": "닫기",
   "tag_filter_auto": "자동 필터링",
   "tag_filter_manual": "수동 입력",
-  "tag_filter_auto_tip": "사용자 질문을 기반으로 태그 필터 조건을 자동 생성합니다",
-  "tag_filter_auto_tip_agent": "사용자 질문과 지식베이스 태그를 기반으로 필터 조건을 자동 생성하며, 현재 Agent 노드의 메인 모델을 재사용합니다.",
+  "tag_filter_auto_tip": "선택한 지식베이스에 동일한 이름의 태그가 없도록 보장하여 생성 편차를 방지하세요.",
+  "tag_filter_auto_tip_no_model": "사용자 검색 내용을 기반으로 태그 필터 조건을 자동 생성합니다. 선택한 지식베이스에 동일한 이름의 태그가 없도록 보장하여 생성 편차를 방지하세요.",
   "collection_filter_model": "태그 모델",
   "collection_filter_model_tip": "사용자 질문을 기반으로 태그 필터 조건을 자동 생성하는 모델"
 }

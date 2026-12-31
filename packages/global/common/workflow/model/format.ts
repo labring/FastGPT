@@ -16,7 +16,7 @@ import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
-import { isAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
+import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter';
 import {
   getAgentDatasetParams,
   getWorkflowNodeModelInputs,
@@ -301,7 +301,9 @@ export const formatModels = ({
         featureEnabled:
           hasSelectedAgentDataset &&
           (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId
-            ? isAutoDatasetTagFilterValue(datasetParams[NodeInputKeyEnum.collectionFilterMatch])
+            ? isActiveAutoDatasetTagFilterValue(
+                datasetParams[NodeInputKeyEnum.collectionFilterMatch]
+              )
             : datasetParams[slot.featureKey] === true),
         feature: slot.feature
       });

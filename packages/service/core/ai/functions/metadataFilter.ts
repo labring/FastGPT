@@ -9,6 +9,7 @@ import {
   type DatasetTagFilterRawValue,
   type DatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { tagFilterOperators } from '@fastgpt/global/core/dataset/constants';
 import { createLLMResponse } from '../llm/request';
 import { parseJsonArgs } from '../utils';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
@@ -86,6 +87,68 @@ const allowedMetadataOps = new Set([
   '$notEmpty'
 ]);
 
+/** Prompt 中每个标签最多携带的枚举选项数量，避免大目录撑爆上下文。 */
+const MAX_METADATA_FILTER_OPTIONS = 50;
+
+/** 每种 tagType 可用的操作符：执行器支持的集合与安全白名单（不含 $regex 等自由模式）的交集。 */
+const allowedOpsByTagType: Record<string, Set<string>> = Object.fromEntries(
+  Object.entries(tagFilterOperators).map(([tagType, operators]) => [
+    tagType,
+    new Set(
+      operators.map((item) => item.value).filter((op): op is string => allowedMetadataOps.has(op))
+    )
+  ])
+);
+
+const normalizeConditionValue = ({
+  op,
+  tagType,
+  value
+}: {
+  op: string;
+  tagType: string;
+  value: unknown;
+}): { ok: true; value?: unknown } | { ok: false } => {
+  if (op === '$empty' || op === '$notEmpty') return { ok: true };
+  if (value === undefined || value === null) return { ok: false };
+
+  if (tagType === 'number') {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(parsed) && typeof value !== 'boolean' && String(value).trim() !== ''
+      ? { ok: true, value: parsed }
+      : { ok: false };
+  }
+
+  if (tagType === 'datetime') {
+    if (typeof value === 'number' && Number.isFinite(value)) return { ok: true, value };
+    if (typeof value === 'string' && value.trim() && !Number.isNaN(Date.parse(value.trim()))) {
+      return { ok: true, value: value.trim() };
+    }
+    return { ok: false };
+  }
+
+  if (tagType === 'array') {
+    if (Array.isArray(value)) {
+      const items = value
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter(Boolean);
+      return items.length === value.length && items.length > 0
+        ? { ok: true, value: items }
+        : { ok: false };
+    }
+    if (typeof value === 'string' && value.trim()) {
+      return {
+        ok: true,
+        value: value.trim()
+      };
+    }
+    return { ok: false };
+  }
+
+  return typeof value === 'string' && value.length > 0 ? { ok: true, value } : { ok: false };
+};
+
 const normalizeConditions = (
   value: DatasetTagFilterRawValue,
   definitions: DatasetCollectionTagV2Record[]
@@ -94,17 +157,24 @@ const normalizeConditions = (
     definitions.map((item) => [`${item.tag}\u0000${item.tagType}`, item])
   );
   const conditions = value.conditions.flatMap((condition) => {
-    const tag = typeof condition.tag === 'string' ? condition.tag : '';
-    const tagType = typeof condition.tagType === 'string' ? condition.tagType : '';
+    const tag = typeof condition.tag === 'string' ? condition.tag.trim() : '';
+    const tagType = typeof condition.tagType === 'string' ? condition.tagType.trim() : '';
     const op = typeof condition.op === 'string' ? condition.op : '';
     const definition = definitionMap.get(`${tag}\u0000${tagType}`);
-    if (!definition || !allowedMetadataOps.has(op)) return [];
+    const allowedOps = definition ? allowedOpsByTagType[definition.tagType] : undefined;
+    if (!definition || !allowedOps?.has(op)) return [];
+    const normalizedValue = normalizeConditionValue({
+      op,
+      tagType: definition.tagType,
+      value: condition.value
+    });
+    if (!normalizedValue.ok) return [];
     return [
       {
         tag,
         tagType: definition.tagType,
         op,
-        ...(condition.value !== undefined ? { value: condition.value } : {})
+        ...(normalizedValue.value !== undefined ? { value: normalizedValue.value } : {})
       }
     ];
   });
@@ -133,7 +203,7 @@ export const extractMetadataFilter = async ({
   const fields = definitions.map(({ tag, tagType, options }) => ({
     tag,
     tagType,
-    options: options ?? []
+    options: (options ?? []).slice(0, MAX_METADATA_FILTER_OPTIONS)
   }));
   const startedAt = Date.now();
   const lowestReasoningEffort = getLowestReasoningEffort(model);
@@ -158,9 +228,10 @@ export const extractMetadataFilter = async ({
 
   const parsed = MetadataFilterResultSchema.parse(parseJsonArgs(answerText));
   if (!parsed) return;
+  const value = normalizeConditions(parsed, definitions);
   return {
-    value: normalizeConditions(parsed, definitions),
-    filter: serializeDatasetTagFilterValue(normalizeConditions(parsed, definitions)),
+    value,
+    filter: serializeDatasetTagFilterValue(value),
     requestId,
     seconds: +((Date.now() - startedAt) / 1000).toFixed(2),
     inputTokens: usage.inputTokens,
