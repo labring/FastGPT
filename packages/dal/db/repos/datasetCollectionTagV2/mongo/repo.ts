@@ -33,6 +33,7 @@ import {
   type FindDatasetCollectionTagsV2ForFilterInput,
   type ListDatasetCollectionTagsV2ByDatasetInput,
   type ListDatasetCollectionTagsV2ForCatalogInput,
+  type ListDatasetCollectionTagsV2ForCatalogResult,
   type UpdateDatasetCollectionTagV2Input
 } from '../repo.type';
 import {
@@ -180,7 +181,7 @@ export class MongoDatasetCollectionTagV2Repository
 
   /**
    * 按行数与选项规模限制读取标签目录：读取量在仓储端即被截断，
-   * 调用方按返回条数判定是否超限（上限 + 1 多读一条用于判断）。
+   * 超限信号在解析之前按原始行数判定，脏行不会占用超限判定的额度。
    */
   async listForCatalog({
     teamId,
@@ -189,11 +190,11 @@ export class MongoDatasetCollectionTagV2Repository
     maxOptions,
     tx,
     useReadReplica
-  }: ListDatasetCollectionTagsV2ForCatalogInput): Promise<DatasetCollectionTagV2Record[]> {
+  }: ListDatasetCollectionTagsV2ForCatalogInput): Promise<ListDatasetCollectionTagsV2ForCatalogResult> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    if (!teamOid || !datasetOid) return [];
+    if (!teamOid || !datasetOid) return { rows: [], exceeded: false };
 
     const query = this.model
       .find(
@@ -205,10 +206,15 @@ export class MongoDatasetCollectionTagV2Repository
         },
         readOpts
       )
-      .sort({ _id: 1 })
-      .limit(limit);
-    const rows = await query.lean();
-    return this.parseList(rows);
+      // 按作用域内唯一的 tag 排序：命中 teamId_1_datasetId_1_tag_1 复合索引，
+      // limit 可在索引层早停，不必扫描目标库全部文档后再排序。
+      .sort({ tag: 1 })
+      // 多读一条：原始行数超过 limit 即说明目录超预算，调用方据此降级为无过滤。
+      .limit(limit + 1);
+    const rawRows = await query.lean();
+    // 超限判定在解析之前完成：被 parse 跳过的脏行同样占用读取额度，必须计入原始行数。
+    const exceeded = rawRows.length > limit;
+    return { rows: this.parseList(rawRows.slice(0, limit)), exceeded };
   }
 
   async findByNames({

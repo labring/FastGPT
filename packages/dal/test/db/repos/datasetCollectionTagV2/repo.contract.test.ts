@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { injectRepo } from '@fastgpt/dal/db/container';
+import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
@@ -17,7 +17,12 @@ import {
   DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE,
   getOceanBaseExecutor
 } from '@fastgpt/dal/db/oceanbase/base';
-import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  getConfiguredDbRuntime,
+  getDbRuntime
+} from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   captureAndExplainMongoQuery,
@@ -25,13 +30,16 @@ import {
   createMockOceanBaseKysely,
   createMongoTestHarness,
   createOceanBaseExplainCapture,
+  runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   DatasetCollectionTagV2ReadSchema,
-  type DatasetCollectionTagV2Repository
+  type DatasetCollectionTagV2Repository,
+  type ListDatasetCollectionTagsV2ForCatalogInput,
+  type ListDatasetCollectionTagsV2ForCatalogResult
 } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
 import {
   datasetCollectionTagV2MongoCollection,
@@ -539,8 +547,14 @@ describe.each(
 
   // 受限目录读取是可选能力：当前仅 Mongo 实现，OceanBase 侧待适配。
   describe.skipIf(backend.dialect !== 'mongo')('bounded catalog read', () => {
-    it('limits the returned rows and the option scale of each tag', async () => {
+    const readCatalog = async (
+      input: ListDatasetCollectionTagsV2ForCatalogInput
+    ): Promise<ListDatasetCollectionTagsV2ForCatalogResult> => {
       if (!repo.listForCatalog) throw new Error('listForCatalog is not implemented');
+      return repo.listForCatalog(input);
+    };
+
+    it('limits the returned rows and the option scale of each tag', async () => {
       const teamId = createEntityId();
       const datasetId = createEntityId();
 
@@ -563,28 +577,94 @@ describe.each(
         ]
       });
 
-      // 行数上限：最多返回 limit 条，调用方按「上限 + 1」多读一条判断超限。
-      const limited = await repo.listForCatalog({
-        teamId,
-        datasetId,
-        limit: 2,
-        maxOptions: 3
-      });
-      expect(limited).toHaveLength(2);
+      // 行数上限：最多返回 limit 条；原始行数超过 limit 时给出超限信号。
+      const limited = await readCatalog({ teamId, datasetId, limit: 2, maxOptions: 3 });
+      expect(limited.rows).toHaveLength(2);
+      expect(limited.exceeded).toBe(true);
 
       // 选项规模上限：单个标签只返回前 maxOptions 个选项。
-      const sliced = await repo.listForCatalog({
-        teamId,
-        datasetId,
-        limit: 10,
-        maxOptions: 3
-      });
-      expect(sliced).toHaveLength(3);
-      expect(sliced.find((row) => row.tag === 'tag-0')?.options).toEqual([
+      const sliced = await readCatalog({ teamId, datasetId, limit: 10, maxOptions: 3 });
+      expect(sliced.rows).toHaveLength(3);
+      expect(sliced.rows.find((row) => row.tag === 'tag-0')?.options).toEqual([
         'opt-0',
         'opt-1',
         'opt-2'
       ]);
+      expect(sliced.exceeded).toBe(false);
+    });
+
+    it('returns an empty result for an empty scope and for invalid ids', async () => {
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+
+      // 空作用域：没有标签定义。
+      expect(await readCatalog({ teamId, datasetId, limit: 10, maxOptions: 3 })).toEqual({
+        rows: [],
+        exceeded: false
+      });
+
+      // 非法 ID：读出口统一返回空结果，不抛 BSONError。
+      expect(
+        await readCatalog({ teamId: 'bad-id', datasetId: 'bad-id', limit: 10, maxOptions: 3 })
+      ).toEqual({ rows: [], exceeded: false });
+    });
+
+    it('reports the raw row count as exceeded when dirty rows occupy the read budget', async () => {
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+
+      // 脏行：options 里混入数字，读模型解析时整行跳过，但它同样占用读取额度。
+      await ctx.insertRawRow({
+        table: datasetCollectionTagV2MongoCollection.name,
+        row: {
+          _id: new Types.ObjectId(createEntityId()),
+          teamId: new Types.ObjectId(teamId),
+          datasetId: new Types.ObjectId(datasetId),
+          tag: 'dirty-tag',
+          tagType: DatasetCollectionTagTypeEnum.string,
+          options: [123],
+          fromMigration: false
+        }
+      });
+      await repo.createMany({
+        items: Array.from({ length: 101 }, (_, index) => ({
+          teamId,
+          datasetId,
+          tag: `valid-tag-${index}`
+        }))
+      });
+
+      // 原始行数超过上限：超限信号必须在解析之前给出，调用方据此直接降级。
+      const limited = await readCatalog({ teamId, datasetId, limit: 100, maxOptions: 3 });
+      expect(limited.exceeded).toBe(true);
+      // 脏行被跳过：解析后的行数少于上限，这正是不能只看解析后长度判超限的原因。
+      expect(limited.rows.length).toBeLessThan(100);
+    });
+
+    it('reads historical tag shapes with tolerant defaults', async () => {
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+
+      // 历史脏形态：缺少 tagType / fromMigration，options 为 null。
+      await ctx.insertRawRow({
+        table: datasetCollectionTagV2MongoCollection.name,
+        row: {
+          _id: new Types.ObjectId(createEntityId()),
+          teamId: new Types.ObjectId(teamId),
+          datasetId: new Types.ObjectId(datasetId),
+          tag: 'legacy-tag',
+          options: null
+        }
+      });
+
+      const legacy = await readCatalog({ teamId, datasetId, limit: 10, maxOptions: 3 });
+      expect(legacy.exceeded).toBe(false);
+      expect(legacy.rows).toHaveLength(1);
+      expect(legacy.rows[0]).toMatchObject({
+        tag: 'legacy-tag',
+        tagType: DatasetCollectionTagTypeEnum.string,
+        fromMigration: false
+      });
     });
   });
 
@@ -1980,5 +2060,97 @@ describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional
     } finally {
       await harness.close();
     }
+  });
+});
+describe('DatasetCollectionTagV2Repository MongoDB bounded catalog read plan', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('stops early on the scope index and does not scan the whole scope when the row limit applies', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [datasetCollectionTagV2MongoCollection]
+    });
+
+    try {
+      const repo = injectRepo(DatasetCollectionTagV2RepoToken);
+      if (!repo.listForCatalog) throw new Error('listForCatalog is not implemented');
+
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const noiseTeamId = createEntityId();
+      const noiseDatasetId = createEntityId();
+
+      // 其它作用域的数据量远大于目标作用域：按 _id 排序会扫描目标库全部文档再排序。
+      await repo.createMany({
+        items: Array.from({ length: 1275 }, (_, index) => ({
+          teamId: noiseTeamId,
+          datasetId: noiseDatasetId,
+          tag: `noise-${index}`
+        }))
+      });
+      // 目标作用域 600 条、每条 60 个选项。
+      await repo.createMany({
+        items: Array.from({ length: 600 }, (_, index) => ({
+          teamId,
+          datasetId,
+          tag: `tag-${String(index).padStart(4, '0')}`,
+          options: Array.from({ length: 60 }, (_, optionIndex) => `opt-${optionIndex}`)
+        }))
+      });
+
+      const model = getDbRuntime().bindMongoModel<
+        DatasetCollectionTagV2MongoDoc,
+        Model<DatasetCollectionTagV2MongoDoc>
+      >(datasetCollectionTagV2MongoCollection);
+
+      const plan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listForCatalog!({ teamId, datasetId, limit: 100, maxOptions: 50 })
+      });
+
+      // 按作用域内唯一的 tag 排序，命中 teamId_1_datasetId_1_tag_1：limit 在索引层早停。
+      expect(plan.sort).toEqual({ tag: 1 });
+      expect(plan.explain.hasCollscan).toBe(false);
+      expect(plan.explain.hasSort).toBe(false);
+      expect(plan.explain.usesIndex('teamId_1_datasetId_1_tag_1')).toBe(true);
+      // 只读 101 个键与 101 份文档（上限 + 1 条用于判定超限），不扫描目标作用域全部 600 条。
+      expect(plan.explain.explain.executionStats.totalKeysExamined).toBe(101);
+      expect(plan.explain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(101);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('DatasetCollectionTagV2Repository MongoDB bounded catalog read foreign dialect rejection', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('fails closed when the Mongo bounded catalog read receives a foreign OceanBase transaction', async () => {
+    await runPhase1AHybridVerification({
+      collections: [datasetCollectionTagV2MongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        // 受限目录读取只有 Mongo 实现：混合模式下显式取 Mongo 实例做外方言校验。
+        const mongoRuntime = getConfiguredDbRuntime('mongo');
+        expect(mongoRuntime).toBeDefined();
+        if (mongoRuntime === undefined) return;
+        const mongoRepo = resolveRepoInstance(DatasetCollectionTagV2RepoToken, mongoRuntime);
+        if (!mongoRepo.listForCatalog) throw new Error('listForCatalog is not implemented');
+
+        // Mongo 实现收到外方言（OceanBase）事务：必须 fail-closed 拒绝，不静默放行。
+        await assertRejectsOceanBaseTx((obTx) =>
+          mongoRepo.listForCatalog!({
+            teamId: createEntityId(),
+            datasetId: createEntityId(),
+            limit: 10,
+            maxOptions: 3,
+            tx: obTx
+          })
+        );
+      }
+    });
   });
 });

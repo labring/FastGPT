@@ -129,9 +129,20 @@ export type ListDatasetCollectionTagsV2ByDatasetInput = {
 } & DbReadOptions;
 
 /**
+ * 受限目录读取结果。
+ * `rows` 为解析后的标签定义行（最多 `limit` 行）；
+ * `exceeded` 在解析之前按原始行数判定：脏行不会占用超限判定的额度，
+ * 原始行数已超过 `limit` 时为 true，调用方据此直接降级为无过滤。
+ */
+export type ListDatasetCollectionTagsV2ForCatalogResult = {
+  rows: DatasetCollectionTagV2Record[];
+  exceeded: boolean;
+};
+
+/**
  * 按规模限制读取标签目录（自动标签过滤构造目录专用）。
  * `limit` 为最多返回的标签定义行数，`maxOptions` 为单个标签最多返回的选项数；
- * 调用方需按「上限 + 1 多读一条」的方式传入，并自行按返回条数判定是否超限。
+ * 仓储内部多读一条用于判定原始行数是否超限，调用方按 `exceeded` 直接降级。
  */
 export type ListDatasetCollectionTagsV2ForCatalogInput = {
   teamId: string;
@@ -215,7 +226,7 @@ export type DatasetCollectionTagV2Repository = {
    */
   listForCatalog?: (
     input: ListDatasetCollectionTagsV2ForCatalogInput
-  ) => Promise<DatasetCollectionTagV2Record[]>;
+  ) => Promise<ListDatasetCollectionTagsV2ForCatalogResult>;
 
   /** 按标签名称集合批量查询标签定义。 */
   findByNames: (
