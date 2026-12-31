@@ -2,6 +2,7 @@ import { SandboxInputConfig } from '../../components/WorkflowSandboxConfig';
 import React from 'react';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { Box, Flex } from '@chakra-ui/react';
+import type { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import dynamic from 'next/dynamic';
 import InputLabel from './Label';
@@ -157,6 +158,7 @@ type Props = {
   settingLLMModelProps?: RenderInputProps['settingLLMModelProps'];
   mb?: number;
   isTool?: boolean;
+  flowNodeType?: FlowNodeTypeEnum;
   onChangeSandbox?: (checked: boolean) => void;
 };
 const AgentGeneratedPlaceholder = ({ isRowUI }: { isRowUI: boolean }) => {
@@ -196,6 +198,7 @@ const RenderInput = ({
   settingLLMModelProps,
   mb = 5,
   isTool,
+  flowNodeType,
   onChangeSandbox
 }: Props) => {
   const { feConfigs } = useSystemStore();
@@ -232,7 +235,7 @@ const RenderInput = ({
       )
         return false;
 
-      if (isCollectionFilterModelInputHidden({ key: input.key, isAutoCollectionFilter })) {
+      if (isCollectionFilterModelInputHidden({ input, isAutoCollectionFilter, flowNodeType })) {
         return false;
       }
 
@@ -252,7 +255,7 @@ const RenderInput = ({
 
       return true;
     });
-  }, [canUseSandbox, filterProInputs, flowInputList, isAutoCollectionFilter]);
+  }, [canUseSandbox, filterProInputs, flowInputList, isAutoCollectionFilter, flowNodeType]);
 
   return (
     <>

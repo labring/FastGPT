@@ -56,7 +56,12 @@ const NodeSimple = ({
           <>
             <Container>
               <IOTitle text={t('common:Input')} nodeId={nodeId} inputs={inputs} />
-              <RenderInput nodeId={nodeId} flowInputList={commonInputs} isTool={isTool} />
+              <RenderInput
+                nodeId={nodeId}
+                flowInputList={commonInputs}
+                isTool={isTool}
+                flowNodeType={data.flowNodeType}
+              />
             </Container>
           </>
         )}
