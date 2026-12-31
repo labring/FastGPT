@@ -881,6 +881,112 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         errorCode: ModelErrEnum.invalidImage
       },
       {
+        name: 'vision image patch limit exceeded with resize guidance',
+        status: 400,
+        code: 'invalid_value',
+        type: 'invalid_request_error',
+        param: 'input',
+        message:
+          'The image you provided requires 101232 patches after processing, exceeding the limit of 30000. Please resize the image and try again.',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
+        name: 'vision image patch limit exceeded without resize guidance',
+        status: 400,
+        code: 'invalid_value',
+        type: 'invalid_request_error',
+        param: 'input',
+        message:
+          'The image you provided requires 101232 patches after processing, exceeding the limit of 30000.',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
+        name: 'InvalidParameter.OversizeImage with size of the input image message',
+        status: 400,
+        code: 'InvalidParameter.OversizeImage',
+        type: 'invalid_request_error',
+        message: 'The size of the input image exceeds the maximum limit.',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
+        name: 'InvalidParameter.OversizeImage structured code without image wording in message',
+        status: 400,
+        code: 'InvalidParameter.OversizeImage',
+        type: 'invalid_request_error',
+        message: 'Request rejected by upstream model.',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
+        name: 'size of the input image phrasing with generic code',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: 'The size of the input image exceeds the maximum limit.',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage,
+        fixedUpstream: true
+      },
+      {
+        name: 'non-image patch limit stays invalidRequest',
+        status: 400,
+        code: 'invalid_value',
+        type: 'invalid_request_error',
+        param: 'input',
+        message:
+          'The patch payload requires 101232 patches after processing, exceeding the limit of 30000.',
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        fixedUpstream: false
+      },
+      {
+        name: 'non-image input array size limit stays invalidRequest',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: 'The size of the input array exceeds the maximum limit.',
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        fixedUpstream: false
+      },
+      {
+        name: 'context length overflow mentioning image inputs stays inputTooLong',
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message:
+          "This model's maximum context length is 128000 tokens. However, your messages (including image inputs) resulted in 140000 tokens.",
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong,
+        fixedUpstream: true
+      },
+      {
+        name: '500 upstream outage mentioning image patches remains retryable unavailable',
+        status: 500,
+        code: 'internal_error',
+        type: 'server_error',
+        message: 'Internal error while counting image patches',
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        fixedUpstream: false
+      },
+      {
         name: 'DashScope corrupted video file',
         status: 400,
         code: 'InvalidParameter',
@@ -942,13 +1048,17 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       }
     ])(
       'classifies production upstream error ($name) into ModelErrEnum',
-      ({ status, code, type, message, category, retryable, errorCode }) => {
-        const raw = makeApiError({ status, code, type, message });
-        expect(classifyModelUpstreamError(raw)).toMatchObject({
+      ({ status, code, type, param, message, category, retryable, errorCode, fixedUpstream }) => {
+        const raw = makeApiError({ status, code, type, param, message });
+        const classified = classifyModelUpstreamError(raw);
+        expect(classified).toMatchObject({
           category,
           retryable,
           errorCode
         });
+        if (fixedUpstream !== undefined) {
+          expect(isFixedUpstreamModelError(classified)).toBe(fixedUpstream);
+        }
 
         const normalized = normalizeEmbeddingError(raw);
         expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);

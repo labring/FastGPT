@@ -267,6 +267,27 @@ const IMAGE_DOWNLOAD_FAILED_CODES = new Set([
   'download_image_failed'
 ]);
 
+// 覆盖上游结构化图片格式/尺寸/体积超限错误码（含带前缀的点分码末段，如 InvalidParameter.OversizeImage）。
+const INVALID_IMAGE_CODES = new Set([
+  'invalid_image',
+  'invalidimage',
+  'invalid_image_format',
+  'invalidimageformat',
+  'unsupported_image',
+  'unsupportedimage',
+  'image_too_large',
+  'imagetoolarge',
+  'image_parse_error',
+  'imageparseerror',
+  'oversize_image',
+  'oversizeimage'
+]);
+
+// 覆盖常见视觉模型供应商的图片格式损坏、像素/尺寸/长宽比/patch 数超限及需缩放提示。
+// 所有扩展规则均限定 image 上下文，避免误伤普通文本上下文超长（inputTooLong）或非图片参数校验错误（invalidRequest）。
+const INVALID_IMAGE_PATTERN =
+  /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:file )?(?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?|patch(?:es)?)|\bimage\b[^\n]{0,80}\bpatches\b|\bresize\s+(?:the\s+|your\s+)?(?:input\s+)?image\b|\b(?:size|resolution|dimensions?|length|width|height|aspect\s+ratio|pixels?|patches)\s+of\s+(?:the\s+)?(?:input\s+|provided\s+|uploaded\s+)?image\b|\boversize[_\s-]?image\b|\boversized\s+image\b|\bimage(?:\s+file)?\s+(?:is\s+)?too\s+(?:large|big|small)\b|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素|大小|过大|过小|切片)/i;
+
 // 覆盖常见模型供应商（OpenAI、火山方舟、百炼等）的远程图片/多模态资源拉取失败文案，
 // 包括 "Error while downloading: https://..."、"Timeout while downloading https://..." 等不带 image 名词的格式。
 const IMAGE_DOWNLOAD_ERROR_PATTERN =
@@ -521,6 +542,17 @@ const normalizeCodeKey = (code: string): string =>
 const intersects = (values: Set<string>, targets: Set<string>): boolean => {
   for (const value of values) {
     if (targets.has(value)) return true;
+  }
+  return false;
+};
+
+const matchesCodeOrSuffix = (values: Set<string>, targets: Set<string>): boolean => {
+  for (const value of values) {
+    if (targets.has(value)) return true;
+    const dotIndex = value.lastIndexOf('.');
+    if (dotIndex !== -1 && targets.has(value.slice(dotIndex + 1))) {
+      return true;
+    }
   }
   return false;
 };
@@ -783,12 +815,12 @@ export const classifyModelUpstreamError = (
     });
   }
 
-  // 在通用长度/超限正文匹配之前先识别明确的图片尺寸、格式与像素限制，
-  // 避免“图片尺寸超过最大限制”等报错被通用超限规则抢先归类为 inputTooLong。
+  // 在通用长度/超限正文匹配之前先识别明确的图片尺寸、格式、像素与 patch 限制，
+  // 避免“图片尺寸超过最大限制”或图片 patch 超限等报错被通用超限规则抢先归类为 inputTooLong 或落入 invalidRequest。
   if (
-    /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?)|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素)/i.test(
-      signals.payloadText
-    )
+    matchesCodeOrSuffix(codeKeys, INVALID_IMAGE_CODES) ||
+    matchesCodeOrSuffix(signals.types, INVALID_IMAGE_CODES) ||
+    INVALID_IMAGE_PATTERN.test(signals.payloadText)
   ) {
     return classified({
       category: 'invalidImage',

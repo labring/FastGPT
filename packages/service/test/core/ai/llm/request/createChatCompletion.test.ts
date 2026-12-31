@@ -561,6 +561,24 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.invalidImage
     },
     {
+      name: 'vision image patch limit exceeded',
+      status: 400,
+      code: 'invalid_value',
+      type: 'invalid_request_error',
+      param: 'input',
+      message:
+        '400 The image you provided requires 101232 patches after processing, exceeding the limit of 30000. Please resize the image and try again.',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'OversizeImage structured error',
+      status: 400,
+      code: 'InvalidParameter.OversizeImage',
+      type: 'invalid_request_error',
+      message: '400 The size of the input image exceeds the maximum limit.',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
       name: 'DashScope corrupted video file',
       status: 400,
       code: 'InvalidParameter',
