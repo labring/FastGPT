@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "لا تدعم قاعدة المعرفة الخارجية هذه عرض محتوى الأجزاء",
   "external_chunk_not_found": "لم يعد هذا الجزء موجودًا في قاعدة المعرفة الخارجية",
   "external_chunk_unavailable": "إضافة أو إعدادات قاعدة المعرفة الخارجية غير متاحة لقراءة الجزء",
-  "external_chunk_load_failed": "تعذر تحميل الجزء، يُرجى المحاولة لاحقًا"
+  "external_chunk_load_failed": "تعذر تحميل الجزء، يُرجى المحاولة لاحقًا",
+  "auto_generated_tag_filter": "شروط فلترة الوسوم المُولَّدة تلقائيًا"
 }
