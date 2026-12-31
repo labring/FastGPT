@@ -7,7 +7,6 @@ import type {
 } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
@@ -21,7 +20,6 @@ import {
   SYSTEM_ADMIN_AUDIT_TEAM_ID
 } from '@fastgpt/global/support/user/audit/constants';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { serviceEnv } from '../../../env';
 import { addAuditLog } from '../../../support/user/audit/util';
 import { buildModelAuditResource } from './audit';
 import { updatedReloadSystemModel } from './catalog/service';
@@ -65,16 +63,6 @@ export const getSystemModelDeprecationUpdate = ({
   if (plannedDeprecationAt === null) return cleared;
   const date = plannedDeprecationAt ?? existing?.plannedDeprecationAt;
   if (!date) return { isUpcomingDeprecation: undefined };
-
-  // 日扫仅由 Pro 执行。降级后普通编辑不重算历史排期，仍可清除日期和旧预警。
-  if (!serviceEnv.PRO_URL) {
-    if (plannedDeprecationAt) throw new UserError(SystemErrEnum.commercialFeature);
-    if (isActive && !existing?.isActive) {
-      if (getDeprecationDaysRemaining(date) <= 0) return cleared;
-      throw new UserError(SystemErrEnum.commercialFeature);
-    }
-    return { isUpcomingDeprecation: isActive === false ? false : undefined };
-  }
 
   // 未提供排期读写能力的数据库不能将新日期静默丢弃后仍向管理员报告成功。
   if (!injectRepo(AIModelRepoToken).applyScheduledDeprecation) {

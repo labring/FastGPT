@@ -5,8 +5,6 @@ import {
   UpdateSystemModelsWithJsonBodySchema
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
-import { serviceEnv } from '@fastgpt/service/env';
 import { clearTeamAuditCollection, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { injectRepo, resolveRepoInstance } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
@@ -115,7 +113,6 @@ beforeEach(async () => {
 });
 
 describe('scheduled system model deprecation', () => {
-  const proUrl = serviceEnv.PRO_URL;
   const scope = { scope: ModelScopeEnum.system } as const;
   const deadline = new Date('2027-03-31T00:00:00+08:00');
   const warning = new Date('2027-01-30T10:00:00+08:00');
@@ -124,53 +121,14 @@ describe('scheduled system model deprecation', () => {
 
   beforeEach(async () => {
     await clearTeamAuditCollection();
-    Object.assign(serviceEnv, { PRO_URL: 'https://pro.example.com' });
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2027-01-01T08:00:00+08:00'));
     vi.spyOn(modelIssueScanMQService, 'deliverPending').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
-    Object.assign(serviceEnv, { PRO_URL: proUrl });
     vi.useRealTimers();
     vi.restoreAllMocks();
-  });
-
-  it('keeps ordinary edits and legacy warning cleanup available on community deployments', async () => {
-    Object.assign(serviceEnv, { PRO_URL: undefined });
-    const legacy = await insertAIModelRawDoc({ ...draft, isUpcomingDeprecation: true });
-    const modelId = legacy._id.toHexString();
-    await updateModel({ ...owner, modelId, modelData: { ...draft, name: 'Edited' } });
-    expect(await findAIModelDocById(modelId)).toMatchObject({
-      name: 'Edited',
-      isUpcomingDeprecation: true
-    });
-    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
-    expect(await findAIModelDocById(modelId)).toMatchObject({ isUpcomingDeprecation: false });
-  });
-
-  it('requires clearing a future date before reactivation after a downgrade', async () => {
-    const { modelId } = await createModel({
-      ...owner,
-      modelData: { ...draft, plannedDeprecationAt: soon }
-    });
-    Object.assign(serviceEnv, { PRO_URL: undefined });
-    const modelIds = [modelId];
-    await updateModelStatus({ ...owner, modelIds, isActive: false });
-    await expect(updateModelStatus({ ...owner, modelIds, isActive: true })).rejects.toThrow(
-      SystemErrEnum.commercialFeature
-    );
-    expect(await findAIModelDocById(modelId)).toMatchObject({
-      isActive: false,
-      isUpcomingDeprecation: false,
-      plannedDeprecationAt: soon
-    });
-    await updateModel({ ...owner, modelId, modelData: { ...draft, plannedDeprecationAt: null } });
-    expect(await findAIModelDocById(modelId)).toMatchObject({
-      isActive: true,
-      isUpcomingDeprecation: false,
-      plannedDeprecationAt: null
-    });
   });
 
   it('commits and audits each transition once and returns only models in the reminder window', async () => {

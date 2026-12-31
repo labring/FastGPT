@@ -1,12 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelTypeEnum, ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { processError } from '@fastgpt/service/common/response';
 import { serviceEnv } from '@fastgpt/service/env';
+import { getSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
@@ -140,44 +139,55 @@ describe('admin settings model create/update api', () => {
     clearTeamModelCatalogCache();
   });
 
-  it('blocks deprecation schedules on community create, edit and JSON import while allowing ordinary changes', async ({
+  it('saves community deprecation dates on create, edit and JSON import without automatic shutdown', async ({
     onTestFinished
   }) => {
     const originalProUrl = serviceEnv.PRO_URL;
     onTestFinished(() => {
+      vi.useRealTimers();
       Object.assign(serviceEnv, { PRO_URL: originalProUrl });
     });
     Object.assign(serviceEnv, { PRO_URL: undefined });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-02-08T09:00:00+08:00'));
+
     const modelData = buildLlmDocument();
-    const scheduled = { ...modelData, plannedDeprecationAt: '2099-03-31T00:00:00+08:00' };
-    const denied = { httpStatus: 403, statusText: SystemErrEnum.commercialFeature };
-
-    const create = await callApi({ handler: createModelApi, body: { modelData: scheduled } });
-    expect(processError({ error: create.error })).toMatchObject(denied);
-    expect(await countAIModelDocs({ model: modelData.model })).toBe(0);
-
-    const created = await callApi({ handler: createModelApi, body: { modelData } });
+    const created = await callApi({
+      handler: createModelApi,
+      body: { modelData: { ...modelData, plannedDeprecationAt: '2027-06-01T00:00:00+08:00' } }
+    });
     expect(created.code).toBe(200);
     const { modelId } = created.data;
-    const before = await findAIModelDocById(modelId);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: new Date('2027-06-01T00:00:00+08:00'),
+      isUpcomingDeprecation: false
+    });
+
     const update = await callApi({
       handler: updateModelApi,
-      body: { modelId, modelData: { ...scheduled, name: 'Scheduled' } }
+      body: {
+        modelId,
+        modelData: { ...modelData, plannedDeprecationAt: '2027-02-10T00:00:00+08:00' }
+      }
     });
-    expect(processError({ error: update.error })).toMatchObject(denied);
+    expect(update.code).toBe(200);
+    expect(await findAIModelDocById(modelId)).toMatchObject({
+      plannedDeprecationAt: new Date('2027-02-10T00:00:00+08:00'),
+      isUpcomingDeprecation: true
+    });
+
+    const plannedDeprecationAt = new Date('2027-02-09T00:00:00+08:00');
     const imported = await callApi({
       handler: updateWithJsonApi,
-      body: { config: JSON.stringify([{ ...scheduled, modelId, name: 'Imported' }]) }
+      body: { config: JSON.stringify([{ ...modelData, modelId, plannedDeprecationAt }]) }
     });
-    expect(processError({ error: imported.error })).toMatchObject(denied);
-    expect(await findAIModelDocById(modelId)).toEqual(before);
+    expect(imported.code).toBe(200);
 
-    const renamed = await callApi({
-      handler: updateModelApi,
-      body: { modelId, modelData: { ...modelData, name: 'Renamed' } }
-    });
-    expect(renamed.code).toBe(200);
-    expect(await findAIModelDocById(modelId)).toMatchObject({ name: 'Renamed', isActive: true });
+    vi.setSystemTime(new Date('2027-02-09T10:01:00+08:00'));
+    publishSystemModelHandle(undefined);
+    expect((await getSystemModelHandle()).getActiveModels()).toMatchObject([
+      { modelId, plannedDeprecationAt, isUpcomingDeprecation: true }
+    ]);
   });
 
   it.each([{}, { unitPrice: 0.2 }, null, { type: 'unknown', unitPrice: 0.2 }])(

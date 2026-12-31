@@ -68,7 +68,6 @@ import {
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
-import { serviceEnv } from '@fastgpt/service/env';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   clearAIModelCollections,
@@ -502,14 +501,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     ).resolves.toEqual([]);
   });
 
-  it('commits lifecycle changes before enqueue and recovers a failed import delivery', async ({
-    onTestFinished
-  }) => {
-    const originalProUrl = serviceEnv.PRO_URL;
-    onTestFinished(() => {
-      Object.assign(serviceEnv, { PRO_URL: originalProUrl });
-    });
-    Object.assign(serviceEnv, { PRO_URL: 'https://pro.example.com' });
+  it('commits lifecycle changes before enqueue and recovers a failed import delivery', async () => {
     const enqueue = vi.spyOn(modelIssueScanMQService.getQueue(), 'add');
     const context = { scope: ModelScopeEnum.system } as const;
     const catalog = injectRepo(AIModelCatalogRepoToken);

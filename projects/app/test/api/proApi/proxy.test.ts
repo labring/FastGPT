@@ -13,7 +13,6 @@ import { releaseCompressionStream } from 'next/dist/server/lib/release-compressi
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
-import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 // 这里需要真实的响应管线；全局 API/JSON mock 会隐藏代理被追加 JSON 的回归。
@@ -172,7 +171,7 @@ describe('proApi response forwarding', () => {
     });
   });
 
-  it('rejects model deprecation requests without forwarding on a community deployment', async ({
+  it('uses the standard missing Pro URL error for deprecation history without forwarding', async ({
     onTestFinished
   }) => {
     const originalUrl = proConfig.FastGPTProUrl;
@@ -180,19 +179,11 @@ describe('proApi response forwarding', () => {
       proConfig.FastGPTProUrl = originalUrl;
     });
     proConfig.FastGPTProUrl = '';
-    for (const action of ['create', 'list', 'failures', 'retry', 'recover', 'terminate']) {
-      const response = await sendRequest({
-        path: `/api/proApi/admin/system/inform/modelDeprecation/${action}`
-      });
-      expect(response.status).toBe(403);
-      expect(JSON.parse(response.body)).toMatchObject({
-        statusText: SystemErrEnum.commercialFeature,
-        errorType: 'UserError'
-      });
-    }
-    const other = await sendRequest({ path: '/api/proApi/admin/system/inform/sendSystemInform' });
-    expect(other.status).toBe(500);
-    expect(other.body).toContain('未配置商业版链接');
+    const response = await sendRequest({
+      path: '/api/proApi/admin/system/inform/modelDeprecation/list'
+    });
+    expect(response.status).toBe(500);
+    expect(response.body).toContain('未配置商业版链接');
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
