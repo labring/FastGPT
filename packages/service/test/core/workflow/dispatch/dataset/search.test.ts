@@ -1,5 +1,6 @@
 import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
 import { reportSearchUsage } from './search.fixture';
+import { createDatasetSearchDispatchProps, createSelectedDataset } from './searchDispatch.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import {
   createTestWorkflowFileContext,
@@ -15,7 +16,7 @@ import type {
 } from '@fastgpt/global/core/ai/model/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
@@ -478,30 +479,21 @@ describe('dispatchDatasetSearch', () => {
       usingReRank: false
     });
 
-    const result = await dispatchDatasetSearch({
-      runningAppInfo: { teamId: 'team_1' },
-      runningUserInfo: { tmbId: 'tmb_1' },
-      externalProvider: {},
-      histories: [],
-      node: { name: 'Dataset Search' },
-      params: {
-        datasets: [{ datasetId: 'dataset_1' }],
-        similarity: 0.4,
-        limit: 5000,
-        userChatInput: 'query',
-        searchMode: DatasetSearchModeEnum.embedding,
-        usingReRank: false,
-        datasetSearchUsingExtensionQuery: false,
-        collectionFilterMatch: JSON.stringify({
-          logic: 'AND',
-          mode: 'auto',
-          conditions: []
-        }),
-        collectionFilterModelId: 'tag-model-1'
-      },
-      nodeSummary: createNodeSummary(),
-      usagePush: usagePushMock
-    } as any);
+    const result = await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
 
     expect(loadWorkflowModelResourceMock).toHaveBeenCalledWith(
       expect.objectContaining({ modelId: 'tag-model-1' })
@@ -546,37 +538,141 @@ describe('dispatchDatasetSearch', () => {
       usingReRank: false
     });
 
-    await dispatchDatasetSearch({
-      runningAppInfo: { teamId: 'team_1' },
-      runningUserInfo: { tmbId: 'tmb_1' },
-      externalProvider: {},
-      histories: [],
-      node: { name: 'Dataset Search' },
-      params: {
-        datasets: [{ datasetId: 'dataset_1' }],
-        similarity: 0.4,
-        limit: 5000,
-        userChatInput: 'query',
-        searchMode: DatasetSearchModeEnum.embedding,
-        usingReRank: false,
-        datasetSearchUsingExtensionQuery: false,
-        collectionFilterMatch: {
-          logic: 'AND',
-          mode: 'auto',
-          conditions: [],
-          open: false
+    await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: {
+            logic: 'AND',
+            mode: 'auto',
+            conditions: [],
+            open: false
+          },
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
         },
-        collectionFilterModelId: 'tag-model-1'
-      },
-      nodeSummary: createNodeSummary(),
-      usagePush: usagePushMock
-    } as any);
+        usagePush: usagePushMock
+      })
+    );
 
     expect(extractMetadataFilterMock).not.toHaveBeenCalled();
     expect(loadWorkflowModelResourceMock).not.toHaveBeenCalled();
     expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
       expect.objectContaining({ collectionFilterMatch: undefined })
     );
+  });
+
+  it('settles the automatic tag filter extraction exactly once when the recall fails', async () => {
+    isProVersionMock.mockReturnValue(true);
+    loadWorkflowModelResourceMock.mockResolvedValue({
+      modelId: '68ad85a7463006c963799a02',
+      model: 'gpt-query',
+      name: 'gpt-query name',
+      type: 'llm',
+      config: {}
+    });
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '宁夏旅游' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
+      requestId: 'req-auto-fail',
+      seconds: 0.4,
+      inputTokens: 20,
+      outputTokens: 10,
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockRejectedValue(new Error('recall failed'));
+
+    usagePushMock.mockClear();
+    const result = await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
+
+    expect(result[DispatchNodeResponseKeyEnum.nodeResponse]?.errorText).toContain('recall failed');
+    // 抽取发生在模型返回时：召回失败后仍从同一账源恰好结算一次。
+    expect(usagePushMock).toHaveBeenCalledTimes(1);
+    const pushedUsages = usagePushMock.mock.calls.flatMap(([usages]) => usages);
+    expect(pushedUsages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a02',
+        inputTokens: 20,
+        outputTokens: 10
+      })
+    ]);
+  });
+
+  it('charges zero points for the automatic tag filter extraction when the user key is used', async () => {
+    isProVersionMock.mockReturnValue(true);
+    loadWorkflowModelResourceMock.mockResolvedValue({
+      modelId: '68ad85a7463006c963799a02',
+      model: 'gpt-query',
+      name: 'gpt-query name',
+      type: 'llm',
+      config: {}
+    });
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '宁夏旅游' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"宁夏旅游"}}]}}',
+      requestId: 'req-auto-user-key',
+      seconds: 0.4,
+      inputTokens: 20,
+      outputTokens: 10,
+      usedUserOpenAIKey: true
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    usagePushMock.mockClear();
+    await dispatchDatasetSearch(
+      createDatasetSearchDispatchProps({
+        params: {
+          [NodeInputKeyEnum.datasetSelectList]: [createSelectedDataset()],
+          [NodeInputKeyEnum.userChatInput]: 'query',
+          [NodeInputKeyEnum.collectionFilterMatch]: JSON.stringify({
+            logic: 'AND',
+            mode: 'auto',
+            conditions: []
+          }),
+          [NodeInputKeyEnum.collectionFilterModelId]: 'tag-model-1'
+        },
+        usagePush: usagePushMock
+      })
+    );
+
+    // 用户自带 Key 时不计积分，但仍登记 token 明细。
+    const pushedUsages = usagePushMock.mock.calls.flatMap(([usages]) => usages);
+    expect(pushedUsages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a02',
+        inputTokens: 20,
+        outputTokens: 10,
+        totalPoints: 0
+      })
+    ]);
   });
 
   it('adds query extension as a child node response of dataset search', async () => {

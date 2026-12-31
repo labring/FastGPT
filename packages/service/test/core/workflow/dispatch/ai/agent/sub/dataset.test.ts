@@ -1,5 +1,6 @@
 import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
 import { reportSearchUsage } from '../../../dataset/search.fixture';
+import { createTestLLMModelData } from '../../../dataset/searchDispatch.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -166,13 +167,12 @@ const dispatchAgentDatasetSearch = createTestWorkflowDispatch(
   dispatchAgentDatasetSearchWithoutContext
 );
 
+// 模型数据取自共享夹具：字段与 LLMModelDataType 一致，不再用 as any 强转残缺对象。
 const llmModelData = (model: string) =>
-  ({
-    modelId: '68ad85a7463006c963799a43',
+  createTestLLMModelData({
     model,
-    name: `${model} name`,
-    config: { maxContext: 1000 }
-  }) as any;
+    name: `${model} name`
+  });
 
 describe('dispatchAgentDatasetSearch', () => {
   beforeEach(() => {
@@ -225,7 +225,7 @@ describe('dispatchAgentDatasetSearch', () => {
         limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
 
     expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
@@ -287,7 +287,7 @@ describe('dispatchAgentDatasetSearch', () => {
         limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
 
     expect(extractMetadataFilterMock).not.toHaveBeenCalled();
@@ -343,7 +343,7 @@ describe('dispatchAgentDatasetSearch', () => {
         limit: 5000,
         searchMode: DatasetSearchModeEnum.embedding,
         usingReRank: false
-      } as any
+      }
     });
 
     expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
@@ -354,6 +354,126 @@ describe('dispatchAgentDatasetSearch', () => {
       mode: 'auto',
       filterTime: 0.3
     });
+  });
+
+  it('settles the automatic tag filter extraction exactly once when the recall fails', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    formatModelChars2PointsMock.mockImplementation(
+      ({ inputTokens = 0, outputTokens = 0 }: { inputTokens?: number; outputTokens?: number }) => ({
+        totalPoints: (inputTokens + outputTokens) / 100,
+        modelName: 'model'
+      })
+    );
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-fail',
+      seconds: 0.25,
+      inputTokens: 10,
+      outputTokens: 8,
+      usedUserOpenAIKey: false
+    });
+    defaultSearchDatasetDataMock.mockRejectedValue(new Error('external search rejected'));
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(result.errorMessage).toContain('Failed to search dataset:');
+    // 抽取发生在模型返回时：召回失败后仍从同一账源恰好结算一次。
+    expect(result.usages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a43',
+        inputTokens: 10,
+        outputTokens: 8
+      })
+    ]);
+  });
+
+  it('charges zero points for the automatic tag filter extraction when the user key is used', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    formatModelChars2PointsMock.mockImplementation(
+      ({ inputTokens = 0, outputTokens = 0 }: { inputTokens?: number; outputTokens?: number }) => ({
+        totalPoints: (inputTokens + outputTokens) / 100,
+        modelName: 'model'
+      })
+    );
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-user-key',
+      seconds: 0.25,
+      inputTokens: 10,
+      outputTokens: 8,
+      usedUserOpenAIKey: true
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    // 用户自带 Key 时不计积分，但仍登记 token 明细。
+    expect(result.usages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a43',
+        inputTokens: 10,
+        outputTokens: 8,
+        totalPoints: 0
+      })
+    ]);
   });
 
   it.each([true, false])(

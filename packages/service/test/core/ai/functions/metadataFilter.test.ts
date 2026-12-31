@@ -15,7 +15,8 @@ vi.mock('@fastgpt/dal/db/container', () => ({
 vi.mock('@fastgpt/dal/db/repos/datasetCollectionTagV2/repo', () => ({
   DatasetCollectionTagV2RepoToken: Symbol('DatasetCollectionTagV2RepoToken')
 }));
-vi.mock('@fastgpt/service/core/ai/llm/request', () => ({
+// 生产实现直接从 createLLMResponse 定义文件导入，mock 必须指向同一模块才能拦截。
+vi.mock('@fastgpt/service/core/ai/llm/request/createLLMResponse', () => ({
   createLLMResponse: createLLMResponseMock
 }));
 
@@ -155,13 +156,13 @@ describe('extractMetadataFilter', () => {
     ]);
 
     expect(result).toBeDefined();
-    expect(result!.value.conditions).toEqual([
+    expect(result?.value?.conditions).toEqual([
       { tag: '产品线', tagType: 'string', op: '$eq', value: 'A' },
       { tag: '评分', tagType: 'number', op: '$gt', value: 9 },
       { tag: '标签', tagType: 'array', op: '$contains', value: 'x' },
       { tag: '时间', tagType: 'datetime', op: '$gt', value: '2024-01-01' }
     ]);
-    expect(JSON.parse(result!.filter!)).toEqual({
+    expect(JSON.parse(result?.filter ?? '{}')).toEqual({
       tags: {
         $and: [
           { 产品线: { $eq: 'A' } },
@@ -179,7 +180,7 @@ describe('extractMetadataFilter', () => {
       cacheCreationTokens: 2,
       usedUserOpenAIKey: false
     });
-    expect(result!.seconds).toBeGreaterThanOrEqual(0);
+    expect(result?.seconds).toBeGreaterThanOrEqual(0);
   });
 
   it('caps options sent to the model per tag', async () => {
@@ -199,11 +200,12 @@ describe('extractMetadataFilter', () => {
     const userPayload = JSON.parse(createLLMResponseMock.mock.calls[0][0].body.messages[1].content);
     expect(userPayload.fields[0].options).toHaveLength(50);
     expect(userPayload.fields[0].options[0]).toBe('option-0');
-    expect(result?.value.conditions).toEqual([]);
+    expect(result?.value?.conditions).toEqual([]);
   });
 
-  it('returns undefined for invalid JSON and honors aborted signals', async () => {
+  it('returns the model usage without a filter when the answer is empty or not valid JSON', async () => {
     listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+
     createLLMResponseMock.mockResolvedValueOnce(llmResponse('not-json'));
     const invalid = await extractMetadataFilter({
       query: '查询产品线 A',
@@ -211,11 +213,51 @@ describe('extractMetadataFilter', () => {
       model: llmModel,
       teamId: 'team_1'
     });
-    expect(invalid).toBeUndefined();
+    // 解析失败不再丢弃已产生的用量：调用方仍需结算这次抽取消耗。
+    expect(invalid?.value).toBeUndefined();
+    expect(invalid?.filter).toBeUndefined();
+    expect(invalid?.inputTokens).toBe(30);
+    expect(invalid?.outputTokens).toBe(12);
 
+    createLLMResponseMock.mockResolvedValueOnce(llmResponse(''));
+    const empty = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+    expect(empty?.value).toBeUndefined();
+    expect(empty?.filter).toBeUndefined();
+    expect(empty?.inputTokens).toBe(30);
+  });
+
+  it('returns the model usage without a filter when the flow is cancelled after the model returns', async () => {
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
+    const controller = new AbortController();
+    createLLMResponseMock.mockImplementationOnce(async () => {
+      controller.abort();
+      return llmResponse(JSON.stringify({ logic: 'AND', conditions: [] }));
+    });
+
+    const cancelled = await extractMetadataFilter({
+      query: '查询产品线 A',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1',
+      signal: controller.signal
+    });
+
+    expect(cancelled?.value).toBeUndefined();
+    expect(cancelled?.filter).toBeUndefined();
+    expect(cancelled?.inputTokens).toBe(30);
+    expect(cancelled?.outputTokens).toBe(12);
+  });
+
+  it('honors aborted signals before calling the model', async () => {
+    listByDatasetMock.mockResolvedValue([tagRecord({ tag: '产品线', options: ['A'] })]);
     const controller = new AbortController();
     controller.abort();
-    createLLMResponseMock.mockClear();
+
     const aborted = await extractMetadataFilter({
       query: '查询产品线 A',
       datasetIds: ['dataset_1'],
@@ -223,8 +265,129 @@ describe('extractMetadataFilter', () => {
       teamId: 'team_1',
       signal: controller.signal
     });
+
     expect(aborted).toBeUndefined();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('only accepts finite numbers or numeric strings for number tags', async () => {
+    listByDatasetMock.mockResolvedValue([
+      tagRecord({ tag: '评分', tagType: DatasetCollectionTagTypeEnum.number })
+    ]);
+    createLLMResponseMock.mockResolvedValue(
+      llmResponse(
+        JSON.stringify({
+          logic: 'AND',
+          conditions: [
+            { tag: '评分', tagType: 'number', op: '$eq', value: [9] },
+            { tag: '评分', tagType: 'number', op: '$gt', value: true },
+            { tag: '评分', tagType: 'number', op: '$gte', value: '12' },
+            { tag: '评分', tagType: 'number', op: '$lt', value: 3 }
+          ]
+        })
+      )
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询评分大于 3 的材料',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    // 数组与布尔不是合法数字，整行丢弃；同一份结果里的合法行仍然保留。
+    expect(result?.value?.conditions).toEqual([
+      { tag: '评分', tagType: 'number', op: '$gte', value: 12 },
+      { tag: '评分', tagType: 'number', op: '$lt', value: 3 }
+    ]);
+    expect(JSON.parse(result?.filter ?? '{}')).toEqual({
+      tags: {
+        $and: [{ 评分: { $gte: 12 } }, { 评分: { $lt: 3 } }]
+      }
+    });
+  });
+
+  it('degrades to no filtering when a single dataset exceeds the tag catalog limit', async () => {
+    // 单库标签数超过上限即判定目录超预算：不截断后继续抽取，直接降级为无过滤。
+    listByDatasetMock.mockResolvedValue(
+      Array.from({ length: 101 }, (_, index) => tagRecord({ tag: '标签' + index }))
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: ['dataset_1'],
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('degrades to no filtering when the whole tag catalog exceeds the model context budget', async () => {
+    const smallContextModel: LLMModelDataType = {
+      ...llmModel,
+      config: { ...llmModel.config, maxContext: 1000 }
+    };
+    // 预算 = maxContext / 20 = 50；两个库各 30 个不同标签共 60 个，超出即降级。
+    listByDatasetMock.mockImplementation(async ({ datasetId }: { datasetId: string }) =>
+      Array.from({ length: 30 }, (_, index) =>
+        tagRecord({ tag: datasetId + '-标签' + index, datasetId })
+      )
+    );
+
+    const result = await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: ['dataset_1', 'dataset_2'],
+      model: smallContextModel,
+      teamId: 'team_1'
+    });
+
+    expect(result).toBeUndefined();
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+  });
+
+  it('limits concurrent tag catalog reads and stops dispatching after cancellation', async () => {
+    let active = 0;
+    let maxActive = 0;
+    listByDatasetMock.mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return [];
+    });
+
+    await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: Array.from({ length: 12 }, (_, index) => 'dataset_' + index),
+      model: llmModel,
+      teamId: 'team_1'
+    });
+
+    // 并发上限 4：不会一次性把全部读取派发到 DB。
+    expect(maxActive).toBeLessThanOrEqual(4);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(listByDatasetMock).toHaveBeenCalledTimes(12);
+
+    // 取消后不再派发新的批次。
+    const controller = new AbortController();
+    listByDatasetMock.mockClear();
+    listByDatasetMock.mockImplementation(async () => {
+      controller.abort();
+      return [];
+    });
+
+    const cancelled = await extractMetadataFilter({
+      query: '查询材料',
+      datasetIds: Array.from({ length: 12 }, (_, index) => 'dataset_' + index),
+      model: llmModel,
+      teamId: 'team_1',
+      signal: controller.signal
+    });
+
+    expect(cancelled).toBeUndefined();
+    expect(listByDatasetMock).toHaveBeenCalledTimes(4);
   });
 
   it('propagates model errors to callers so dispatch can fail open', async () => {
