@@ -156,8 +156,9 @@ export type UnlockSystemTaskResponse = z.infer<typeof UnlockSystemTaskResponseSc
 
 export const GetSystemPluginLogoPathSchema = z.object({
   path: z.string().min(1).meta({
-    example: 'models/openai.svg',
-    description: '插件 Logo 相对路径，支持多级路径与可选文件扩展名'
+    example: 'openai.svg',
+    description:
+      '插件 Logo 单个路径段示例（默认示例可直接发起请求）；多级路径请以原始 `/` 逐段拼接到 URL（如 `/api/system/plugin/models/openai.svg`），切勿将 `/` 编码为 `%2F`'
   })
 });
 export type GetSystemPluginLogoPath = z.infer<typeof GetSystemPluginLogoPathSchema>;

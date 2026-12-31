@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
+import { prepareOpenApiUnionPresentation } from '@fastgpt/global/openapi/unionPresentation';
 import { S3PublicBucket } from '@fastgpt/service/common/s3/buckets/public';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -113,6 +115,39 @@ describe('GET /api/system/plugin/[...path]', () => {
     expect(res.statusCode).toBe(307);
     expect(res.getHeader('x-request-id')).toBeTruthy();
     expect(res.json).not.toHaveBeenCalled();
+    expect(mocks.loggerError).not.toHaveBeenCalled();
+  });
+
+  it('redirects the default Dev API OpenAPI path example after path-parameter encoding', async () => {
+    const devApiDoc = prepareOpenApiUnionPresentation(openAPIDocument);
+    const operation = devApiDoc.paths?.['/system/plugin/{path}']?.get;
+    const pathParam = operation?.parameters?.find(
+      (param) => 'in' in param && param.in === 'path' && param.name === 'path'
+    );
+    const defaultExample =
+      pathParam && 'examples' in pathParam ? pathParam.examples?.default : undefined;
+    const exampleValue =
+      defaultExample && 'value' in defaultExample && typeof defaultExample.value === 'string'
+        ? defaultExample.value
+        : undefined;
+
+    expect(exampleValue).toBeDefined();
+
+    // OpenAPI / Scalar 按 path 参数默认编码 `{path}`（`/` 会编码为 `%2F`），
+    // Next.js `[...path]` 先按原始 `/` 分段再逐段 decodeURIComponent。
+    const encodedRequestPath = encodeURIComponent(exampleValue!);
+    const parsedSegments = encodedRequestPath
+      .split('/')
+      .map((segment) => decodeURIComponent(segment));
+    const { req, res, redirectSpy } = createPluginContext(parsedSegments);
+
+    await handler(req, res);
+
+    expect(createPublicUrlSpy).toHaveBeenCalledWith('system/plugin/openai/logo');
+    expect(redirectSpy).toHaveBeenCalledWith(
+      `http://localhost:9000/public/${encodeURIComponent(S3Buckets.public)}/${encodeURIComponent('system/plugin/openai/logo')}`
+    );
+    expect(res.statusCode).toBe(307);
     expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 

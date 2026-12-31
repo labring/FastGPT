@@ -91,7 +91,8 @@ export const CommonSystemPath: OpenAPIPath = {
   '/system/plugin/{path}': {
     get: {
       summary: '获取插件 Logo 重定向链接',
-      description: '校验插件 Logo 路径段与对象键合法性后，307 重定向至公开对象存储 URL',
+      description:
+        '校验插件 Logo 路径段与对象键合法性后，307 重定向至公开对象存储 URL。默认单段示例（`openai.svg`）可直接发送；多级路径需按原始 `/` 逐段拼接（如 `/api/system/plugin/models/openai.svg`、`/api/system/plugin/tools/googleSearch.png`），路径段内包含 `/` 或编码后的 `%2F` 将返回 400。',
       tags: [DevApiTagsMap.commonSystem],
       requestParams: {
         path: GetSystemPluginLogoPathSchema
