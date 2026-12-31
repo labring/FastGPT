@@ -17,6 +17,7 @@ import {
   storeSecretValue
 } from '../../../common/secret/utils';
 import {
+  StoreSecretValueTypeApiInputSchema,
   isMaskedSecretValue,
   isSecretValueConfigured,
   maskSecretValue,
@@ -47,6 +48,7 @@ import {
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { NodeToolConfigType } from '@fastgpt/global/core/workflow/type/node';
 import {
+  assertHttpRequestCredentialTargetUnchanged,
   assertHttpToolEndpointUnchanged,
   assertHttpToolTargetAuthorized,
   assertMcpCredentialTargetUnchanged
@@ -61,6 +63,36 @@ import {
 } from './toolSetSecrets';
 
 const TOOL_CONFIG_SECRET_KEYS = ['mcpTool', 'httpTool', 'mcpToolSet', 'httpToolSet'] as const;
+
+/** 识别旧版单 MCP 工具节点携带的 `system_toolData` / `toolData` 凭据容器，避免影响普通业务同名参数。 */
+const isLegacyMcpToolDataInput = ({
+  flowNodeType,
+  inputKey
+}: {
+  flowNodeType?: FlowNodeTypeEnum;
+  inputKey: string;
+}): boolean =>
+  flowNodeType === FlowNodeTypeEnum.tool &&
+  (inputKey === NodeInputKeyEnum.toolData || inputKey === 'toolData');
+
+type ParsedLegacyMcpHeaderSecret =
+  | { kind: 'single'; value: SecretValueType }
+  | { kind: 'map'; value: StoreSecretValueType };
+
+const parseLegacyMcpHeaderSecret = (
+  headerSecret: unknown
+): ParsedLegacyMcpHeaderSecret | undefined => {
+  const single = parseSecretValue(headerSecret);
+  if (single) {
+    return { kind: 'single', value: single };
+  }
+  if (!isPlainRecord(headerSecret)) return undefined;
+  const map = StoreSecretValueTypeApiInputSchema.safeParse(headerSecret);
+  if (map.success) {
+    return { kind: 'map', value: map.data };
+  }
+  return undefined;
+};
 
 const FLOW_NODE_TYPE_LIST = Object.values(FlowNodeTypeEnum);
 const parseFlowNodeType = (value: unknown): FlowNodeTypeEnum => {
@@ -130,6 +162,36 @@ const omitHeaderSecret = <T extends Record<string, unknown>>(value: T): T => {
   return next;
 };
 
+const formatLegacyMcpToolDataValue = (value: Record<string, unknown>): Record<string, unknown> => {
+  if (value.headerSecret === undefined || value.headerSecret === null) {
+    return value;
+  }
+  const parsed = parseLegacyMcpHeaderSecret(value.headerSecret);
+  if (!parsed) {
+    return omitHeaderSecret(value);
+  }
+  return {
+    ...value,
+    headerSecret:
+      parsed.kind === 'single' ? encryptSecretValue(parsed.value) : storeSecretValue(parsed.value)
+  };
+};
+
+const maskLegacyMcpToolDataValue = (value: Record<string, unknown>): Record<string, unknown> => {
+  if (value.headerSecret === undefined || value.headerSecret === null) {
+    return value;
+  }
+  const parsed = parseLegacyMcpHeaderSecret(value.headerSecret);
+  if (!parsed) {
+    return omitHeaderSecret(value);
+  }
+  return {
+    ...value,
+    headerSecret:
+      parsed.kind === 'single' ? maskSecretValue(parsed.value) : maskStoreSecretValue(parsed.value)
+  };
+};
+
 const stripToolSetHeaderSecrets = <T extends Record<string, unknown>>(value: T): T => {
   const next = omitHeaderSecret(value);
   if (!Array.isArray(next.toolList)) return next;
@@ -172,6 +234,24 @@ export const stripClientSecretInputs = <
   flowNodeType?: FlowNodeTypeEnum;
 }): T[] => {
   return inputs.map((input) => {
+    if (isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key })) {
+      const hasValueHeader = isPlainRecord(input.value) && 'headerSecret' in input.value;
+      const hasDefaultHeader =
+        isPlainRecord(input.defaultValue) && 'headerSecret' in input.defaultValue;
+      if (!hasValueHeader && !hasDefaultHeader) {
+        return input;
+      }
+      return {
+        ...input,
+        ...(hasValueHeader && isPlainRecord(input.value)
+          ? { value: omitHeaderSecret(input.value) }
+          : {}),
+        ...(hasDefaultHeader && isPlainRecord(input.defaultValue)
+          ? { defaultValue: omitHeaderSecret(input.defaultValue) }
+          : {})
+      };
+    }
+
     const secretInputKind = flowNodeType
       ? getWorkflowSecretInputKind({ flowNodeType, inputKey: input.key })
       : undefined;
@@ -353,6 +433,13 @@ export const formatToolInputSecrets = ({
       input.value = storeSecretValue(input.value);
     }
 
+    if (
+      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
+      isPlainRecord(input.value)
+    ) {
+      input.value = formatLegacyMcpToolDataValue(input.value);
+    }
+
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
       const normalizedVal = normalizeDeclaredPasswordValue(input.value);
       const parsedVal = parseSecretValue(normalizedVal);
@@ -498,6 +585,13 @@ export const maskToolInputSecrets = ({
       input.value = parsed.success ? maskStoreSecretValue(parsed.data) : {};
     }
 
+    if (
+      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
+      isPlainRecord(input.value)
+    ) {
+      input.value = maskLegacyMcpToolDataValue(input.value);
+    }
+
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
       input.value = maskSecretValue(normalizeDeclaredPasswordValue(input.value));
       if (input.defaultValue !== undefined) {
@@ -509,10 +603,12 @@ export const maskToolInputSecrets = ({
 
 const maskAgentSelectedToolConfig = ({
   config,
+  flowNodeType,
   inputList,
   passwordKeys
 }: {
   config: unknown;
+  flowNodeType?: FlowNodeTypeEnum;
   inputList?: readonly SecretMaskInputConfigItem[];
   passwordKeys?: ReadonlySet<string>;
 }) => {
@@ -521,6 +617,10 @@ const maskAgentSelectedToolConfig = ({
   Object.entries(config).forEach(([key, val]) => {
     if (key === NodeInputKeyEnum.systemInputConfig && isPlainRecord(val)) {
       config[key] = maskSystemInputConfigValue({ value: val, inputList });
+      return;
+    }
+    if (isLegacyMcpToolDataInput({ flowNodeType, inputKey: key }) && isPlainRecord(val)) {
+      config[key] = maskLegacyMcpToolDataValue(val);
       return;
     }
     const normalized = passwordKeys?.has(key) ? normalizeDeclaredPasswordValue(val) : val;
@@ -574,6 +674,7 @@ export const maskWorkflowNodesSecretsForDetail = (nodes: SecretInspectableNode[]
             );
             maskAgentSelectedToolConfig({
               config: tool.config,
+              flowNodeType: toolFlowNodeType,
               inputList: systemConfigInput?.inputList,
               passwordKeys
             });
@@ -934,6 +1035,75 @@ const hydrateSystemInputConfigValue = ({
   };
 };
 
+const hydrateLegacyMcpToolDataValue = ({
+  value,
+  previousValue
+}: {
+  value: Record<string, unknown>;
+  previousValue?: unknown;
+}): Record<string, unknown> => {
+  if (value.headerSecret === undefined || value.headerSecret === null) {
+    return value;
+  }
+
+  const prevRecord = isPlainRecord(previousValue) ? previousValue : undefined;
+  const prevParsed =
+    prevRecord?.headerSecret !== undefined
+      ? parseLegacyMcpHeaderSecret(prevRecord.headerSecret)
+      : undefined;
+
+  const currentSingle = parseSecretValue(value.headerSecret);
+  if (currentSingle) {
+    const prevSingle =
+      prevParsed?.kind === 'single'
+        ? prevParsed.value
+        : prevParsed?.kind === 'map'
+          ? prevParsed.value.Authorization
+          : undefined;
+    const { resolved, usedStoredSecret } = resolveClientSecretValue({
+      value: currentSingle,
+      previousValue: prevSingle,
+      onUnresolvedMask: 'clear'
+    });
+    if (usedStoredSecret) {
+      assertMcpCredentialTargetUnchanged({
+        savedUrl: typeof prevRecord?.url === 'string' ? prevRecord.url : undefined,
+        targetUrl: typeof value.url === 'string' ? value.url : undefined
+      });
+    }
+    return {
+      ...value,
+      headerSecret: resolved
+    };
+  }
+
+  if (!isPlainRecord(value.headerSecret)) {
+    return omitHeaderSecret(value);
+  }
+
+  const prevMap =
+    prevParsed?.kind === 'map'
+      ? prevParsed.value
+      : prevParsed?.kind === 'single'
+        ? { Authorization: prevParsed.value }
+        : undefined;
+  const { resolved, usedStoredSecret } = hydrateHeaderSecretRecord({
+    rawHeaderSecret: value.headerSecret,
+    previousHeaderSecret: prevMap,
+    onUnresolvedMask: 'clear'
+  });
+  if (usedStoredSecret) {
+    assertMcpCredentialTargetUnchanged({
+      savedUrl: typeof prevRecord?.url === 'string' ? prevRecord.url : undefined,
+      targetUrl: typeof value.url === 'string' ? value.url : undefined
+    });
+  }
+  return {
+    ...value,
+    headerSecret: resolved
+  };
+};
+
 const hydrateInputsSecrets = ({
   inputs,
   previousInputs,
@@ -944,6 +1114,7 @@ const hydrateInputsSecrets = ({
   flowNodeType: FlowNodeTypeEnum;
 }) => {
   const prevInputMap = new Map((previousInputs ?? []).map((item) => [item.key, item]));
+  const currentInputMap = new Map(inputs.map((item) => [item.key, item]));
 
   inputs.forEach((input) => {
     const prevInput = prevInputMap.get(input.key);
@@ -962,10 +1133,29 @@ const hydrateInputsSecrets = ({
         prevInput?.value !== undefined
           ? StoreSecretValueTypeSchema.safeParse(prevInput.value)
           : undefined;
-      input.value = hydrateHeaderSecretRecord({
+      const { resolved, usedStoredSecret } = hydrateHeaderSecretRecord({
         rawHeaderSecret: input.value,
         previousHeaderSecret: prevParsed?.success ? prevParsed.data : undefined
-      }).resolved;
+      });
+      if (usedStoredSecret) {
+        const prevUrlValue = prevInputMap.get(NodeInputKeyEnum.httpReqUrl)?.value;
+        const targetUrlValue = currentInputMap.get(NodeInputKeyEnum.httpReqUrl)?.value;
+        assertHttpRequestCredentialTargetUnchanged({
+          savedUrl: typeof prevUrlValue === 'string' ? prevUrlValue : undefined,
+          targetUrl: typeof targetUrlValue === 'string' ? targetUrlValue : undefined
+        });
+      }
+      input.value = resolved;
+    }
+
+    if (
+      isLegacyMcpToolDataInput({ flowNodeType, inputKey: input.key }) &&
+      isPlainRecord(input.value)
+    ) {
+      input.value = hydrateLegacyMcpToolDataValue({
+        value: input.value,
+        previousValue: prevInput?.value
+      });
     }
 
     if (input.renderTypeList?.includes(FlowNodeInputTypeEnum.password)) {
@@ -1175,6 +1365,19 @@ export const hydrateClientWorkflowSecrets = ({
                     previousValue:
                       prevToolConfigMap?.[configKey] ?? prevToolInputMap.get(configKey),
                     inputList: systemConfigInput?.inputList
+                  });
+                  return;
+                }
+                if (
+                  isLegacyMcpToolDataInput({
+                    flowNodeType: toolFlowNodeType,
+                    inputKey: configKey
+                  }) &&
+                  isPlainRecord(configVal)
+                ) {
+                  toolConfigRecord[configKey] = hydrateLegacyMcpToolDataValue({
+                    value: configVal,
+                    previousValue: prevToolConfigMap?.[configKey] ?? prevToolInputMap.get(configKey)
                   });
                   return;
                 }

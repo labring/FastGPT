@@ -571,6 +571,7 @@ export const useDebug = () => {
       </MyRightDrawer>
     );
   }, [
+    appId,
     runtimeNodes,
     runtimeEdges,
     defaultGlobalVariables,

@@ -80,7 +80,7 @@ async function handler(
         tx
       });
     },
-    { repos: [AppRepoToken, AppVersionRepoToken], timeoutScope: 'commit' }
+    { repos: [AppRepoToken, AppVersionRepoToken] }
   );
   updateParentFoldersUpdateTime({
     parentId: app.parentId

@@ -208,7 +208,7 @@ export const parseSavedHttpToolSetSecretConfig = (
 };
 
 /** 从已保存的 HTTP 工具集配置确定有效基础地址：优先显式 `baseUrl`，缺失时从已保存 Schema 或 `apiSchemaUrl` 的 `serverPath` 推导。 */
-export const resolveSavedHttpToolSetBaseUrl = async (
+const resolveSavedHttpToolSetBaseUrl = async (
   savedToolSet: SavedHttpToolSetSecretConfig
 ): Promise<string> => {
   if (savedToolSet.baseUrl.trim()) {

@@ -20,6 +20,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { isSystemOrCommercialToolId } from '@fastgpt/global/core/app/tool/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -261,6 +262,28 @@ export const formatAppWorkflowSecretsForStorage = ({
     selectedToolsInput.value.forEach((selectedTool: any, toolIndex: number) => {
       // 即使工具预览不可用，已确认的鉴权容器也不能保存明文。
       formatToolConfigHeaderSecrets(selectedTool?.toolConfig);
+      if (
+        isPlainRecord(selectedTool?.config) &&
+        (selectedTool.flowNodeType === undefined ||
+          selectedTool.flowNodeType === FlowNodeTypeEnum.tool)
+      ) {
+        const legacyInputs = [NodeInputKeyEnum.toolData, 'toolData']
+          .filter((key) => selectedTool.config[key] !== undefined)
+          .map((key) => ({
+            key,
+            renderTypeList: [] as FlowNodeInputTypeEnum[],
+            value: selectedTool.config[key]
+          }));
+        if (legacyInputs.length > 0) {
+          formatToolInputSecrets({
+            flowNodeType: FlowNodeTypeEnum.tool,
+            inputs: legacyInputs
+          });
+          legacyInputs.forEach((item) => {
+            selectedTool.config[item.key] = item.value;
+          });
+        }
+      }
       if (!selectedTool?.id || !selectedTool.config) return;
 
       const preview = agentToolPreviews?.get(getAgentToolPreviewKey(node.nodeId, toolIndex));

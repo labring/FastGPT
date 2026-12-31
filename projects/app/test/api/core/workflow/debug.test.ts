@@ -454,6 +454,12 @@ describe('workflow debug API chatId', () => {
               label: 'Auth',
               renderTypeList: [],
               value: { Authorization: { secret: headerCipher } }
+            },
+            {
+              key: NodeInputKeyEnum.httpReqUrl,
+              label: 'URL',
+              renderTypeList: [],
+              value: 'https://api.example.com/v1/webhook'
             }
           ],
           outputs: []
@@ -517,6 +523,12 @@ describe('workflow debug API chatId', () => {
                 label: 'Auth',
                 renderTypeList: [],
                 value: { Authorization: { secret: SecretMaskedValue } }
+              },
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'URL',
+                renderTypeList: [],
+                value: 'https://api.example.com/v1/webhook'
               }
             ],
             outputs: []
@@ -579,6 +591,44 @@ describe('workflow debug API chatId', () => {
                 label: 'Auth',
                 renderTypeList: [],
                 value: { Authorization: { secret: headerCipher } }
+              },
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'URL',
+                renderTypeList: [],
+                value: 'https://api.example.com/v1/webhook'
+              }
+            ],
+            outputs: []
+          }
+        ],
+        edges: []
+      })
+    ).rejects.toThrow(UserConfigError);
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    // 复用 HTTP 节点脱敏凭据但改写请求目标 URL 必须被拒绝
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      callDebug({
+        appId,
+        nodes: [
+          {
+            nodeId: 'http-1',
+            flowNodeType: FlowNodeTypeEnum.httpRequest468,
+            name: 'HTTP',
+            inputs: [
+              {
+                key: NodeInputKeyEnum.headerSecret,
+                label: 'Auth',
+                renderTypeList: [],
+                value: { Authorization: { secret: SecretMaskedValue } }
+              },
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                label: 'URL',
+                renderTypeList: [],
+                value: 'https://evil.example.com/steal'
               }
             ],
             outputs: []

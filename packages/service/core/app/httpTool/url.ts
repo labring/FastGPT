@@ -11,7 +11,7 @@ const normalizePathname = (pathname: string): string => {
 };
 
 /** 归一化 HTTP 工具基础地址；空字符串返回空，未携带协议头时默认补全 https://。 */
-export const normalizeHttpBaseUrl = (baseUrl?: string): string => {
+const normalizeHttpBaseUrl = (baseUrl?: string): string => {
   const trimmed = baseUrl?.trim() ?? '';
   if (!trimmed) return '';
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
@@ -98,7 +98,7 @@ export const isSameToolTargetEndpoint = ({
 };
 
 /** 校验目标出站地址是否仍位于已保存的 baseUrl 同源路径前缀内。 */
-export const isTargetUrlWithinBaseUrl = ({
+const isTargetUrlWithinBaseUrl = ({
   savedBaseUrl,
   targetUrl
 }: {
@@ -128,6 +128,36 @@ export const assertMcpCredentialTargetUnchanged = ({
   if (!isSameToolTargetEndpoint({ savedUrl: saved, targetUrl: target })) {
     throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
   }
+};
+
+/**
+ * 校验工作流 HTTP 请求节点复用已保存 `headerSecret` 时，目标请求地址未发生变更：
+ * - 任一侧缺失或为空时 fail-closed 拒绝；
+ * - 任一侧包含模板变量 `{{` 时要求去除首尾空白后完全一致；
+ * - 两侧均为静态 URL 时要求同源且归一化路径一致。
+ */
+export const assertHttpRequestCredentialTargetUnchanged = ({
+  savedUrl,
+  targetUrl
+}: {
+  savedUrl?: string;
+  targetUrl?: string;
+}): void => {
+  const savedTrimmed = savedUrl?.trim() ?? '';
+  const targetTrimmed = targetUrl?.trim() ?? '';
+  if (!savedTrimmed || !targetTrimmed) {
+    throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+  }
+  if (savedTrimmed.includes('{{') || targetTrimmed.includes('{{')) {
+    if (savedTrimmed !== targetTrimmed) {
+      throw new UserConfigError(TARGET_URL_CHANGED_ERROR);
+    }
+    return;
+  }
+  assertMcpCredentialTargetUnchanged({
+    savedUrl: savedTrimmed,
+    targetUrl: targetTrimmed
+  });
 };
 
 /** 校验复用已保存 HTTP 工具集父级凭据时，基础地址仍保持同一同源路径前缀。 */

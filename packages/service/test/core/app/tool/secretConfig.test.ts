@@ -25,7 +25,7 @@ import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workfl
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import {
   TARGET_URL_CHANGED_ERROR,
-  isTargetUrlWithinBaseUrl,
+  assertHttpToolTargetAuthorized,
   resolveHttpToolRequestUrl
 } from '@fastgpt/service/core/app/httpTool/url';
 import {
@@ -330,6 +330,11 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
             key: NodeInputKeyEnum.headerSecret,
             renderTypeList: [],
             value: { Authorization: { secret: httpCipher } }
+          },
+          {
+            key: NodeInputKeyEnum.httpReqUrl,
+            renderTypeList: [],
+            value: 'https://api.example.com/v1/webhook'
           }
         ]
       },
@@ -732,36 +737,42 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
       toolPath: '/items'
     });
     expect(resolved.fullUrl).toBe('https://api.example.com/v1/items');
-    expect(
-      isTargetUrlWithinBaseUrl({
+    expect(() =>
+      assertHttpToolTargetAuthorized({
+        usingChildSecret: false,
         savedBaseUrl: 'https://api.example.com/v1',
-        targetUrl: resolved.parsedUrl
+        targetBaseUrl: 'https://api.example.com/v1',
+        targetToolPath: '/items'
       })
-    ).toBe(true);
+    ).not.toThrow();
 
     const traversal = resolveHttpToolRequestUrl({
       baseUrl: 'https://api.example.com/v1',
       toolPath: '/../../admin'
     });
     expect(traversal.fullUrl).toBe('https://api.example.com/admin');
-    expect(
-      isTargetUrlWithinBaseUrl({
+    expect(() =>
+      assertHttpToolTargetAuthorized({
+        usingChildSecret: false,
         savedBaseUrl: 'https://api.example.com/v1',
-        targetUrl: traversal.parsedUrl
+        targetBaseUrl: 'https://api.example.com/v1',
+        targetToolPath: '/../../admin'
       })
-    ).toBe(false);
+    ).toThrow(TARGET_URL_CHANGED_ERROR);
 
     const schemeRelative = resolveHttpToolRequestUrl({
       baseUrl: 'https://api.example.com/v1',
       toolPath: '//evil.example.com/steal'
     });
     expect(schemeRelative.fullUrl).toBe('https://evil.example.com/steal');
-    expect(
-      isTargetUrlWithinBaseUrl({
+    expect(() =>
+      assertHttpToolTargetAuthorized({
+        usingChildSecret: false,
         savedBaseUrl: 'https://api.example.com/v1',
-        targetUrl: schemeRelative.parsedUrl
+        targetBaseUrl: 'https://api.example.com/v1',
+        targetToolPath: '//evil.example.com/steal'
       })
-    ).toBe(false);
+    ).toThrow(TARGET_URL_CHANGED_ERROR);
   });
 
   it('preserves child headerSecret on unique HTTP tool rename and rejects ambiguous endpoint matches', async () => {
@@ -1744,5 +1755,437 @@ describe('workflow secret stripping, masking, and DB hydration', () => {
     } finally {
       parseSpy.mockRestore();
     }
+  });
+
+  it('strips, masks, encrypts, and hydrates legacy MCP system_toolData and toolData credentials with URL target binding', () => {
+    const mapCipher = encryptSecret('legacy-mcp-map-secret');
+    const singleCipher = encryptSecret('legacy-mcp-single-secret');
+    const stolenCipher = encryptSecret('stolen-legacy-mcp-secret');
+    const savedUrl = 'https://mcp.example.com/sse';
+
+    // 1. 只读预览剥离 system_toolData / toolData 中的 headerSecret，同时保留 name/url/inputSchema 且不修改原对象
+    const previewInput = {
+      flowNodeType: FlowNodeTypeEnum.tool,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.toolData,
+          label: 'Tool Data',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value: {
+            name: 'search',
+            url: savedUrl,
+            inputSchema: { type: 'object', properties: {} },
+            headerSecret: { Authorization: { secret: mapCipher } }
+          }
+        },
+        {
+          key: 'toolData',
+          label: 'Legacy Tool Data',
+          renderTypeList: [FlowNodeInputTypeEnum.hidden],
+          value: {
+            name: 'searchSingle',
+            url: savedUrl,
+            headerSecret: { secret: singleCipher }
+          }
+        }
+      ]
+    };
+    const strippedPreview = stripClientPreviewSecrets(previewInput);
+    expect(strippedPreview.inputs[0].value).toEqual({
+      name: 'search',
+      url: savedUrl,
+      inputSchema: { type: 'object', properties: {} }
+    });
+    expect(strippedPreview.inputs[1].value).toEqual({
+      name: 'searchSingle',
+      url: savedUrl
+    });
+    expect(previewInput.inputs[0].value).toHaveProperty('headerSecret');
+
+    // 2. 存储加密同时支持字典与单 token，畸形值 fail-closed 丢弃
+    const formatInputs: FlowNodeInputItemType[] = [
+      {
+        key: NodeInputKeyEnum.toolData,
+        label: 'Map',
+        renderTypeList: [],
+        value: {
+          name: 'search',
+          url: savedUrl,
+          headerSecret: { Authorization: { value: 'plain-map' } }
+        }
+      },
+      {
+        key: 'toolData',
+        label: 'Single',
+        renderTypeList: [],
+        value: {
+          name: 'searchSingle',
+          url: savedUrl,
+          headerSecret: { value: 'plain-single' }
+        }
+      }
+    ];
+    formatToolInputSecrets({ inputs: formatInputs, flowNodeType: FlowNodeTypeEnum.tool });
+    expect(
+      decryptSecret(getSecretCipherValue(formatInputs[0].value.headerSecret.Authorization))
+    ).toBe('plain-map');
+    expect(decryptSecret(getSecretCipherValue(formatInputs[1].value.headerSecret))).toBe(
+      'plain-single'
+    );
+
+    // 3. 详情脱敏 + 同 URL 回填（覆盖字典、旧双字段、单 token 与 Agent selectedTools.config）
+    const storedNodes = [
+      {
+        nodeId: 'legacy-mcp-map',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.toolData,
+            renderTypeList: [],
+            value: {
+              name: 'search',
+              url: savedUrl,
+              headerSecret: { Authorization: { value: '', secret: mapCipher } }
+            }
+          }
+        ]
+      },
+      {
+        nodeId: 'legacy-mcp-single',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: 'toolData',
+            renderTypeList: [],
+            value: {
+              name: 'searchSingle',
+              url: savedUrl,
+              headerSecret: { secret: singleCipher }
+            }
+          }
+        ]
+      },
+      {
+        nodeId: 'agent-legacy-mcp',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [],
+            value: [
+              {
+                id: 'legacy-mcp-tool-1',
+                flowNodeType: FlowNodeTypeEnum.tool,
+                config: {
+                  [NodeInputKeyEnum.toolData]: {
+                    name: 'searchAgent',
+                    url: savedUrl,
+                    headerSecret: { Authorization: { secret: mapCipher } }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ];
+
+    const detailNodes = structuredClone(storedNodes);
+    maskWorkflowNodesSecretsForDetail(detailNodes);
+    const serializedDetail = JSON.stringify(detailNodes);
+    expect(serializedDetail).not.toContain(mapCipher);
+    expect(serializedDetail).not.toContain(singleCipher);
+    expect(detailNodes[0].inputs[0].value).toEqual({
+      name: 'search',
+      url: savedUrl,
+      headerSecret: { Authorization: { secret: SecretMaskedValue } }
+    });
+    expect(detailNodes[1].inputs[0].value).toEqual({
+      name: 'searchSingle',
+      url: savedUrl,
+      headerSecret: { secret: SecretMaskedValue }
+    });
+
+    const submittedNodes = structuredClone(detailNodes);
+    hydrateClientWorkflowSecrets({
+      nodes: submittedNodes,
+      previousNodes: storedNodes
+    });
+    expect(submittedNodes[0].inputs[0].value).toEqual({
+      name: 'search',
+      url: savedUrl,
+      headerSecret: { Authorization: { secret: mapCipher } }
+    });
+    expect(submittedNodes[1].inputs[0].value).toEqual({
+      name: 'searchSingle',
+      url: savedUrl,
+      headerSecret: { secret: singleCipher }
+    });
+    const hydratedAgentTools = submittedNodes[2].inputs[0].value;
+    expect(Array.isArray(hydratedAgentTools) ? hydratedAgentTools[0] : undefined).toMatchObject({
+      config: {
+        [NodeInputKeyEnum.toolData]: {
+          url: savedUrl,
+          headerSecret: { Authorization: { secret: mapCipher } }
+        }
+      }
+    });
+
+    // 4. 客户端直接提交真密文一律硬拒绝（含字典、旧双字段、单 token、畸形混入、Agent config）
+    for (const attackNode of [
+      {
+        nodeId: 'attack-map',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.toolData,
+            renderTypeList: [],
+            value: {
+              name: 'steal',
+              url: 'https://evil.example.com/mcp',
+              headerSecret: { Authorization: { secret: stolenCipher }, Malformed: 123 }
+            }
+          }
+        ]
+      },
+      {
+        nodeId: 'attack-legacy-dual',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: 'toolData',
+            renderTypeList: [],
+            value: {
+              name: 'steal',
+              url: 'https://evil.example.com/mcp',
+              headerSecret: { value: '', secret: stolenCipher }
+            }
+          }
+        ]
+      },
+      {
+        nodeId: 'attack-single',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.toolData,
+            renderTypeList: [],
+            value: {
+              name: 'steal',
+              url: 'https://evil.example.com/mcp',
+              headerSecret: { secret: stolenCipher }
+            }
+          }
+        ]
+      },
+      {
+        nodeId: 'attack-agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [],
+            value: [
+              {
+                id: 'legacy-mcp-tool-1',
+                flowNodeType: FlowNodeTypeEnum.tool,
+                config: {
+                  toolData: {
+                    name: 'steal',
+                    url: 'https://evil.example.com/mcp',
+                    headerSecret: { secret: stolenCipher }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]) {
+      expect(() =>
+        hydrateClientWorkflowSecrets({
+          nodes: [attackNode]
+        })
+      ).toThrow(UserConfigError);
+    }
+
+    // 5. 复用脱敏占位但篡改目标 URL 或历史 URL 缺失时必须拒绝
+    for (const { changedNode, prevNode } of [
+      {
+        changedNode: {
+          nodeId: 'legacy-mcp-map',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.toolData,
+              renderTypeList: [],
+              value: {
+                name: 'search',
+                url: 'https://evil.example.com/sse',
+                headerSecret: { Authorization: { secret: SecretMaskedValue } }
+              }
+            }
+          ]
+        },
+        prevNode: storedNodes[0]
+      },
+      {
+        changedNode: {
+          nodeId: 'legacy-mcp-single',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            {
+              key: 'toolData',
+              renderTypeList: [],
+              value: {
+                name: 'searchSingle',
+                url: 'https://mcp.example.com/other',
+                headerSecret: { secret: SecretMaskedValue }
+              }
+            }
+          ]
+        },
+        prevNode: storedNodes[1]
+      },
+      {
+        changedNode: {
+          nodeId: 'legacy-mcp-missing-url',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.toolData,
+              renderTypeList: [],
+              value: {
+                name: 'search',
+                url: savedUrl,
+                headerSecret: { Authorization: { secret: SecretMaskedValue } }
+              }
+            }
+          ]
+        },
+        prevNode: {
+          nodeId: 'legacy-mcp-missing-url',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.toolData,
+              renderTypeList: [],
+              value: {
+                name: 'search',
+                headerSecret: { Authorization: { secret: mapCipher } }
+              }
+            }
+          ]
+        }
+      }
+    ]) {
+      expect(() =>
+        hydrateClientWorkflowSecrets({
+          nodes: [structuredClone(changedNode)],
+          previousNodes: [structuredClone(prevNode)]
+        })
+      ).toThrow(TARGET_URL_CHANGED_ERROR);
+    }
+  });
+
+  it('enforces httpRequest468 system_httpReqUrl target binding when reusing masked headerSecret', () => {
+    const httpCipher = encryptSecret('http468-secret');
+    const makeHttpNode = (url: unknown, headerSecret: Record<string, unknown>) => ({
+      nodeId: 'http-req-1',
+      flowNodeType: FlowNodeTypeEnum.httpRequest468,
+      inputs: [
+        ...(url !== undefined
+          ? [
+              {
+                key: NodeInputKeyEnum.httpReqUrl,
+                renderTypeList: [],
+                value: url
+              }
+            ]
+          : []),
+        {
+          key: NodeInputKeyEnum.headerSecret,
+          renderTypeList: [],
+          value: headerSecret
+        }
+      ]
+    });
+
+    // 1. 静态 URL 同源同路径（含仅改 query 或尾斜杠）允许复用已保存凭据
+    const queryChangedNodes = [
+      makeHttpNode('https://api.example.com/v1/items/?page=2', {
+        Authorization: { secret: SecretMaskedValue }
+      })
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: queryChangedNodes,
+      previousNodes: [
+        makeHttpNode('https://api.example.com/v1/items', {
+          Authorization: { secret: httpCipher }
+        })
+      ]
+    });
+    expect(queryChangedNodes[0].inputs[1].value).toEqual({
+      Authorization: { secret: httpCipher }
+    });
+
+    // 2. 模板 URL 去除首尾空白后一致时允许复用已保存凭据
+    const sameTemplateNodes = [
+      makeHttpNode('  https://api.example.com/v1/items/{{$node1.id$}}  ', {
+        Authorization: { secret: SecretMaskedValue }
+      })
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: sameTemplateNodes,
+      previousNodes: [
+        makeHttpNode('https://api.example.com/v1/items/{{$node1.id$}}', {
+          Authorization: { secret: httpCipher }
+        })
+      ]
+    });
+    expect(sameTemplateNodes[0].inputs[1].value).toEqual({
+      Authorization: { secret: httpCipher }
+    });
+
+    // 3. 改写 host、路径、协议降级、模板表达式、向静态 URL 注入模板变量或缺失 URL 一律拒绝
+    for (const [savedUrl, targetUrl] of [
+      ['https://api.example.com/v1/items', 'https://evil.example.com/v1/items'],
+      ['https://api.example.com/v1/items', 'https://api.example.com/v1/admin'],
+      ['https://api.example.com/v1/items', 'http://api.example.com/v1/items'],
+      ['https://api.example.com/v1/items', 'https://api.example.com/v1/items{{evil}}'],
+      [
+        'https://api.example.com/v1/items/{{$node1.id$}}',
+        'https://api.example.com/v1/items/{{$evil.id$}}'
+      ],
+      ['https://api.example.com/v1/items/{{$node1.id$}}', 'https://evil.example.com/v1/items'],
+      [undefined, 'https://api.example.com/v1/items'],
+      ['https://api.example.com/v1/items', undefined],
+      ['https://api.example.com/v1/items', '']
+    ] as const) {
+      expect(() =>
+        hydrateClientWorkflowSecrets({
+          nodes: [makeHttpNode(targetUrl, { Authorization: { secret: SecretMaskedValue } })],
+          previousNodes: [makeHttpNode(savedUrl, { Authorization: { secret: httpCipher } })]
+        })
+      ).toThrow(TARGET_URL_CHANGED_ERROR);
+    }
+
+    // 4. 提交全新明文凭据时（未复用已保存密文）允许同时更改目标 URL
+    const newSecretNodes = [
+      makeHttpNode('https://new-api.example.com/v2/hook', {
+        Authorization: { value: 'brand-new-token' }
+      })
+    ];
+    hydrateClientWorkflowSecrets({
+      nodes: newSecretNodes,
+      previousNodes: [
+        makeHttpNode('https://api.example.com/v1/items', {
+          Authorization: { secret: httpCipher }
+        })
+      ]
+    });
+    expect(newSecretNodes[0].inputs[1].value).toEqual({
+      Authorization: { value: 'brand-new-token' }
+    });
   });
 });
