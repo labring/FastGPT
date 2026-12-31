@@ -431,25 +431,35 @@ export const dispatchAgentDatasetSearch = async ({
     let childrenResponsePoints = 0;
     let searchResults = searchRes;
 
-      // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
-      if (autoFilterExtract) {
-        const { totalPoints } = formatModelChars2Points({
-          model: llmModel,
-          inputTokens: autoFilterExtract.inputTokens,
-          outputTokens: autoFilterExtract.outputTokens,
-          cacheReadTokens: autoFilterExtract.cacheReadTokens,
-          cacheCreationTokens: autoFilterExtract.cacheCreationTokens
-        });
-        usages.push({
-          totalPoints: autoFilterExtract.usedUserOpenAIKey ? 0 : totalPoints,
-          moduleName: i18nT('workflow:collection_filter_model'),
-          modelId: llmModel.modelId,
-          inputTokens: autoFilterExtract.inputTokens,
-          outputTokens: autoFilterExtract.outputTokens,
-          cacheReadTokens: autoFilterExtract.cacheReadTokens,
-          cacheCreationTokens: autoFilterExtract.cacheCreationTokens
-        });
-      }
+    // 0. Automatic tag filter extraction (billable LLM call; no separate child row)
+    if (autoFilterExtract) {
+      const { totalPoints } = formatModelChars2Points({
+        model: llmModel,
+        inputTokens: autoFilterExtract.inputTokens,
+        outputTokens: autoFilterExtract.outputTokens,
+        cacheReadTokens: autoFilterExtract.cacheReadTokens,
+        cacheCreationTokens: autoFilterExtract.cacheCreationTokens
+      });
+      usages.push({
+        totalPoints: autoFilterExtract.usedUserOpenAIKey ? 0 : totalPoints,
+        moduleName: i18nT('workflow:collection_filter_model'),
+        modelId: llmModel.modelId,
+        inputTokens: autoFilterExtract.inputTokens,
+        outputTokens: autoFilterExtract.outputTokens,
+        cacheReadTokens: autoFilterExtract.cacheReadTokens,
+        cacheCreationTokens: autoFilterExtract.cacheCreationTokens
+      });
+    }
+
+    if (queryExtensionResult && extensionModelData) {
+      const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
+        totalPoints: 0,
+        moduleName: i18nT('common:core.module.template.Query extension'),
+        modelId: extensionModelData.modelId,
+        inputTokens: queryExtensionResult.inputTokens,
+        outputTokens: queryExtensionResult.outputTokens,
+        cacheReadTokens: queryExtensionResult.cacheReadTokens,
+        cacheCreationTokens: queryExtensionResult.cacheCreationTokens
       };
       childrenResponsePoints += childUsage.totalPoints;
       childrenResponses.push(

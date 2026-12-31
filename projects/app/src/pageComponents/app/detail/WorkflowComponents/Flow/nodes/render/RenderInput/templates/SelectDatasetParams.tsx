@@ -121,7 +121,6 @@ const SelectDatasetParam = ({ nodeId }: RenderInputProps) => {
           appId={appId || undefined}
           maxTokens={llmMaxQuoteContext}
           hasMultiEmbeddingModels={hasMultiEmbeddingModels}
-          hasMultiEmbeddingModels={hasMultiEmbeddingModels}
           hasExternalDataset={hasExternalDataset}
           showTagFilter={!!feConfigs?.isPlus}
           canSwitchTagFilterMode

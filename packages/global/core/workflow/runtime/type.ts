@@ -89,7 +89,7 @@ export type RuntimeNodeItemType = {
 };
 
 const RuntimeCollectionFilterMatchSchema = z.object({
-  logic: z.enum(['AND', 'OR']),
+  logic: requiredFallbackEnum(['AND', 'OR']),
   mode: z.literal('auto').optional(),
   filterTime: z.number().optional(),
   conditions: z.array(
@@ -98,7 +98,7 @@ const RuntimeCollectionFilterMatchSchema = z.object({
       tag: z.string().optional(),
       tagType: z.string().optional(),
       op: z.string().optional(),
-      valueMode: z.enum(['input', 'reference']).optional(),
+      valueMode: optionalFallbackEnum(['input', 'reference']),
       value: z.unknown().optional()
     })
   )

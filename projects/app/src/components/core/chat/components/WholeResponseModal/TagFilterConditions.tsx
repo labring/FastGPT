@@ -41,12 +41,12 @@ const formatConditionValue = (condition: TagFilterCondition) => {
 /** 日志详情中展示标签过滤条件（自动过滤时展示引擎生成的过滤条件）。 */
 const TagFilterConditions = ({ value }: { value?: TagFilterValue | null }) => {
   const { t } = useSafeTranslation();
-  const conditions = value?.conditions ?? [];
+  const conditions = value?.conditions;
   const logic = value?.logic || 'AND';
 
   const renderedConditions = useMemo(
     () =>
-      conditions.map((condition, index) => {
+      (conditions ?? []).map((condition, index) => {
         const operator = getOperatorList(condition).find((item) => item.value === condition.op);
         const opLabel = operator ? t(operator.label) : condition.op || '';
         const isReference = condition.valueMode === 'reference';
