@@ -1,13 +1,16 @@
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import z from 'zod';
+import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { TeamPluginPolicyStatusEnum } from '@fastgpt/global/core/plugin/schema/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   MarkTeamInstalledPluginDeletedWriteSchema,
+  TeamInstalledPluginAvailabilityReadSchema,
   TeamInstalledPluginDomainReadSchema,
   UpsertTeamInstalledPluginWriteSchema,
   type MarkTeamInstalledPluginDeletedWriteInput,
+  type TeamInstalledPluginAvailabilityDTO,
   type TeamInstalledPluginDomainDTO,
   type TeamInstalledPluginPackageSourceInput,
   type TeamInstalledPluginRepository,
@@ -37,6 +40,20 @@ const TEAM_INSTALLED_PLUGIN_PROJECTION = {
   updateTime: 1,
   installed: 1
 } as const;
+
+const TEAM_INSTALLED_PLUGIN_AVAILABILITY_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  pluginId: 1,
+  version: 1,
+  etag: 1
+} as const;
+
+const ID_CURSOR_FROM_DOC_SCHEMA = z
+  .object({
+    _id: EntityIdSchema
+  })
+  .transform((row) => row._id);
 
 const normalizePackageSourceInput = (
   packageSource?: TeamInstalledPluginPackageSourceInput
@@ -151,6 +168,52 @@ export class MongoTeamInstalledPluginRepository
       .lean();
 
     return this.parseList(docs);
+  }
+
+  async listInstalledPage({
+    afterId,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    afterId?: string;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  } = {}): Promise<{
+    items: TeamInstalledPluginAvailabilityDTO[];
+    nextCursor?: string;
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const afterOid = afterId !== undefined ? this.tryOid(afterId) : undefined;
+    if (afterOid === null) {
+      return { items: [] };
+    }
+
+    // 仅管理员升级检查调用：沿主键唯一索引 `_id_` 做稳定游标分页与窄投影扫描（兼容历史仅写 installed 字段）。
+    const { items, nextCursor } = await this.findKeysetPage({
+      filter: {
+        ...(afterOid !== undefined ? { _id: { $gt: afterOid } } : {}),
+        $or: [
+          { status: TeamPluginPolicyStatusEnum.installed },
+          { status: { $exists: false }, installed: { $ne: false } },
+          { status: null, installed: { $ne: false } }
+        ]
+      },
+      projection: TEAM_INSTALLED_PLUGIN_AVAILABILITY_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: 100,
+      maxLimit: 500,
+      cursorSchema: ID_CURSOR_FROM_DOC_SCHEMA,
+      readSchema: TeamInstalledPluginAvailabilityReadSchema,
+      readOpts
+    });
+
+    return {
+      items,
+      ...(nextCursor !== undefined ? { nextCursor } : {})
+    };
   }
 
   async upsertInstalled({

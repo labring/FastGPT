@@ -1513,4 +1513,68 @@ describe('ModerationPolicy page', () => {
       root.unmount();
     });
   });
+
+  it('blocks saving an enabled policy when the active plugin is incompatible, while still allowing disabling', async () => {
+    const incompatiblePlugin: AdminModerationPluginItemType = {
+      pluginId: 'future-moderation',
+      source: 'system',
+      name: 'Future Moderation',
+      provider: 'future',
+      enabled: false,
+      compatible: false,
+      engines: { pluginServer: '>=1.4.0' },
+      hasConfiguredSecrets: true
+    };
+    mocks.policyData = {
+      ...DefaultSystemModerationPolicy,
+      enabled: true,
+      activePluginId: 'future-moderation'
+    };
+    mocks.pluginsData = [incompatiblePlugin];
+    mocks.updateModerationPolicy.mockResolvedValue({
+      ...DefaultSystemModerationPolicy,
+      enabled: false,
+      activePluginId: 'future-moderation'
+    });
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(ModerationPolicy));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await mocks.lastOnSave?.();
+    });
+
+    expect(mocks.updateModerationPolicy).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      status: 'error',
+      title: 'app:toolkit_plugin_version_too_low'
+    });
+
+    // 关闭总开关后应允许保存停用
+    const totalSwitch = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await act(async () => {
+      totalSwitch.click();
+    });
+    await act(async () => {
+      await mocks.lastOnSave?.();
+    });
+    expect(mocks.updateModerationPolicy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        activePluginId: 'future-moderation'
+      })
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });

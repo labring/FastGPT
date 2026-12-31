@@ -10,6 +10,7 @@ import {
   restoreSystemPlugin
 } from '@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
@@ -58,12 +59,25 @@ export async function handler(
   const { source, pluginId: rawPluginId } = splitCombineToolId(pluginId);
   const isChildTool = rawPluginId.includes('/');
   if (source === AppToolSourceEnum.systemTool && !isChildTool) {
-    if (updateFields.status === PluginStatusEnum.Offline) await disableSystemPlugin(rawPluginId);
-    else if (
+    const currentStatus = plugin?.status ?? PluginStatusEnum.Normal;
+    if (updateFields.status === PluginStatusEnum.Offline) {
+      await disableSystemPlugin(rawPluginId);
+    } else if (
       updateFields.status === PluginStatusEnum.Normal &&
-      plugin?.status === PluginStatusEnum.Offline
-    )
-      await restoreSystemPlugin(rawPluginId);
+      currentStatus !== PluginStatusEnum.Normal
+    ) {
+      const currentToolDetail = await SystemToolRepo.getInstance().getSystemToolDetail({
+        pluginId,
+        source: 'system',
+        ...(currentStatus === PluginStatusEnum.Offline ? { includeDisabled: true } : {})
+      });
+      if (currentToolDetail.compatible === false) {
+        return Promise.reject(PluginErrEnum.incompatibleVersion);
+      }
+      if (currentStatus === PluginStatusEnum.Offline) {
+        await restoreSystemPlugin(rawPluginId);
+      }
+    }
   }
 
   const storedSecretsVal = await (async () => {

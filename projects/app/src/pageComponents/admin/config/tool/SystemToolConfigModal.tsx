@@ -24,7 +24,10 @@ import {
   SimpleGrid
 } from '@chakra-ui/react';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useRouter } from 'next/router';
 import MyModal from '@fastgpt/web/components/common/MyModal';
+import MyTag from '@fastgpt/web/components/common/Tag';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { Controller, useForm } from 'react-hook-form';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
@@ -180,6 +183,7 @@ const SystemToolConfigModal = ({
   onClose: () => void;
 }) => {
   const { t, i18n } = useSafeTranslation();
+  const router = useRouter();
   const { feConfigs } = useSystemStore();
   const { toast } = useToast();
   const { register, reset, handleSubmit, setValue, watch, control } =
@@ -255,6 +259,7 @@ const SystemToolConfigModal = ({
     'hideTags'
   ]);
   const isToolOffline = status === PluginStatusEnum.Offline;
+  const isToolIncompatible = tool?.compatible === false;
 
   // 从 tool 读取只读数据
   const inputList = useMemo(
@@ -619,7 +624,7 @@ const SystemToolConfigModal = ({
             status === PluginStatusEnum.Offline ? t('common:error.tool_not_exist') : undefined
           }
           list={pluginStatusSelectList}
-          isDisabled={isToolOffline}
+          isDisabled={isToolOffline || isToolIncompatible}
           onChange={(e) => setValue('status', e)}
         />
       </ConfigRow>
@@ -864,6 +869,42 @@ const SystemToolConfigModal = ({
         {t('app:toolkit_tool_config', { name: selectPluginText(tool?.name, i18n.language) })}
       </Box>
       <ModalBody flex={1} minH={0} overflowY={'auto'} px={8} pt={0} pb={0}>
+        {isToolIncompatible && (
+          <Flex
+            mb={4}
+            p={3}
+            borderRadius={'md'}
+            bg={'orange.50'}
+            border={'1px solid'}
+            borderColor={'orange.200'}
+            alignItems={'center'}
+            justifyContent={'space-between'}
+            gap={3}
+          >
+            <Flex alignItems={'center'} flexWrap={'wrap'} gap={1.5} fontSize={'xs'} color={'yellow.700'}>
+              <MyTag colorSchema={'yellow'} type={'borderFill'} flexShrink={0}>
+                {t('app:toolkit_no_available_version')}
+              </MyTag>
+              <Box as={'span'}>
+                {t('app:toolkit_plugin_version_too_low')}
+                {tool?.engines?.pluginServer ? ` (${tool.engines.pluginServer})` : ''}
+              </Box>
+            </Flex>
+            {!feConfigs?.disableMarketplace && (
+              <Button
+                size={'xs'}
+                variant={'whiteBase'}
+                flexShrink={0}
+                onClick={() => {
+                  onClose();
+                  router.push('/config/tool/marketplace');
+                }}
+              >
+                {t('app:toolkit_go_to_marketplace')}
+              </Button>
+            )}
+          </Flex>
+        )}
         {isToolOffline ? (
           offlineVersionInfoSection
         ) : (
@@ -927,9 +968,30 @@ const SystemToolConfigModal = ({
               <Button variant={'whiteBase'} w={'64px'} h={'32px'} onClick={onClose}>
                 {t('common:Cancel')}
               </Button>
-              <Button w={'64px'} h={'32px'} isLoading={reinstalling} onClick={onReinstall}>
-                {t('app:toolkit_install')}
-              </Button>
+              <MyTooltip
+                label={
+                  isToolIncompatible
+                    ? tool?.engines?.pluginServer
+                      ? t('app:toolkit_incompatible_version_tip', {
+                          version: tool.engines.pluginServer
+                        })
+                      : t('app:toolkit_plugin_version_too_low')
+                    : undefined
+                }
+              >
+                <Button
+                  w={'64px'}
+                  h={'32px'}
+                  isLoading={reinstalling}
+                  isDisabled={isToolIncompatible}
+                  onClick={() => {
+                    if (isToolIncompatible) return;
+                    onReinstall();
+                  }}
+                >
+                  {t('app:toolkit_install')}
+                </Button>
+              </MyTooltip>
             </Flex>
           </>
         ) : (

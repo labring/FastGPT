@@ -4,6 +4,7 @@ import { useTranslation } from 'next-i18next';
 import type { MarketplacePluginTypeRead } from '@fastgpt/global/core/plugin/marketplace/type';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import MyBox from '../../../../common/MyBox';
+import MyTag from '../../../../common/Tag';
 import LightRowTabs from '../../../../common/Tabs/LightRowTabs';
 import { ParamSection, SubToolAccordionItem } from './components';
 import ReadmeBox from './ReadmeBox';
@@ -19,6 +20,8 @@ type ToolDetailBodyProps = {
   actions?: ReactNode;
   activationAction?: ReactNode;
   showPoint?: boolean;
+  showNewerVersionUpgradeTip?: boolean;
+  useLowVersionCopy?: boolean;
   systemTitle?: string;
 };
 
@@ -35,6 +38,8 @@ const ToolDetailBody = ({
   actions,
   activationAction,
   showPoint = false,
+  showNewerVersionUpgradeTip = false,
+  useLowVersionCopy = false,
   systemTitle
 }: ToolDetailBodyProps) => {
   const { t, i18n } = useTranslation();
@@ -80,6 +85,53 @@ const ToolDetailBody = ({
       <Box fontSize={'12px'} color="myGray.500" mt={3}>
         {`by ${author}`}
       </Box>
+
+      {(parentTool?.engines?.pluginServer || parentTool?.compatible === false) && (
+        <Flex mt={3} gap={1.5} alignItems={'center'} flexWrap={'wrap'}>
+          {parentTool?.compatible === false && useLowVersionCopy && (
+            <MyTag colorSchema={'yellow'} type={'borderFill'}>
+              {t('app:toolkit_no_available_version')}
+            </MyTag>
+          )}
+          {parentTool?.engines?.pluginServer && (
+            <>
+              <Box fontWeight={'medium'} fontSize={'13px'} color={'myGray.900'}>
+                {t('app:toolkit_plugin_server_requirement')}
+              </Box>
+              <MyTag
+                colorSchema={parentTool.compatible === false ? 'yellow' : 'gray'}
+                type={'borderFill'}
+                fontFamily={'mono'}
+              >
+                {parentTool.engines.pluginServer}
+              </MyTag>
+            </>
+          )}
+          {parentTool?.compatible === false && (
+            <Box fontSize={'12px'} color={'orange.600'}>
+              {useLowVersionCopy
+                ? t('app:toolkit_plugin_version_too_low')
+                : parentTool.engines?.pluginServer
+                  ? t('app:toolkit_incompatible_version_tip', {
+                      version: parentTool.engines.pluginServer
+                    })
+                  : t('app:toolkit_plugin_version_too_low')}
+            </Box>
+          )}
+        </Flex>
+      )}
+
+      {showNewerVersionUpgradeTip &&
+        parentTool?.compatible !== false &&
+        parentTool?.latestVersion &&
+        parentTool?.version &&
+        parentTool.latestVersion !== parentTool.version && (
+          <Box mt={2} fontSize={'12px'} color={'myGray.500'}>
+            {t('app:toolkit_newer_version_requires_upgrade', {
+              version: parentTool.latestVersion
+            })}
+          </Box>
+        )}
 
       {actions && <Box mt={3}>{actions}</Box>}
 

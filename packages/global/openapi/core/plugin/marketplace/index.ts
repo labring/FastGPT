@@ -9,6 +9,7 @@ import {
   GetMarketplaceToolVersionsQuerySchema,
   GetMarketplaceToolVersionsResponseSchema,
   GetMarketplaceToolsBodySchema,
+  MarketplacePluginVersionHeaderSchema,
   MarketplaceToolDetailSchema,
   MarketplaceToolsResponseSchema
 } from './api';
@@ -20,6 +21,9 @@ export const MarketplacePath: OpenAPIPath = {
       summary: '获取工具列表',
       description: '分页查询 FastGPT 插件市场中的系统工具，支持关键词、标签和来源筛选',
       tags: [DevApiTagsMap.pluginMarketplace],
+      requestParams: {
+        header: MarketplacePluginVersionHeaderSchema
+      },
       requestBody: {
         required: true,
         content: {
@@ -46,6 +50,7 @@ export const MarketplacePath: OpenAPIPath = {
       description: '获取指定市场工具或工具集子工具的详细配置',
       tags: [DevApiTagsMap.pluginMarketplace],
       requestParams: {
+        header: MarketplacePluginVersionHeaderSchema,
         query: GetMarketplaceToolDetailQuerySchema
       },
       responses: {
@@ -66,6 +71,7 @@ export const MarketplacePath: OpenAPIPath = {
       description: '获取指定工具版本的插件包下载地址',
       tags: [DevApiTagsMap.pluginMarketplace],
       requestParams: {
+        header: MarketplacePluginVersionHeaderSchema,
         query: GetMarketplaceDownloadUrlQuerySchema
       },
       responses: {
@@ -83,6 +89,9 @@ export const MarketplacePath: OpenAPIPath = {
       summary: '批量获取工具下载地址',
       description: '根据工具 ID 列表批量获取插件包下载地址',
       tags: [DevApiTagsMap.pluginMarketplace],
+      requestParams: {
+        header: MarketplacePluginVersionHeaderSchema
+      },
       requestBody: {
         required: true,
         content: {
@@ -126,6 +135,7 @@ export const MarketplacePath: OpenAPIPath = {
       description: '获取全部市场工具版本，或按工具 ID 筛选版本',
       tags: [DevApiTagsMap.pluginMarketplace],
       requestParams: {
+        header: MarketplacePluginVersionHeaderSchema,
         query: GetMarketplaceToolVersionsQuerySchema
       },
       responses: {

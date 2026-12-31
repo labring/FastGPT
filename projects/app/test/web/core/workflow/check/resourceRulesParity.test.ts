@@ -15,6 +15,7 @@ import {
   checkWorkflowNodeResourceRules,
   resolvePluginDataErrorIssueCode
 } from '@fastgpt/workflow-core/validation/resource';
+import { formatWorkflowRuleIssue } from '@/web/core/workflow/check/message';
 
 describe('shared workflow resource rules', () => {
   it('keeps sandbox defaults and disabled states on the existing form issue contract', () => {
@@ -207,6 +208,49 @@ describe('shared workflow resource rules', () => {
         code: WorkflowCheckIssueCodeEnum.multiEmbeddingRerankUnconfigured,
         inputKey: 'datasets'
       }
+    ]);
+  });
+
+  it('preserves toolIncompatible issue code and final upgrade message for incompatible Agent selectedTools', () => {
+    const incompatibleTools = [
+      {
+        id: 'systemTool-demo-high',
+        pluginId: 'systemTool-demo-high',
+        name: 'Demo High',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [],
+        outputs: [],
+        compatible: false
+      },
+      {
+        id: 'systemTool-demo-high-plugin-data',
+        pluginId: 'systemTool-demo-high-plugin-data',
+        name: 'Demo High PluginData',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [],
+        outputs: [],
+        pluginData: {
+          compatible: false
+        }
+      }
+    ] as Parameters<typeof checkAgentResourceIssues>[0]['selectedTools'];
+
+    const issues = checkAgentResourceIssues({ selectedTools: incompatibleTools });
+    expect(issues).toHaveLength(2);
+    expect(issues.map((item) => item.code)).toEqual([
+      WorkflowCheckIssueCodeEnum.toolIncompatible,
+      WorkflowCheckIssueCodeEnum.toolIncompatible
+    ]);
+
+    const t = ((key: string) =>
+      key === 'app:toolkit_plugin_version_too_low' ? '插件版本过低请升级' : key) as Parameters<
+      typeof formatWorkflowRuleIssue
+    >[0]['t'];
+    expect(issues.map((issue) => formatWorkflowRuleIssue({ issue, t }).message)).toEqual([
+      '插件版本过低请升级',
+      '插件版本过低请升级'
     ]);
   });
 });

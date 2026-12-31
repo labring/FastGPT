@@ -1,11 +1,16 @@
 import type { ZodType } from 'zod';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
 import {
+  DEFAULT_MODERATION_PLUGIN_SOURCE,
+  ModerationEnableTargetChangedError,
+  isSameModerationEnableTarget,
   normalizeModerationPluginSource,
-  type SystemModerationPluginDomainDTO
+  type SystemModerationPluginDomainDTO,
+  type SystemModerationPluginEnableTargetDTO
 } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -44,6 +49,11 @@ import {
   getModerationPluginDetail,
   listModerationPlugins
 } from '../../../thirdProvider/fastgptPlugin/moderation';
+import {
+  getPluginServerVersion,
+  isInstalledPluginCompatible
+} from '../../../thirdProvider/fastgptPlugin/version';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 
 const getModerationRepo = () => injectRepo(SystemModerationPluginRepoToken);
 const getInstanceConfigRepo = () => injectRepo(SystemInstanceConfigRepoToken);
@@ -101,13 +111,19 @@ export type ModerationUninstallAuditSnapshot = {
 const buildAdminItem = ({
   detail,
   config,
-  lang
+  lang,
+  serverVersion
 }: {
   detail: Awaited<ReturnType<typeof getModerationPluginDetail>>;
   config?: Partial<SystemModerationPluginDomainDTO> & { pluginId: string };
   lang?: `${LangEnum}`;
+  serverVersion?: string;
 }): AdminModerationPluginItemType => {
   const secretKeys = getModerationSecretKeys(detail.secretSchema);
+  const compatible = isInstalledPluginCompatible({
+    engines: detail.engines,
+    serverVersion
+  });
 
   return {
     pluginId: detail.pluginId,
@@ -130,7 +146,9 @@ const buildAdminItem = ({
     }),
     enabled: config?.enabled ?? false,
     deleted: config?.deleted ?? false,
-    available: true
+    available: compatible,
+    ...(detail.engines !== undefined ? { engines: detail.engines } : {}),
+    compatible
   };
 };
 
@@ -148,9 +166,10 @@ export const getAdminModerationPluginList = async ({
   lang?: `${LangEnum}`;
   includeDeleted?: boolean;
 } = {}): Promise<AdminModerationPluginItemType[]> => {
-  const [plugins, allConfigs] = await Promise.all([
+  const [plugins, allConfigs, serverVersion] = await Promise.all([
     listModerationPlugins({ lang, ...(includeDeleted ? { includeDisabled: true } : {}) }),
-    getModerationRepo().listAll()
+    getModerationRepo().listAll(),
+    getPluginServerVersion()
   ]);
 
   // Records arrive newest first; prioritize active enabled aliases so list, edit, and runtime stay consistent.
@@ -178,9 +197,14 @@ export const getAdminModerationPluginList = async ({
         return buildAdminItem({
           detail,
           config: { ...config, pluginId: plugin.pluginId, deleted: Boolean(deleted) },
-          lang
+          lang,
+          serverVersion
         });
       } catch {
+        const compatible = isInstalledPluginCompatible({
+          engines: plugin.engines,
+          serverVersion
+        });
         // 插件在 registry 中存在但读不到详情（版本损坏 / 服务不可用）：保底展示基本信息
         return {
           pluginId: plugin.pluginId,
@@ -195,7 +219,9 @@ export const getAdminModerationPluginList = async ({
           provider: 'unknown',
           enabled: config?.enabled ?? false,
           deleted: Boolean(deleted),
-          available: false
+          available: false,
+          ...(plugin.engines !== undefined ? { engines: plugin.engines } : {}),
+          compatible
         } satisfies AdminModerationPluginItemType;
       }
     })
@@ -343,15 +369,25 @@ export const saveModerationConfig = async ({
     version === undefined && secretsVal === undefined
       ? await moderationRepo.findByPluginAndSource({ pluginId, source })
       : undefined;
-  const detail = await getModerationPluginDetail({
-    pluginId,
-    source,
-    version: version ?? preloadedConfig?.version,
-    lang
-  });
+  const [detail, serverVersion] = await Promise.all([
+    getModerationPluginDetail({
+      pluginId,
+      source,
+      version: version ?? preloadedConfig?.version,
+      lang
+    }),
+    getPluginServerVersion()
+  ]);
 
   if (detail.type !== 'moderation') {
     return Promise.reject(`Plugin ${pluginId} is not a moderation plugin`);
+  }
+
+  if (
+    enabled !== false &&
+    !isInstalledPluginCompatible({ engines: detail.engines, serverVersion })
+  ) {
+    return Promise.reject(PluginErrEnum.incompatibleVersion);
   }
 
   const secretKeys = getModerationSecretKeys(detail.secretSchema);
@@ -452,7 +488,11 @@ export const saveModerationConfig = async ({
 
   if (enabled === true || autoEnabled) await refreshModerationPolicySnapshot();
 
-  return { item: buildAdminItem({ detail, config: saved, lang }), auditSnapshot, autoEnabled };
+  return {
+    item: buildAdminItem({ detail, config: saved, lang, serverVersion }),
+    auditSnapshot,
+    autoEnabled
+  };
 };
 
 /**
@@ -772,6 +812,17 @@ export const getModerationPolicy = async (): Promise<SystemModerationPolicyReadT
   return { ...policy, activePluginId: enabledPlugin?.pluginId ?? policy.activePluginId };
 };
 
+const MAX_MODERATION_ENABLE_PRECHECK_ATTEMPTS = 3;
+
+const toExpectedEnableTarget = (target: SystemModerationPluginEnableTargetDTO | null) =>
+  target === null
+    ? null
+    : {
+        _id: target._id,
+        source: target.source,
+        ...(target.version !== undefined ? { version: target.version } : {})
+      };
+
 /**
  * 更新全局内容审核策略配置。
  *
@@ -793,37 +844,136 @@ export const updateModerationPolicy = async (
   }
 
   const moderationRepo = getModerationRepo();
-  const result = await runInTransaction(
-    async (tx) => {
-      // 1. 在更新事务内读取前态与原始 overrides，冲突重试时重新生成，避免并发切换或丢失未编辑的未知动作。
-      const {
-        policy: prevPolicy,
-        rawOverrides,
-        enabledPluginId
-      } = await readModerationPolicyState(tx);
-      const auditSnapshot: ModerationPolicyAuditSnapshot = {
-        prevPolicy,
-        prevEnabledPluginId:
-          enabledPluginId ?? (prevPolicy.enabled ? prevPolicy.activePluginId : undefined)
-      };
+  const activePluginId = validated.enabled ? validated.activePluginId : undefined;
+  const serverVersion = activePluginId ? await getPluginServerVersion() : undefined;
 
-      // 2. 争用权威记录并同步插件启用状态，保证前态与实际覆盖的状态一致。
-      const persistedOverrides = await syncPolicyContentionRecord({
-        tx,
-        rawOverrides,
-        policy: validated
+  const commitPolicy = async (precheckTarget?: SystemModerationPluginEnableTargetDTO | null) =>
+    runInTransaction(
+      async (tx) => {
+        // 启用路径且已探测到服务版本时，在事务内按仓储同一窄查询复核目标身份与固定版本，变化则先于任何写入中止重检。
+        if (activePluginId && serverVersion) {
+          if (!moderationRepo.findEnableTargetByPluginId) {
+            throw new DbConfigurationError(
+              'SystemModerationPluginRepository.findEnableTargetByPluginId is not implemented for the active database dialect'
+            );
+          }
+          if (!moderationRepo.enableSingleIfMatchTarget) {
+            throw new DbConfigurationError(
+              'SystemModerationPluginRepository.enableSingleIfMatchTarget is not implemented for the active database dialect'
+            );
+          }
+          const txTarget = await moderationRepo.findEnableTargetByPluginId({
+            pluginId: activePluginId,
+            tx
+          });
+          if (!isSameModerationEnableTarget(txTarget, precheckTarget ?? null)) {
+            throw new ModerationEnableTargetChangedError();
+          }
+        }
+
+        // 1. 在更新事务内读取前态与原始 overrides，冲突重试时重新生成，避免并发切换或丢失未编辑的未知动作。
+        const {
+          policy: prevPolicy,
+          rawOverrides,
+          enabledPluginId
+        } = await readModerationPolicyState(tx);
+        const auditSnapshot: ModerationPolicyAuditSnapshot = {
+          prevPolicy,
+          prevEnabledPluginId:
+            enabledPluginId ?? (prevPolicy.enabled ? prevPolicy.activePluginId : undefined)
+        };
+
+        // 2. 争用权威记录并同步插件启用状态，写入时绑定已校验目标的身份、来源与固定版本。
+        const persistedOverrides = await syncPolicyContentionRecord({
+          tx,
+          rawOverrides,
+          policy: validated
+        });
+
+        if (activePluginId) {
+          if (serverVersion) {
+            if (!moderationRepo.enableSingleIfMatchTarget) {
+              throw new DbConfigurationError(
+                'SystemModerationPluginRepository.enableSingleIfMatchTarget is not implemented for the active database dialect'
+              );
+            }
+            await moderationRepo.enableSingleIfMatchTarget({
+              data: {
+                pluginId: activePluginId,
+                expectedTarget: toExpectedEnableTarget(precheckTarget ?? null)
+              },
+              tx
+            });
+          } else {
+            await moderationRepo.enableSingle({
+              data: {
+                pluginId: activePluginId
+              },
+              tx
+            });
+          }
+        } else if (!validated.enabled) {
+          await moderationRepo.disableAll({ tx });
+        }
+
+        return { policy: parseModerationPolicyForRead(persistedOverrides), auditSnapshot };
+      },
+      { repos: [SystemModerationPluginRepoToken, SystemInstanceConfigRepoToken] }
+    );
+
+  let result:
+    | {
+        policy: SystemModerationPolicyReadType;
+        auditSnapshot: ModerationPolicyAuditSnapshot;
+      }
+    | undefined;
+
+  if (activePluginId && serverVersion) {
+    if (!moderationRepo.findEnableTargetByPluginId) {
+      throw new DbConfigurationError(
+        'SystemModerationPluginRepository.findEnableTargetByPluginId is not implemented for the active database dialect'
+      );
+    }
+    if (!moderationRepo.enableSingleIfMatchTarget) {
+      throw new DbConfigurationError(
+        'SystemModerationPluginRepository.enableSingleIfMatchTarget is not implemented for the active database dialect'
+      );
+    }
+
+    for (let attempt = 0; attempt < MAX_MODERATION_ENABLE_PRECHECK_ATTEMPTS; attempt++) {
+      // 事务外经仓储窄查询定位待启用目标，校验其真实来源与固定版本的兼容性。
+      const precheckTarget = await moderationRepo.findEnableTargetByPluginId({
+        pluginId: activePluginId
       });
-
-      if (validated.enabled && validated.activePluginId) {
-        await moderationRepo.enableSingle({ data: { pluginId: validated.activePluginId }, tx });
-      } else if (!validated.enabled) {
-        await moderationRepo.disableAll({ tx });
+      const detail = await getModerationPluginDetail({
+        pluginId: activePluginId,
+        source: precheckTarget?.source ?? DEFAULT_MODERATION_PLUGIN_SOURCE,
+        version: precheckTarget?.version
+      });
+      if (!isInstalledPluginCompatible({ engines: detail.engines, serverVersion })) {
+        return Promise.reject(PluginErrEnum.incompatibleVersion);
       }
 
-      return { policy: parseModerationPolicyForRead(persistedOverrides), auditSnapshot };
-    },
-    { repos: [SystemModerationPluginRepoToken, SystemInstanceConfigRepoToken] }
-  );
+      try {
+        result = await commitPolicy(precheckTarget);
+        break;
+      } catch (error) {
+        if (
+          error instanceof ModerationEnableTargetChangedError &&
+          attempt + 1 < MAX_MODERATION_ENABLE_PRECHECK_ATTEMPTS
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  } else {
+    result = await commitPolicy();
+  }
+
+  if (!result) {
+    throw new ModerationEnableTargetChangedError();
+  }
 
   await refreshModerationPolicySnapshot();
   return result;

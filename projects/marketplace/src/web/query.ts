@@ -12,6 +12,7 @@ export type MarketplacePageQuery = MarketplaceDetailQuery & {
   tags?: string[];
   source?: string;
   type?: MarketplaceTab;
+  pluginVersion?: string;
 };
 
 export type NextQueryValue = string | string[] | undefined;
@@ -29,7 +30,8 @@ export const buildMarketplaceQueryString = ({
   source,
   type,
   pluginId,
-  version
+  version,
+  pluginVersion
 }: MarketplacePageQuery) => {
   const params: Array<[string, string]> = [];
 
@@ -44,6 +46,9 @@ export const buildMarketplaceQueryString = ({
   }
   if (source) {
     params.push(['source', source]);
+  }
+  if (pluginVersion && pluginVersion !== '*') {
+    params.push(['pluginVersion', pluginVersion]);
   }
   if (pluginId) {
     params.push(['pluginId', pluginId]);

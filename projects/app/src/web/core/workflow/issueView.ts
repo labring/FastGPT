@@ -23,6 +23,7 @@ const PENDING_HANDLE_CODES = new Set<string>([
   'unreachable_reference',
   WorkflowDiagnosticCodeEnum.referenceTypeMismatch,
   'tool_missing',
+  'tool_incompatible',
   'tool_load_failed',
   'tool_no_permission',
   'tool_offline',
@@ -70,6 +71,7 @@ const getWorkflowIssueSummaryKey = ({
       return i18nT('workflow:issues.model');
     case WorkflowIssueCode.toolCallEmpty:
     case WorkflowIssueCode.toolMissing:
+    case WorkflowIssueCode.toolIncompatible:
     case WorkflowIssueCode.toolLoadFailed:
     case WorkflowIssueCode.toolOffline:
     case WorkflowIssueCode.toolNoPermission:

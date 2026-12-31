@@ -4,7 +4,8 @@ import { i18nT } from '../../i18n/utils';
 export enum PluginErrEnum {
   unExist = 'pluginUnExist',
   unAuth = 'pluginUnAuth',
-  disableModerationBeforeDelete = 'Disable the moderation plugin before deleting it'
+  disableModerationBeforeDelete = 'Disable the moderation plugin before deleting it',
+  incompatibleVersion = 'pluginIncompatibleVersion'
 }
 
 const errList: Array<{
@@ -25,6 +26,11 @@ const errList: Array<{
   {
     statusText: PluginErrEnum.disableModerationBeforeDelete,
     message: i18nT('admin:moderation.disable_before_delete'),
+    httpStatus: 400
+  },
+  {
+    statusText: PluginErrEnum.incompatibleVersion,
+    message: i18nT('app:toolkit_plugin_version_too_low'),
     httpStatus: 400
   }
 ];

@@ -1,6 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
 import type {
+  TeamInstalledPluginAvailabilityDTO,
   TeamInstalledPluginDomainDTO,
   TeamInstalledPluginPackageSourceInput,
   TeamInstalledPluginRepository
@@ -39,6 +41,24 @@ export class TeamInstalledPluginService {
       tx,
       useReadReplica
     });
+  }
+
+  /** 按稳定唯一游标分页扫描全站处于安装态的团队插件窄视图，供系统管理员版本升级检查逐批汇总。 */
+  async listInstalledPage(options?: {
+    afterId?: string;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{
+    items: TeamInstalledPluginAvailabilityDTO[];
+    nextCursor?: string;
+  }> {
+    if (!this.teamInstalledPluginRepo.listInstalledPage) {
+      throw new DbConfigurationError(
+        'TeamInstalledPluginRepository.listInstalledPage is not implemented for the active database dialect'
+      );
+    }
+    return this.teamInstalledPluginRepo.listInstalledPage(options);
   }
 
   /** 按团队查询插件策略并构建 `pluginId -> policy` 映射表。 */

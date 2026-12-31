@@ -1600,6 +1600,44 @@ describe('SystemToolRepo.getSystemToolRuntime', () => {
 
     expect(tool.secretsVal).toBeUndefined();
   });
+
+  it('rejects incompatible plugin runtime with translatable UserError containing required range and current version', async () => {
+    mocks.findByPluginId.mockResolvedValue(
+      createSystemToolDto({
+        pluginId: 'systemTool-compat-check'
+      })
+    );
+    mocks.getTool.mockResolvedValue({
+      pluginId: 'compat-check',
+      version: '2.0.0',
+      engines: { pluginServer: '>=1.5.0' },
+      permission: []
+    });
+    const versionModule = await import('@fastgpt/service/thirdProvider/fastgptPlugin/version');
+    const versionSpy = vi.spyOn(versionModule, 'getPluginServerVersion').mockResolvedValue('1.3.2');
+    try {
+      await expect(
+        SystemToolRepo.getInstance().getSystemToolRuntime({
+          pluginId: 'systemTool-compat-check',
+          source: 'system'
+        })
+      ).rejects.toMatchObject({
+        name: 'UserError',
+        message: expect.stringContaining('>=1.5.0')
+      });
+      await expect(
+        SystemToolRepo.getInstance().getSystemToolRuntime({
+          pluginId: 'systemTool-compat-check',
+          source: 'system'
+        })
+      ).rejects.toMatchObject({
+        name: 'UserError',
+        message: expect.stringContaining('1.3.2')
+      });
+    } finally {
+      versionSpy.mockRestore();
+    }
+  });
 });
 
 describe('SystemToolRepo.getVersions', () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
 const s3Objects = vi.hoisted(() => new Map<string, string>());
 
@@ -151,7 +152,7 @@ const createIndex = ({
   filename,
   publishId
 }: {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   pluginId?: string;
   version?: string;
   etag?: string;

@@ -8,6 +8,7 @@ import {
   getWorkflowCheckIssueUIStatus,
   getToolErrorMessage
 } from '@/web/core/workflow/check/message';
+import appZh from '@fastgpt/web/i18n/zh-CN/app.json';
 import commonZh from '@fastgpt/web/i18n/zh-CN/common.json';
 import datasetZh from '@fastgpt/web/i18n/zh-CN/dataset.json';
 import type { TFunction } from 'next-i18next';
@@ -16,7 +17,9 @@ describe('workflow check message compatibility', () => {
   const t = ((key: string, params?: Record<string, unknown>) => {
     const text = key.startsWith('dataset:')
       ? ((datasetZh as Record<string, string>)[key.replace('dataset:', '')] ?? key)
-      : ((commonZh as Record<string, string>)[key.replace('common:', '')] ?? key);
+      : key.startsWith('app:')
+        ? ((appZh as Record<string, string>)[key.replace('app:', '')] ?? key)
+        : ((commonZh as Record<string, string>)[key.replace('common:', '')] ?? key);
     return text.replace(/\{\{(\w+)\}\}/g, (_, name) => String(params?.[name] ?? ''));
   }) as TFunction;
 
@@ -33,6 +36,7 @@ describe('workflow check message compatibility', () => {
     [WorkflowCheckIssueCodeEnum.contextExtractEmpty, '需配置至少一个目标字段'],
     [WorkflowCheckIssueCodeEnum.toolCallEmpty, '需配置工具或开启虚拟机'],
     [WorkflowCheckIssueCodeEnum.toolWaitingConfig, '该工具尚未激活，请激活使用'],
+    [WorkflowCheckIssueCodeEnum.toolIncompatible, '插件版本过低请升级'],
     [WorkflowCheckIssueCodeEnum.toolNoPermission, '当前账号无权限访问该资源'],
     [WorkflowCheckIssueCodeEnum.resourceMissing, '引用的知识库或技能已删除或不可用，请删除'],
     [WorkflowCheckIssueCodeEnum.agentDatasetAbnormal, '引用的知识库存在异常，请处理'],
@@ -64,6 +68,10 @@ describe('workflow check message compatibility', () => {
     expect(
       getWorkflowCheckIssueMessage({ issueCode: WorkflowDiagnosticCodeEnum.schemaInvalid })
     ).toBe('');
+    expect(getWorkflowCheckIssueUIStatus(WorkflowCheckIssueCodeEnum.toolIncompatible)).toBe(
+      'pending_handle'
+    );
+    expect(getToolErrorMessage({ compatible: false, t })).toBe('插件版本过低请升级');
     expect(getToolErrorMessage({ error: '   ', t })).toBe('工具加载失败，请稍后重试');
   });
 });

@@ -49,6 +49,7 @@ const toVersionSummary = (index: MarketplaceToolIndexSchemaType): AdminPluginVer
   etag: index.etag,
   source: index.source ?? MarketplaceOfficialSource,
   filename: index.filename,
+  ...(index.engines?.pluginServer ? { engines: index.engines } : {}),
   createTime: index.createTime.toISOString(),
   updateTime: index.updateTime.toISOString()
 });
@@ -290,6 +291,7 @@ export const getAdminPluginDetail = async ({
       size: manifest.size,
       downloadObjectKey: manifest.downloadObjectKey,
       downloadUrl: manifest.downloadUrl,
+      ...(manifest.engines?.pluginServer ? { engines: manifest.engines } : {}),
       readmeUrl: manifest.readmeUrl,
       readmeUrls:
         normalizedReadmeUrls && Object.keys(normalizedReadmeUrls).length > 0

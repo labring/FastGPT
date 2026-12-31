@@ -154,6 +154,7 @@ export enum WorkflowCheckIssueCodeEnum {
   resourceNoPermission = 'resource_no_permission',
   toolCallEmpty = 'tool_call_empty',
   toolInactive = 'tool_inactive',
+  toolIncompatible = 'tool_incompatible',
   toolLoadFailed = 'tool_load_failed',
   toolMissing = 'tool_missing',
   toolNoPermission = 'tool_no_permission',

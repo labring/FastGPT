@@ -269,6 +269,8 @@ export const getAuthorizedSystemToolTemplateCatalog = async (
         );
         if (
           !template ||
+          template.compatible === false ||
+          template.pluginData?.compatible === false ||
           !isSelectableToolStatus(template.status) ||
           !isSelectableToolStatus(template.pluginData?.status) ||
           template.pluginData?.error

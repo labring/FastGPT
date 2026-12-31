@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 
 const repoMocks = vi.hoisted(() => ({
   listAllToolIndexes: vi.fn(),
@@ -52,7 +53,7 @@ const createIndex = ({
   createTime = new Date('2026-01-01T00:00:00.000Z'),
   updateTime = new Date('2026-01-02T00:00:00.000Z')
 }: {
-  type?: 'tool' | 'moderation';
+  type?: MarketplacePluginType;
   pluginId?: string;
   version?: string;
   source?: string;

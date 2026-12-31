@@ -192,4 +192,124 @@ describe('useToolDetail locale snapshots', () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  it('preserves etag, engines, and compatible on team tool details and refreshes across version switches', async () => {
+    fetchRemoteMarkdownMock.mockClear();
+    languageState.language = 'en';
+
+    const baseDetail: Omit<GetTeamToolDetailResponseType, 'version' | 'etag' | 'engines' | 'compatible'> = {
+      id: 'multi-ver-tool',
+      status: PluginStatusEnum.Normal,
+      source: 'system',
+      isToolSet: false,
+      avatar: 'tool.svg',
+      name: { en: 'Multi-version tool', 'zh-CN': '多版本工具' },
+      intro: { en: 'Tool intro', 'zh-CN': '工具简介' },
+      author: 'FastGPT',
+      tags: [],
+      currentCost: 0,
+      systemKeyCost: 0,
+      hasTokenFee: false,
+      hasSystemSecret: false,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { type: 'object', properties: {} },
+      secretSchema: { type: 'object', properties: {} }
+    };
+
+    const responses: Record<string, GetTeamToolDetailResponseType> = {
+      '2.0.0': {
+        ...baseDetail,
+        version: '2.0.0',
+        etag: 'etag-2.0.0',
+        engines: { pluginServer: '>=1.4.0' },
+        compatible: false
+      },
+      '1.0.0': {
+        ...baseDetail,
+        version: '1.0.0',
+        etag: 'etag-1.0.0',
+        engines: { pluginServer: '>=1.3.0' },
+        compatible: true
+      },
+      '0.9.0': {
+        ...baseDetail,
+        version: '0.9.0',
+        etag: 'etag-0.9.0'
+      }
+    };
+
+    const onFetchDetail = vi.fn(async (_toolId: string, version?: string) => {
+      const key = version ?? '2.0.0';
+      return responses[key];
+    });
+
+    type CompatibilitySnapshot = {
+      version?: string;
+      etag?: string;
+      engines?: { pluginServer?: string };
+      compatible?: boolean;
+    };
+    let latestSnapshot: CompatibilitySnapshot | undefined;
+
+    const Harness = ({ version }: { version?: string }) => {
+      const detailState = useToolDetail({ toolId: 'multi-ver-tool', version, onFetchDetail });
+      latestSnapshot = {
+        version: detailState.parentTool?.version,
+        etag: detailState.parentTool?.etag,
+        engines: detailState.parentTool?.engines,
+        compatible: detailState.parentTool?.compatible
+      };
+      return React.createElement('div', null, detailState.parentTool?.version ?? '');
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const flushFetch = async (callIndex: number) => {
+      const pending = onFetchDetail.mock.results[callIndex]?.value;
+      expect(pending).toBeDefined();
+      await act(async () => {
+        await pending;
+      });
+      await act(async () => {});
+    };
+
+    await act(async () => {
+      root.render(React.createElement(ChakraProvider, null, React.createElement(Harness, { version: '2.0.0' })));
+    });
+    await flushFetch(0);
+    expect(latestSnapshot).toEqual({
+      version: '2.0.0',
+      etag: 'etag-2.0.0',
+      engines: { pluginServer: '>=1.4.0' },
+      compatible: false
+    });
+
+    await act(async () => {
+      root.render(React.createElement(ChakraProvider, null, React.createElement(Harness, { version: '1.0.0' })));
+    });
+    await flushFetch(1);
+    expect(latestSnapshot).toEqual({
+      version: '1.0.0',
+      etag: 'etag-1.0.0',
+      engines: { pluginServer: '>=1.3.0' },
+      compatible: true
+    });
+
+    await act(async () => {
+      root.render(React.createElement(ChakraProvider, null, React.createElement(Harness, { version: '0.9.0' })));
+    });
+    await flushFetch(2);
+    expect(latestSnapshot).toEqual({
+      version: '0.9.0',
+      etag: 'etag-0.9.0',
+      engines: undefined,
+      compatible: undefined
+    });
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });

@@ -76,7 +76,7 @@ const buildToolSkillLabelItem = ({
     ...tool,
     id: writeKey,
     name: tool.name,
-    configStatus: status === 'offline' ? 'invalid' : status,
+    configStatus: status === 'offline' || status === 'incompatible' ? 'invalid' : status,
     ...(configTarget ? { configTarget } : {})
   };
 };
@@ -147,7 +147,7 @@ const isSubApp = (flowNodeType: FlowNodeTypeEnum) => {
   return subAppTypeMap[flowNodeType];
 };
 
-/** 系统工具与团队应用共用目录项转换，保留来源与文件夹的点击约定，并禁用跨版本未知应用类型。 */
+/** 系统工具与团队应用共用目录项转换，保留来源与文件夹的点击约定，并禁用跨版本未知应用类型或不兼容插件。 */
 const toToolItem = ({
   item,
   parentId,
@@ -158,7 +158,9 @@ const toToolItem = ({
   lang: string;
 }): SkillItemType => {
   const isUnknown = isUnknownTeamAppTemplate(item);
-  const isFolder = !isUnknown && (item.isFolder ?? false);
+  const isIncompatible = item.compatible === false;
+  const isDisabled = isUnknown || isIncompatible;
+  const isFolder = !isDisabled && (item.isFolder ?? false);
 
   return {
     parentId: item.parentId ?? parentId,
@@ -168,7 +170,7 @@ const toToolItem = ({
     icon: item.avatar,
     description: selectPluginText(item.intro, lang),
     isFolder,
-    canClick: !isFolder && !isUnknown
+    canClick: !isFolder && !isDisabled
   };
 };
 
@@ -546,6 +548,13 @@ export const useSkillManager = ({
         if (verified.status === 'existing') return verified.tool;
 
         const toolTemplate = verified.tool;
+        if (toolTemplate.compatible === false) {
+          toast({
+            title: t('app:toolkit_plugin_version_too_low'),
+            status: 'warning'
+          });
+          return;
+        }
         if (!validateToolConfiguration({ toolTemplate, canUploadFile, isAppTool: true })) {
           toast({
             title: t('app:simple_tool_tips'),

@@ -7,16 +7,23 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   DEFAULT_MODERATION_PLUGIN_SOURCE,
+  EnableSingleIfMatchTargetSystemModerationPluginWriteSchema,
   EnableSingleSystemModerationPluginWriteSchema,
+  ModerationEnableTargetChangedError,
   RestoreSystemModerationPluginWriteSchema,
   SoftDeleteSystemModerationPluginWriteSchema,
   SystemModerationPluginDomainReadSchema,
+  SystemModerationPluginEnableTargetSchema,
   UpsertSystemModerationPluginWriteSchema,
+  isSameModerationEnableTarget,
   normalizeModerationPluginSource,
+  pickModerationEnableTarget,
+  type EnableSingleIfMatchTargetSystemModerationPluginWriteInput,
   type EnableSingleSystemModerationPluginWriteInput,
   type RestoreSystemModerationPluginWriteInput,
   type SoftDeleteSystemModerationPluginWriteInput,
   type SystemModerationPluginDomainDTO,
+  type SystemModerationPluginEnableTargetDTO,
   type SystemModerationPluginRepository,
   type UpsertSystemModerationPluginWriteInput
 } from '../repo.type';
@@ -36,6 +43,16 @@ const SYSTEM_MODERATION_PLUGIN_PROJECTION = {
   deletedAt: 1,
   deletedByTmbId: 1,
   createTime: 1,
+  updateTime: 1
+} as const;
+
+const MODERATION_ENABLE_TARGET_PROJECTION = {
+  _id: 1,
+  pluginId: 1,
+  source: 1,
+  version: 1,
+  enabled: 1,
+  deleted: 1,
   updateTime: 1
 } as const;
 
@@ -197,6 +214,58 @@ export class MongoSystemModerationPluginRepository
       .lean();
 
     return this.parseNullable(doc);
+  }
+
+  /**
+   * 预检、事务复核与 `enableSingle` 共用的按 `pluginId` 跨来源候选加载：
+   * 命中 `{ pluginId: 1, source: 1 }` 索引且仅投影选主与兼容校验必需字段（不读 `secretsVal` / `deletedAt`）；
+   * 对全部候选执行单行 fail-fast 校验，任一关键字段损坏立即抛 `DbRecordCorruptedError`，避免静默跳过后写入另一条记录。
+   */
+  private async loadEnableTargetCandidates({
+    pluginId,
+    readOpts
+  }: {
+    pluginId: string;
+    readOpts: MongoReadOpts;
+  }): Promise<{
+    candidates: SystemModerationPluginEnableTargetDTO[];
+    target: SystemModerationPluginEnableTargetDTO | null;
+  }> {
+    if (pluginId.length === 0) {
+      return { candidates: [], target: null };
+    }
+
+    const rawCandidates = await this.model
+      .find({ pluginId }, MODERATION_ENABLE_TARGET_PROJECTION, readOpts)
+      .lean();
+
+    const candidates = rawCandidates
+      .map((doc) => this.parseRow(doc, SystemModerationPluginEnableTargetSchema))
+      .sort((a, b) => {
+        const aTime = a.updateTime?.getTime() ?? Number.NEGATIVE_INFINITY;
+        const bTime = b.updateTime?.getTime() ?? Number.NEGATIVE_INFINITY;
+        if (bTime !== aTime) {
+          return bTime > aTime ? 1 : -1;
+        }
+        return b._id > a._id ? 1 : b._id < a._id ? -1 : 0;
+      });
+
+    return {
+      candidates,
+      target: pickModerationEnableTarget(candidates) ?? null
+    };
+  }
+
+  async findEnableTargetByPluginId({
+    pluginId,
+    tx
+  }: {
+    pluginId: string;
+    tx?: DbSession;
+  }): Promise<SystemModerationPluginEnableTargetDTO | null> {
+    const readOpts = this.readOpts({ tx });
+    const { target } = await this.loadEnableTargetCandidates({ pluginId, readOpts });
+    return target;
   }
 
   async listAll({
@@ -498,6 +567,99 @@ export class MongoSystemModerationPluginRepository
     });
   }
 
+  private async enableSingleAcrossSources({
+    pluginId,
+    expectedTarget,
+    enforceExpectedTarget,
+    now,
+    readOpts,
+    txOpts
+  }: {
+    pluginId: string;
+    expectedTarget?: Pick<SystemModerationPluginEnableTargetDTO, '_id' | 'source' | 'version'> | null;
+    enforceExpectedTarget: boolean;
+    now: Date;
+    readOpts: MongoReadOpts;
+    txOpts: MongoTxOpts;
+  }): Promise<void> {
+    // 未指定 source（如 updateModerationPolicy）时与预检共用同一候选加载与选主逻辑，
+    // 既保留已有配置来源（如 team），又在 enforceExpectedTarget 为 true 时原子绑定已校验目标的身份与固定版本。
+    const { candidates, target } = await this.loadEnableTargetCandidates({
+      pluginId,
+      readOpts
+    });
+
+    if (
+      enforceExpectedTarget &&
+      !isSameModerationEnableTarget(target, expectedTarget ?? null)
+    ) {
+      throw new ModerationEnableTargetChangedError();
+    }
+
+    let enabledDoc: Pick<SystemModerationPluginDomainDTO, '_id' | 'pluginId'>;
+    if (target !== null) {
+      const enableNow = resolveOrderPreservingTime({
+        now,
+        maxPeerTimeMs: findMaxPeerUpdateTimeMs(
+          candidates,
+          (candidate) => candidate._id !== target._id
+        )
+      });
+      const updateFilter: FilterQuery<SystemModerationPluginMongoDoc> = {
+        _id: this.oid(target._id),
+        ...(enforceExpectedTarget && expectedTarget !== undefined && expectedTarget !== null
+          ? expectedTarget.version !== undefined
+            ? { version: expectedTarget.version }
+            : { version: null }
+          : {})
+      };
+      const updated = await this.model
+        .findOneAndUpdate(
+          updateFilter,
+          {
+            $set: {
+              enabled: true,
+              deleted: false,
+              updateTime: enableNow
+            },
+            $unset: {
+              deletedAt: 1,
+              deletedByTmbId: 1
+            }
+          },
+          {
+            ...txOpts,
+            returnDocument: 'after',
+            projection: SYSTEM_MODERATION_PLUGIN_PROJECTION
+          }
+        )
+        .lean();
+      if (updated === null && enforceExpectedTarget) {
+        throw new ModerationEnableTargetChangedError();
+      }
+      enabledDoc = this.parseRow(updated);
+    } else {
+      enabledDoc = await this.upsertWithSystemCompat({
+        pluginId,
+        source: DEFAULT_MODERATION_PLUGIN_SOURCE,
+        setFields: {
+          enabled: true,
+          deleted: false,
+          updateTime: now
+        },
+        unsetFields: {
+          deletedAt: 1,
+          deletedByTmbId: 1
+        },
+        now,
+        readOpts,
+        txOpts
+      });
+    }
+
+    await this.disableEnabledDocsWithTxOpts({ exceptDoc: enabledDoc, now, readOpts, txOpts });
+  }
+
   async enableSingle({
     data,
     tx
@@ -511,9 +673,8 @@ export class MongoSystemModerationPluginRepository
     const now = parsed.now ?? new Date();
     const explicitSource = parsed.source?.trim();
 
-    let enabledDoc: SystemModerationPluginDomainDTO;
     if (explicitSource !== undefined && explicitSource.length > 0) {
-      enabledDoc = await this.upsertWithSystemCompat({
+      const enabledDoc = await this.upsertWithSystemCompat({
         pluginId: parsed.pluginId,
         source: explicitSource,
         setFields: {
@@ -529,70 +690,37 @@ export class MongoSystemModerationPluginRepository
         readOpts,
         txOpts
       });
-    } else {
-      // 未指定 source（如 updateModerationPolicy）时保留已有配置来源（如 team），避免新建无凭据/无版本的 system 副本导致双启用。
-      const candidates = await this.model
-        .find({ pluginId: parsed.pluginId }, SYSTEM_MODERATION_PLUGIN_PROJECTION, {
-          ...readOpts,
-          sort: { updateTime: -1, _id: -1 }
-        })
-        .lean();
-      const target =
-        candidates.find((doc) => isActiveEnabledModerationDoc(doc)) ??
-        candidates.find((doc) => doc.deleted !== true) ??
-        candidates[0];
-
-      if (target !== undefined) {
-        const enableNow = resolveOrderPreservingTime({
-          now,
-          maxPeerTimeMs: findMaxPeerUpdateTimeMs(
-            candidates,
-            (candidate) => String(candidate._id) !== String(target._id)
-          )
-        });
-        const updated = await this.model
-          .findOneAndUpdate(
-            { _id: target._id },
-            {
-              $set: {
-                enabled: true,
-                deleted: false,
-                updateTime: enableNow
-              },
-              $unset: {
-                deletedAt: 1,
-                deletedByTmbId: 1
-              }
-            },
-            {
-              ...txOpts,
-              returnDocument: 'after',
-              projection: SYSTEM_MODERATION_PLUGIN_PROJECTION
-            }
-          )
-          .lean();
-        enabledDoc = this.parseRow(updated);
-      } else {
-        enabledDoc = await this.upsertWithSystemCompat({
-          pluginId: parsed.pluginId,
-          source: DEFAULT_MODERATION_PLUGIN_SOURCE,
-          setFields: {
-            enabled: true,
-            deleted: false,
-            updateTime: now
-          },
-          unsetFields: {
-            deletedAt: 1,
-            deletedByTmbId: 1
-          },
-          now,
-          readOpts,
-          txOpts
-        });
-      }
+      await this.disableEnabledDocsWithTxOpts({ exceptDoc: enabledDoc, now, readOpts, txOpts });
+      return;
     }
 
-    await this.disableEnabledDocsWithTxOpts({ exceptDoc: enabledDoc, now, readOpts, txOpts });
+    await this.enableSingleAcrossSources({
+      pluginId: parsed.pluginId,
+      enforceExpectedTarget: false,
+      now,
+      readOpts,
+      txOpts
+    });
+  }
+
+  async enableSingleIfMatchTarget({
+    data,
+    tx
+  }: {
+    data: EnableSingleIfMatchTargetSystemModerationPluginWriteInput;
+    tx?: DbSession;
+  }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
+    const parsed = EnableSingleIfMatchTargetSystemModerationPluginWriteSchema.parse(data);
+    await this.enableSingleAcrossSources({
+      pluginId: parsed.pluginId,
+      expectedTarget: parsed.expectedTarget,
+      enforceExpectedTarget: true,
+      now: parsed.now ?? new Date(),
+      readOpts,
+      txOpts
+    });
   }
 
   async softDelete({

@@ -8,7 +8,19 @@ const routerState = vi.hoisted(() => ({
   query: {} as Record<string, string | string[] | undefined>
 }));
 
-const mockedTools = vi.hoisted(() => [
+type MockedMarketplaceTool = {
+  type?: string;
+  pluginId: string;
+  toolId?: string;
+  name?: { 'zh-CN': string; en: string };
+  description?: { 'zh-CN': string; en: string };
+  version?: string;
+  tags?: string[];
+  downloadCount?: number;
+  downloadUrl?: string;
+};
+
+const mockedTools = vi.hoisted((): MockedMarketplaceTool[] => [
   {
     type: 'tool',
     toolId: 'A',
@@ -80,8 +92,17 @@ vi.mock('@chakra-ui/react', () => {
     Grid: createEl('div'),
     Input: createEl('input'),
     InputGroup: createEl('div'),
+    Popover: createEl('div'),
+    PopoverBody: createEl('div'),
+    PopoverContent: () => null,
+    PopoverTrigger: createEl('div'),
     Text: createEl('span'),
-    VStack: createEl('div')
+    VStack: createEl('div'),
+    useDisclosure: () => ({
+      isOpen: false,
+      onOpen: () => {},
+      onClose: () => {}
+    })
   };
 });
 
@@ -304,5 +325,67 @@ describe('ToolkitMarketplace same-page URL query navigation', () => {
     await act(async () => {
       root.unmount();
     });
+  });
+
+  it('filters out explicit unknown plugin types while keeping legacy omitted-type plugins downloadable', async () => {
+    const previousTools = [...mockedTools];
+    mockedTools.splice(
+      0,
+      mockedTools.length,
+      {
+        toolId: 'legacy-tool',
+        pluginId: 'legacy-tool',
+        name: { 'zh-CN': 'Legacy Tool', en: 'Legacy Tool' },
+        description: { 'zh-CN': 'Omitted type', en: 'Omitted type' },
+        version: '1.0.0',
+        tags: [],
+        downloadCount: 1,
+        downloadUrl: 'https://example.com/legacy.pkg'
+      },
+      {
+        toolId: 'future-plugin',
+        pluginId: 'future-plugin',
+        type: 'unknown',
+        name: { 'zh-CN': 'Future Plugin', en: 'Future Plugin' },
+        description: { 'zh-CN': 'Unknown type', en: 'Unknown type' },
+        version: '2.0.0',
+        tags: [],
+        downloadCount: 0,
+        downloadUrl: 'https://example.com/future.pkg'
+      }
+    );
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      routerState.query = {};
+      await act(async () => {
+        root.render(React.createElement(ToolkitMarketplace));
+      });
+
+      expect(host.querySelector('[data-testid="card-legacy-tool"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="card-future-plugin"]')).toBeNull();
+
+      // 显式未知类型直链不自动打开详情抽屉；缺省 type 旧直链仍正常打开
+      routerState.query = { type: 'future', pluginId: 'future-plugin' };
+      await act(async () => {
+        root.render(React.createElement(ToolkitMarketplace));
+      });
+      expect(host.querySelector('[data-testid="detail-drawer"]')).toBeNull();
+
+      routerState.query = { pluginId: 'legacy-tool' };
+      await act(async () => {
+        root.render(React.createElement(ToolkitMarketplace));
+      });
+      expect(
+        host.querySelector('[data-testid="detail-drawer"]')?.getAttribute('data-tool-id')
+      ).toBe('legacy-tool');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      mockedTools.splice(0, mockedTools.length, ...previousTools);
+    }
   });
 });

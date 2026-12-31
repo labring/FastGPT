@@ -5,6 +5,7 @@ import type {
   SystemPluginToolRepository
 } from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
@@ -320,4 +321,120 @@ describe('admin system tool update handler', () => {
     const storedSecretsVal = mocks.upsertByPluginId.mock.calls[0]?.[0].data.secretsVal;
     expect(decryptSecret(extractEncryptedSecret(storedSecretsVal))).toBe('configured-value');
   });
+
+  it('rejects Offline -> Normal restore when tool is incompatible without calling restoreSystemPlugin or upsertByPluginId', async () => {
+    mocks.findByPluginId.mockResolvedValueOnce(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        status: PluginStatusEnum.Offline
+      })
+    );
+    mocks.getSystemToolDetail.mockResolvedValueOnce({
+      compatible: false,
+      engines: { pluginServer: '>=1.4.0' }
+    });
+
+    await expect(
+      handler(
+        createRequest({ id: 'systemTool-weather', status: PluginStatusEnum.Normal }),
+        emptyRes
+      )
+    ).rejects.toBe(PluginErrEnum.incompatibleVersion);
+
+    expect(mocks.getSystemToolDetail).toHaveBeenCalledWith({
+      pluginId: 'systemTool-weather',
+      source: 'system',
+      includeDisabled: true
+    });
+    expect(mocks.restoreSystemPlugin).not.toHaveBeenCalled();
+    expect(mocks.upsertByPluginId).not.toHaveBeenCalled();
+  });
+
+  it.each([PluginStatusEnum.Hidden, PluginStatusEnum.SoonOffline])(
+    'rejects %s -> Normal activation when tool is incompatible without writing to DB',
+    async (currentStatus) => {
+      mocks.findByPluginId.mockResolvedValueOnce(
+        createToolDto({
+          pluginId: 'systemTool-weather',
+          status: currentStatus
+        })
+      );
+      mocks.getSystemToolDetail.mockResolvedValueOnce({
+        compatible: false,
+        engines: { pluginServer: '>=1.4.0' }
+      });
+
+      await expect(
+        handler(
+          createRequest({ id: 'systemTool-weather', status: PluginStatusEnum.Normal }),
+          emptyRes
+        )
+      ).rejects.toBe(PluginErrEnum.incompatibleVersion);
+
+      expect(mocks.getSystemToolDetail).toHaveBeenCalledWith({
+        pluginId: 'systemTool-weather',
+        source: 'system'
+      });
+      expect(mocks.restoreSystemPlugin).not.toHaveBeenCalled();
+      expect(mocks.upsertByPluginId).not.toHaveBeenCalled();
+    }
+  );
+
+  it('allows saving metadata with status Normal for an unpersisted incompatible tool', async () => {
+    mocks.findByPluginId.mockResolvedValueOnce(null);
+    mocks.getSystemToolDetail.mockResolvedValueOnce({
+      compatible: false,
+      engines: { pluginServer: '>=1.4.0' }
+    });
+
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        status: PluginStatusEnum.Normal,
+        tags: ['weather']
+      }),
+      emptyRes
+    );
+
+    expect(mocks.restoreSystemPlugin).not.toHaveBeenCalled();
+    expect(mocks.upsertByPluginId).toHaveBeenCalledWith({
+      pluginId: 'systemTool-weather',
+      data: {
+        status: PluginStatusEnum.Normal,
+        customConfig: { tags: ['weather'] }
+      },
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
+  });
+
+  it.each([PluginStatusEnum.Hidden, PluginStatusEnum.SoonOffline])(
+    'allows transitioning an incompatible tool from Normal to %s',
+    async (targetStatus) => {
+      mocks.findByPluginId.mockResolvedValueOnce(
+        createToolDto({
+          pluginId: 'systemTool-weather',
+          status: PluginStatusEnum.Normal
+        })
+      );
+      mocks.getSystemToolDetail.mockResolvedValueOnce({
+        compatible: false,
+        engines: { pluginServer: '>=1.4.0' }
+      });
+
+      await handler(
+        createRequest({
+          id: 'systemTool-weather',
+          status: targetStatus
+        }),
+        emptyRes
+      );
+
+      expect(mocks.restoreSystemPlugin).not.toHaveBeenCalled();
+      expect(mocks.upsertByPluginId).toHaveBeenCalledWith({
+        pluginId: 'systemTool-weather',
+        data: { status: targetStatus },
+        tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+      });
+    }
+  );
 });

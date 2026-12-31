@@ -2,16 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import {
   comparePluginVersion,
+  hasMarketplaceToolUpdate
+} from '@fastgpt/global/core/plugin/utils';
+import {
+  buildMarketplaceDisplayTools,
   getBatchUpdateFailures,
   getInstallErrorReason,
   getInstallFailureMessage,
   getMarketplaceToolStateAfterInstall,
-  hasMarketplaceToolUpdate,
   parseTeamInstallFailure,
+  resolveTeamInstallPackageMetadata,
   shouldReinstallOfflineMarketplaceTool,
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
+import { resolveToolDetailActionState } from '@fastgpt/web/components/core/plugin/tool/ToolDetail/compatibility';
 import { isToolVersionInstalled } from '@fastgpt/web/components/core/plugin/tool/utils';
 
 const createInstalledPlugins = () => {
@@ -134,7 +139,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'url-1', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'ja'
       })
@@ -147,7 +152,7 @@ describe('getBatchUpdateFailures', () => {
         toolIds: ['tool-1'],
         downloadUrls: ['url-1'],
         installResult: {
-          failed: [{ url: 'other-url', reason: { en: 'Install failed' } }]
+          failed: [{ url: 'other-url', reason: { en: 'Install failed', 'zh-CN': '安装失败' } }]
         },
         language: 'en'
       })
@@ -210,15 +215,25 @@ describe('hasMarketplaceToolUpdate', () => {
     ).toBe(true);
   });
 
-  it('does not prompt downgrade when installed semver is newer than marketplace', () => {
+  it('does not prompt downgrade when installed semver is newer and compatible, but allows update when installed version is incompatible', () => {
     expect(
       hasMarketplaceToolUpdate({
         installedVersion: '1.1.0',
         installedEtag: 'etag-2',
+        installedCompatible: true,
         marketplaceVersion: '1.0.0',
         marketplaceEtag: 'etag-1'
       })
     ).toBe(false);
+    expect(
+      hasMarketplaceToolUpdate({
+        installedVersion: '2.0.0',
+        installedEtag: 'etag-2',
+        installedCompatible: false,
+        marketplaceVersion: '1.0.0',
+        marketplaceEtag: 'etag-1'
+      })
+    ).toBe(true);
   });
 
   it('detects same-version package replacements when both etags exist and differ', () => {
@@ -311,7 +326,7 @@ describe('marketplace install failure helpers', () => {
     expect(
       getInstallFailureMessage({
         installResult: {
-          failed: [{ url: 'url-1', reason: { en: '   ' } }]
+          failed: [{ url: 'url-1', reason: { en: '   ', 'zh-CN': '   ' } }]
         },
         language: 'en',
         fallback: 'Error'
@@ -375,6 +390,300 @@ describe('marketplace install failure helpers', () => {
       successCount: 0,
       failedCount: 2,
       firstReason: '下载超时'
+    });
+  });
+
+  it('forwards engines/compatible/latestVersion and suppresses update flag when incompatible', () => {
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          type: 'tool',
+          id: 'tool-new',
+          toolId: 'tool-new',
+          pluginId: 'tool-new',
+          version: '2.0.0',
+          etag: 'e2',
+          isToolset: false,
+          hasSecret: false,
+          name: { en: 'New Tool', 'zh-CN': '新工具' },
+          description: { en: 'Desc', 'zh-CN': '简介' },
+          icon: 'icon.svg',
+          downloadCount: 10,
+          downloadUrl: 'https://cdn.example.com/tool-new.pkg',
+          engines: { pluginServer: '>=1.5.0' },
+          compatible: false,
+          latestVersion: '2.0.0'
+        }
+      ],
+      allTags: [],
+      language: 'zh-CN',
+      systemInstalledPlugins: {
+        ids: new Set(['tool-new']),
+        map: new Map([
+          [
+            'tool-new',
+            {
+              id: 'tool-new',
+              systemToolId: 'systemTool-tool-new',
+              type: 'tool',
+              status: PluginStatusEnum.Normal,
+              version: '1.0.0',
+              etag: 'e1'
+            }
+          ]
+        ]),
+        allMap: new Map(),
+        list: [
+          {
+            id: 'tool-new',
+            systemToolId: 'systemTool-tool-new',
+            type: 'tool',
+            status: PluginStatusEnum.Normal,
+            version: '1.0.0',
+            etag: 'e1'
+          }
+        ]
+      }
+    });
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: 'tool-new',
+      installedVersion: '1.0.0',
+      compatible: false,
+      engines: { pluginServer: '>=1.5.0' },
+      latestVersion: '2.0.0',
+      update: false
+    });
+  });
+
+  it('marks incompatible installed plugin as updatable when marketplace has a compatible version', () => {
+    const cards = buildMarketplaceDisplayTools({
+      tools: [
+        {
+          type: 'tool',
+          id: 'tool-downgraded',
+          toolId: 'tool-downgraded',
+          pluginId: 'tool-downgraded',
+          version: '1.0.0',
+          etag: 'e1-compat',
+          source: 'official',
+          isToolset: false,
+          hasSecret: false,
+          downloadUrl: 'https://marketplace.example/tool-downgraded-1.0.0.pkg',
+          name: { en: 'Downgraded Tool' },
+          description: { en: 'desc' },
+          icon: '',
+          tags: [],
+          downloadCount: 0,
+          engines: { pluginServer: '>=1.3.0' },
+          compatible: true,
+          latestVersion: '2.0.0'
+        }
+      ],
+      allTags: [],
+      language: 'en',
+      systemInstalledPlugins: {
+        ids: new Set(['tool-downgraded']),
+        map: new Map([
+          [
+            'tool-downgraded',
+            {
+              id: 'tool-downgraded',
+              systemToolId: 'systemTool-tool-downgraded',
+              type: 'tool',
+              status: PluginStatusEnum.Normal,
+              version: '2.0.0',
+              etag: 'e2-incompat',
+              compatible: false
+            }
+          ]
+        ]),
+        allMap: new Map(),
+        list: [
+          {
+            id: 'tool-downgraded',
+            systemToolId: 'systemTool-tool-downgraded',
+            type: 'tool',
+            status: PluginStatusEnum.Normal,
+            version: '2.0.0',
+            etag: 'e2-incompat',
+            compatible: false
+          }
+        ]
+      }
+    });
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: 'tool-downgraded',
+      installed: true,
+      installedVersion: '2.0.0',
+      version: '1.0.0',
+      compatible: true,
+      update: true
+    });
+  });
+
+  it('computes ToolDetailDrawer action buttons without an explicit switch button across incompatible, upgrade, and recovery cases', () => {
+    // 场景 #7/#8：已安装且当前查看版本不兼容 -> 不误显禁用「更新」，仅保留「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: false,
+      showUninstallButton: true
+    });
+
+    // 已装兼容版 1.1.0，下拉查看历史兼容版 1.0.0 -> 不展示显式切换按钮，仅保留「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: false,
+        hasAvailableUpdate: false,
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: false,
+      showUninstallButton: true
+    });
+
+    // 场景 #5 / 服务降级兼容恢复：已装 1.0.0（或已装不兼容 2.0.0），当前查看最新兼容版且 hasAvailableUpdate 为 true -> 显示「更新」+「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      showUninstallButton: true
+    });
+
+    // 同版本 ETag 覆盖更新：当前版本已安装且 hasAvailableUpdate 为 true -> 显示「更新」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: true,
+        isCurrentVersionInstalled: true,
+        isCurrentVersionIncompatible: false,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: true,
+        showActionButton: false,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: false,
+      showUpdateButton: true,
+      showUninstallButton: true
+    });
+
+    // 场景 #3：未安装且当前版本不兼容 -> 保留「安装」（由组件置灰禁用），不显示「更新」或「卸载」
+    expect(
+      resolveToolDetailActionState({
+        mode: 'admin',
+        isInstalled: false,
+        isCurrentVersionInstalled: false,
+        isCurrentVersionIncompatible: true,
+        isLatestVersionSelected: true,
+        hasAvailableUpdate: false,
+        showActionButton: true,
+        hasOnUpdate: true,
+        hasOnDelete: true
+      })
+    ).toEqual({
+      showInstallButton: true,
+      showUpdateButton: false,
+      showUninstallButton: false
+    });
+  });
+
+  it('keeps selected version and etag aligned for team install and single-item batch update payloads', () => {
+    const cardTool = {
+      id: 'weather',
+      version: '1.1.0',
+      etag: 'e11',
+      source: 'official'
+    };
+    const marketplaceVersions = [
+      { toolId: 'weather', version: '1.1.0', etag: 'e11' },
+      { toolId: 'weather', version: '1.0.0', etag: 'e10' }
+    ];
+
+    // 1. 详情抽屉 / 批量抽屉单项选中 1.0.0 并传入该版本记录对应的 e10 -> 载荷为 1.0.0 / e10（绝不混用卡片默认 e11）
+    expect(
+      resolveTeamInstallPackageMetadata({
+        tool: cardTool,
+        version: '1.0.0',
+        etag: 'e10',
+        marketplaceVersions
+      })
+    ).toEqual({
+      pluginId: 'weather',
+      version: '1.0.0',
+      etag: 'e10',
+      marketplaceToolId: 'weather',
+      marketplaceSource: 'official'
+    });
+
+    // 2. 选版 1.0.0 未显式传 etag 时从同版本目录回查 e10；若版本目录无记录则置空，绝不回退成不同版本的 e11
+    expect(
+      resolveTeamInstallPackageMetadata({
+        tool: cardTool,
+        version: '1.0.0',
+        marketplaceVersions
+      })
+    ).toEqual({
+      pluginId: 'weather',
+      version: '1.0.0',
+      etag: 'e10',
+      marketplaceToolId: 'weather',
+      marketplaceSource: 'official'
+    });
+    expect(
+      resolveTeamInstallPackageMetadata({
+        tool: cardTool,
+        version: '1.0.0'
+      }).etag
+    ).toBe('');
+
+    // 3. 未指定版本或直接更新默认最高兼容版 1.1.0 -> 保持 1.1.0 / e11
+    expect(
+      resolveTeamInstallPackageMetadata({
+        tool: cardTool,
+        version: '1.1.0',
+        marketplaceVersions
+      })
+    ).toEqual({
+      pluginId: 'weather',
+      version: '1.1.0',
+      etag: 'e11',
+      marketplaceToolId: 'weather',
+      marketplaceSource: 'official'
     });
   });
 });

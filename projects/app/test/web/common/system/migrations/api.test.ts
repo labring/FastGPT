@@ -11,7 +11,10 @@ vi.mock('@/web/common/api/request', () => ({
   POST: vi.fn()
 }));
 
-import { getSystemMigrationList } from '@/web/common/system/migrations/api';
+import {
+  getSystemMigrationList,
+  getSystemMigrationPluginAvailability
+} from '@/web/common/system/migrations/api';
 
 describe('getSystemMigrationList', () => {
   beforeEach(() => {
@@ -57,5 +60,56 @@ describe('getSystemMigrationList', () => {
     expect(result.migrations[0].status).toBe(UNKNOWN_ENUM_VALUE);
     expect(result.migrations[0].progress[0].status).toBe(UNKNOWN_ENUM_VALUE);
     expect(result.migrations[0].progress[1].status).toBe(SystemMigrationStatusEnum.succeeded);
+  });
+});
+
+describe('getSystemMigrationPluginAvailability', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('normalizes unknown cross-version category statuses to unknown while preserving known statuses', async () => {
+    mocks.get.mockResolvedValue({
+      serverVersion: '1.3.2',
+      marketplaceConnected: true,
+      systemTools: {
+        total: 3,
+        available: 3,
+        incompatible: 0,
+        updatable: 0,
+        status: 'degraded_future'
+      },
+      teamTools: {
+        total: 2,
+        available: 1,
+        incompatible: 1,
+        updatable: 0,
+        status: 'partial'
+      },
+      moderation: {
+        total: 1,
+        available: 1,
+        incompatible: 0,
+        updatable: 0
+      }
+    });
+
+    const result = await getSystemMigrationPluginAvailability();
+
+    expect(mocks.get).toHaveBeenCalledWith({ url: '/admin/migrations/pluginAvailability' });
+    expect(result.systemTools.status).toBe(UNKNOWN_ENUM_VALUE);
+    expect(result.teamTools.status).toBe('partial');
+    expect(result.moderation.status).toBeUndefined();
+  });
+
+  it('rejects malformed non-object payloads at the read boundary', async () => {
+    mocks.get.mockResolvedValueOnce({
+      marketplaceConnected: true,
+      systemTools: null,
+      teamTools: { total: 0, available: 0, incompatible: 0, updatable: 0 },
+      moderation: { total: 0, available: 0, incompatible: 0, updatable: 0 }
+    });
+
+    await expect(getSystemMigrationPluginAvailability()).rejects.toThrow(TypeError);
   });
 });

@@ -70,6 +70,18 @@ export const TeamInstalledPluginDomainReadSchema = z.object({
 });
 export type TeamInstalledPluginDomainDTO = z.infer<typeof TeamInstalledPluginDomainReadSchema>;
 
+/** 管理员升级检查游标分页使用的窄视图，仅保留可用性汇总所需的最小标识与版本字段。 */
+export const TeamInstalledPluginAvailabilityReadSchema = TeamInstalledPluginDomainReadSchema.pick({
+  _id: true,
+  teamId: true,
+  pluginId: true,
+  version: true,
+  etag: true
+});
+export type TeamInstalledPluginAvailabilityDTO = z.infer<
+  typeof TeamInstalledPluginAvailabilityReadSchema
+>;
+
 export const UpsertTeamInstalledPluginWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
@@ -114,6 +126,21 @@ export type TeamInstalledPluginRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<TeamInstalledPluginDomainDTO[]>;
+  /**
+   * 按 `_id` 稳定唯一游标分页扫描全站处于安装态的团队插件窄视图（兼容历史仅写 `installed` 且 `status` 缺失或为 `null` 的记录，排除已删除与未知状态）。
+   * 返回按 `_id` 升序排列的当前页记录与续页游标 `nextCursor`（取本批实际扫描的最后一条原始文档 `_id`）；
+   * 非法 `afterId` 返回空页；`limit` 由基类按 `[1, maxLimit]` 归一化。
+   * 当前由 MongoDB 仓储实现，OceanBase 适配由独立流水线补齐后再收紧为必需。
+   */
+  listInstalledPage?: (params?: {
+    afterId?: string;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<{
+    items: TeamInstalledPluginAvailabilityDTO[];
+    nextCursor?: string;
+  }>;
   upsertInstalled: (params: {
     data: UpsertTeamInstalledPluginWriteInput;
     tx?: DbSession;

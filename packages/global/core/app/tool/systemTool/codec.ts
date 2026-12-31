@@ -155,6 +155,7 @@ export const SystemToolCodec = {
       pluginOrder: config?.pluginOrder ?? 0,
       readmeUrl: tool.readmeUrl,
       ...(tool.readmeUrls !== undefined ? { readmeUrls: tool.readmeUrls } : {}),
+      ...(tool.engines !== undefined ? { engines: tool.engines } : {}),
       source: tool.source,
       userGuide: config?.customConfig?.userGuide
     };

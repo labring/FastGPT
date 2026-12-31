@@ -33,6 +33,10 @@ const PluginItemRow: React.FC<PluginItemRowProps> = ({
   const { t } = useSafeTranslation();
 
   const isConfigured = !!plugin.hasConfiguredSecrets;
+  const isIncompatible = plugin.compatible === false;
+  const incompatibleTip = plugin.engines?.pluginServer
+    ? `${t('app:toolkit_plugin_version_too_low')} (${plugin.engines.pluginServer})`
+    : t('app:toolkit_plugin_version_too_low');
   const shouldBypassConfirm =
     isDisabled ||
     isLastPlugin ||
@@ -79,22 +83,38 @@ const PluginItemRow: React.FC<PluginItemRowProps> = ({
       </Box>
 
       {/* Status column (100px), before the actions as in the header. */}
-      <Flex w={'100px'} px={6} alignItems={'center'} flexShrink={0}>
+      <Flex w={'116px'} px={6} alignItems={'center'} flexShrink={0}>
         <Text
           fontSize={'sm'}
           fontWeight={'medium'}
-          color={isConfigured ? 'primary.600' : 'red.600'}
+          whiteSpace={'nowrap'}
+          color={isIncompatible ? 'yellow.600' : isConfigured ? 'primary.600' : 'red.600'}
         >
-          {isConfigured
-            ? t('admin:moderation.status_configured')
-            : t('admin:moderation.status_unconfigured')}
+          {isIncompatible
+            ? t('app:toolkit_no_available_version')
+            : isConfigured
+              ? t('admin:moderation.status_configured')
+              : t('admin:moderation.status_unconfigured')}
         </Text>
       </Flex>
       {/* Actions column (180px). */}
       <Flex w={'180px'} px={6} justifyContent={'flex-end'} alignItems={'center'} flexShrink={0}>
         <HStack spacing={2}>
-          {/* 启用 / 使用中按钮：已启用插件不可直接取消启用，只能关闭内容审核服务或切换其他插件 */}
-          {isActive ? (
+          {/* 启用 / 使用中按钮：已启用插件不可直接取消启用，只能关闭内容审核服务或切换其他插件；不兼容时禁用启用 */}
+          {isIncompatible ? (
+            <MyTooltip label={incompatibleTip} placement="bottom" shouldWrapChildren>
+              <Button
+                variant={'whiteBase'}
+                size={'sm'}
+                h={'32px'}
+                px={3}
+                fontSize={'xs'}
+                isDisabled
+              >
+                {isActive ? t('admin:moderation.in_use') : t('admin:moderation.enable')}
+              </Button>
+            </MyTooltip>
+          ) : isActive ? (
             <Button variant={'whiteBase'} size={'sm'} h={'32px'} px={3} fontSize={'xs'} isDisabled>
               {t('admin:moderation.in_use')}
             </Button>

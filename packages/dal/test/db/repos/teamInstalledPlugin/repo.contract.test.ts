@@ -839,6 +839,126 @@ describe('TeamInstalledPluginRepository dual-engine live contract (MongoDB + Oce
         }
       });
 
+      describe.skipIf(backend.dialect !== 'mongo')(
+        'optional Mongo-only methods (pending OceanBase adaptation)',
+        () => {
+          it('lists installed plugins in ascending _id cursor pages with narrow projection via listInstalledPage', async () => {
+            expect(repo.listInstalledPage).toBeTypeOf('function');
+            const listInstalledPage = repo.listInstalledPage!;
+
+            const teamId = createEntityId();
+            const legacyTeamId = createEntityId();
+            const t1 = new Date('2026-11-30T10:00:00.000Z');
+            const t2 = new Date('2026-11-30T10:05:00.000Z');
+
+            await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'alpha',
+                version: '1.0.0',
+                installSource: TeamPluginInstallSourceEnum.marketplace,
+                confirmedPermissions: ['user:read'],
+                tmbId: 'tmb-1',
+                now: t1
+              }
+            });
+            await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'zeta',
+                version: '2.0.0',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-1',
+                now: t1
+              }
+            });
+            await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'deleted-one',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-1',
+                now: t1
+              }
+            });
+            await repo.markDeleted({
+              data: { teamId, pluginId: 'deleted-one', deletedByTmbId: 'tmb-1', now: t2 }
+            });
+
+            await ctx.insertRawRow({
+              table: TeamInstalledPluginCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(legacyTeamId),
+                pluginId: 'legacy-enabled',
+                installed: true
+              }
+            });
+            await ctx.insertRawRow({
+              table: TeamInstalledPluginCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(legacyTeamId),
+                pluginId: 'legacy-disabled',
+                installed: false
+              }
+            });
+
+            expect(await listInstalledPage({ afterId: 'not-an-object-id', limit: 10 })).toEqual({
+              items: []
+            });
+
+            const collected: Array<{ _id: string; teamId: string; pluginId: string }> = [];
+            let cursor: string | undefined;
+            let pageCount = 0;
+            while (true) {
+              const page = await listInstalledPage({ afterId: cursor, limit: 2 });
+              pageCount += 1;
+              for (const item of page.items) {
+                expect(Object.keys(item).sort()).toEqual(
+                  expect.arrayContaining(['_id', 'teamId', 'pluginId'])
+                );
+                expect('confirmedPermissions' in item).toBe(false);
+                expect('packageSource' in item).toBe(false);
+                collected.push({ _id: item._id, teamId: item.teamId, pluginId: item.pluginId });
+              }
+              if (!page.nextCursor) break;
+              cursor = page.nextCursor;
+              expect(pageCount).toBeLessThan(20);
+            }
+
+            expect(pageCount).toBeGreaterThanOrEqual(2);
+            expect(collected.map((item) => item._id)).toEqual(
+              [...collected.map((item) => item._id)].sort()
+            );
+            const collectedKeys = collected.map((item) => `${item.teamId}:${item.pluginId}`);
+            expect(collectedKeys).toContain(`${teamId}:alpha`);
+            expect(collectedKeys).toContain(`${teamId}:zeta`);
+            expect(collectedKeys).toContain(`${legacyTeamId}:legacy-enabled`);
+            expect(collectedKeys).not.toContain(`${teamId}:deleted-one`);
+            expect(collectedKeys).not.toContain(`${legacyTeamId}:legacy-disabled`);
+          });
+
+          it('rejects foreign-dialect tx sessions fail-fast on listInstalledPage', async () => {
+            expect(repo.listInstalledPage).toBeTypeOf('function');
+            const listInstalledPage = repo.listInstalledPage!;
+
+            const foreignManaged = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: { engine: 'foreign-mock' }
+            });
+            try {
+              await expect(
+                listInstalledPage({ afterId: 'invalid', limit: 10, tx: foreignManaged.session })
+              ).rejects.toThrow(DbConfigurationError);
+            } finally {
+              foreignManaged.dispose('aborted');
+            }
+          });
+        }
+      );
+
       it('rolls back on real replset write conflict (112) inside active tx and converges cleanly on retry', async () => {
         if (getDbRuntime().dialect !== 'mongo') {
           return;
@@ -1717,9 +1837,55 @@ describe('TeamInstalledPluginRepository MongoDB indexes & query plans', () => {
         await listAllQuery!.clone().explain('executionStats')
       );
 
+      // 补验 listInstalledPage 首页与续页查询计划及窄投影（均沿 _id_ 唯一索引有序扫描，零 COLLSCAN / 零 SORT）
+      const pageFindSpy = vi.spyOn(model, 'find');
+      let firstPageQuery: ReturnType<typeof model.find> | undefined;
+      let nextPageQuery: ReturnType<typeof model.find> | undefined;
+      try {
+        const firstPage = await repo.listInstalledPage!({ limit: 1 });
+        expect(firstPage.items).toHaveLength(1);
+        expect(firstPage.nextCursor).toBeDefined();
+        const firstPageResult = pageFindSpy.mock.results[0];
+        if (firstPageResult?.type === 'return') {
+          firstPageQuery = firstPageResult.value;
+        }
+
+        await repo.listInstalledPage!({ afterId: firstPage.nextCursor, limit: 1 });
+        const secondPageResult = pageFindSpy.mock.results[1];
+        if (secondPageResult?.type === 'return') {
+          nextPageQuery = secondPageResult.value;
+        }
+      } finally {
+        pageFindSpy.mockRestore();
+      }
+      expect(firstPageQuery).toBeDefined();
+      expect(nextPageQuery).toBeDefined();
+      expect(firstPageQuery?.projection()).toEqual({
+        _id: 1,
+        teamId: 1,
+        pluginId: 1,
+        version: 1,
+        etag: 1
+      });
+      expect(nextPageQuery?.projection()).toEqual({
+        _id: 1,
+        teamId: 1,
+        pluginId: 1,
+        version: 1,
+        etag: 1
+      });
+      const firstPageExplain = MongoExplainStatsSchema.parse(
+        await firstPageQuery!.clone().explain('executionStats')
+      );
+      const nextPageExplain = MongoExplainStatsSchema.parse(
+        await nextPageQuery!.clone().explain('executionStats')
+      );
+
       const expectedPlans = [
         { explain: findOneExplain, expectedIndex: 'teamId_1_pluginId_1' },
-        { explain: listAllExplain, expectedIndex: 'teamId_1_pluginId_1' }
+        { explain: listAllExplain, expectedIndex: 'teamId_1_pluginId_1' },
+        { explain: firstPageExplain, expectedIndex: '_id_' },
+        { explain: nextPageExplain, expectedIndex: '_id_' }
       ] as const;
 
       for (const { explain, expectedIndex } of expectedPlans) {

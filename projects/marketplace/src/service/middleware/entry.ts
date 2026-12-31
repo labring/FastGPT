@@ -1,9 +1,20 @@
 import type { NextApiResponse } from 'next';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { MARKETPLACE_PLUGIN_VERSION_HEADER } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.API);
+
+export class MarketplaceHttpError extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'MarketplaceHttpError';
+    this.statusCode = statusCode;
+  }
+}
 
 export type NextApiHandler<T = any> = (
   req: ApiRequestProps,
@@ -20,7 +31,10 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
       // 设置 CORS 头
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        `Content-Type, Authorization, ${MARKETPLACE_PLUGIN_VERSION_HEADER}`
+      );
 
       if (req.method === 'OPTIONS') {
         res.status(200).end();
@@ -43,6 +57,16 @@ export const NextAPI = (...handlers: NextApiHandler[]): NextApiHandler => {
         });
       }
     } catch (error) {
+      if (error instanceof MarketplaceHttpError) {
+        if (!res.writableFinished) {
+          res.status(error.statusCode).json({
+            code: error.statusCode,
+            message: error.message
+          });
+        }
+        return;
+      }
+
       if (getZodParseErrorInputSource(error)) {
         if (!res.writableFinished) {
           res.status(400).json({

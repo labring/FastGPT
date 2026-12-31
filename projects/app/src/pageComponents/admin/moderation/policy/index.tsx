@@ -227,6 +227,10 @@ export const ModerationPolicy = () => {
           toast({ status: 'error', title: t('admin:moderation.select_plugin_required') });
           return;
         }
+        if (currentPolicy.enabled && currentActivePlugin?.compatible === false) {
+          toast({ status: 'error', title: t('app:toolkit_plugin_version_too_low') });
+          return;
+        }
 
         const revisionAtSubmit = draftRevisionRef.current;
         const updated = await postAdminUpdateModerationPolicy(
@@ -650,7 +654,7 @@ export const ModerationPolicy = () => {
                           <Box flex={'1 1 0'} minW={0} px={6}>
                             {t('admin:moderation.table_description')}
                           </Box>
-                          <Box w={'100px'} flexShrink={0} px={6}>
+                          <Box w={'116px'} flexShrink={0} px={6}>
                             {t('admin:moderation.table_status')}
                           </Box>
                           <Box w={'180px'} flexShrink={0} px={6} textAlign={'right'}>
