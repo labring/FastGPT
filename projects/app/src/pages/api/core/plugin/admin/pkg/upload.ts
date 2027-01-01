@@ -2,6 +2,7 @@ import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemIn
 import { NextAPI } from '@/service/middleware/entry';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { multer } from '@fastgpt/service/common/file/multer';
 import { pluginClient } from '@fastgpt/service/thirdProvider/fastgptPlugin';
@@ -41,14 +42,14 @@ const parseUploadError = (error: unknown, lang: string) => {
 };
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+
   const lang = getLocale(req);
   const filepaths: string[] = [];
 
   try {
-    if (req.method !== 'POST') {
-      return jsonRes(res, { code: 405, error: 'Method not allowed' });
-    }
-
     await authSystemAdmin({ req });
 
     const result = await multer.resolveMultipleFormData({

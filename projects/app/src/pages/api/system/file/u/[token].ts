@@ -11,7 +11,7 @@ import {
   handleS3ProxyUpload,
   handleS3ProxyUploadPart
 } from '@/service/common/s3/proxy';
-import { jsonRes } from '@fastgpt/service/common/response';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   UploadDatasetFileMultipartPartQuerySchema,
   UploadDatasetFileMultipartPartResponseSchema
@@ -23,7 +23,7 @@ const S3UploadAccessRouteWithPartQuerySchema = S3UploadAccessRouteQuerySchema.ex
 
 async function handler(req: ApiRequestProps, res: NextApiResponse) {
   if (req.method !== 'PUT') {
-    return jsonRes(res, { code: 405, error: 'Method not allowed' });
+    throw new ApiHttpError(405, 'Method not allowed');
   }
 
   const { token, partNumber } = parseApiInput({
