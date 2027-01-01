@@ -1,4 +1,7 @@
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { DatasetSourceReadTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { axios, axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -6,7 +9,7 @@ import * as workerFn from '@fastgpt/service/worker/function';
 import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
 import FormData from 'form-data';
 import { Readable } from 'node:stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   getDatasetFileRawText: vi.fn(),
@@ -180,6 +183,59 @@ describe('readFileRawTextByUrl', () => {
     vi.clearAllMocks();
     mocks.getTeamFileSizeLimitBytes.mockResolvedValue(321);
     mocks.readFileContentBySource.mockResolvedValue({ rawText: 'downloaded content' });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    {
+      label: 'unsupported file extension UserError',
+      error: new UserError('The current file extension is "json".')
+    },
+    {
+      label: 'deterministic 4xx registered error',
+      error: new UserError(CommonErrEnum.pdfEncrypted)
+    }
+  ])('does not retry readFileContentBySource on $label', async ({ error }) => {
+    mocks.readFileContentBySource.mockRejectedValue(error);
+
+    await expect(
+      readFileRawTextByUrl({
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        url: 'https://example.com/data.json',
+        relatedId: 'external-file-a',
+        datasetId: 'dataset-a'
+      })
+    ).rejects.toBe(error);
+
+    expect(mocks.readFileContentBySource).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: 'unknown network error', error: new Error('ECONNRESET') },
+    { label: '5xx registered UserError', error: new UserError(CommonErrEnum.pdfParseFailed) },
+    { label: '429 rate-limit error', error: new Error(ModelErrEnum.rateLimited) },
+    { label: 'ServerConfigError', error: new ServerConfigError('parser config unavailable') }
+  ])('keeps retrying readFileContentBySource on $label', async ({ error }) => {
+    vi.useFakeTimers();
+    mocks.readFileContentBySource
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ rawText: 'recovered content' });
+
+    const promise = readFileRawTextByUrl({
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      url: 'https://example.com/file.pdf',
+      relatedId: 'external-file-a',
+      datasetId: 'dataset-a'
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(promise).resolves.toEqual({ rawText: 'recovered content' });
+    expect(mocks.readFileContentBySource).toHaveBeenCalledTimes(2);
   });
 
   it('构造未知大小 External source，不在排队前发送 HEAD 或 GET', async () => {

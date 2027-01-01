@@ -222,6 +222,58 @@ export const isExpectedBusinessError = (error: unknown): boolean => {
   );
 };
 
+// 408 / 429 虽属于 4xx 预期业务错误，但代表超时或限流等瞬态条件，不应短路重试。
+const RETRYABLE_CLIENT_HTTP_STATUSES = new Set<number>([408, 429]);
+
+const hasTrustedRetryableTrue = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false;
+  if (!('retryable' in error) || error.retryable !== true) return false;
+
+  const name = 'name' in error ? error.name : undefined;
+  if (name === 'EmbeddingRequestError' || name === 'ModelRequestError') {
+    return true;
+  }
+
+  return (
+    'statusText' in error &&
+    typeof error.statusText === 'string' &&
+    'code' in error &&
+    typeof error.code === 'number' &&
+    Object.hasOwn(ERROR_RESPONSE, error.statusText) &&
+    ERROR_RESPONSE[error.statusText]?.code === error.code
+  );
+};
+
+/**
+ * 判断错误是否属于确定性、重试无法恢复的预期业务/用户错误（用于短路无效重试）。
+ *
+ * 判定规则：
+ * 1. 非预期业务错误（含 `ServerConfigError`、已登记 5xx 及未知异常）保留重试（false）；
+ * 2. `UserConfigError` 明确不可重试（true）；
+ * 3. 可信模型请求错误或已登记 `(statusText, code)` 响应显式声明 `retryable: true` 时保留重试（false）；
+ * 4. 已登记为 408 / 429 的瞬态超时或限流错误保留重试（false）；
+ * 5. 其余确定性 4xx 业务码与未登记 `UserError` 返回 true。
+ */
+export const isNonRetryableBusinessError = (error: unknown): boolean => {
+  if (!isExpectedBusinessError(error)) {
+    return false;
+  }
+  if (isUserConfigError(error)) {
+    return true;
+  }
+  if (hasTrustedRetryableTrue(error)) {
+    return false;
+  }
+  const registeredEntry = getRegisteredErrorResponseEntry(error);
+  if (
+    registeredEntry !== undefined &&
+    RETRYABLE_CLIENT_HTTP_STATUSES.has(registeredEntry.httpStatus)
+  ) {
+    return false;
+  }
+  return true;
+};
+
 /**
  * 表示错误提示已经由业务侧自行展示，通用请求层应跳过重复 toast。
  */

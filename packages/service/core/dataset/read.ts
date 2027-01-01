@@ -17,7 +17,7 @@ import Papa from 'papaparse';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { readRawContentFromSource, text2Chunks } from '../../worker/function';
 import { retryFn } from '@fastgpt/global/common/system/utils';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { isNonRetryableBusinessError, UserError } from '@fastgpt/global/common/error/utils';
 import { getS3DatasetSource } from '../../common/s3/sources/dataset';
 import { getFileS3Key, isS3ObjectKey } from '../../common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
@@ -235,22 +235,27 @@ export const readFileRawTextByUrl = async ({
     datasetId,
     filename: 'file'
   });
-  const { rawText } = await retryFn(() =>
-    readFileContentBySource({
-      datasetId,
-      caller: 'dataset',
-      customPdfParse,
-      sangforFileParseConfig,
-      usageId,
-      getFormatText,
-      source,
-      teamId,
-      tmbId,
-      imageKeyOptions: {
-        // TODO: 链接解析出来的图片不过期，删除知识库时候也需要一起删
-        prefix: fileParsedPrefix
-      }
-    })
+  const { rawText } = await retryFn(
+    () =>
+      readFileContentBySource({
+        datasetId,
+        caller: 'dataset',
+        customPdfParse,
+        sangforFileParseConfig,
+        usageId,
+        getFormatText,
+        source,
+        teamId,
+        tmbId,
+        imageKeyOptions: {
+          // TODO: 链接解析出来的图片不过期，删除知识库时候也需要一起删
+          prefix: fileParsedPrefix
+        }
+      }),
+    {
+      // 不支持的扩展名、超限或损坏文件等确定性用户/业务错误无需重复下载与解析。
+      shouldRetry: (error) => !isNonRetryableBusinessError(error)
+    }
   );
 
   return { rawText };
