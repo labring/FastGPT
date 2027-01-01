@@ -1,20 +1,68 @@
+import { createServer } from 'node:http';
+import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { SQL_FULL_TEXT_MAX_BYTES } from '@fastgpt/global/core/dataset/fullText/constants';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), search: vi.fn() }));
-vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
+vi.unmock('@fastgpt/service/common/logger');
 vi.mock('@fastgpt/service/support/permission/auth/common', async (original) => ({
   ...(await original<object>()),
   parseHeaderCert: mocks.auth
 }));
 vi.mock('@/service/core/dataset/searchTest', () => ({ searchDatasetTestForApi: mocks.search }));
-import { handler } from '@/pages/api/core/dataset/searchTest';
+import * as searchTestModule from '@/pages/api/core/dataset/searchTest';
+
+const { handler } = searchTestModule;
 
 const id = '507f1f77bcf86cd799439011';
 const auth = { teamId: id, tmbId: id, isRoot: false, apikey: 'test-key' };
 const request = (body: unknown) =>
   ({ body, headers: { authorization: 'Bearer test-key' } }) as ApiRequestProps;
+
+const postRawSearchTest = async (rawBody: string) => {
+  let fixtureError: unknown;
+  const server = createServer((req, res) => {
+    void apiResolver(
+      req,
+      res,
+      {},
+      searchTestModule,
+      { previewModeId: '', previewModeEncryptionKey: '', previewModeSigningKey: '', dev: false },
+      true
+    ).catch((error: unknown) => {
+      fixtureError = error;
+      if (!res.writableEnded) {
+        res.statusCode = 500;
+        res.end();
+      }
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/core/dataset/searchTest`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer test-key'
+      },
+      body: rawBody
+    });
+    const text = await response.text();
+    if (fixtureError) throw fixtureError;
+    return { status: response.status, text };
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -125,5 +173,45 @@ describe('legacy searchTest HTTP boundary', () => {
     expect(parsed.list[0]).not.toHaveProperty('externalTargetFingerprint');
     mocks.search.mockResolvedValueOnce({ list: 'invalid' });
     await expect(handler(request({ datasetId: id, text: 'q' }))).rejects.toThrow();
+  });
+
+  it('parses 1 MiB text JSON payload, rejects 1 MiB + 1 byte text with 400, and returns 413 beyond the 2 MiB body limit', async () => {
+    const exactLimitText = 'a'.repeat(SQL_FULL_TEXT_MAX_BYTES);
+    const exactLimitRawBody = JSON.stringify({
+      datasetId: id,
+      searchMode: 'fullTextRecall',
+      text: exactLimitText
+    });
+    expect(Buffer.byteLength(exactLimitRawBody, 'utf8')).toBeGreaterThan(SQL_FULL_TEXT_MAX_BYTES);
+
+    const okRes = await postRawSearchTest(exactLimitRawBody);
+    expect(okRes.status).toBe(200);
+    expect(JSON.parse(okRes.text)).toMatchObject({ code: 200, data: { list: [] } });
+    expect(mocks.auth).toHaveBeenCalledTimes(1);
+    expect(mocks.search).toHaveBeenCalledTimes(1);
+    expect(mocks.search.mock.calls[0][0].params.text).toBe(exactLimitText);
+
+    vi.clearAllMocks();
+    const overTextLimitRawBody = JSON.stringify({
+      datasetId: id,
+      searchMode: 'fullTextRecall',
+      text: 'a'.repeat(SQL_FULL_TEXT_MAX_BYTES + 1)
+    });
+    const badRequestRes = await postRawSearchTest(overTextLimitRawBody);
+    expect(badRequestRes.status).toBe(400);
+    expect(JSON.parse(badRequestRes.text)).toMatchObject({ code: 400 });
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.search).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const overTransportLimitRawBody = JSON.stringify({
+      datasetId: id,
+      searchMode: 'fullTextRecall',
+      text: 'a'.repeat(2 * 1024 * 1024)
+    });
+    const tooLargeRes = await postRawSearchTest(overTransportLimitRawBody);
+    expect(tooLargeRes.status).toBe(413);
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(mocks.search).not.toHaveBeenCalled();
   });
 });

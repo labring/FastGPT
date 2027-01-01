@@ -29,6 +29,7 @@ import {
 import { GetPreviewChunksBodySchema } from '../../../openapi/core/dataset/file/api';
 import {
   SearchDatasetBodySchema,
+  SearchDatasetRequestBodySchema,
   type SearchDatasetBody
 } from '../../../openapi/core/dataset/search/api';
 import {
@@ -278,6 +279,46 @@ describe('structured dataset search OpenAPI', () => {
     });
     expect(enabledParsed.rerank).toEqual({ enabled: true, weight: 0.5 });
     expect(enabledParsed.rerank).not.toHaveProperty('extraField');
+  });
+
+  it('strips unknown extension fields on both query union branches while still rejecting invalid known fields', () => {
+    const imageKeys = ['temp/teamId/search-image.png'];
+    for (const [query, expectedQuery] of [
+      [
+        { text: 'question', newField: true },
+        { text: 'question', imageKeys: [] }
+      ],
+      [
+        { imageKeys, newField: true },
+        { text: '', imageKeys }
+      ],
+      [
+        { text: 'question', imageKeys, newField: true },
+        { text: 'question', imageKeys }
+      ]
+    ] as const) {
+      const parsed = SearchDatasetRequestBodySchema.parse({
+        scope: { datasetIds: [objectId] },
+        query
+      });
+      expect(parsed.query).toEqual(expectedQuery);
+      expect(parsed.query).not.toHaveProperty('newField');
+    }
+
+    for (const invalidQuery of [
+      { text: 'question\0invalid', newField: true },
+      { text: 'question\0invalid', imageKeys, newField: true },
+      { text: 'q'.repeat(10001), imageKeys, newField: true },
+      { imageKeys: [''], newField: true },
+      { newField: true }
+    ]) {
+      expect(
+        SearchDatasetRequestBodySchema.safeParse({
+          scope: { datasetIds: [objectId] },
+          query: invalidQuery
+        }).success
+      ).toBe(false);
+    }
   });
 
   it('rejects unknown search/tag write enums, preserves defaults, and degrades searchMode on read', () => {

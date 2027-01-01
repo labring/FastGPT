@@ -34,3 +34,11 @@ export async function handler(
 }
 
 export default NextAPI(handler);
+export const config = {
+  api: {
+    bodyParser: {
+      // 文本上限为 1 MiB UTF-8 字节，为 JSON 包装与其余字段预留有界空间；超出传输上限仍返回 413。
+      sizeLimit: '2mb'
+    }
+  }
+};
