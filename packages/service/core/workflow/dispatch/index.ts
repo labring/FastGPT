@@ -38,7 +38,7 @@ import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { openWorkflowUsage } from '../../../support/wallet/usage/run';
-import { addPreviewUrlToChatItems } from '../../chat/utils';
+import { addPreviewUrlToChatItems, type ChatFilePreviewUrlGetter } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
@@ -327,7 +327,7 @@ export async function dispatchWorkFlow({
         ...(authorizedFileManifest ? { authorizedManifest: authorizedFileManifest } : {})
       })
     );
-    const getHistoryPreviewUrl = async (key: string) => {
+    const getHistoryPreviewUrl: ChatFilePreviewUrlGetter = async (key: string) => {
       try {
         return await getPreviewUrl(key);
       } catch (error) {
@@ -335,6 +335,10 @@ export async function dispatchWorkFlow({
         logger.warn('Skip unavailable workflow history file', { key, message: error.message });
       }
     };
+    if (getPreviewUrl.preload) {
+      getHistoryPreviewUrl.preload = (items) =>
+        getPreviewUrl.preload!(items.map(({ key }) => ({ key })));
+    }
 
     const [{ timezone, externalProvider }, newUsageId, runtimeHistories] = await profileStage(
       { event: 'wf.init' },

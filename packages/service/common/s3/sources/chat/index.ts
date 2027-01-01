@@ -50,24 +50,20 @@ const resolveExternalChatFileMetadata = (
     return undefined;
   });
 
-/**
- * 按已核验的对象元数据签发聊天外链：
- * 存在性检查已在上游独立完成；此处仅在入参未提供文件名或无法推导安全后缀时消费元数据补全。
- */
-const signExternalChatFileURL = async (
-  source: Pick<S3PrivateBucket, 'createExternalUrl'>,
-  {
-    key,
-    expiredHours,
-    filename,
-    fileMetadata
-  }: {
-    key: string;
-    expiredHours: number;
-    filename?: string;
-    fileMetadata: ExternalChatFileMetadata;
-  }
-) => {
+type ExternalChatFileSignInput = {
+  key: string;
+  expiredHours: number;
+  filename?: string;
+  fileMetadata: ExternalChatFileMetadata;
+};
+
+/** 构造聊天外链签发参数并计算元数据回退文件名与 MIME 安全后缀（单条与批量共用同一规则）。 */
+const buildExternalChatFileSignParams = ({
+  key,
+  expiredHours,
+  filename,
+  fileMetadata
+}: ExternalChatFileSignInput) => {
   const resolvedFilename = filename || fileMetadata?.filename;
   // 复用 SDK 安全后缀规则判断是否已能从 filename 或 objectKey 推导后缀；
   // 推导为空（例如无后缀展示名 cover / png、纯数字后缀或无后缀历史 key）时消费 S3 元数据补充真实后缀。
@@ -85,16 +81,47 @@ const signExternalChatFileURL = async (
         : '')
     : '';
 
-  const externalUrl = await source.createExternalUrl({
-    key,
-    expiredHours,
-    filename: resolvedFilename,
-    ...(fallbackExtension ? { fallbackExtension } : {})
-  });
+  return {
+    resolvedFilename,
+    params: {
+      key,
+      expiredHours,
+      filename: resolvedFilename,
+      ...(fallbackExtension ? { fallbackExtension } : {})
+    }
+  };
+};
+
+/**
+ * 按已核验的对象元数据签发聊天外链：
+ * 存在性检查已在上游独立完成；此处仅在入参未提供文件名或无法推导安全后缀时消费元数据补全。
+ */
+const signExternalChatFileURL = async (
+  source: Pick<S3PrivateBucket, 'createExternalUrl'>,
+  input: ExternalChatFileSignInput
+) => {
+  const { resolvedFilename, params } = buildExternalChatFileSignParams(input);
+  const externalUrl = await source.createExternalUrl(params);
   return {
     ...externalUrl,
     ...(resolvedFilename ? { filename: resolvedFilename } : {})
   };
+};
+
+/** 按已核验的对象元数据批量签发聊天外链，与单条入口保持完全一致的文件名与后缀推导规则。 */
+const signExternalChatFileURLs = async (
+  source: Pick<S3PrivateBucket, 'createExternalUrls'>,
+  items: readonly ExternalChatFileSignInput[]
+) => {
+  if (items.length === 0) return [];
+
+  const prepared = items.map(buildExternalChatFileSignParams);
+  const externalUrls = await source.createExternalUrls(prepared.map((item) => item.params));
+
+  return prepared.map(({ resolvedFilename }, index) => ({
+    ...externalUrls[index]!,
+    ...(resolvedFilename ? { filename: resolvedFilename } : {})
+  }));
 };
 const getChatFileScope = ({
   sourceType,
@@ -379,9 +406,22 @@ export function getS3ChatSource() {
   return global.chatBucket;
 }
 
+export type ChatFilePreviewUrlTarget = {
+  key: string;
+  filename?: string;
+};
+
 export type S3ChatFilePreviewUrlGetter = ((key: string, filename?: string) => Promise<string>) & {
   getResolvedFilename?: (key: string) => string | undefined;
+  /**
+   * 批量预签发多个 `(key, filename)` 并写入请求级缓存。
+   * 单文件不存在（`chatFileExpired`）仅隔离在对应项的缓存 Promise 中、不写入下载别名；
+   * 底层批量签发遭遇系统异常时直接向上抛出。
+   */
+  preload?: (items: readonly ChatFilePreviewUrlTarget[]) => Promise<void>;
 };
+
+const getChatPreviewUrlCacheKey = (key: string, filename?: string) => `${key}\0${filename ?? ''}`;
 
 export const createChatFilePreviewUrlGetter = (options?: {
   expiredHours?: number;
@@ -401,8 +441,107 @@ export const createChatFilePreviewUrlGetter = (options?: {
     return pending;
   };
 
+  const preload = async (items: readonly ChatFilePreviewUrlTarget[]) => {
+    const pendingItems: Array<{ cacheKey: string; key: string; filename?: string }> = [];
+    const seenCacheKeys = new Set<string>();
+
+    for (const item of items) {
+      if (!item.key) continue;
+      const cacheKey = getChatPreviewUrlCacheKey(item.key, item.filename);
+      if (urlByKeyAndFilename.has(cacheKey) || seenCacheKeys.has(cacheKey)) {
+        continue;
+      }
+      seenCacheKeys.add(cacheKey);
+      pendingItems.push({ cacheKey, key: item.key, filename: item.filename });
+    }
+
+    if (pendingItems.length === 0) return;
+
+    type BatchResultEntry = { url: string } | { error: unknown };
+
+    const batchPromise = (async (): Promise<Map<string, BatchResultEntry>> => {
+      const uniqueKeys = Array.from(new Set(pendingItems.map((item) => item.key)));
+      const metadataByResolvedKey = new Map<string, ExternalChatFileMetadata>();
+      const errorByKey = new Map<string, unknown>();
+
+      // 1. 并发按 key 核验存在性并读取元数据（复用 metadataByKey 缓存，单文件缺失局部隔离）。
+      await Promise.all(
+        uniqueKeys.map(async (key) => {
+          try {
+            metadataByResolvedKey.set(key, await getCachedMetadata(key));
+          } catch (error) {
+            errorByKey.set(key, error);
+          }
+        })
+      );
+
+      const resultMap = new Map<string, BatchResultEntry>();
+      const validItems: Array<{
+        cacheKey: string;
+        key: string;
+        filename?: string;
+        fileMetadata: ExternalChatFileMetadata;
+      }> = [];
+
+      for (const item of pendingItems) {
+        if (errorByKey.has(item.key)) {
+          resultMap.set(item.cacheKey, { error: errorByKey.get(item.key) });
+          continue;
+        }
+        validItems.push({
+          cacheKey: item.cacheKey,
+          key: item.key,
+          filename: item.filename,
+          fileMetadata: metadataByResolvedKey.get(item.key)
+        });
+      }
+
+      // 2. 将所有存在的对象合并交由 createExternalUrls 一次批量签发。
+      if (validItems.length > 0) {
+        const signedResults = await signExternalChatFileURLs(
+          s3ChatSource,
+          validItems.map((item) => ({
+            key: item.key,
+            expiredHours,
+            filename: item.filename,
+            fileMetadata: item.fileMetadata
+          }))
+        );
+
+        validItems.forEach((item, index) => {
+          const res = signedResults[index]!;
+          if ('filename' in res && typeof res.filename === 'string' && res.filename) {
+            resolvedFilenames.set(item.key, res.filename);
+          }
+          resultMap.set(item.cacheKey, { url: res.url });
+        });
+      }
+
+      return resultMap;
+    })();
+
+    // 在 await 前同步登记缓存，防止并发调用同一 key 时绕过批量签发重复查库。
+    for (const item of pendingItems) {
+      const itemPromise = batchPromise.then((resultMap) => {
+        const entry = resultMap.get(item.cacheKey);
+        if (!entry) {
+          throw new Error(`Missing batch preview url result for key: ${item.key}`);
+        }
+        if ('error' in entry) {
+          throw entry.error;
+        }
+        return entry.url;
+      });
+      // 防止 preload 返回到调用方消费单条 Promise 之间触发未捕获 rejection 告警。
+      itemPromise.catch(() => {});
+      urlByKeyAndFilename.set(item.cacheKey, itemPromise);
+    }
+
+    await batchPromise;
+  };
+
   const getter: S3ChatFilePreviewUrlGetter = (key: string, filename?: string) => {
-    const cacheKey = `${key}\0${filename ?? ''}`;
+    const cacheKey = getChatPreviewUrlCacheKey(key, filename);
     const cachedUrl = urlByKeyAndFilename.get(cacheKey);
     if (cachedUrl) return cachedUrl;
 
@@ -424,6 +563,7 @@ export const createChatFilePreviewUrlGetter = (options?: {
     return pendingUrl;
   };
   getter.getResolvedFilename = (key: string) => resolvedFilenames.get(key);
+  getter.preload = preload;
 
   return getter;
 };

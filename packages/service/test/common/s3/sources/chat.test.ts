@@ -320,4 +320,102 @@ describe('S3ChatSource.createGetChatFileURL', () => {
       global.chatBucket = originalChatBucket;
     }
   });
+
+  it('batches valid targets in createChatFilePreviewUrlGetter.preload, isolates expired files, preserves MIME fallback and resolved filenames, and propagates system errors', async () => {
+    const source = new S3ChatSource();
+    const validKeys = Array.from(
+      { length: 7 },
+      (_, index) =>
+        `chat/app/app-1/user-1/chat-1/file/${String(index + 1).repeat(32)}${index === 0 ? '' : '.pdf'}`
+    );
+    const missingKey = 'chat/app/app-1/user-1/chat-1/file/99999999999999999999999999999999.pdf';
+
+    const createExternalUrls = vi
+      .spyOn(source, 'createExternalUrls')
+      .mockImplementation(async (paramsList) =>
+        paramsList.map(({ key, filename, fallbackExtension }) => ({
+          bucket: source.bucketName,
+          key,
+          url: `https://files.test/${encodeURIComponent(filename ?? 'file')}${
+            fallbackExtension ? `.${fallbackExtension}` : ''
+          }?key=${encodeURIComponent(key)}`
+        }))
+      );
+    const createExternalUrl = vi.spyOn(source, 'createExternalUrl');
+    const getFileMetadata = vi.fn<InstanceType<typeof S3ChatSource>['getFileMetadata']>(
+      async (key) => {
+        if (key === missingKey) {
+          throw CommonErrEnum.fileNotFound;
+        }
+        if (key === validKeys[0]) {
+          return {
+            filename: 'origin-cover',
+            extension: '',
+            contentType: 'image/png',
+            contentLength: 10
+          };
+        }
+        return {
+          filename: `origin-${key.slice(-8)}`,
+          extension: 'pdf',
+          contentType: 'application/pdf',
+          contentLength: 100
+        };
+      }
+    );
+    source.getFileMetadata = getFileMetadata;
+
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = source;
+    try {
+      const getter = createChatFilePreviewUrlGetter({ expiredHours: 2 });
+      const targets = [
+        { key: validKeys[0] },
+        { key: validKeys[0] },
+        { key: validKeys[1], filename: 'report-1.pdf' },
+        { key: validKeys[2], filename: 'report-2.pdf' },
+        { key: validKeys[3], filename: 'report-3.pdf' },
+        { key: validKeys[4], filename: 'report-4.pdf' },
+        { key: validKeys[5], filename: 'report-5.pdf' },
+        { key: validKeys[6], filename: 'report-6.pdf' },
+        { key: missingKey, filename: 'expired.pdf' }
+      ];
+
+      await getter.preload?.(targets);
+
+      // 8 个唯一 key 各查 1 次 HEAD，7 个存在对象合并为 1 次 createExternalUrls 批量签发，不走单条入口。
+      expect(getFileMetadata).toHaveBeenCalledTimes(8);
+      expect(createExternalUrls).toHaveBeenCalledTimes(1);
+      expect(createExternalUrls.mock.calls[0]?.[0]).toHaveLength(7);
+      expect(createExternalUrls.mock.calls[0]?.[0][0]).toEqual({
+        key: validKeys[0],
+        expiredHours: 2,
+        filename: 'origin-cover',
+        fallbackExtension: 'png'
+      });
+      expect(createExternalUrl).not.toHaveBeenCalled();
+
+      // 读取缓存结果不再触发任何额外 S3 或签发调用，且保留 getResolvedFilename 语义。
+      const firstUrl = await getter(validKeys[0]);
+      expect(firstUrl).toContain('origin-cover.png');
+      expect(getter.getResolvedFilename?.(validKeys[0])).toBe('origin-cover');
+      expect(await getter(validKeys[1], 'report-1.pdf')).toContain('report-1.pdf');
+      await expect(getter(missingKey, 'expired.pdf')).rejects.toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      expect(getFileMetadata).toHaveBeenCalledTimes(8);
+      expect(createExternalUrls).toHaveBeenCalledTimes(1);
+
+      // 底层批量签发抛出系统异常时必须原样上抛，不被吞掉。
+      const systemError = new Error('download alias store unavailable');
+      createExternalUrls.mockRejectedValueOnce(systemError);
+      const failingGetter = createChatFilePreviewUrlGetter();
+      await expect(
+        failingGetter.preload?.([{ key: validKeys[1], filename: 'report-1.pdf' }])
+      ).rejects.toBe(systemError);
+    } finally {
+      global.chatBucket = originalChatBucket;
+    }
+  });
 });

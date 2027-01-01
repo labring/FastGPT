@@ -19,6 +19,11 @@ import {
 } from '@fastgpt/service/common/file/read/source';
 import { readFileContentBySource } from '@fastgpt/service/common/file/read/utils';
 import { s3AccessLinkService } from '@fastgpt/service/common/s3/accessLink/accessLinkService';
+import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
+import {
+  addPreviewUrlToChatItems,
+  type ChatFilePreviewUrlGetter
+} from '@fastgpt/service/core/chat/utils';
 import { formatAIChatUserQueryWithFiles } from '@fastgpt/service/core/chat/fileContext';
 import { parseWorkflowAIInputFiles } from '@fastgpt/service/core/workflow/dispatch/ai/fileContext';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
@@ -1868,6 +1873,185 @@ describe('prepareWorkflowFileContext & getSource — expired/missing chat S3 obj
       expect(getErrText(caughtError)).toBe('chat:file_expired_reupload');
       expect(createExternalUrlSpy).not.toHaveBeenCalled();
     } finally {
+      getterSpy.mockRestore();
+      global.chatBucket = originalChatBucket;
+    }
+  });
+
+  it('batches history signing across prepareWorkflowFileContext and addPreviewUrlToChatItems while filtering unauthorized keys before S3/DB I/O', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+
+    const humanKeys = Array.from(
+      { length: 4 },
+      (_, index) => `chat/app/app-1/user-1/chat-1/file/${String(index + 1).repeat(32)}.pdf`
+    );
+    const aiOnlyKeys = Array.from(
+      { length: 2 },
+      (_, index) => `chat/app/app-1/user-1/chat-1/file/${String(index + 5).repeat(32)}.pdf`
+    );
+    const expiredKey = 'chat/app/app-1/user-1/chat-1/file/77777777777777777777777777777777.pdf';
+    const unauthorizedKey =
+      'chat/app/app-1/user-1/other-chat/file/88888888888888888888888888888888.pdf';
+
+    const savedPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockImplementation(async ({ key }) => {
+        if (key === expiredKey) {
+          throw createS3NotFoundError();
+        }
+        return {
+          bucket: S3Buckets.private,
+          key,
+          contentLength: 64,
+          contentType: 'application/pdf',
+          metadata: { originFilename: encodeURIComponent(`origin-${key.slice(-8)}`) }
+        };
+      });
+    const findAliasSpy = vi.spyOn(s3DownloadAliasService, 'findByAliasKeysWithServerTime');
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    chatSource.createExternalUrl = S3BaseBucket.prototype.createExternalUrl.bind(chatSource);
+    chatSource.createExternalUrls = S3BaseBucket.prototype.createExternalUrls.bind(chatSource);
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    const getterSpy = vi
+      .spyOn(chatS3SourceModule, 'createChatFilePreviewUrlGetter')
+      .mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    try {
+      const histories: HistoricalChatItemType[] = [
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            ...humanKeys.map((key, index) => ({
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: `h-${index}.pdf`,
+                key,
+                url: ''
+              }
+            })),
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'expired.pdf',
+                key: expiredKey,
+                url: ''
+              }
+            },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'forbidden.pdf',
+                key: unauthorizedKey,
+                url: ''
+              }
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: {
+                content: [
+                  // 复用 Human.file 中已缓存的 key，不应再次查库
+                  {
+                    type: 'file_url',
+                    key: humanKeys[0]!,
+                    name: 'h-0.pdf',
+                    url: 'https://old/0',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  ...aiOnlyKeys.map((key, index) => ({
+                    type: 'file_url' as const,
+                    key,
+                    name: `ai-${index}.pdf`,
+                    url: `https://old/ai-${index}`,
+                    fileType: ChatFileTypeEnum.document as const
+                  })),
+                  {
+                    type: 'file_url',
+                    key: unauthorizedKey,
+                    name: 'forbidden.pdf',
+                    url: 'https://old/forbidden',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  { type: 'text', text: 'done' }
+                ]
+              },
+              text: { content: 'answer' }
+            }
+          ]
+        }
+      ];
+
+      // 1. prepareWorkflowFileContext 批量签发 Human 历史中的 4 个有效文件（仅 1 次批量查库），过滤越权与过期 key。
+      const { getPreviewUrl, histories: preparedHistories } = await prepareWorkflowFileContext({
+        query: [{ text: { content: 'follow up' } }],
+        histories,
+        scope,
+        maxFileAmount: 20
+      });
+
+      expect(findAliasSpy).toHaveBeenCalledTimes(1);
+      expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(4);
+      expect(headSpy.mock.calls.map(([arg]) => arg.key)).not.toContain(unauthorizedKey);
+
+      // 2. 模拟 dispatch/index.ts 的 getHistoryPreviewUrl 包装并透传 preload，复用缓存并批量签发新增 2 个 AI 文件。
+      findAliasSpy.mockClear();
+      const getHistoryPreviewUrl: ChatFilePreviewUrlGetter = async (key: string) => {
+        try {
+          return await getPreviewUrl(key);
+        } catch (error) {
+          if (!(error instanceof UserError)) throw error;
+        }
+      };
+      if (getPreviewUrl.preload) {
+        getHistoryPreviewUrl.preload = (items) =>
+          getPreviewUrl.preload!(items.map(({ key }) => ({ key })));
+      }
+
+      const runtimeHistories = await addPreviewUrlToChatItems({
+        histories: preparedHistories,
+        type: 'chatFlow',
+        getPreviewUrl: getHistoryPreviewUrl
+      });
+
+      expect(findAliasSpy).toHaveBeenCalledTimes(1);
+      expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(2);
+      expect(headSpy.mock.calls.map(([arg]) => arg.key)).not.toContain(unauthorizedKey);
+
+      const aiItem = runtimeHistories[1];
+      expect(aiItem?.obj).toBe(ChatRoleEnum.AI);
+      if (aiItem?.obj === ChatRoleEnum.AI) {
+        const content = aiItem.value[0]?.inputContext?.content;
+        expect(Array.isArray(content)).toBe(true);
+        if (Array.isArray(content)) {
+          expect(content).toHaveLength(4);
+          expect(content.every((part) => !('key' in part) || part.key !== unauthorizedKey)).toBe(
+            true
+          );
+        }
+      }
+    } finally {
+      getTestInstanceConfig().site.publicUrl = savedPublicUrl;
+      headSpy.mockRestore();
+      findAliasSpy.mockRestore();
       getterSpy.mockRestore();
       global.chatBucket = originalChatBucket;
     }

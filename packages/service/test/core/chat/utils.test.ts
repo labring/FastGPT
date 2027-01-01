@@ -794,4 +794,276 @@ describe('addPreviewUrlToChatItems', () => {
       );
     }
   });
+
+  it('8 个唯一文件通过批量签名将 s3_download_aliases 聚合查询收敛为 1 次，同时隔离过期文件并覆盖 workflowTool 与变量预签名', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const notFoundError = Object.assign(new Error('NotFound'), {
+      name: 'NotFound',
+      $metadata: { httpStatusCode: 404 }
+    });
+    const keys = Array.from(
+      { length: 8 },
+      (_, index) => `chat/app/app-1/u-1/c-1/file/${String(index + 1).repeat(32)}.pdf`
+    );
+    const expiredKey = keys[7]!;
+
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockImplementation(async ({ key }) => {
+        if (key === expiredKey) {
+          throw notFoundError;
+        }
+        return {
+          bucket: S3Buckets.private,
+          key,
+          contentLength: 128,
+          contentType: 'application/pdf',
+          metadata: { originFilename: encodeURIComponent(`origin-${key.slice(-8)}`) }
+        };
+      });
+    const findAliasSpy = vi.spyOn(s3DownloadAliasService, 'findByAliasKeysWithServerTime');
+    const createAliasManySpy = vi.spyOn(s3DownloadAliasService, 'createMany');
+
+    const chatSource = new S3ChatSource();
+    chatSource.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    chatSource.createExternalUrl = S3BaseBucket.prototype.createExternalUrl.bind(chatSource);
+    chatSource.createExternalUrls = S3BaseBucket.prototype.createExternalUrls.bind(chatSource);
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSource;
+    mockCreateChatFilePreviewUrlGetter.mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    try {
+      // 1. chatFlow 历史包含 8 个唯一 S3 文件（含重复引用与 1 个过期文件），分布在 Human.file / AI.inputContext / AI.interactive 中。
+      const histories: HistoricalChatItemType[] = [
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            { file: { type: ChatFileTypeEnum.document, name: 'f0.pdf', key: keys[0]!, url: '' } },
+            { file: { type: ChatFileTypeEnum.document, name: 'f1.pdf', key: keys[1]!, url: '' } },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'expired.pdf',
+                key: expiredKey,
+                url: ''
+              }
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: {
+                content: [
+                  {
+                    type: 'file_url',
+                    key: keys[0]!,
+                    name: 'f0.pdf',
+                    url: 'https://old/0',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: keys[2]!,
+                    name: 'f2.pdf',
+                    url: 'https://old/2',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: keys[3]!,
+                    name: 'f3.pdf',
+                    url: 'https://old/3',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: keys[4]!,
+                    name: 'f4.pdf',
+                    url: 'https://old/4',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: expiredKey,
+                    name: 'expired.pdf',
+                    url: 'https://old/7',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  { type: 'text', text: 'summary' }
+                ]
+              },
+              interactive: {
+                type: 'userInput',
+                interruptId: 'int-batch',
+                status: 'submitted',
+                params: {
+                  description: '',
+                  inputForm: [
+                    {
+                      key: 'upload',
+                      label: 'upload',
+                      required: false,
+                      type: FlowNodeInputTypeEnum.fileSelect,
+                      value: [
+                        { type: ChatFileTypeEnum.document, name: 'f5.pdf', key: keys[5]!, url: '' },
+                        { type: ChatFileTypeEnum.document, name: 'f6.pdf', key: keys[6]!, url: '' },
+                        {
+                          type: ChatFileTypeEnum.document,
+                          name: 'expired.pdf',
+                          key: expiredKey,
+                          url: ''
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ];
+
+      const originalHistories = structuredClone(histories);
+      const refreshed = await addPreviewUrlToChatItems({ histories, type: 'chatFlow' });
+
+      expect(histories).toEqual(originalHistories);
+      expect(headSpy).toHaveBeenCalledTimes(8);
+      expect(findAliasSpy).toHaveBeenCalledTimes(1);
+      expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(7);
+      expect(createAliasManySpy).toHaveBeenCalledTimes(1);
+      expect(
+        createAliasManySpy.mock.calls[0]?.[0].items.map((item) => item.objectKey)
+      ).not.toContain(expiredKey);
+
+      const humanItem = refreshed[0];
+      const aiItem = refreshed[1];
+      if (humanItem.obj === ChatRoleEnum.Human) {
+        expect(humanItem.value[0]?.file?.url).toBeTruthy();
+        expect(humanItem.value[1]?.file?.url).toBeTruthy();
+        expect(humanItem.value[2]?.file).toBeUndefined();
+      }
+      if (aiItem.obj === ChatRoleEnum.AI) {
+        const inputContent = aiItem.value[0]?.inputContext?.content;
+        expect(Array.isArray(inputContent)).toBe(true);
+        if (Array.isArray(inputContent)) {
+          expect(inputContent).toHaveLength(5);
+          expect(inputContent.every((part) => !('key' in part) || part.key !== expiredKey)).toBe(
+            true
+          );
+        }
+        const interactive = aiItem.value[0]?.interactive;
+        if (interactive?.type === 'userInput') {
+          const uploaded = interactive.params.inputForm[0]?.value as Array<{ url?: string }>;
+          expect(uploaded).toHaveLength(2);
+          expect(uploaded.every((item) => Boolean(item.url))).toBe(true);
+        }
+      }
+
+      // 2. workflowTool 多文件历史同样收敛为 1 次批量查库。
+      findAliasSpy.mockClear();
+      const toolHistories: HistoricalChatItemType[] = [
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              text: {
+                content: JSON.stringify([
+                  {
+                    renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
+                    value: keys.slice(0, 4).map((key, index) => ({
+                      key,
+                      name: `tool-${index}.pdf`,
+                      type: ChatFileTypeEnum.document
+                    }))
+                  }
+                ])
+              }
+            }
+          ]
+        }
+      ];
+      const refreshedTool = await addPreviewUrlToChatItems({
+        histories: toolHistories,
+        type: 'workflowTool'
+      });
+      expect(findAliasSpy).toHaveBeenCalledTimes(1);
+      expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(4);
+      if (refreshedTool[0]?.obj === ChatRoleEnum.Human) {
+        const parsed = JSON.parse(refreshedTool[0].value[0]?.text?.content ?? '[]');
+        expect(parsed[0].value.every((file: { url?: string }) => Boolean(file.url))).toBe(true);
+      }
+
+      // 3. presignVariablesFileUrls 跨多个文件变量共 8 个唯一文件（含 1 个过期文件），同样仅 1 次批量查库。
+      findAliasSpy.mockClear();
+      const varsResult = await presignVariablesFileUrls({
+        variables: {
+          groupA: keys.slice(0, 4).map((key, index) => ({
+            key,
+            name: `var-${index}.pdf`,
+            type: ChatFileTypeEnum.document
+          })),
+          groupB: keys.slice(4, 8).map((key, index) => ({
+            key,
+            name: `var-${index + 4}.pdf`,
+            type: ChatFileTypeEnum.document
+          }))
+        },
+        variableConfig: [
+          {
+            key: 'groupA',
+            label: 'A',
+            description: '',
+            type: VariableInputEnum.file,
+            valueType: WorkflowIOValueTypeEnum.arrayString
+          },
+          {
+            key: 'groupB',
+            label: 'B',
+            description: '',
+            type: VariableInputEnum.file,
+            valueType: WorkflowIOValueTypeEnum.arrayString
+          }
+        ]
+      });
+      expect(findAliasSpy).toHaveBeenCalledTimes(1);
+      expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(7);
+      const groupBFiles = varsResult?.groupB as Array<{ key?: string; url?: string }>;
+      expect(groupBFiles.slice(0, 3).every((file) => Boolean(file.url))).toBe(true);
+      expect(groupBFiles[3]).toEqual({
+        key: expiredKey,
+        name: 'var-7.pdf',
+        type: ChatFileTypeEnum.document
+      });
+    } finally {
+      headSpy.mockRestore();
+      findAliasSpy.mockRestore();
+      createAliasManySpy.mockRestore();
+      global.chatBucket = originalChatBucket;
+      mockCreateChatFilePreviewUrlGetter.mockImplementation(
+        (options?: { expiredHours?: number }) => async (key: string, filename?: string) => {
+          const { url } = await mockCreateGetChatFileURL({
+            key,
+            external: true,
+            ...(filename ? { filename } : {}),
+            ...options
+          });
+          return url;
+        }
+      );
+    }
+  });
 });

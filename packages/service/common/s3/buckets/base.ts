@@ -53,10 +53,15 @@ import type {
   UploadMultipartPartResult,
   IStorage
 } from '@fastgpt-sdk/storage';
-import { assertStorageObjectKey, isNoSuchMultipartUploadError } from '@fastgpt-sdk/storage';
+import {
+  assertStorageObjectKey,
+  isNoSuchMultipartUploadError,
+  S3_DOWNLOAD_URL_BATCH_MAX_SIZE
+} from '@fastgpt-sdk/storage';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import {
   createS3DownloadAccessUrl,
+  createS3DownloadAccessUrls,
   createS3UploadAccessUrl,
   markS3MultipartUploadAborted,
   markS3MultipartUploadCompleteFailed,
@@ -91,6 +96,25 @@ const getDownloadFilenameFromKey = (key: string) => {
   } catch {
     return filename || 'file';
   }
+};
+
+const buildExternalDownloadAccessParams = (bucketName: string, params: createPreviewUrlParams) => {
+  const parsed = CreateGetPresignedUrlParamsSchema.parse(params);
+
+  const { key, expiredHours, responseContentType, filename, fallbackExtension } = parsed;
+  const expires = expiredHours ? expiredHours * 60 * 60 : 30 * 60; // expires 的单位是秒 默认 30 分钟
+
+  return {
+    key,
+    downloadParams: {
+      objectKey: key,
+      bucketName,
+      ttlMs: Math.ceil(expires / 60) * 60 * 1000,
+      filename: filename ?? getDownloadFilenameFromKey(key),
+      responseContentType,
+      ...(fallbackExtension ? { fallbackExtension } : {})
+    }
+  };
 };
 
 export class S3BaseBucket {
@@ -972,23 +996,43 @@ export class S3BaseBucket {
    * 属于当前已鉴权资源。
    */
   async createExternalUrl(params: createPreviewUrlParams) {
-    const parsed = CreateGetPresignedUrlParamsSchema.parse(params);
-
-    const { key, expiredHours, responseContentType, filename, fallbackExtension } = parsed;
-    const expires = expiredHours ? expiredHours * 60 * 60 : 30 * 60; // expires 的单位是秒 默认 30 分钟
+    const { key, downloadParams } = buildExternalDownloadAccessParams(this.bucketName, params);
 
     return {
       bucket: this.bucketName,
       key,
-      url: await createS3DownloadAccessUrl({
-        objectKey: key,
-        bucketName: this.bucketName,
-        ttlMs: Math.ceil(expires / 60) * 60 * 1000,
-        filename: filename ?? getDownloadFilenameFromKey(key),
-        responseContentType,
-        ...(fallbackExtension ? { fallbackExtension } : {})
-      })
+      url: await createS3DownloadAccessUrl(downloadParams)
     };
+  }
+
+  /**
+   * 批量为多个对象 key 生成外部可访问 URL，按 `S3_DOWNLOAD_URL_BATCH_MAX_SIZE` 分片调用批量签发接口，
+   * 将多文件并发查询收敛为单次（或按上限分片）数据库往返。
+   *
+   * 该方法只负责存储层签名，不做业务归属校验；调用方必须在进入前确认所有 key 归属当前已鉴权资源。
+   */
+  async createExternalUrls(paramsList: readonly createPreviewUrlParams[]) {
+    if (paramsList.length === 0) return [];
+
+    const prepared = paramsList.map((params) =>
+      buildExternalDownloadAccessParams(this.bucketName, params)
+    );
+    const results: Array<{ bucket: string; key: string; url: string }> = [];
+
+    for (let index = 0; index < prepared.length; index += S3_DOWNLOAD_URL_BATCH_MAX_SIZE) {
+      const batch = prepared.slice(index, index + S3_DOWNLOAD_URL_BATCH_MAX_SIZE);
+      const urls = await createS3DownloadAccessUrls(batch.map((item) => item.downloadParams));
+
+      batch.forEach((item, batchIndex) => {
+        results.push({
+          bucket: this.bucketName,
+          key: item.key,
+          url: urls[batchIndex]!
+        });
+      });
+    }
+
+    return results;
   }
 
   async createPreviewUrl(params: createPreviewUrlParams) {

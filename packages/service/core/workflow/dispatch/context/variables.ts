@@ -14,7 +14,10 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { encryptSecret } from '../../../../common/secret/aes256gcm';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { decryptSecretValue } from '../../../../common/secret/utils';
-import { createChatFilePreviewUrlGetter } from '../../../../common/s3/sources/chat';
+import {
+  createChatFilePreviewUrlGetter,
+  type S3ChatFilePreviewUrlGetter
+} from '../../../../common/s3/sources/chat';
 import {
   type ChatFileRuntimeValue,
   type ChatFileRuntimeValueItem,
@@ -205,8 +208,17 @@ const fileStoreValuesToRuntimeUrls = async ({
   files: ChatFileStoreValue[];
   fileMetaMap: Map<string, ChatFileStoreValue>;
   resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>;
-  getPreviewUrl?: (key: string) => Promise<string>;
+  getPreviewUrl?: S3ChatFilePreviewUrlGetter;
 }) => {
+  if (!resolveInputFile) {
+    const fileKeys = files.flatMap((file) =>
+      'key' in file && file.key ? [{ key: file.key }] : []
+    );
+    if (fileKeys.length > 0) {
+      await getPreviewUrl.preload?.(fileKeys);
+    }
+  }
+
   const urls = await Promise.all(
     files.map(async (file) => {
       if (resolveInputFile) {

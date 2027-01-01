@@ -5,14 +5,22 @@ import type {
   HistoricalChatItemType,
   UserChatItemFileItemType
 } from '@fastgpt/global/core/chat/type';
-import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
+import {
+  createChatFilePreviewUrlGetter,
+  type ChatFilePreviewUrlTarget
+} from '../../common/s3/sources/chat';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
-type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
+export type ChatFilePreviewUrlGetter = ((
+  key: string,
+  filename?: string
+) => Promise<string | undefined>) & {
+  preload?: (items: readonly ChatFilePreviewUrlTarget[]) => Promise<void>;
+};
 type RuntimeValue = unknown;
 type RuntimeVariableMap = Record<string, RuntimeValue>;
 type WorkflowToolInputRecord = Record<string, unknown> & {
@@ -31,6 +39,46 @@ const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] =>
   );
 };
 
+const getPreviewUrlCacheKey = (key: string, filename?: string) => `${key}\0${filename ?? ''}`;
+
+/** 收集并按 `(key, filename)` 去重待签发目标，供批量预热使用。 */
+const createPreviewTargetCollector = () => {
+  const seen = new Set<string>();
+  const targets: ChatFilePreviewUrlTarget[] = [];
+
+  const add = (key: string, filename?: string) => {
+    if (!key) return;
+    const cacheKey = getPreviewUrlCacheKey(key, filename);
+    if (seen.has(cacheKey)) return;
+    seen.add(cacheKey);
+    targets.push({
+      key,
+      ...(filename !== undefined ? { filename } : {})
+    });
+  };
+
+  const addFileRecord = (file: Record<string, unknown>) => {
+    if (typeof file.key !== 'string' || !file.key) return;
+    add(file.key, typeof file.name === 'string' ? file.name : undefined);
+  };
+
+  const addFileList = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const file of value) {
+      if (isPlainRecord(file)) {
+        addFileRecord(file);
+      }
+    }
+  };
+
+  return {
+    add,
+    addFileRecord,
+    addFileList,
+    targets
+  };
+};
+
 /** 刷新历史消息中的服务端文件 URL，返回新 histories，不修改传入对象。 */
 export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>({
   histories,
@@ -41,10 +89,87 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   type: 'chatFlow' | 'workflowTool';
   getPreviewUrl?: ChatFilePreviewUrlGetter;
 }): Promise<T[]> => {
+  // 1. 第一阶段遍历 histories，收集并去重全部待签发 `(key, filename)`，同时缓存 workflowTool 解析结果避免重复 JSON.parse。
+  const collector = createPreviewTargetCollector();
+  const parsedWorkflowToolInputs = new Map<string, unknown[]>();
+
+  histories.forEach((item, itemIndex) => {
+    if (type === 'chatFlow') {
+      if (item.obj === ChatRoleEnum.AI) {
+        item.value.forEach((value) => {
+          if ('file' in value && isPlainRecord(value.file)) {
+            collector.addFileRecord(value.file);
+          }
+
+          if (
+            'interactive' in value &&
+            value.interactive &&
+            value.interactive.type === 'userInput' &&
+            Array.isArray(value.interactive.params?.inputForm)
+          ) {
+            value.interactive.params.inputForm.forEach((input) => {
+              if (input.type === FlowNodeInputTypeEnum.fileSelect) {
+                collector.addFileList(input.value);
+              }
+            });
+          }
+
+          if (
+            'inputContext' in value &&
+            isPlainRecord(value.inputContext) &&
+            Array.isArray(value.inputContext.content)
+          ) {
+            value.inputContext.content.forEach((part) => {
+              if (!isPlainRecord(part) || typeof part.key !== 'string' || !part.key) return;
+              collector.add(
+                part.key,
+                'name' in part && typeof part.name === 'string' ? part.name : undefined
+              );
+            });
+          }
+        });
+        return;
+      }
+
+      item.value.forEach((value) => {
+        if ('file' in value && isPlainRecord(value.file)) {
+          collector.addFileRecord(value.file);
+        }
+      });
+      return;
+    }
+
+    if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) return;
+    item.value.forEach((value, valueIndex) => {
+      if (!('text' in value)) return;
+      const textRecord = isPlainRecord(value.text) ? value.text : undefined;
+      const inputValueString = typeof textRecord?.content === 'string' ? textRecord.content : '';
+      const parsedInputValue: unknown = JSON.parse(inputValueString);
+      if (!Array.isArray(parsedInputValue)) {
+        throw new TypeError('Workflow tool input content must be a JSON array');
+      }
+      parsedWorkflowToolInputs.set(`${itemIndex}:${valueIndex}`, parsedInputValue);
+
+      parsedInputValue.forEach((input) => {
+        if (!isWorkflowToolInputRecord(input)) return;
+        const renderTypeList = Array.isArray(input.renderTypeList)
+          ? input.renderTypeList
+          : undefined;
+        if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) return;
+        collector.addFileList(input.value);
+      });
+    });
+  });
+
+  // 2. 第二阶段优先通过批量预签发收敛数据库查询；未提供 preload 的自定义单条 getter 保持逐条去重兼容。
+  if (collector.targets.length > 0) {
+    await getPreviewUrl.preload?.(collector.targets);
+  }
+
   // 同一次历史刷新内按 (key, filename) 复用签发结果，避免 Human.file 与 AI.inputContext 重复签名。
   const previewUrlCache = new Map<string, Promise<string | undefined>>();
   const getCachedPreviewUrl = (key: string, filename?: string) => {
-    const cacheKey = `${key}\0${filename ?? ''}`;
+    const cacheKey = getPreviewUrlCacheKey(key, filename);
     const cached = previewUrlCache.get(cacheKey);
     if (cached) return cached;
 
@@ -206,7 +331,8 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   }
 
   async function addToWorkflowTool<TItem extends HistoricalChatItemType>(
-    item: TItem
+    item: TItem,
+    itemIndex: number
   ): Promise<TItem> {
     if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
       return { ...item, value: [...item.value] } as TItem;
@@ -215,15 +341,10 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
     return {
       ...item,
       value: await Promise.all(
-        item.value.map(async (value) => {
+        item.value.map(async (value, valueIndex) => {
           if (!('text' in value)) return { ...value };
           const textRecord = isPlainRecord(value.text) ? value.text : undefined;
-          const inputValueString =
-            typeof textRecord?.content === 'string' ? textRecord.content : '';
-          const parsedInputValue: unknown = JSON.parse(inputValueString);
-          if (!Array.isArray(parsedInputValue)) {
-            throw new TypeError('Workflow tool input content must be a JSON array');
-          }
+          const parsedInputValue = parsedWorkflowToolInputs.get(`${itemIndex}:${valueIndex}`)!;
 
           const nextInputValue = await Promise.all(
             parsedInputValue.map(async (input: unknown) => {
@@ -256,11 +377,11 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   }
 
   return Promise.all(
-    histories.map(async (item): Promise<T> => {
+    histories.map(async (item, itemIndex): Promise<T> => {
       if (type === 'chatFlow') {
         return addToChatflow(item);
       }
-      return addToWorkflowTool(item);
+      return addToWorkflowTool(item, itemIndex);
     })
   );
 };
@@ -277,31 +398,44 @@ export const presignVariablesFileUrls = async ({
 
   const cloneVars: RuntimeVariableMap = { ...variables };
   const getPreviewUrl = createChatFilePreviewUrlGetter();
+  const collector = createPreviewTargetCollector();
+  const fileEntries = variableConfig
+    .filter((item) => item.type === VariableInputEnum.file)
+    .map((item) => {
+      const files = formatFileValueList(variables[item.key]);
+      files.forEach((file) => {
+        if (file.key) {
+          collector.add(file.key, file.name);
+        }
+      });
+      return { key: item.key, files };
+    });
+
+  if (collector.targets.length > 0) {
+    await getPreviewUrl.preload?.(collector.targets);
+  }
 
   await Promise.all(
-    variableConfig.map(async (item) => {
-      if (item.type === VariableInputEnum.file) {
-        const files = formatFileValueList(variables[item.key]);
-        cloneVars[item.key] = await Promise.all(
-          files.map(async (file) => {
-            if (!file.key) {
+    fileEntries.map(async ({ key, files }) => {
+      cloneVars[key] = await Promise.all(
+        files.map(async (file) => {
+          if (!file.key) {
+            return file;
+          }
+
+          try {
+            return {
+              ...file,
+              url: await getPreviewUrl(file.key, file.name)
+            };
+          } catch (error) {
+            if (isChatFileExpiredError(error)) {
               return file;
             }
-
-            try {
-              return {
-                ...file,
-                url: await getPreviewUrl(file.key, file.name)
-              };
-            } catch (error) {
-              if (isChatFileExpiredError(error)) {
-                return file;
-              }
-              throw error;
-            }
-          })
-        ).then((urls) => urls.filter(Boolean));
-      }
+            throw error;
+          }
+        })
+      ).then((urls) => urls.filter(Boolean));
     })
   );
 
