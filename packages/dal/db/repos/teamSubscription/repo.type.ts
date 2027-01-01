@@ -362,6 +362,7 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<{ total: number; list: TeamSubscriptionDTO[] }>;
 
+  /** @ob-pending [expiredScan.esrIndex] 补齐 (type, current_sub_level, expired_time, _id) 复合索引并核验过期标准套餐扫描不扫历史过期免费套餐 */
   listExpiredForTrack: (
     params: {
       before: Date;
@@ -369,6 +370,7 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionExpiredTrackDTO[]>;
 
+  /** @ob-pending [expiredScan.esrIndex] 补齐 (type, current_sub_level, expired_time, _id) 复合索引并核验非免费过期标准套餐扫描 */
   listExpiredNonFreeStandardPlans: (
     params: {
       before: Date;
@@ -390,6 +392,7 @@ export type TeamSubscriptionRepository = {
     } & DbReadOptions
   ) => Promise<TeamSubscriptionExpireSoonDTO[]>;
 
+  /** @ob-pending [expiredScan.esrIndex] 补齐 (type, current_sub_level, expired_time, _id) 复合索引并核验免费套餐到期区间扫描 */
   listFreePlansExpiringBetween: (
     params: {
       minExpiredTime: Date;
@@ -493,6 +496,7 @@ export type TeamSubscriptionRepository = {
     } & DbWriteOptions
   ) => Promise<number>;
 
+  /** @ob-pending [expiredScan.esrIndex] 补齐 (type, current_sub_level, expired_time, _id) 复合索引并核验按等级删除过期标准套餐执行计划 */
   deleteExpiredStandardByLevels: (
     params: {
       levels: readonly TeamSubscriptionStandardLevel[];
