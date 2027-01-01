@@ -325,6 +325,7 @@ describe('jsonRes HTTP status mapping', () => {
     [DatasetErrEnum.externalChunkNotConfigured, 503],
     [ChatErrEnum.chatIsGenerating, 409],
     [ChatErrEnum.chatFileExpired, 404],
+    [ChatErrEnum.chatItemNotFound, 404],
     [UserErrEnum.invalidVerificationCode, 400],
     [UserErrEnum.sendVerificationCodeTooFrequently, 429],
     [UserErrEnum.verifyCodeTooFrequently, 429],
@@ -435,6 +436,38 @@ describe('jsonRes HTTP status mapping', () => {
         code: 501034,
         statusText: DatasetErrEnum.unExistData,
         message: ERROR_RESPONSE[DatasetErrEnum.unExistData].message
+      })
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('logs chatItemNotFound at info level and responds with HTTP 404 without System unexpected error', () => {
+    logger.info.mockClear();
+    logger.error.mockClear();
+    const res = createResponse();
+
+    jsonRes(res, {
+      code: 500,
+      url: '/api/core/chat/feedback/updateUserFeedback',
+      error: ChatErrEnum.chatItemNotFound
+    });
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 504006,
+        statusText: ChatErrEnum.chatItemNotFound,
+        message: ERROR_RESPONSE[ChatErrEnum.chatItemNotFound].message,
+        data: null
+      })
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      'API response error',
+      expect.objectContaining({
+        url: '/api/core/chat/feedback/updateUserFeedback',
+        code: 504006,
+        statusText: ChatErrEnum.chatItemNotFound,
+        message: ERROR_RESPONSE[ChatErrEnum.chatItemNotFound].message
       })
     );
     expect(logger.error).not.toHaveBeenCalled();

@@ -8,7 +8,8 @@ export enum ChatErrEnum {
   chatEntryModerationBlocked = 'chatEntryModerationBlocked',
   chatInterruptExpired = 'chatInterruptExpired',
   chatInterruptVersionChanged = 'chatInterruptVersionChanged',
-  chatFileExpired = 'chatFileExpired'
+  chatFileExpired = 'chatFileExpired',
+  chatItemNotFound = 'chatItemNotFound'
 }
 const errList: Array<{
   statusText: ChatErrEnum;
@@ -43,6 +44,11 @@ const errList: Array<{
   {
     statusText: ChatErrEnum.chatFileExpired,
     message: i18nT('chat:file_expired_reupload'),
+    httpStatus: 404
+  },
+  {
+    statusText: ChatErrEnum.chatItemNotFound,
+    message: i18nT('common:code_error.chat_error.chat_item_not_found'),
     httpStatus: 404
   }
 ];
