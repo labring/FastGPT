@@ -181,7 +181,8 @@ const readSparseDatasetXlsxRows = async (source: FileSource) => {
     return xlsxRows;
   } catch (error) {
     if (isReadFileParseError(error)) {
-      throw new DatasetImportFormatError(error.message, { cause: error });
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DatasetImportFormatError(message, { cause: error });
     }
     throw error;
   }

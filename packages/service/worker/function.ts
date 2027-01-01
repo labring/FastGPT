@@ -32,22 +32,35 @@ const readFileParseErrorBrand = Symbol.for('fastgpt.ReadFileParseError');
 
 /**
  * 标记 readFile worker 在文件物化完成后、解析内容阶段抛出的错误；
- * 与 S3/远端读取失败、排队/执行超时、资源上限及线程异常隔离。
+ * 优先在原错误对象上附着不可枚举跨 bundle 品牌以保留 RangeError 等原生类型，
+ * 仅对非对象或不可扩展对象回退为包装实例。
  */
-export class ReadFileParseError extends Error {
-  readonly [readFileParseErrorBrand] = true;
-
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'ReadFileParseError';
+const markReadFileParseError = (error: unknown): unknown => {
+  if (isReadFileParseError(error)) {
+    return error;
   }
-}
+  if (typeof error === 'object' && error !== null && Object.isExtensible(error)) {
+    Object.defineProperty(error, readFileParseErrorBrand, {
+      value: true,
+      configurable: true
+    });
+    return error;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const wrapped = new Error(message, { cause: error });
+  wrapped.name = 'ReadFileParseError';
+  Object.defineProperty(wrapped, readFileParseErrorBrand, {
+    value: true,
+    configurable: true
+  });
+  return wrapped;
+};
 
-export const isReadFileParseError = (error: unknown): error is ReadFileParseError =>
-  error instanceof ReadFileParseError ||
-  (typeof error === 'object' &&
-    error !== null &&
-    Reflect.get(error, readFileParseErrorBrand) === true);
+/** 判断错误是否来自 readFile worker 完成物化后的内容解析阶段（与 S3/调度/超时等故障隔离）。 */
+export const isReadFileParseError = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  Reflect.get(error, readFileParseErrorBrand) === true;
 
 export const text2Chunks = async (props: SplitProps) => {
   // Test env, not run worker
@@ -259,38 +272,41 @@ export const readRawContentFromSource = ({
     }
   });
   let failedDuringParse = false;
-  const handlers: WorkerRunHandlers = {
-    ...metricsHandlers,
-    onFinished: (event) => {
-      // 仅 worker 在完成 loadFile 物化并进入解析阶段后返回的业务错误才带 processingDurationMs；
-      // 排队/执行超时、资源上限、线程异常及 S3 读取失败均无该计时，避免误判为文件格式错误。
-      failedDuringParse = event.outcome === 'error' && event.processingDurationMs !== undefined;
-      metricsHandlers.onFinished?.(event);
-    }
-  };
-
-  const runPromise = getReadFileWorker()
-    .run(
-      {
-        extension,
-        encoding: source.metadata.encoding ?? '',
-        bufferSize: source.kind === 'externalHttp' ? 0 : source.sizeBytes,
-        initialResourceBytes,
-        sourceKind: source.kind,
-        imageKeyOptions,
-        ...(sparseXlsxRows ? { sparseXlsxRows } : {}),
-        ...(getFormatText === false ? { getFormatText: false } : {})
-      },
-      undefined,
-      handlers
-    )
-    .catch((error) => {
-      if (sparseXlsxRows && failedDuringParse) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new ReadFileParseError(message, { cause: error });
+  const handlers: WorkerRunHandlers = sparseXlsxRows
+    ? {
+        ...metricsHandlers,
+        onFinished: (event) => {
+          // 仅 worker 在完成 loadFile 物化并进入解析阶段后返回的业务错误才带 processingDurationMs；
+          // 排队/执行超时、资源上限、线程异常及 S3 读取失败均无该计时，避免误判为文件格式错误。
+          failedDuringParse = event.outcome === 'error' && event.processingDurationMs !== undefined;
+          metricsHandlers.onFinished?.(event);
+        }
       }
-      throw error;
-    });
+    : metricsHandlers;
+
+  const rawRunPromise = getReadFileWorker().run(
+    {
+      extension,
+      encoding: source.metadata.encoding ?? '',
+      bufferSize: source.kind === 'externalHttp' ? 0 : source.sizeBytes,
+      initialResourceBytes,
+      sourceKind: source.kind,
+      imageKeyOptions,
+      ...(sparseXlsxRows ? { sparseXlsxRows } : {}),
+      ...(getFormatText === false ? { getFormatText: false } : {})
+    },
+    undefined,
+    handlers
+  );
+  const runPromise =
+    sparseXlsxRows && typeof rawRunPromise?.catch === 'function'
+      ? rawRunPromise.catch((error) => {
+          if (failedDuringParse) {
+            throw markReadFileParseError(error);
+          }
+          throw error;
+        })
+      : rawRunPromise;
 
   if (!callerSignal) {
     return runPromise;

@@ -50,13 +50,8 @@ vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {
 });
 
 // 必须在 vi.mock 之后再 import 被测模块
-const {
-  text2Chunks,
-  readRawContentFromBuffer,
-  readRawContentFromSource,
-  ReadFileParseError,
-  isReadFileParseError
-} = await import('@fastgpt/service/worker/function');
+const { text2Chunks, readRawContentFromBuffer, readRawContentFromSource, isReadFileParseError } =
+  await import('@fastgpt/service/worker/function');
 const { htmlToMarkdown } = await import('@fastgpt/service/common/string/utils');
 
 describe('worker/function', () => {
@@ -758,7 +753,7 @@ describe('worker/function', () => {
       await Promise.resolve();
     });
 
-    it('sparseXlsxRows 仅在 worker 进入解析阶段后失败时包装为 ReadFileParseError，读取与调度故障保持原样', async () => {
+    it('sparseXlsxRows 仅在 worker 进入解析阶段后失败时标记 parse brand 并保留原错误类型，读取与调度故障保持原样', async () => {
       const xlsxSource = {
         kind: 's3' as const,
         sizeBytes: 64,
@@ -780,18 +775,69 @@ describe('worker/function', () => {
         return Promise.reject(parseErr);
       });
 
-      const wrapped = await readRawContentFromSource({
+      const marked = await readRawContentFromSource({
         extension: 'xlsx',
         caller: 'dataset_import',
         sparseXlsxRows: true,
         source: xlsxSource
       }).catch((err) => err);
 
-      expect(wrapped).toBeInstanceOf(ReadFileParseError);
-      expect(isReadFileParseError(wrapped)).toBe(true);
-      expect(wrapped).toMatchObject({
-        message: 'Excel dataset import requires exactly one worksheet',
-        cause: parseErr
+      expect(marked).toBe(parseErr);
+      expect(isReadFileParseError(marked)).toBe(true);
+      expect(marked).toMatchObject({
+        message: 'Excel dataset import requires exactly one worksheet'
+      });
+
+      // RangeError（如超出行数/单元格上限）保留原生 RangeError 类型以兼容调用方断言
+      const rangeErr = new RangeError('XLSX workbook exceeds the maximum data cell limit of 1');
+      mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'xlsx',
+          outcome: 'error',
+          firstTask: false,
+          queueDurationMs: 1,
+          executionDurationMs: 10,
+          processingDurationMs: 8
+        });
+        return Promise.reject(rangeErr);
+      });
+      const markedRange = await readRawContentFromSource({
+        extension: 'xlsx',
+        caller: 'dataset_import',
+        sparseXlsxRows: true,
+        source: xlsxSource
+      }).catch((err) => err);
+      expect(markedRange).toBe(rangeErr);
+      expect(markedRange).toBeInstanceOf(RangeError);
+      expect(isReadFileParseError(markedRange)).toBe(true);
+
+      // 非对象或冻结错误回退为带 cause 的包装错误
+      const frozenErr = Object.freeze(new Error('frozen parse error'));
+      mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'xlsx',
+          outcome: 'error',
+          firstTask: false,
+          queueDurationMs: 1,
+          executionDurationMs: 10,
+          processingDurationMs: 8
+        });
+        return Promise.reject(frozenErr);
+      });
+      const wrappedFrozen = await readRawContentFromSource({
+        extension: 'xlsx',
+        caller: 'dataset_import',
+        sparseXlsxRows: true,
+        source: xlsxSource
+      }).catch((err) => err);
+      expect(wrappedFrozen).toBeInstanceOf(Error);
+      expect(isReadFileParseError(wrappedFrozen)).toBe(true);
+      expect(wrappedFrozen).toMatchObject({
+        name: 'ReadFileParseError',
+        message: 'frozen parse error',
+        cause: frozenErr
       });
 
       const infraFailures = [
@@ -836,7 +882,7 @@ describe('worker/function', () => {
         expect(isReadFileParseError(rejected), item.label).toBe(false);
       }
 
-      // 非 sparseXlsxRows 路径保持原错误不变
+      // 非 sparseXlsxRows 路径保持原错误不变，且兼容返回 undefined 的 mock run
       const plainErr = new Error('csv worker error');
       mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
         handlers?.onFinished?.({
@@ -862,6 +908,15 @@ describe('worker/function', () => {
       }).catch((err) => err);
       expect(csvRejected).toBe(plainErr);
       expect(isReadFileParseError(csvRejected)).toBe(false);
+
+      mockRun.mockReturnValueOnce(undefined);
+      expect(
+        await readRawContentFromSource({
+          extension: 'xlsx',
+          caller: 'chat',
+          source: xlsxSource
+        })
+      ).toBeUndefined();
     });
   });
 
