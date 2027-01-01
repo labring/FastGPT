@@ -9,6 +9,7 @@ vi.mock('@fastgpt/dal/redis/bullmq/binding', async (importOriginal) => {
     addBulk: vi.fn(async (jobs: unknown[]) => jobs.map((_, index) => ({ id: String(index + 1) }))),
     getJob: vi.fn().mockResolvedValue(undefined),
     getDeduplicationJobId: vi.fn().mockResolvedValue(undefined),
+    isPaused: vi.fn().mockResolvedValue(false),
     removeJobScheduler: vi.fn(async () => false),
     setGlobalConcurrency: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
@@ -19,7 +20,7 @@ vi.mock('@fastgpt/dal/redis/bullmq/binding', async (importOriginal) => {
     close: vi.fn().mockResolvedValue(undefined),
     pause: vi.fn().mockResolvedValue(undefined),
     off: vi.fn().mockReturnThis(),
-    on: vi.fn()
+    on: vi.fn().mockReturnThis()
   };
 
   // 保留 MQ service 捕获的单例，restoreAllMocks 恢复单个用例的 spy 后仍使用测试连接。

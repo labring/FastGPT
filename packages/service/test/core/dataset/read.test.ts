@@ -1,10 +1,11 @@
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { ServerConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { DatasetSourceReadTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { axios, axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
 import * as cheerioUtils from '@fastgpt/service/common/string/cheerio';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import * as workerFn from '@fastgpt/service/worker/function';
+import { WorkerTaskQueueTimeoutError } from '@fastgpt/service/worker/utils';
 import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
 import FormData from 'form-data';
 import { Readable } from 'node:stream';
@@ -229,6 +230,42 @@ describe('readDatasetSourceRawText', () => {
     expect(error).toBeInstanceOf(UserConfigError);
     expect((error as UserConfigError).message).toBe('Can not fetch content from link');
   });
+
+  it.each([
+    {
+      label: 'outbound proxy 407 ServerConfigError',
+      thrown: new ServerConfigError('Outbound proxy authentication required (407)')
+    },
+    {
+      label: 'local EMFILE system error',
+      thrown: Object.assign(new Error('Failed to fetch url due to local system error (EMFILE)'), {
+        code: 'EMFILE'
+      })
+    },
+    {
+      label: 'HTML conversion pool queue timeout',
+      thrown: new WorkerTaskQueueTimeoutError(60_000)
+    }
+  ])(
+    'propagates $label unchanged instead of downgrading to UserConfigError',
+    async ({ thrown }) => {
+      const spy = vi.spyOn(cheerioUtils, 'urlsFetch').mockRejectedValue(thrown);
+      try {
+        const error = await readDatasetSourceRawText({
+          teamId: 'team-a',
+          tmbId: 'tmb-a',
+          type: DatasetSourceReadTypeEnum.link,
+          sourceId: 'https://example.com/doc',
+          datasetId: 'dataset-a'
+        }).catch((err: unknown) => err);
+
+        expect(error).toBe(thrown);
+        expect(error).not.toBeInstanceOf(UserConfigError);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
 });
 
 describe('readFileRawTextByUrl', () => {

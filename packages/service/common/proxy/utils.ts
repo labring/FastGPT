@@ -174,3 +174,13 @@ export const createNodeOutboundProxyAgent = ({
 
   return new PinnedHttpProxyAgent(parsedProxy, targetUrl, headersOption);
 };
+
+/** 返回共享出站代理工厂构造的 Agent 类型；非代理或直连 Agent 返回 undefined。 */
+export const getNodeOutboundProxyKind = (
+  agent: unknown
+): 'http' | 'https' | 'socks' | undefined => {
+  if (agent instanceof PinnedHttpProxyAgent) return 'http';
+  if (agent instanceof TwoLayerHttpsProxyAgent) return 'https';
+  if (agent instanceof TwoLayerSocksProxyAgent) return 'socks';
+  return undefined;
+};
