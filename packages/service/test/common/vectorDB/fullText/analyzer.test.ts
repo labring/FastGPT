@@ -1,14 +1,19 @@
-import { SQL_FULL_TEXT_ANALYZER_VERSION } from '@fastgpt/global/core/dataset/fullText/constants';
+import {
+  SQL_FULL_TEXT_ANALYZER_VERSION,
+  SQL_FULL_TEXT_MAX_BYTES
+} from '@fastgpt/global/core/dataset/fullText/constants';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { describe, expect, it, vi } from 'vitest';
 import { jiebaSearchTokens, jiebaSplit } from '@fastgpt/service/common/string/jieba/index';
 import {
+  prepareSqlFullTextSearch,
   toSqlFullTextQueryTerms,
   toSqlFullTextTokens,
   tokenizeSqlFullTextRows
 } from '@fastgpt/service/common/vectorDB/fullText/analyzer';
 import {
-  splitSqlFullTextRows,
-  SQL_FULL_TEXT_MAX_BYTES
+  SqlFullTextDataError,
+  splitSqlFullTextRows
 } from '@fastgpt/service/common/vectorDB/fullText/utils';
 import { SqlFullTextMetadataSchema } from '@fastgpt/global/core/dataset/fullText/schema';
 
@@ -81,10 +86,11 @@ describe('SQL full-text external analyzer', () => {
   it('joins tokens for storage, keeps empty input empty and enforces the input contract without rejecting valid < 1 MiB expanded inputs', async () => {
     expect(await toSqlFullTextTokens('复旦大学在哪个城市？')).toBe('复旦 大学 复旦大学 城市');
     expect(await toSqlFullTextTokens('')).toBe('');
+    await expect(toSqlFullTextTokens('a\0b')).rejects.toThrow(SqlFullTextDataError);
     await expect(toSqlFullTextTokens('a\0b')).rejects.toThrow('null character');
     await expect(
       toSqlFullTextTokens('中'.repeat(Math.ceil(SQL_FULL_TEXT_MAX_BYTES / 3)))
-    ).rejects.toThrow('1 MiB');
+    ).rejects.toThrow(SqlFullTextDataError);
 
     // 合法 < 1 MiB 原文（720 KB）经搜索模式重叠分词后超过 1 MiB，写入与拆批均应放行并单行成批
     const denseValidInput = '复旦大学'.repeat(60000);
@@ -103,6 +109,29 @@ describe('SQL full-text external analyzer', () => {
   it('deduplicates query terms and returns no terms for stopword-only queries', async () => {
     expect(await toSqlFullTextQueryTerms('中文 中文 全文')).toEqual(['中文', '全文']);
     expect(await toSqlFullTextQueryTerms('是什么意思？')).toEqual([]);
+  });
+
+  it('rejects null characters or oversized search queries with UserConfigError rather than SqlFullTextDataError', async () => {
+    const oversizedQuery = '中'.repeat(Math.ceil(SQL_FULL_TEXT_MAX_BYTES / 3));
+    const searchInput = {
+      teamId: 't',
+      datasetIds: ['d'],
+      limit: 10,
+      forbidCollectionIdList: []
+    };
+
+    for (const invalidQuery of ['a\0b', '\0', oversizedQuery]) {
+      const queryErr = await toSqlFullTextQueryTerms(invalidQuery).catch((err: unknown) => err);
+      expect(queryErr).toBeInstanceOf(UserConfigError);
+      expect(queryErr).not.toBeInstanceOf(SqlFullTextDataError);
+
+      const searchErr = await prepareSqlFullTextSearch({
+        ...searchInput,
+        query: invalidQuery
+      }).catch((err: unknown) => err);
+      expect(searchErr).toBeInstanceOf(UserConfigError);
+      expect(searchErr).not.toBeInstanceOf(SqlFullTextDataError);
+    }
   });
 
   it('tokenizes rows in order without keeping the raw text', async () => {

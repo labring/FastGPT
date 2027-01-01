@@ -1,7 +1,12 @@
 import type { FullTextSearchProps } from '../type';
 import { jiebaSearchTokens } from '../../string/jieba/index';
 import type { SqlFullTextRow, SqlFullTextTokenRow } from './type';
-import { assertSqlFullText, assertSqlFullTextTokens, normalizeSqlFullTextScope } from './utils';
+import {
+  assertSqlFullText,
+  assertSqlFullTextQuery,
+  assertSqlFullTextTokens,
+  normalizeSqlFullTextScope
+} from './utils';
 
 export type PreparedFullTextSearch = {
   teamId: string;
@@ -28,7 +33,7 @@ export const toSqlFullTextTokens = async (text: string) => {
  * 返回空数组表示查询里只有停用词、标点或空白，调用方应直接返回空结果，不再访问数据库。
  */
 export const toSqlFullTextQueryTerms = async (query: string) => {
-  assertSqlFullText(query);
+  assertSqlFullTextQuery(query);
   return [...new Set(await jiebaSearchTokens({ text: query }))];
 };
 

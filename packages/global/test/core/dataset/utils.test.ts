@@ -17,7 +17,8 @@ import {
   isMediaCollectionType,
   parseDatasetDataMediaMeta,
   predictDataLimitLength,
-  resolveQuoteMediaType
+  resolveQuoteMediaType,
+  utf8ByteLength
 } from '@fastgpt/global/core/dataset/utils';
 import {
   DatasetCollectionTagTypeEnum,
@@ -554,5 +555,13 @@ describe('dataset external plugin metadata', () => {
       'getDocument',
       UNKNOWN_ENUM_VALUE
     ]);
+  });
+});
+
+describe('utf8ByteLength', () => {
+  it('matches Buffer.byteLength across ASCII, multi-byte UTF-8, surrogate pairs, and lone surrogates', () => {
+    for (const sample of ['', 'abc', 'café', '中文', '🦆', '\ud800', '\ud800a', '\udc00']) {
+      expect(utf8ByteLength(sample)).toBe(Buffer.byteLength(sample, 'utf8'));
+    }
   });
 });

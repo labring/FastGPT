@@ -84,6 +84,9 @@ describe('legacy searchTest HTTP boundary', () => {
   it.each([
     { datasetId: id },
     { datasetId: id, text: '   ' },
+    { datasetId: id, text: 'hello\0world' },
+    { datasetId: id, text: 'hello\0world', queryImageUrls: ['temp/team/image.png'] },
+    { datasetId: id, text: 'a'.repeat(1024 * 1024 + 1) },
     { datasetId: 'invalid', text: 'q' },
     { datasetId: id, queryImageUrls: Array(11).fill('image') }
   ])('rejects invalid input before authentication and search', async (body) => {

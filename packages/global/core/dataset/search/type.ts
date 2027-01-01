@@ -138,10 +138,17 @@ const ModelIdSchema = z
   .trim()
   .min(1)
   .meta({ description: '模型 ID；省略时使用有权调用的默认模型', example: 'model-identifier' });
-const QueryTextSchema = z.string().trim().max(10000).meta({
-  description: '查询文本，trim 后最多 10000 字符；与图片至少提供一项',
-  example: '如何创建知识库？'
-});
+export const DatasetSearchQueryTextSchema = z
+  .string()
+  .trim()
+  .max(10000)
+  .refine((text) => !text.includes('\0'), {
+    message: 'Query text cannot contain null characters'
+  })
+  .meta({
+    description: '查询文本，trim 后最多 10000 字符；与图片至少提供一项',
+    example: '如何创建知识库？'
+  });
 const QueryImageKeysSchema = z
   .array(z.string().min(1))
   .max(10)
@@ -183,12 +190,12 @@ export const DatasetSearchParamsSchema = z.object({
     // 两种输入分支同时表达运行时约束与文档必填关系，纯文本和纯图片均保留默认补齐。
     .union([
       z.strictObject({
-        text: QueryTextSchema.min(1).meta(QueryTextSchema.meta() ?? {}),
+        text: DatasetSearchQueryTextSchema.min(1).meta(DatasetSearchQueryTextSchema.meta() ?? {}),
         imageKeys: QueryImageKeysSchema.default([])
       }),
       z.strictObject({
         imageKeys: QueryImageKeysSchema.min(1).meta(QueryImageKeysSchema.meta() ?? {}),
-        text: QueryTextSchema.default('')
+        text: DatasetSearchQueryTextSchema.default('')
       })
     ])
     .meta({ description: '搜索内容', example: { text: '如何创建知识库？' } }),

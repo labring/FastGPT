@@ -189,8 +189,8 @@ export const predictDataLimitLength = (mode: TrainingModeEnum, data: { length: n
 
 export const isDatasetFileObjectKey = (url: string) => /^(temp|chat|dataset)\//i.test(url);
 
-/** 无额外 Buffer 分配地计算字符串 UTF-8 字节长度（Node 与浏览器通用）。 */
-const utf8ByteLength = (str: string): number => {
+/** 无额外 Buffer 分配地计算字符串 UTF-8 字节长度（Node 与浏览器通用，与 Buffer.byteLength 一致）。 */
+export const utf8ByteLength = (str: string): number => {
   let bytes = 0;
   for (let i = 0; i < str.length; i += 1) {
     const code = str.charCodeAt(i);
@@ -198,10 +198,16 @@ const utf8ByteLength = (str: string): number => {
       bytes += 1;
     } else if (code <= 0x7ff) {
       bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      // UTF-16 代理对对应 4 字节 UTF-8
-      bytes += 4;
-      i += 1;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // UTF-16 代理对对应 4 字节 UTF-8
+        bytes += 4;
+        i += 1;
+      } else {
+        // 孤立高代理按 U+FFFD 计 3 字节
+        bytes += 3;
+      }
     } else {
       bytes += 3;
     }

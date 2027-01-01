@@ -1,7 +1,8 @@
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { SQL_FULL_TEXT_MAX_BYTES } from '@fastgpt/global/core/dataset/fullText/constants';
 import type { SqlFullTextTokenRow } from './type';
 import type { FullTextSearchProps } from '../type';
 
-export const SQL_FULL_TEXT_MAX_BYTES = 1024 * 1024;
 /** 搜索模式分词会输出重叠子词与空格分隔符；词串单独给定 16 MiB 安全上界（兼容 MEDIUMTEXT/LONGTEXT 与 TEXT），避免合法 < 1 MiB 原文切词膨胀后误触原文上限。 */
 export const SQL_FULL_TEXT_MAX_TOKEN_BYTES = 16 * 1024 * 1024;
 
@@ -22,6 +23,16 @@ export class SqlFullTextDataError extends Error {
   }
 }
 
+/** 识别跨构建产物的全文数据契约错误，供控制层跳过确定性失败重试。 */
+export const isSqlFullTextDataError = (
+  error: unknown
+): error is SqlFullTextDataError | { name: 'SqlFullTextDataError' } =>
+  error instanceof SqlFullTextDataError ||
+  (typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'SqlFullTextDataError');
+
 /** 校验 SQL 向量主键为合法的正有符号 64 位整数。 */
 export const assertSqlFullTextVectorId = (vectorId: string) => {
   if (!/^[1-9]\d*$/.test(vectorId) || BigInt(vectorId) > 9223372036854775807n) {
@@ -38,10 +49,20 @@ export const normalizeSqlFullTextScope = (props: FullTextSearchProps): FullTextS
   filterCollectionIdList: props.filterCollectionIdList?.map(String)
 });
 
+const isInvalidSqlFullTextInput = (text: string) =>
+  Buffer.byteLength(text, 'utf8') > SQL_FULL_TEXT_MAX_BYTES || text.includes('\0');
+
 /** 业务原文统一输入契约：超过 1 MiB 或含空字符时报告失败，禁止静默截断。 */
 export const assertSqlFullText = (text: string) => {
-  if (Buffer.byteLength(text, 'utf8') > SQL_FULL_TEXT_MAX_BYTES || text.includes('\0')) {
+  if (isInvalidSqlFullTextInput(text)) {
     throw new SqlFullTextDataError('Full-text input exceeds 1 MiB or contains a null character');
+  }
+};
+
+/** 检索查询输入契约：超过 1 MiB 或含空字符时抛出 UserConfigError（HTTP 400），避免误报 500。 */
+export const assertSqlFullTextQuery = (query: string) => {
+  if (isInvalidSqlFullTextInput(query)) {
+    throw new UserConfigError('Full-text query exceeds 1 MiB or contains a null character');
   }
 };
 

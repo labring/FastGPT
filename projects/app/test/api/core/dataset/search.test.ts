@@ -129,6 +129,10 @@ describe('structured knowledge search HTTP boundary', () => {
     { scope: { datasetIds: [id] }, query: { text: ' ' } },
     ...[undefined, ['temp/team/search-image.png']].map((imageKeys) => ({
       scope: { datasetIds: [id] },
+      query: { text: 'q\0a', imageKeys }
+    })),
+    ...[undefined, ['temp/team/search-image.png']].map((imageKeys) => ({
+      scope: { datasetIds: [id] },
       query: { text: 'q'.repeat(10001), imageKeys }
     })),
     { scope: { datasetIds: [id] }, query: { text: 'q' }, usageScene: 'custom-name' },
