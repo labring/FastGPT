@@ -121,7 +121,8 @@ const TeamSubscriptionMongoSchema = new Schema<TeamSubscriptionMongoDoc>(
 
 /**
  * 团队订阅 MongoDB 纯声明式集合定义（零导入副作用）：
- * 原位冻结存量 5 个索引（含 `type: 'standard'` 部分唯一索引），保证旧库零漂移升级。
+ * 原位保留存量 5 个冻结索引（含 `type: 'standard'` 部分唯一索引），并增量补建 ESR 复合索引
+ * `fg_tsub_type_lvl_exp_v1`，保证旧库零漂移原地升级。
  */
 export const teamSubscriptionMongoCollection = defineMongoCollection<TeamSubscriptionMongoDoc>({
   name: TeamSubscriptionCollectionName,
@@ -140,9 +141,14 @@ export const teamSubscriptionMongoCollection = defineMongoCollection<TeamSubscri
     {
       key: { teamId: 1, type: 1, expiredTime: -1 }
     },
-    // timer task. Get standard plan; Get free plan; Clear expired extra plan
+    // timer task. Get extraPoints / expiring-soon plans by (type, expiredTime)
     {
       key: { type: 1, expiredTime: -1, currentSubLevel: 1 }
+    },
+    // ESR index for standard plan expiration scans/deletes filtered by currentSubLevel (avoids scanning expired free plans)
+    {
+      key: { type: 1, currentSubLevel: 1, expiredTime: -1 },
+      options: { name: 'fg_tsub_type_lvl_exp_v1' }
     },
     // Unique standard plan per (teamId, currentSubLevel)
     {

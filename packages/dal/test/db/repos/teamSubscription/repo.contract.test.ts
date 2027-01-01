@@ -2655,12 +2655,13 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
         client: harness.client,
         collection: teamSubscriptionMongoCollection,
         legacyIndexes: legacyTeamSubscriptionIndexes,
-        expectedCreatedIndexNames: []
+        expectedCreatedIndexNames: ['fg_tsub_type_lvl_exp_v1']
       });
 
       expect(liveIndexes.map((idx) => idx.name).sort()).toEqual([
         '_id_',
         'expiredTime_-1_currentSubLevel_1',
+        'fg_tsub_type_lvl_exp_v1',
         'startTime_-1__id_-1',
         'teamId_1_type_1_currentSubLevel_1',
         'teamId_1_type_1_expiredTime_-1',
@@ -2793,9 +2794,11 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
             maxExpiredTime: future
           })
       });
-      expect(freeExpireExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1')).toBe(
-        true
-      );
+      expect(
+        freeExpireExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1') ||
+          freeExpireExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify(freeExpireExplain.explain.stages)
+      ).toBe(true);
       expect(freeExpireExplain.explain.hasCollscan).toBe(false);
 
       const deductExplain = await captureAndExplainMongoQuery({
@@ -2839,6 +2842,7 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       expect(resetOk).toBe(true);
       expect(
         resetExplain.explain.usesIndex('_id_') ||
+          resetExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1') ||
           resetExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1') ||
           resetExplain.explain.hasStage('IDHACK'),
         JSON.stringify(resetExplain.explain.stages)
@@ -2856,6 +2860,406 @@ describe('TeamSubscriptionRepository Mongo-specific upgrade, IXSCAN explain, hyb
       const aggregateExplain = inspectMongoExplainResult(rawAggregateExplain);
       expect(aggregateExplain.usesIndex('expiredTime_-1_currentSubLevel_1')).toBe(true);
       expect(aggregateExplain.hasCollscan).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('uses fg_tsub_type_lvl_exp_v1 for expired standard scans and deletes without scanning expired free plans', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [teamSubscriptionMongoCollection]
+    });
+    try {
+      const repo = injectRepo(TeamSubscriptionRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        TeamSubscriptionMongoDoc,
+        Model<TeamSubscriptionMongoDoc>
+      >(teamSubscriptionMongoCollection);
+      const now = Date.now();
+      const cutoff = new Date(now);
+      const past = new Date(now - 24 * 3600 * 1000);
+      const future = new Date(now + 15 * 24 * 3600 * 1000);
+      const paidLevels = [
+        StandardSubLevelEnum.experience,
+        StandardSubLevelEnum.team,
+        StandardSubLevelEnum.enterprise,
+        StandardSubLevelEnum.custom,
+        StandardSubLevelEnum.basic,
+        StandardSubLevelEnum.advanced
+      ] as const;
+
+      const noiseDocs: Record<string, unknown>[] = [];
+      // 250 条历史滞留的已过期免费标准套餐（模拟线上沉睡免费团队）
+      for (let i = 0; i < 250; i += 1) {
+        noiseDocs.push({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime: new Date(now - 45 * 24 * 3600 * 1000),
+          expiredTime: new Date(now - (i + 1) * 3600 * 1000),
+          totalPoints: 100,
+          surplusPoints: 100
+        });
+      }
+      // 40 条未过期免费与付费标准套餐、40 条未过期积分包（防止扫描未过期索引键）
+      for (let i = 0; i < 40; i += 1) {
+        noiseDocs.push({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          startTime: past,
+          expiredTime: new Date(now + (i + 1) * 3600 * 1000),
+          totalPoints: 100,
+          surplusPoints: 100
+        });
+        noiseDocs.push({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: paidLevels[i % paidLevels.length],
+          startTime: past,
+          expiredTime: new Date(now + (i + 1) * 3600 * 1000),
+          totalPoints: 1000,
+          surplusPoints: 500
+        });
+        noiseDocs.push({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.extraPoints,
+          startTime: past,
+          expiredTime: new Date(now + (i + 1) * 3600 * 1000),
+          totalPoints: 500,
+          surplusPoints: 250
+        });
+      }
+      // 2 条已过期付费标准套餐 + 2 条已过期额外积分包（真实目标命中行）
+      const expiredBasicId = createEntityId();
+      const expiredAdvancedId = createEntityId();
+      const expiredExtraId1 = createEntityId();
+      const expiredExtraId2 = createEntityId();
+      noiseDocs.push(
+        {
+          _id: new Types.ObjectId(expiredBasicId),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.basic,
+          startTime: new Date(now - 31 * 24 * 3600 * 1000),
+          expiredTime: new Date(now - 2 * 3600 * 1000),
+          totalPoints: 1000,
+          surplusPoints: 200
+        },
+        {
+          _id: new Types.ObjectId(expiredAdvancedId),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.advanced,
+          startTime: new Date(now - 31 * 24 * 3600 * 1000),
+          expiredTime: new Date(now - 3 * 3600 * 1000),
+          totalPoints: 2000,
+          surplusPoints: 400
+        },
+        {
+          _id: new Types.ObjectId(expiredExtraId1),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 31 * 24 * 3600 * 1000),
+          expiredTime: new Date(now - 2 * 3600 * 1000),
+          totalPoints: 500,
+          surplusPoints: 100
+        },
+        {
+          _id: new Types.ObjectId(expiredExtraId2),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.extraPoints,
+          startTime: new Date(now - 31 * 24 * 3600 * 1000),
+          expiredTime: new Date(now - 4 * 3600 * 1000),
+          totalPoints: 500,
+          surplusPoints: 50
+        }
+      );
+      await model.collection.insertMany(noiseDocs);
+
+      // 1. listExpiredForTrack（含 6 个付费等级）：standard 分支命中 fg_tsub_type_lvl_exp_v1，
+      //    extraPoints 分支继续命中 type_1_expiredTime_-1_currentSubLevel_1，不扫描 250 条历史过期 free 键
+      let trackedRows: Awaited<ReturnType<typeof repo.listExpiredForTrack>> = [];
+      const trackExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          trackedRows = await repo.listExpiredForTrack({
+            before: cutoff,
+            standardLevels: paidLevels
+          });
+        }
+      });
+      expect(trackedRows.map((row) => row._id).sort()).toEqual(
+        [expiredBasicId, expiredAdvancedId, expiredExtraId1, expiredExtraId2].sort()
+      );
+      expect(
+        trackExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1'),
+        JSON.stringify({
+          stages: trackExplain.explain.stages,
+          stats: trackExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(
+        trackExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify({
+          stages: trackExplain.explain.stages,
+          stats: trackExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(trackExplain.explain.hasCollscan).toBe(false);
+      expect(trackExplain.explain.explain.executionStats.nReturned).toBe(4);
+      expect(trackExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(20);
+
+      // 1b. listExpiredForTrack（standardLevels 为空）：仅走 extraPoints 分支命中原索引
+      let extraOnlyRows: Awaited<ReturnType<typeof repo.listExpiredForTrack>> = [];
+      const extraOnlyExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          extraOnlyRows = await repo.listExpiredForTrack({
+            before: cutoff,
+            standardLevels: []
+          });
+        }
+      });
+      expect(extraOnlyRows.map((row) => row._id).sort()).toEqual(
+        [expiredExtraId1, expiredExtraId2].sort()
+      );
+      expect(
+        extraOnlyExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify({
+          stages: extraOnlyExplain.explain.stages,
+          stats: extraOnlyExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(extraOnlyExplain.explain.hasCollscan).toBe(false);
+      expect(extraOnlyExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(10);
+
+      // 2. listExpiredNonFreeStandardPlans：避开 250 条历史过期 free 键扫描
+      let expiredNonFreeRows: Awaited<ReturnType<typeof repo.listExpiredNonFreeStandardPlans>> = [];
+      const expiredNonFreeExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          expiredNonFreeRows = await repo.listExpiredNonFreeStandardPlans({
+            before: cutoff
+          });
+        }
+      });
+      expect(expiredNonFreeRows.map((row) => row._id).sort()).toEqual(
+        [expiredBasicId, expiredAdvancedId].sort()
+      );
+      expect(
+        expiredNonFreeExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1'),
+        JSON.stringify({
+          stages: expiredNonFreeExplain.explain.stages,
+          stats: expiredNonFreeExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(expiredNonFreeExplain.explain.hasCollscan).toBe(false);
+      expect(expiredNonFreeExplain.explain.explain.executionStats.nReturned).toBe(2);
+      expect(expiredNonFreeExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(
+        60
+      );
+
+      // 3. deleteExpiredStandardByLevels：在回滚事务内捕获真实删除过滤，对仍存续的 2 条目标行执行 explain
+      let rolledBackDeletedPaid = 0;
+      const deleteStandardExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: async () => {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                rolledBackDeletedPaid = await repo.deleteExpiredStandardByLevels({
+                  levels: paidLevels,
+                  before: cutoff,
+                  tx
+                });
+                throw new Error('rollback explain capture');
+              },
+              { repos: [TeamSubscriptionRepoToken] }
+            )
+          ).rejects.toThrow('rollback explain capture');
+        }
+      });
+      expect(rolledBackDeletedPaid).toBe(2);
+      expect(
+        deleteStandardExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1'),
+        JSON.stringify({
+          stages: deleteStandardExplain.explain.stages,
+          stats: deleteStandardExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(deleteStandardExplain.explain.hasCollscan).toBe(false);
+      expect(deleteStandardExplain.explain.explain.executionStats.nReturned).toBe(2);
+      expect(deleteStandardExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(
+        20
+      );
+
+      // 4. listFreePlansExpiringBetween：窗口内含大量付费套餐噪声，仅扫免费套餐键
+      const freeWindowStart = new Date(now + 10 * 24 * 3600 * 1000);
+      const freeWindowEnd = new Date(now + 20 * 24 * 3600 * 1000);
+      const windowNoise: Record<string, unknown>[] = [];
+      for (let i = 0; i < 120; i += 1) {
+        windowNoise.push({
+          _id: new Types.ObjectId(),
+          teamId: new Types.ObjectId(),
+          type: SubTypeEnum.standard,
+          currentSubLevel: paidLevels[i % paidLevels.length],
+          startTime: past,
+          expiredTime: new Date(freeWindowStart.getTime() + (i + 1) * 60 * 1000),
+          totalPoints: 1000,
+          surplusPoints: 500
+        });
+      }
+      const targetFreeId = createEntityId();
+      windowNoise.push({
+        _id: new Types.ObjectId(targetFreeId),
+        teamId: new Types.ObjectId(),
+        type: SubTypeEnum.standard,
+        currentSubLevel: StandardSubLevelEnum.free,
+        startTime: past,
+        expiredTime: future,
+        totalPoints: 100,
+        surplusPoints: 50
+      });
+      await model.collection.insertMany(windowNoise);
+
+      let freeWindowRows: Awaited<ReturnType<typeof repo.listFreePlansExpiringBetween>> = [];
+      const freeWindowExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          freeWindowRows = await repo.listFreePlansExpiringBetween({
+            minExpiredTime: freeWindowStart,
+            maxExpiredTime: freeWindowEnd
+          });
+        }
+      });
+      expect(freeWindowRows.map((row) => row._id)).toEqual([targetFreeId]);
+      expect(
+        freeWindowExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1'),
+        JSON.stringify({
+          stages: freeWindowExplain.explain.stages,
+          stats: freeWindowExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(freeWindowExplain.explain.hasCollscan).toBe(false);
+      expect(freeWindowExplain.explain.explain.executionStats.nReturned).toBe(1);
+      expect(freeWindowExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(10);
+
+      // 5. deleteExpiredByTypes：仍命中 type_1_expiredTime_-1_currentSubLevel_1，不扫描未过期积分包或过期免费套餐
+      let rolledBackDeletedExtra = 0;
+      const deleteExtraExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: async () => {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                rolledBackDeletedExtra = await repo.deleteExpiredByTypes({
+                  types: [SubTypeEnum.extraPoints],
+                  before: cutoff,
+                  tx
+                });
+                throw new Error('rollback explain capture');
+              },
+              { repos: [TeamSubscriptionRepoToken] }
+            )
+          ).rejects.toThrow('rollback explain capture');
+        }
+      });
+      expect(rolledBackDeletedExtra).toBe(2);
+      expect(
+        deleteExtraExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify({
+          stages: deleteExtraExplain.explain.stages,
+          stats: deleteExtraExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(deleteExtraExplain.explain.hasCollscan).toBe(false);
+      expect(deleteExtraExplain.explain.explain.executionStats.nReturned).toBe(2);
+      expect(deleteExtraExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(10);
+
+      // 5b. listExpiringSoon：仍按时间窗口命中原索引，不回扫 250 条历史过期免费套餐
+      const expiringSoonExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          const rows = await repo.listExpiringSoon({
+            startTime: new Date(now + 1),
+            endTime: new Date(now + 2 * 3600 * 1000)
+          });
+          expect(rows.length).toBeGreaterThan(0);
+        }
+      });
+      expect(
+        expiringSoonExplain.explain.usesIndex('expiredTime_-1_currentSubLevel_1') ||
+          expiringSoonExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify({
+          stages: expiringSoonExplain.explain.stages,
+          stats: expiringSoonExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(expiringSoonExplain.explain.hasCollscan).toBe(false);
+      expect(expiringSoonExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(20);
+
+      // 6. 实际清理全部已过期付费与积分包后，仅剩 250 条历史过期免费套餐，常规空跑定时扫描仍命中 ESR 索引且零免费键扫描
+      expect(
+        await repo.deleteExpiredStandardByLevels({
+          levels: paidLevels,
+          before: cutoff
+        })
+      ).toBe(2);
+      expect(
+        await repo.deleteExpiredByTypes({
+          types: [SubTypeEnum.extraPoints],
+          before: cutoff
+        })
+      ).toBe(2);
+      expect(
+        await model.countDocuments({
+          type: SubTypeEnum.standard,
+          currentSubLevel: StandardSubLevelEnum.free,
+          expiredTime: { $lte: cutoff }
+        })
+      ).toBe(250);
+
+      let emptyTrackRows: Awaited<ReturnType<typeof repo.listExpiredForTrack>> = [];
+      const emptyTrackExplain = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          emptyTrackRows = await repo.listExpiredForTrack({
+            before: cutoff,
+            standardLevels: paidLevels
+          });
+        }
+      });
+      expect(emptyTrackRows).toEqual([]);
+      expect(
+        emptyTrackExplain.explain.usesIndex('fg_tsub_type_lvl_exp_v1'),
+        JSON.stringify({
+          stages: emptyTrackExplain.explain.stages,
+          stats: emptyTrackExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(
+        emptyTrackExplain.explain.usesIndex('type_1_expiredTime_-1_currentSubLevel_1'),
+        JSON.stringify({
+          stages: emptyTrackExplain.explain.stages,
+          stats: emptyTrackExplain.explain.explain.executionStats
+        })
+      ).toBe(true);
+      expect(emptyTrackExplain.explain.hasCollscan).toBe(false);
+      expect(emptyTrackExplain.explain.explain.executionStats.nReturned).toBe(0);
+      expect(emptyTrackExplain.explain.explain.executionStats.totalKeysExamined).toBeLessThan(20);
     } finally {
       await harness.close();
     }
