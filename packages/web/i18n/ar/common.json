@@ -158,6 +158,7 @@
   "code_error.app_error.parent_folder_type_mismatch": "عدم تطابق نوع المجلد الأب: يمكن وضع التطبيقات في مجلدات التطبيقات فقط، ويمكن وضع الأدوات في مجلدات الأدوات فقط",
   "code_error.app_error.un_auth_app": "غير مصرّح لك بتشغيل هذا التطبيق",
   "code_error.chat_error.chat_generating": "ما زالت هذه المحادثة قيد الإنشاء. يرجى الانتظار حتى تنتهي قبل إرسال طلب آخر.",
+  "code_error.chat_error.chat_item_not_found": "رسالة المحادثة غير موجودة",
   "code_error.chat_error.personal_key_custom_uid": "لا يمكن استخدام المعلمة customUid مع مفتاح API شخصي. استخدم مفتاح API خاصًا بالتطبيق.",
   "code_error.chat_error.un_auth": "ليست لديك صلاحية تعديل سجل المحادثة هذا",
   "code_error.error_code.400": "فشل الطلب",

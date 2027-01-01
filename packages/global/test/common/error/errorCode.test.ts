@@ -122,6 +122,7 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
     [UserErrEnum.unAuthSso, 503003, 401],
     [UserErrEnum.verifiedAccountMismatch, 503017, 403],
     [ChatErrEnum.chatIsGenerating, 504001, 409],
+    [ChatErrEnum.chatItemNotFound, 504006, 404],
     [DatasetErrEnum.dataNotIndexed, 501016, 409],
     [EnterpriseAuthErrEnum.taskExpired, 500042, 410],
     [CouponErrEnum.invalid, 512000, 400],

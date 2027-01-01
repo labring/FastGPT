@@ -7,6 +7,7 @@ import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { ChatRepoToken } from '@fastgpt/dal/db/repos/chat/repo';
 import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -65,7 +66,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
         tx
       });
       if (!chatItem) {
-        return Promise.reject('Chat item not found');
+        return Promise.reject(ChatErrEnum.chatItemNotFound);
       }
 
       // Update ChatItem feedback

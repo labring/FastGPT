@@ -158,6 +158,7 @@
   "code_error.app_error.parent_folder_type_mismatch": "父資料夾類型不相符：一般應用程式只能放在應用程式資料夾中，工具只能放在工具資料夾中",
   "code_error.app_error.un_auth_app": "無權操作此應用程式",
   "code_error.chat_error.chat_generating": "目前對話仍在生成中，請等待完成後再發起新的請求",
+  "code_error.chat_error.chat_item_not_found": "對話訊息不存在",
   "code_error.chat_error.personal_key_custom_uid": "個人 API Key 無法使用 customUid 參數，請改用應用 API Key。",
   "code_error.chat_error.un_auth": "沒有權限操作此對話記錄",
   "code_error.error_code.400": "請求失敗",

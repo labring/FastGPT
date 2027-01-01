@@ -158,6 +158,7 @@
   "code_error.app_error.parent_folder_type_mismatch": "Parent folder type mismatch: apps can only be placed in app folders, tools can only be placed in tool folders",
   "code_error.app_error.un_auth_app": "Unauthorized to Operate This App",
   "code_error.chat_error.chat_generating": "This chat is still generating. Please wait until it finishes before sending another request.",
+  "code_error.chat_error.chat_item_not_found": "Chat message not found",
   "code_error.chat_error.personal_key_custom_uid": "Personal API keys cannot use the customUid parameter. Use an app API key instead.",
   "code_error.chat_error.un_auth": "You do not have permission to modify this Chat record",
   "code_error.error_code.400": "Request Failed",

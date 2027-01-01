@@ -4,6 +4,8 @@ import {
   type UpdateUserFeedbackResponseType
 } from '@fastgpt/global/openapi/core/chat/feedback/api';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { FASTGPT_LANGUAGE_HEADER } from '@fastgpt/global/common/system/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -27,6 +29,7 @@ import {
   updateOneAppChatLogDoc
 } from '@test/utils/appChatLogFixture';
 import { getUser } from '@test/datas/users';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { Call } from '@test/utils/request';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -682,7 +685,7 @@ describe('updateUserFeedback api test', () => {
     expect(res.error).toBeDefined();
   });
 
-  it('should fail when chat item does not exist', async () => {
+  it('should reject with chatItemNotFound when chat item does not exist', async () => {
     const res = await Call<
       UpdateUserFeedbackBodyType,
       Record<string, never>,
@@ -698,7 +701,153 @@ describe('updateUserFeedback api test', () => {
     });
 
     expect(res.code).toBe(500);
-    expect(res.error).toBeDefined();
+    expect(res.error).toBe(ChatErrEnum.chatItemNotFound);
+
+    const chatLog = await findOneAppChatLogDoc({
+      teamId: testUser.teamId,
+      appId,
+      chatId
+    });
+    expect(chatLog?.goodFeedbackCount).toBe(0);
+    expect(chatLog?.badFeedbackCount).toBe(0);
+  });
+
+  it('should reject with chatItemNotFound when dataId only belongs to a Human message', async () => {
+    const humanOnlyDataId = getNanoid();
+    await insertChatItemDoc({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId,
+      dataId: humanOnlyDataId,
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'Human only question' } }]
+    });
+
+    const res = await Call<
+      UpdateUserFeedbackBodyType,
+      Record<string, never>,
+      UpdateUserFeedbackResponseType
+    >(handler, {
+      auth: testUser,
+      body: {
+        appId,
+        chatId,
+        dataId: humanOnlyDataId,
+        userGoodFeedback: 'Great!'
+      }
+    });
+
+    expect(res.code).toBe(500);
+    expect(res.error).toBe(ChatErrEnum.chatItemNotFound);
+
+    const humanItem = await findOneChatItemDoc({
+      appId,
+      chatId,
+      dataId: humanOnlyDataId,
+      obj: ChatRoleEnum.Human
+    });
+    expect(humanItem?.userGoodFeedback).toBeUndefined();
+
+    const chatLog = await findOneAppChatLogDoc({
+      teamId: testUser.teamId,
+      appId,
+      chatId
+    });
+    expect(chatLog?.goodFeedbackCount).toBe(0);
+    expect(chatLog?.badFeedbackCount).toBe(0);
+  });
+
+  it('returns HTTP 404 without System unexpected error through the real NextAPI entry when chat item is missing or Human-only', async () => {
+    const humanOnlyDataId = getNanoid();
+    await insertChatItemDoc({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      userId: testUser.userId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId,
+      chatId,
+      dataId: humanOnlyDataId,
+      obj: ChatRoleEnum.Human,
+      value: [{ type: 'text', text: { content: 'Human only question' } }]
+    });
+
+    const httpErrorLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn()
+    };
+    const noopLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn()
+    };
+
+    try {
+      vi.resetModules();
+      vi.doUnmock('@fastgpt/service/common/http/entry');
+      vi.doUnmock('@fastgpt/service/common/response');
+      vi.doMock('@fastgpt/service/common/logger', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+        return {
+          ...actual,
+          getLogger: vi.fn((category) =>
+            category === actual.LogCategories.HTTP.ERROR ? httpErrorLogger : noopLogger
+          )
+        };
+      });
+
+      const { default: realHandler } =
+        await import('@/pages/api/core/chat/feedback/updateUserFeedback');
+
+      for (const target of [
+        { dataId: 'non-existent-id', locale: 'en', expectedMessage: 'Chat message not found' },
+        { dataId: humanOnlyDataId, locale: 'zh-CN', expectedMessage: '对话消息不存在' }
+      ] as const) {
+        httpErrorLogger.info.mockClear();
+        httpErrorLogger.error.mockClear();
+
+        const { req, res } = createNextHttpContext({
+          method: 'POST',
+          url: '/api/core/chat/feedback/updateUserFeedback',
+          headers: { [FASTGPT_LANGUAGE_HEADER]: target.locale },
+          body: {
+            appId,
+            chatId,
+            dataId: target.dataId,
+            userGoodFeedback: 'Great!'
+          }
+        });
+
+        await realHandler(Object.assign(req, { auth: testUser }), res);
+
+        expect(res.statusCode).toBe(404);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            code: 504006,
+            statusText: ChatErrEnum.chatItemNotFound,
+            message: target.expectedMessage,
+            data: null
+          })
+        );
+        expect(httpErrorLogger.info).toHaveBeenCalledWith(
+          'API response error',
+          expect.objectContaining({
+            url: '/api/core/chat/feedback/updateUserFeedback',
+            code: 504006,
+            statusText: ChatErrEnum.chatItemNotFound
+          })
+        );
+        expect(httpErrorLogger.error).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.doUnmock('@fastgpt/service/common/logger');
+      vi.resetModules();
+    }
   });
 
   it('should fail when user does not have permission', async () => {
