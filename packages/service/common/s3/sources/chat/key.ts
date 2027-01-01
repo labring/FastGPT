@@ -4,6 +4,10 @@ import { encodeS3ObjectKey } from '../../keySanitizer';
 import { ChatSourceTypeSchema } from '@fastgpt/global/core/chat/schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
+/** 生成聊天文件预览链接请求级缓存键，按 `(key, filename)` 区分同一对象的不同展示名。 */
+export const getChatPreviewUrlCacheKey = (key: string, filename?: string) =>
+  `${key}\0${filename ?? ''}`;
+
 export type ParsedChatFileS3Key = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;

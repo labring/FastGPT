@@ -418,4 +418,78 @@ describe('S3ChatSource.createGetChatFileURL', () => {
       global.chatBucket = originalChatBucket;
     }
   });
+
+  it('bounds concurrent S3 metadata reads in createChatFilePreviewUrlGetter.preload while preserving expired isolation and single batch signing', async () => {
+    const source = new S3ChatSource();
+    const totalKeys = 25;
+    const keys = Array.from(
+      { length: totalKeys },
+      (_, index) => `chat/app/app-1/user-1/chat-1/file/${String(index + 1).padStart(32, '0')}.pdf`
+    );
+    const missingKey = keys[12]!;
+    const transientErrorKey = keys[18]!;
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const getFileMetadata = vi.fn<InstanceType<typeof S3ChatSource>['getFileMetadata']>(
+      async (key) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          if (key === missingKey) {
+            throw CommonErrEnum.fileNotFound;
+          }
+          if (key === transientErrorKey) {
+            throw new Error('temporary s3 timeout');
+          }
+          return {
+            filename: `origin-${key.slice(-8)}`,
+            extension: 'pdf',
+            contentType: 'application/pdf',
+            contentLength: 100
+          };
+        } finally {
+          inFlight -= 1;
+        }
+      }
+    );
+    const createExternalUrls = vi
+      .spyOn(source, 'createExternalUrls')
+      .mockImplementation(async (paramsList) =>
+        paramsList.map(({ key, filename }) => ({
+          bucket: source.bucketName,
+          key,
+          url: `https://files.test/${encodeURIComponent(filename ?? 'file')}?key=${encodeURIComponent(key)}`
+        }))
+      );
+    source.getFileMetadata = getFileMetadata;
+
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = source;
+    try {
+      const getter = createChatFilePreviewUrlGetter();
+      await getter.preload?.(keys.map((key, index) => ({ key, filename: `doc-${index}.pdf` })));
+
+      expect(getFileMetadata).toHaveBeenCalledTimes(totalKeys);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(10);
+      expect(createExternalUrls).toHaveBeenCalledTimes(1);
+      expect(createExternalUrls.mock.calls[0]?.[0]).toHaveLength(totalKeys - 1);
+      expect(createExternalUrls.mock.calls[0]?.[0].map((item) => item.key)).not.toContain(
+        missingKey
+      );
+
+      // 缺失对象被局部隔离，瞬态元数据异常降级继续签发，读取缓存不触发额外调用。
+      await expect(getter(missingKey, 'doc-12.pdf')).rejects.toMatchObject({
+        name: 'UserError',
+        message: ChatErrEnum.chatFileExpired
+      });
+      await expect(getter(transientErrorKey, 'doc-18.pdf')).resolves.toContain('doc-18.pdf');
+      expect(getFileMetadata).toHaveBeenCalledTimes(totalKeys);
+      expect(createExternalUrls).toHaveBeenCalledTimes(1);
+    } finally {
+      global.chatBucket = originalChatBucket;
+    }
+  });
 });

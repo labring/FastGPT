@@ -61,7 +61,6 @@ import {
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import {
   createS3DownloadAccessUrl,
-  createS3DownloadAccessUrls,
   createS3UploadAccessUrl,
   markS3MultipartUploadAborted,
   markS3MultipartUploadCompleteFailed,
@@ -70,6 +69,7 @@ import {
   retryS3MultipartUploadCompleting,
   verifyS3MultipartUploadSessionToken
 } from '../accessLink';
+import { createS3DownloadAccessUrls } from '../accessLink/downloadAlias/service';
 import { s3DownloadAliasService } from '../accessLink/downloadAlias/aliasService';
 import { resolveS3DownloadMimeFallbackExtension } from '../accessLink/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';

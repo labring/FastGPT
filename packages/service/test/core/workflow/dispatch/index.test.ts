@@ -7,10 +7,20 @@ import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopS
 import { WorkflowNodeResponseWriter } from '@fastgpt/service/core/chat/nodeResponseStorage';
 import { setAgentRuntimeStop, shouldWorkflowStop } from '@fastgpt/service/core/chat/stop';
 import {
+  ChatFileTypeEnum,
   ChatSourceTypeEnum,
   ChatRoleEnum,
   NO_RECORD_CHAT_ID
 } from '@fastgpt/global/core/chat/constants';
+import type {
+  ChatItemMiniType,
+  HistoricalChatItemType,
+  UserChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import * as chatS3SourceModule from '@fastgpt/service/common/s3/sources/chat';
+import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
 import {
   createTestWorkflowDispatch,
   createTestVariableContext
@@ -859,6 +869,283 @@ describe('dispatchWorkFlow explicit stop lifecycle', () => {
       await dispatchWorkFlow({ ...baseP, ...ov });
     }
     expect(seenGuards).toEqual([true, undefined, undefined, undefined]);
+  });
+
+  it('batches query, human history, and AI-only history preview URL signing across dispatchWorkFlow while deduplicating repeats and skipping unauthorized keys', async () => {
+    const [
+      { S3ChatSource, createChatFilePreviewUrlGetter: actualCreateChatFilePreviewUrlGetter },
+      { S3BaseBucket }
+    ] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/sources/chat')>(
+        '@fastgpt/service/common/s3/sources/chat'
+      ),
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      )
+    ]);
+
+    const keyPrefix = `chat/app/${chatSource.sourceId}/${chatSource.sourceId}/${params.chatId}/file`;
+    const queryKeys = [`${keyPrefix}/${'1'.repeat(32)}.pdf`, `${keyPrefix}/${'2'.repeat(32)}.pdf`];
+    const humanHistoryKeys = [
+      `${keyPrefix}/${'3'.repeat(32)}.pdf`,
+      `${keyPrefix}/${'4'.repeat(32)}.pdf`
+    ];
+    const aiOnlyKeys = [`${keyPrefix}/${'5'.repeat(32)}.pdf`, `${keyPrefix}/${'6'.repeat(32)}.pdf`];
+    const expiredKey = `${keyPrefix}/${'7'.repeat(32)}.pdf`;
+    const unauthorizedKey = `chat/app/${chatSource.sourceId}/${chatSource.sourceId}/other-chat/file/${'8'.repeat(32)}.pdf`;
+
+    const savedPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+
+    const notFoundError = Object.assign(new Error('NotFound'), {
+      name: 'NotFound',
+      $metadata: { httpStatusCode: 404 }
+    });
+    const privateBucket = global.s3BucketMap[S3Buckets.private];
+    const headSpy = vi
+      .spyOn(privateBucket.client, 'getObjectMetadata')
+      .mockImplementation(async ({ key }) => {
+        if (key === expiredKey) {
+          throw notFoundError;
+        }
+        return {
+          bucket: S3Buckets.private,
+          key,
+          contentLength: 64,
+          contentType: 'application/pdf',
+          metadata: { originFilename: encodeURIComponent(`origin-${key.slice(-8)}`) }
+        };
+      });
+    const findAliasSpy = vi.spyOn(s3DownloadAliasService, 'findByAliasKeysWithServerTime');
+    const createAliasManySpy = vi.spyOn(s3DownloadAliasService, 'createMany');
+
+    const chatSourceInstance = new S3ChatSource();
+    chatSourceInstance.getFileMetadata = S3BaseBucket.prototype.getFileMetadata.bind(privateBucket);
+    chatSourceInstance.createExternalUrl =
+      S3BaseBucket.prototype.createExternalUrl.bind(chatSourceInstance);
+    chatSourceInstance.createExternalUrls =
+      S3BaseBucket.prototype.createExternalUrls.bind(chatSourceInstance);
+    const originalChatBucket = global.chatBucket;
+    global.chatBucket = chatSourceInstance;
+    const getterSpy = vi
+      .spyOn(chatS3SourceModule, 'createChatFilePreviewUrlGetter')
+      .mockImplementation(actualCreateChatFilePreviewUrlGetter);
+
+    let observedQuery: UserChatItemValueItemType[] | undefined;
+    let observedHistories: ChatItemMiniType[] | undefined;
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.workflowStart).mockImplementationOnce(async (props) => {
+      observedQuery = props.query;
+      observedHistories = props.histories;
+      return {};
+    });
+
+    try {
+      const histories: HistoricalChatItemType[] = [
+        {
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'history-0.pdf',
+                key: humanHistoryKeys[0]!,
+                url: ''
+              }
+            },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'history-1.pdf',
+                key: humanHistoryKeys[1]!,
+                url: ''
+              }
+            },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'expired.pdf',
+                key: expiredKey,
+                url: ''
+              }
+            },
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'forbidden.pdf',
+                key: unauthorizedKey,
+                url: ''
+              }
+            }
+          ]
+        },
+        {
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              inputContext: {
+                content: [
+                  // 重复引用 query 与 human 历史中已签发的 key，应直接复用缓存不再查库
+                  {
+                    type: 'file_url',
+                    key: queryKeys[0]!,
+                    name: 'query-0.pdf',
+                    url: 'https://old/query-0',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: humanHistoryKeys[0]!,
+                    name: 'history-0.pdf',
+                    url: 'https://old/history-0',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: aiOnlyKeys[0]!,
+                    name: 'ai-0.pdf',
+                    url: 'https://old/ai-0',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: aiOnlyKeys[1]!,
+                    name: 'ai-1.pdf',
+                    url: 'https://old/ai-1',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  {
+                    type: 'file_url',
+                    key: unauthorizedKey,
+                    name: 'forbidden.pdf',
+                    url: 'https://old/forbidden',
+                    fileType: ChatFileTypeEnum.document
+                  },
+                  { type: 'text', text: 'done' }
+                ]
+              },
+              text: { content: 'answer' }
+            }
+          ]
+        }
+      ];
+
+      await dispatchWorkFlow({
+        ...createParams('v2'),
+        query: [
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'query-0.pdf',
+              key: queryKeys[0]!,
+              url: ''
+            }
+          },
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'query-1.pdf',
+              key: queryKeys[1]!,
+              url: ''
+            }
+          }
+        ],
+        histories
+      });
+
+      // 按阶段分组批量查询：query 2 个、Human 历史 2 个、AI 历史新增 2 个；重复引用与越权/过期文件不产生额外查库。
+      expect(findAliasSpy.mock.calls.map(([arg]) => arg.aliasKeys.length)).toEqual([2, 2, 2]);
+      expect(headSpy.mock.calls.map(([arg]) => arg.key)).not.toContain(unauthorizedKey);
+      expect(
+        createAliasManySpy.mock.calls.flatMap(([arg]) => arg.items.map((item) => item.objectKey))
+      ).toEqual([...queryKeys, ...humanHistoryKeys, ...aiOnlyKeys]);
+
+      const signedUrlPattern = expect.stringMatching(/^https:\/\/app\.example\.com\//);
+      expect(observedQuery).toEqual([
+        {
+          file: {
+            type: ChatFileTypeEnum.document,
+            name: 'query-0.pdf',
+            key: queryKeys[0]!,
+            url: signedUrlPattern
+          }
+        },
+        {
+          file: {
+            type: ChatFileTypeEnum.document,
+            name: 'query-1.pdf',
+            key: queryKeys[1]!,
+            url: signedUrlPattern
+          }
+        }
+      ]);
+
+      expect(observedHistories).toHaveLength(2);
+      const runtimeHuman = observedHistories?.[0];
+      const runtimeAi = observedHistories?.[1];
+      expect(runtimeHuman?.obj).toBe(ChatRoleEnum.Human);
+      if (runtimeHuman?.obj === ChatRoleEnum.Human) {
+        expect(runtimeHuman.value).toEqual([
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'history-0.pdf',
+              key: humanHistoryKeys[0]!,
+              url: signedUrlPattern
+            }
+          },
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'history-1.pdf',
+              key: humanHistoryKeys[1]!,
+              url: signedUrlPattern
+            }
+          }
+        ]);
+      }
+
+      expect(runtimeAi?.obj).toBe(ChatRoleEnum.AI);
+      if (runtimeAi?.obj === ChatRoleEnum.AI && runtimeHuman?.obj === ChatRoleEnum.Human) {
+        expect(runtimeAi.value[0]?.inputContext?.content).toEqual([
+          {
+            type: 'file_url',
+            key: queryKeys[0]!,
+            name: 'query-0.pdf',
+            url: observedQuery?.[0]?.file?.url,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: humanHistoryKeys[0]!,
+            name: 'history-0.pdf',
+            url: runtimeHuman.value[0]?.file?.url,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: aiOnlyKeys[0]!,
+            name: 'ai-0.pdf',
+            url: signedUrlPattern,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: aiOnlyKeys[1]!,
+            name: 'ai-1.pdf',
+            url: signedUrlPattern,
+            fileType: ChatFileTypeEnum.document
+          },
+          { type: 'text', text: 'done' }
+        ]);
+      }
+    } finally {
+      getTestInstanceConfig().site.publicUrl = savedPublicUrl;
+      getterSpy.mockRestore();
+      headSpy.mockRestore();
+      findAliasSpy.mockRestore();
+      createAliasManySpy.mockRestore();
+      global.chatBucket = originalChatBucket;
+    }
   });
 });
 

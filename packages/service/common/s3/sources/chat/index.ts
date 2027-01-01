@@ -24,7 +24,9 @@ import { createChatFileExpiredError } from '@fastgpt/global/core/chat/error';
 import { getLogger, LogCategories } from '../../../logger';
 import { s3AccessLinkService } from '../../accessLink/accessLinkService';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
+import { batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { isFileNotFoundError } from '../../utils/assert';
+import { getChatPreviewUrlCacheKey } from './key';
 
 const logger = getLogger(LogCategories.INFRA.S3);
 
@@ -421,7 +423,8 @@ export type S3ChatFilePreviewUrlGetter = ((key: string, filename?: string) => Pr
   preload?: (items: readonly ChatFilePreviewUrlTarget[]) => Promise<void>;
 };
 
-const getChatPreviewUrlCacheKey = (key: string, filename?: string) => `${key}\0${filename ?? ''}`;
+/** 批量预热聊天文件元数据时的最大并发数，避免大页历史消息扇出无界 HEAD 请求。 */
+const CHAT_FILE_METADATA_PRELOAD_CONCURRENCY = 10;
 
 export const createChatFilePreviewUrlGetter = (options?: {
   expiredHours?: number;
@@ -464,16 +467,21 @@ export const createChatFilePreviewUrlGetter = (options?: {
       const metadataByResolvedKey = new Map<string, ExternalChatFileMetadata>();
       const errorByKey = new Map<string, unknown>();
 
-      // 1. 并发按 key 核验存在性并读取元数据（复用 metadataByKey 缓存，单文件缺失局部隔离）。
-      await Promise.all(
-        uniqueKeys.map(async (key) => {
-          try {
-            metadataByResolvedKey.set(key, await getCachedMetadata(key));
-          } catch (error) {
-            errorByKey.set(key, error);
-          }
-        })
-      );
+      // 1. 限制并发按 key 核验存在性并读取元数据（复用 metadataByKey 缓存，单文件缺失局部隔离）。
+      const metadataResults = await batchRunSettled({
+        arr: uniqueKeys,
+        batchSize: CHAT_FILE_METADATA_PRELOAD_CONCURRENCY,
+        fn: (key) => getCachedMetadata(key)
+      });
+
+      uniqueKeys.forEach((key, index) => {
+        const result = metadataResults[index]!;
+        if (result.success) {
+          metadataByResolvedKey.set(key, result.data);
+        } else {
+          errorByKey.set(key, result.error);
+        }
+      });
 
       const resultMap = new Map<string, BatchResultEntry>();
       const validItems: Array<{

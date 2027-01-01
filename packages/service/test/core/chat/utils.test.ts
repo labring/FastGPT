@@ -949,27 +949,78 @@ describe('addPreviewUrlToChatItems', () => {
         createAliasManySpy.mock.calls[0]?.[0].items.map((item) => item.objectKey)
       ).not.toContain(expiredKey);
 
+      const nonEmptyUrl = expect.stringMatching(/\S/);
       const humanItem = refreshed[0];
       const aiItem = refreshed[1];
       if (humanItem.obj === ChatRoleEnum.Human) {
-        expect(humanItem.value[0]?.file?.url).toBeTruthy();
-        expect(humanItem.value[1]?.file?.url).toBeTruthy();
-        expect(humanItem.value[2]?.file).toBeUndefined();
+        expect(humanItem.value).toEqual([
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'f0.pdf',
+              key: keys[0]!,
+              url: nonEmptyUrl
+            }
+          },
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'f1.pdf',
+              key: keys[1]!,
+              url: nonEmptyUrl
+            }
+          },
+          { file: undefined }
+        ]);
       }
       if (aiItem.obj === ChatRoleEnum.AI) {
-        const inputContent = aiItem.value[0]?.inputContext?.content;
-        expect(Array.isArray(inputContent)).toBe(true);
-        if (Array.isArray(inputContent)) {
-          expect(inputContent).toHaveLength(5);
-          expect(inputContent.every((part) => !('key' in part) || part.key !== expiredKey)).toBe(
-            true
-          );
-        }
+        expect(aiItem.value[0]?.inputContext?.content).toEqual([
+          {
+            type: 'file_url',
+            key: keys[0]!,
+            name: 'f0.pdf',
+            url: nonEmptyUrl,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: keys[2]!,
+            name: 'f2.pdf',
+            url: nonEmptyUrl,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: keys[3]!,
+            name: 'f3.pdf',
+            url: nonEmptyUrl,
+            fileType: ChatFileTypeEnum.document
+          },
+          {
+            type: 'file_url',
+            key: keys[4]!,
+            name: 'f4.pdf',
+            url: nonEmptyUrl,
+            fileType: ChatFileTypeEnum.document
+          },
+          { type: 'text', text: 'summary' }
+        ]);
         const interactive = aiItem.value[0]?.interactive;
         if (interactive?.type === 'userInput') {
-          const uploaded = interactive.params.inputForm[0]?.value as Array<{ url?: string }>;
-          expect(uploaded).toHaveLength(2);
-          expect(uploaded.every((item) => Boolean(item.url))).toBe(true);
+          expect(interactive.params.inputForm[0]?.value).toEqual([
+            {
+              type: ChatFileTypeEnum.document,
+              name: 'f5.pdf',
+              key: keys[5]!,
+              url: nonEmptyUrl
+            },
+            {
+              type: ChatFileTypeEnum.document,
+              name: 'f6.pdf',
+              key: keys[6]!,
+              url: nonEmptyUrl
+            }
+          ]);
         }
       }
 
@@ -1003,8 +1054,18 @@ describe('addPreviewUrlToChatItems', () => {
       expect(findAliasSpy).toHaveBeenCalledTimes(1);
       expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(4);
       if (refreshedTool[0]?.obj === ChatRoleEnum.Human) {
-        const parsed = JSON.parse(refreshedTool[0].value[0]?.text?.content ?? '[]');
-        expect(parsed[0].value.every((file: { url?: string }) => Boolean(file.url))).toBe(true);
+        const parsed: unknown = JSON.parse(refreshedTool[0].value[0]?.text?.content ?? '[]');
+        expect(parsed).toEqual([
+          {
+            renderTypeList: [FlowNodeInputTypeEnum.fileSelect],
+            value: keys.slice(0, 4).map((key, index) => ({
+              key,
+              name: `tool-${index}.pdf`,
+              type: ChatFileTypeEnum.document,
+              url: nonEmptyUrl
+            }))
+          }
+        ]);
       }
 
       // 3. presignVariablesFileUrls 跨多个文件变量共 8 个唯一文件（含 1 个过期文件），同样仅 1 次批量查库。
@@ -1041,12 +1102,26 @@ describe('addPreviewUrlToChatItems', () => {
       });
       expect(findAliasSpy).toHaveBeenCalledTimes(1);
       expect(findAliasSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(7);
-      const groupBFiles = varsResult?.groupB as Array<{ key?: string; url?: string }>;
-      expect(groupBFiles.slice(0, 3).every((file) => Boolean(file.url))).toBe(true);
-      expect(groupBFiles[3]).toEqual({
-        key: expiredKey,
-        name: 'var-7.pdf',
-        type: ChatFileTypeEnum.document
+      expect(varsResult).toEqual({
+        groupA: keys.slice(0, 4).map((key, index) => ({
+          key,
+          name: `var-${index}.pdf`,
+          type: ChatFileTypeEnum.document,
+          url: nonEmptyUrl
+        })),
+        groupB: [
+          ...keys.slice(4, 7).map((key, index) => ({
+            key,
+            name: `var-${index + 4}.pdf`,
+            type: ChatFileTypeEnum.document,
+            url: nonEmptyUrl
+          })),
+          {
+            key: expiredKey,
+            name: 'var-7.pdf',
+            type: ChatFileTypeEnum.document
+          }
+        ]
       });
     } finally {
       headSpy.mockRestore();

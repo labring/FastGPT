@@ -9,6 +9,7 @@ import {
   createChatFilePreviewUrlGetter,
   type ChatFilePreviewUrlTarget
 } from '../../common/s3/sources/chat';
+import { getChatPreviewUrlCacheKey } from '../../common/s3/sources/chat/key';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
@@ -39,7 +40,15 @@ const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] =>
   );
 };
 
-const getPreviewUrlCacheKey = (key: string, filename?: string) => `${key}\0${filename ?? ''}`;
+const extractFilePreviewTarget = (
+  record: Record<string, unknown>
+): ChatFilePreviewUrlTarget | undefined => {
+  if (typeof record.key !== 'string' || !record.key) return undefined;
+  return {
+    key: record.key,
+    ...(typeof record.name === 'string' ? { filename: record.name } : {})
+  };
+};
 
 /** 收集并按 `(key, filename)` 去重待签发目标，供批量预热使用。 */
 const createPreviewTargetCollector = () => {
@@ -48,7 +57,7 @@ const createPreviewTargetCollector = () => {
 
   const add = (key: string, filename?: string) => {
     if (!key) return;
-    const cacheKey = getPreviewUrlCacheKey(key, filename);
+    const cacheKey = getChatPreviewUrlCacheKey(key, filename);
     if (seen.has(cacheKey)) return;
     seen.add(cacheKey);
     targets.push({
@@ -57,24 +66,8 @@ const createPreviewTargetCollector = () => {
     });
   };
 
-  const addFileRecord = (file: Record<string, unknown>) => {
-    if (typeof file.key !== 'string' || !file.key) return;
-    add(file.key, typeof file.name === 'string' ? file.name : undefined);
-  };
-
-  const addFileList = (value: unknown) => {
-    if (!Array.isArray(value)) return;
-    for (const file of value) {
-      if (isPlainRecord(file)) {
-        addFileRecord(file);
-      }
-    }
-  };
-
   return {
     add,
-    addFileRecord,
-    addFileList,
     targets
   };
 };
@@ -89,87 +82,12 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
   type: 'chatFlow' | 'workflowTool';
   getPreviewUrl?: ChatFilePreviewUrlGetter;
 }): Promise<T[]> => {
-  // 1. 第一阶段遍历 histories，收集并去重全部待签发 `(key, filename)`，同时缓存 workflowTool 解析结果避免重复 JSON.parse。
   const collector = createPreviewTargetCollector();
-  const parsedWorkflowToolInputs = new Map<string, unknown[]>();
-
-  histories.forEach((item, itemIndex) => {
-    if (type === 'chatFlow') {
-      if (item.obj === ChatRoleEnum.AI) {
-        item.value.forEach((value) => {
-          if ('file' in value && isPlainRecord(value.file)) {
-            collector.addFileRecord(value.file);
-          }
-
-          if (
-            'interactive' in value &&
-            value.interactive &&
-            value.interactive.type === 'userInput' &&
-            Array.isArray(value.interactive.params?.inputForm)
-          ) {
-            value.interactive.params.inputForm.forEach((input) => {
-              if (input.type === FlowNodeInputTypeEnum.fileSelect) {
-                collector.addFileList(input.value);
-              }
-            });
-          }
-
-          if (
-            'inputContext' in value &&
-            isPlainRecord(value.inputContext) &&
-            Array.isArray(value.inputContext.content)
-          ) {
-            value.inputContext.content.forEach((part) => {
-              if (!isPlainRecord(part) || typeof part.key !== 'string' || !part.key) return;
-              collector.add(
-                part.key,
-                'name' in part && typeof part.name === 'string' ? part.name : undefined
-              );
-            });
-          }
-        });
-        return;
-      }
-
-      item.value.forEach((value) => {
-        if ('file' in value && isPlainRecord(value.file)) {
-          collector.addFileRecord(value.file);
-        }
-      });
-      return;
-    }
-
-    if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) return;
-    item.value.forEach((value, valueIndex) => {
-      if (!('text' in value)) return;
-      const textRecord = isPlainRecord(value.text) ? value.text : undefined;
-      const inputValueString = typeof textRecord?.content === 'string' ? textRecord.content : '';
-      const parsedInputValue: unknown = JSON.parse(inputValueString);
-      if (!Array.isArray(parsedInputValue)) {
-        throw new TypeError('Workflow tool input content must be a JSON array');
-      }
-      parsedWorkflowToolInputs.set(`${itemIndex}:${valueIndex}`, parsedInputValue);
-
-      parsedInputValue.forEach((input) => {
-        if (!isWorkflowToolInputRecord(input)) return;
-        const renderTypeList = Array.isArray(input.renderTypeList)
-          ? input.renderTypeList
-          : undefined;
-        if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) return;
-        collector.addFileList(input.value);
-      });
-    });
-  });
-
-  // 2. 第二阶段优先通过批量预签发收敛数据库查询；未提供 preload 的自定义单条 getter 保持逐条去重兼容。
-  if (collector.targets.length > 0) {
-    await getPreviewUrl.preload?.(collector.targets);
-  }
-
   // 同一次历史刷新内按 (key, filename) 复用签发结果，避免 Human.file 与 AI.inputContext 重复签名。
   const previewUrlCache = new Map<string, Promise<string | undefined>>();
+
   const getCachedPreviewUrl = (key: string, filename?: string) => {
-    const cacheKey = getPreviewUrlCacheKey(key, filename);
+    const cacheKey = getChatPreviewUrlCacheKey(key, filename);
     const cached = previewUrlCache.get(cacheKey);
     if (cached) return cached;
 
@@ -184,39 +102,43 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
     return pending;
   };
 
-  async function addPreviewUrlToFileValue(file: Record<string, unknown>) {
-    if (typeof file.key !== 'string' || !file.key) return { ...file };
+  /**
+   * 登记待签发目标并返回延迟读取函数：
+   * 第一阶段仅生成回填计划并去重收集目标，第二阶段批量 preload 后由计划直接回填，确保收集与回填规则严格一致。
+   */
+  const schedulePreviewUrl = (target: ChatFilePreviewUrlTarget) => {
+    collector.add(target.key, target.filename);
+    return () => getCachedPreviewUrl(target.key, target.filename);
+  };
 
-    const previewUrl = await getCachedPreviewUrl(
-      file.key,
-      typeof file.name === 'string' ? file.name : undefined
-    );
-    if (previewUrl) {
-      return { ...file, url: previewUrl };
-    }
+  const planFileValue = (file: Record<string, unknown>) => {
+    const target = extractFilePreviewTarget(file);
+    if (!target) return async () => ({ ...file });
 
-    return;
-  }
+    const resolveUrl = schedulePreviewUrl(target);
+    return async () => {
+      const previewUrl = await resolveUrl();
+      return previewUrl ? { ...file, url: previewUrl } : undefined;
+    };
+  };
 
   /**
-   * 刷新 AI.inputContext.content[] 中携带 S3 key 的媒体 part URL，
+   * 规划 AI.inputContext.content[] 中携带 S3 key 的媒体 part URL 刷新，
    * 避免 Agent / ToolCall 回放历史时优先消费 inputContext 却读取到已过期旧短链。
    */
-  async function addToInputContext(inputContext: Record<string, unknown>) {
+  const planInputContext = (inputContext: Record<string, unknown>) => {
     if (!Array.isArray(inputContext.content)) {
-      return { ...inputContext };
+      return async () => ({ ...inputContext });
     }
 
-    const refreshedParts = await Promise.all(
-      inputContext.content.map(async (part) => {
-        if (!isPlainRecord(part) || typeof part.key !== 'string' || !part.key) {
-          return part;
-        }
+    const plannedParts = inputContext.content.map((part) => {
+      if (!isPlainRecord(part)) return async () => part;
+      const target = extractFilePreviewTarget(part);
+      if (!target) return async () => part;
 
-        const previewUrl = await getCachedPreviewUrl(
-          part.key,
-          typeof part.name === 'string' ? part.name : undefined
-        );
+      const resolveUrl = schedulePreviewUrl(target);
+      return async () => {
+        const previewUrl = await resolveUrl();
         if (!previewUrl) {
           return undefined;
         }
@@ -256,134 +178,171 @@ export const addPreviewUrlToChatItems = async <T extends HistoricalChatItemType>
         }
 
         return { ...part };
-      })
-    );
+      };
+    });
 
-    return {
-      ...inputContext,
-      content: refreshedParts.filter((part) => part !== undefined)
+    return async () => {
+      const refreshedParts = await Promise.all(plannedParts.map((applyPart) => applyPart()));
+      return {
+        ...inputContext,
+        content: refreshedParts.filter((part) => part !== undefined)
+      };
     };
-  }
+  };
 
-  async function addPreviewUrlToValue(value: unknown) {
-    if (!Array.isArray(value)) return value;
+  const planFileList = (value: unknown) => {
+    if (!Array.isArray(value)) return async () => value;
 
-    const files = await Promise.all(
-      value.map((file) => (isPlainRecord(file) ? addPreviewUrlToFileValue(file) : file))
+    const plannedFiles = value.map((file) =>
+      isPlainRecord(file) ? planFileValue(file) : async () => file
     );
-    return files.filter((file) => file !== undefined);
-  }
+    return async () => {
+      const files = await Promise.all(plannedFiles.map((applyFile) => applyFile()));
+      return files.filter((file) => file !== undefined);
+    };
+  };
 
-  async function addToInteractive<T extends ClientInteractiveCard>(interactive: T): Promise<T> {
+  const planInteractive = <TInteractive extends ClientInteractiveCard>(
+    interactive: TInteractive
+  ): (() => Promise<TInteractive>) => {
     if (interactive.type !== 'userInput' || !Array.isArray(interactive.params?.inputForm)) {
-      return interactive;
+      return async () => interactive;
     }
 
-    return {
+    const plannedInputs = interactive.params.inputForm.map((input) => {
+      if (input.type !== FlowNodeInputTypeEnum.fileSelect) {
+        return async () => ({ ...input });
+      }
+
+      const applyValue = planFileList(input.value);
+      return async () => ({
+        ...input,
+        value: await applyValue()
+      });
+    });
+
+    return async () => ({
       ...interactive,
       params: {
         ...interactive.params,
-        inputForm: await Promise.all(
-          interactive.params.inputForm.map(async (input) => ({
-            ...input,
-            value:
-              input.type === FlowNodeInputTypeEnum.fileSelect
-                ? await addPreviewUrlToValue(input.value)
-                : input.value
-          }))
-        )
+        inputForm: await Promise.all(plannedInputs.map((applyInput) => applyInput()))
       }
-    };
-  }
+    });
+  };
 
-  async function addToChatflow<TItem extends HistoricalChatItemType>(item: TItem): Promise<TItem> {
+  const planChatFlowItem = <TItem extends HistoricalChatItemType>(
+    item: TItem
+  ): (() => Promise<TItem>) => {
     if (item.obj === ChatRoleEnum.AI) {
-      return {
-        ...item,
-        value: await Promise.all(
-          item.value.map(async (value) => ({
-            ...value,
-            ...('file' in value && isPlainRecord(value.file)
-              ? { file: await addPreviewUrlToFileValue(value.file) }
-              : {}),
-            ...('interactive' in value && value.interactive
-              ? { interactive: await addToInteractive(value.interactive) }
-              : {}),
-            ...('inputContext' in value && isPlainRecord(value.inputContext)
-              ? { inputContext: await addToInputContext(value.inputContext) }
-              : {})
-          }))
-        )
-      } as TItem;
-    }
+      const plannedValues = item.value.map((value) => {
+        const applyFile =
+          'file' in value && isPlainRecord(value.file) ? planFileValue(value.file) : undefined;
+        const applyInteractive =
+          'interactive' in value && value.interactive
+            ? planInteractive(value.interactive)
+            : undefined;
+        const applyInputContext =
+          'inputContext' in value && isPlainRecord(value.inputContext)
+            ? planInputContext(value.inputContext)
+            : undefined;
 
-    return {
-      ...item,
-      value: await Promise.all(
-        item.value.map(async (value) => ({
+        return async () => ({
           ...value,
-          ...('file' in value && isPlainRecord(value.file)
-            ? { file: await addPreviewUrlToFileValue(value.file) }
-            : {})
-        }))
-      )
-    } as TItem;
-  }
+          ...(applyFile ? { file: await applyFile() } : {}),
+          ...(applyInteractive ? { interactive: await applyInteractive() } : {}),
+          ...(applyInputContext ? { inputContext: await applyInputContext() } : {})
+        });
+      });
 
-  async function addToWorkflowTool<TItem extends HistoricalChatItemType>(
-    item: TItem,
-    itemIndex: number
-  ): Promise<TItem> {
-    if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
-      return { ...item, value: [...item.value] } as TItem;
+      return async () =>
+        ({
+          ...item,
+          value: await Promise.all(plannedValues.map((applyValue) => applyValue()))
+        }) as TItem;
     }
 
-    return {
-      ...item,
-      value: await Promise.all(
-        item.value.map(async (value, valueIndex) => {
-          if (!('text' in value)) return { ...value };
-          const textRecord = isPlainRecord(value.text) ? value.text : undefined;
-          const parsedInputValue = parsedWorkflowToolInputs.get(`${itemIndex}:${valueIndex}`)!;
+    const plannedValues = item.value.map((value) => {
+      const applyFile =
+        'file' in value && isPlainRecord(value.file) ? planFileValue(value.file) : undefined;
 
-          const nextInputValue = await Promise.all(
-            parsedInputValue.map(async (input: unknown) => {
-              if (!isWorkflowToolInputRecord(input)) {
-                return input;
-              }
-              const renderTypeList = Array.isArray(input.renderTypeList)
-                ? input.renderTypeList
-                : undefined;
-              if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
-                return { ...input };
-              }
-              return {
-                ...input,
-                value: await addPreviewUrlToValue(input.value)
-              };
-            })
-          );
+      return async () => ({
+        ...value,
+        ...(applyFile ? { file: await applyFile() } : {})
+      });
+    });
 
-          return {
-            ...value,
-            text: {
-              ...textRecord,
-              content: JSON.stringify(nextInputValue)
-            }
-          };
-        })
-      )
-    } as TItem;
+    return async () =>
+      ({
+        ...item,
+        value: await Promise.all(plannedValues.map((applyValue) => applyValue()))
+      }) as TItem;
+  };
+
+  const planWorkflowToolItem = <TItem extends HistoricalChatItemType>(
+    item: TItem
+  ): (() => Promise<TItem>) => {
+    if (item.obj !== ChatRoleEnum.Human || !Array.isArray(item.value)) {
+      return async () => ({ ...item, value: [...item.value] }) as TItem;
+    }
+
+    const plannedValues = item.value.map((value) => {
+      if (!('text' in value)) return async () => ({ ...value });
+
+      const textRecord = isPlainRecord(value.text) ? value.text : undefined;
+      const inputValueString = typeof textRecord?.content === 'string' ? textRecord.content : '';
+      const parsedInputValue: unknown = JSON.parse(inputValueString);
+      if (!Array.isArray(parsedInputValue)) {
+        throw new TypeError('Workflow tool input content must be a JSON array');
+      }
+
+      const plannedInputs = parsedInputValue.map((input: unknown) => {
+        if (!isWorkflowToolInputRecord(input)) {
+          return async () => input;
+        }
+        const renderTypeList = Array.isArray(input.renderTypeList)
+          ? input.renderTypeList
+          : undefined;
+        if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
+          return async () => ({ ...input });
+        }
+
+        const applyValue = planFileList(input.value);
+        return async () => ({
+          ...input,
+          value: await applyValue()
+        });
+      });
+
+      return async () => ({
+        ...value,
+        text: {
+          ...textRecord,
+          content: JSON.stringify(
+            await Promise.all(plannedInputs.map((applyInput) => applyInput()))
+          )
+        }
+      });
+    });
+
+    return async () =>
+      ({
+        ...item,
+        value: await Promise.all(plannedValues.map((applyValue) => applyValue()))
+      }) as TItem;
+  };
+
+  // 1. 单次遍历生成回填计划并去重收集全部待签发 `(key, filename)`。
+  const plannedItems = histories.map((item) =>
+    type === 'chatFlow' ? planChatFlowItem(item) : planWorkflowToolItem(item)
+  );
+
+  // 2. 优先通过批量预签发收敛数据库查询；未提供 preload 的自定义单条 getter 保持逐条去重兼容。
+  if (collector.targets.length > 0) {
+    await getPreviewUrl.preload?.(collector.targets);
   }
 
-  return Promise.all(
-    histories.map(async (item, itemIndex): Promise<T> => {
-      if (type === 'chatFlow') {
-        return addToChatflow(item);
-      }
-      return addToWorkflowTool(item, itemIndex);
-    })
-  );
+  // 3. 按第一阶段生成的计划并行回填新副本。
+  return Promise.all(plannedItems.map((applyItem) => applyItem()));
 };
 
 // Presign variables file urls
@@ -399,14 +358,29 @@ export const presignVariablesFileUrls = async ({
   const cloneVars: RuntimeVariableMap = { ...variables };
   const getPreviewUrl = createChatFilePreviewUrlGetter();
   const collector = createPreviewTargetCollector();
-  const fileEntries = variableConfig
+  const plannedEntries = variableConfig
     .filter((item) => item.type === VariableInputEnum.file)
     .map((item) => {
-      const files = formatFileValueList(variables[item.key]);
-      files.forEach((file) => {
-        if (file.key) {
-          collector.add(file.key, file.name);
+      const files = formatFileValueList(variables[item.key]).map((file) => {
+        if (!file.key) {
+          return async () => file;
         }
+        const key = file.key;
+        const filename = file.name;
+        collector.add(key, filename);
+        return async () => {
+          try {
+            return {
+              ...file,
+              url: await getPreviewUrl(key, filename)
+            };
+          } catch (error) {
+            if (isChatFileExpiredError(error)) {
+              return file;
+            }
+            throw error;
+          }
+        };
       });
       return { key: item.key, files };
     });
@@ -416,26 +390,10 @@ export const presignVariablesFileUrls = async ({
   }
 
   await Promise.all(
-    fileEntries.map(async ({ key, files }) => {
-      cloneVars[key] = await Promise.all(
-        files.map(async (file) => {
-          if (!file.key) {
-            return file;
-          }
-
-          try {
-            return {
-              ...file,
-              url: await getPreviewUrl(file.key, file.name)
-            };
-          } catch (error) {
-            if (isChatFileExpiredError(error)) {
-              return file;
-            }
-            throw error;
-          }
-        })
-      ).then((urls) => urls.filter(Boolean));
+    plannedEntries.map(async ({ key, files }) => {
+      cloneVars[key] = await Promise.all(files.map((applyFile) => applyFile())).then((urls) =>
+        urls.filter(Boolean)
+      );
     })
   );
 
