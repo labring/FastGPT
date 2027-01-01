@@ -34,6 +34,7 @@ import {
   isSandboxPreviewSessionInvalidError,
   resolveSandboxPreviewSession
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { isSandboxSourceMissingError } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
 
 const SANDBOX_PREVIEW_SESSION_HEADER = 'x-sandbox-preview-session';
 
@@ -61,6 +62,14 @@ async function handler(
 ): Promise<SandboxVerifyTicketResponse> {
   const secret = authAgentSandboxProxy(req);
 
+  const attachPreviewErrorUrlHeader = () => {
+    if (!res) return;
+    const errorUrl = getLinkErrorPageUrl(true);
+    if (errorUrl) {
+      res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+    }
+  };
+
   const resolveVerifyTicketTarget = async () => {
     const headerPreviewSession = req.headers[SANDBOX_PREVIEW_SESSION_HEADER];
     if (headerPreviewSession !== undefined) {
@@ -77,6 +86,7 @@ async function handler(
 
       try {
         return {
+          targetType: 'preview' as const,
           sandboxQuery: await resolveSandboxPreviewSession(parsedPreviewSession.data),
           ideAgentPort: SANDBOX_IDE_AGENT_HTTP_PORT,
           forceRefresh
@@ -85,12 +95,7 @@ async function handler(
         // 仅在确认 preview session 无效/过期时附带错误页跳转头并映射为 401，
         // 避免将正常过期打成 500 System unexpected error；Redis/沙盒故障继续按 500 告警。
         if (isSandboxPreviewSessionInvalidError(error)) {
-          if (res) {
-            const errorUrl = getLinkErrorPageUrl(true);
-            if (errorUrl) {
-              res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
-            }
-          }
+          attachPreviewErrorUrlHeader();
           throw new ApiHttpError(401, error.message);
         }
         throw error;
@@ -107,6 +112,7 @@ async function handler(
         jwt.verify(ticket, secret, { algorithms: ['HS256'] })
       );
       return {
+        targetType: 'ticket' as const,
         sandboxQuery: buildSandboxClientQueryFromChatSource({
           sourceType,
           sourceId,
@@ -123,15 +129,29 @@ async function handler(
 
   const authContext = await resolveVerifyTicketTarget();
 
-  const sandbox = await getSandboxClient(authContext.sandboxQuery);
+  const endpoint = await (async () => {
+    try {
+      const sandbox = await getSandboxClient(authContext.sandboxQuery);
 
-  const endpoint = await sandbox.runWithRecovery(() =>
-    getAuthenticatedIdeAgentEndpoint({
-      sandbox: sandbox.opensandbox,
-      port: authContext.ideAgentPort,
-      forceRefreshPassword: authContext.forceRefresh === 'true'
-    })
-  );
+      return await sandbox.runWithRecovery(() =>
+        getAuthenticatedIdeAgentEndpoint({
+          sandbox: sandbox.opensandbox,
+          port: authContext.ideAgentPort,
+          forceRefreshPassword: authContext.forceRefresh === 'true'
+        })
+      );
+    } catch (error) {
+      // 来源 App/Skill 已被软删除或不存在属于可预期的生命周期终止状态，映射为 404 避免误报 500；
+      // 预览会话同步附带统一错误页跳转头，其余 Redis/容器/端点故障继续按 500 告警。
+      if (isSandboxSourceMissingError(error)) {
+        if (authContext.targetType === 'preview') {
+          attachPreviewErrorUrlHeader();
+        }
+        throw new ApiHttpError(404, error.message);
+      }
+      throw error;
+    }
+  })();
 
   return SandboxVerifyTicketResponseSchema.parse({
     sandbox_url: endpoint.url,

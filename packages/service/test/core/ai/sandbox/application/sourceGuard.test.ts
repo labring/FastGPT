@@ -39,7 +39,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 import {
   assertSandboxSourceActive,
   assertSandboxSourceDeleted,
-  resolveSandboxSourceTeamId
+  isSandboxSourceMissingError,
+  resolveSandboxSourceTeamId,
+  SandboxSourceMissingError
 } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
 
 describe('sandbox source guards', () => {
@@ -133,5 +135,37 @@ describe('sandbox source guards', () => {
         sourceId: 'deleted-skill'
       })
     ).rejects.toThrow('Sandbox source is not marked for deletion');
+  });
+
+  it('identifies native and cross-chunk SandboxSourceMissingError while rejecting non-Error values', async () => {
+    mocks.appFindActiveScope.mockResolvedValueOnce(null);
+
+    const missingErr = await assertSandboxSourceActive({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'deleted-app'
+    }).catch((err: unknown) => err);
+
+    expect(missingErr).toBeInstanceOf(SandboxSourceMissingError);
+    expect(isSandboxSourceMissingError(missingErr)).toBe(true);
+
+    const crossChunkErr = Object.assign(
+      new Error('Sandbox source is missing or deleted: app/deleted-app'),
+      {
+        [Symbol.for('fastgpt.SandboxSourceMissingError')]: true
+      }
+    );
+    expect(isSandboxSourceMissingError(crossChunkErr)).toBe(true);
+
+    // 仅展开保留 Symbol 标记但丢失 Error 原型的普通对象、普通 Error 与原始值均不得通过守卫
+    expect(
+      isSandboxSourceMissingError(
+        missingErr instanceof SandboxSourceMissingError ? { ...missingErr } : {}
+      )
+    ).toBe(false);
+    expect(isSandboxSourceMissingError(new Error('Sandbox source is missing or deleted'))).toBe(
+      false
+    );
+    expect(isSandboxSourceMissingError(null)).toBe(false);
+    expect(isSandboxSourceMissingError('SandboxSourceMissingError')).toBe(false);
   });
 });

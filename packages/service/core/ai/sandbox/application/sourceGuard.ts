@@ -5,13 +5,25 @@ import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
+// Next.js/Turbopack 按需拆包可能多次加载模块，使用进程内共享 Symbol 保持错误身份。
+const sandboxSourceMissingErrorBrand = Symbol.for('fastgpt.SandboxSourceMissingError');
+
 /** 业务 source 不存在或已软删除；调用方可据此决定是否显式跳过遗留资源。 */
 export class SandboxSourceMissingError extends Error {
+  readonly [sandboxSourceMissingErrorBrand] = true;
+
   constructor(params: { sourceType: ChatSourceTypeEnum; sourceId: string }) {
     super(`Sandbox source is missing or deleted: ${params.sourceType}/${params.sourceId}`);
     this.name = 'SandboxSourceMissingError';
   }
 }
+
+/** 跨 chunk 识别业务 source 不存在或已软删除错误；非 Error 对象及其他运行期异常返回 false。 */
+export const isSandboxSourceMissingError = (error: unknown): error is SandboxSourceMissingError =>
+  error instanceof SandboxSourceMissingError ||
+  (error instanceof Error &&
+    sandboxSourceMissingErrorBrand in error &&
+    error[sandboxSourceMissingErrorBrand] === true);
 
 /** source 不存在或已经设置 deleteTime 时禁止创建、恢复或迁移 Sandbox。 */
 export async function assertSandboxSourceActive(params: {

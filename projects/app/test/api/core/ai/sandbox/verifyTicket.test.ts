@@ -58,6 +58,7 @@ import type { SandboxVerifyTicketResponse } from '@fastgpt/global/openapi/core/a
 import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import { SandboxPreviewSessionInvalidError } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { SandboxSourceMissingError } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import apiHandler from '@/pages/api/core/ai/sandbox/verifyTicket';
@@ -280,6 +281,176 @@ describe('sandbox verifyTicket API', () => {
       await wrapped(outageCtx.req, outageCtx.res);
       expect(outageCtx.res.statusCode).toBe(500);
       expect(outageCtx.res.getHeader('x-preview-error-url')).toBeUndefined();
+      expect(mocks.loggerError).toHaveBeenCalledWith('System unexpected error', expect.anything());
+    } finally {
+      getTestInstanceConfig().site.publicUrl = prevPublicUrl;
+    }
+  });
+
+  it('maps SandboxSourceMissingError from getSandboxClient and runWithRecovery to 404 with preview error header only on preview branch', async () => {
+    const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+    const setHeader = vi.fn();
+
+    try {
+      const nativeMissingErr = new SandboxSourceMissingError({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-deleted'
+      });
+      const crossChunkMissingErr = Object.assign(
+        new Error('Sandbox source is missing or deleted: skillEdit/skill-deleted'),
+        {
+          [Symbol.for('fastgpt.SandboxSourceMissingError')]: true
+        }
+      );
+
+      // 1. WS Ticket 在 getSandboxClient 遇到已删除来源：返回 404，不附加 preview 错误页头。
+      mocks.getSandboxClient.mockRejectedValueOnce(nativeMissingErr);
+      const wsMissingErr = await getRejectedError(
+        handler(createReq(createTicket('fs')), { setHeader })
+      );
+      expect(wsMissingErr).toBeInstanceOf(ApiHttpError);
+      expect(wsMissingErr).toMatchObject({
+        statusCode: 404,
+        message: 'Sandbox source is missing or deleted: app/app-deleted'
+      });
+      expect(setHeader).not.toHaveBeenCalled();
+
+      // 2. WS Ticket 在 runWithRecovery 阶段遇到跨 chunk SandboxSourceMissingError：同样返回 404，不附加 preview 头。
+      mocks.getSandboxClient.mockResolvedValueOnce({
+        getSandboxId: () => 'sandbox-1',
+        exec: mocks.exec,
+        runWithRecovery: vi.fn().mockRejectedValueOnce(crossChunkMissingErr),
+        opensandbox: {
+          id: 'remote-sandbox-1',
+          getEndpoint: mocks.getEndpoint,
+          readFiles: mocks.readFiles
+        }
+      });
+      const wsRecoveryMissingErr = await getRejectedError(
+        handler(createReq(createTicket('fs')), { setHeader })
+      );
+      expect(isApiHttpError(wsRecoveryMissingErr)).toBe(true);
+      expect(wsRecoveryMissingErr).toMatchObject({
+        statusCode: 404,
+        message: 'Sandbox source is missing or deleted: skillEdit/skill-deleted'
+      });
+      expect(setHeader).not.toHaveBeenCalled();
+
+      // 3. Preview Session 在 getSandboxClient 遇到已删除来源：返回 404 并附加 x-preview-error-url。
+      mocks.getSandboxClient.mockRejectedValueOnce(nativeMissingErr);
+      const previewMissingErr = await getRejectedError(handler(createPreviewReq(), { setHeader }));
+      expect(previewMissingErr).toBeInstanceOf(ApiHttpError);
+      expect(previewMissingErr).toMatchObject({
+        statusCode: 404,
+        message: 'Sandbox source is missing or deleted: app/app-deleted'
+      });
+      expect(setHeader).toHaveBeenCalledWith(
+        'x-preview-error-url',
+        'https://app.example.com/error/link'
+      );
+
+      // 4. Preview Session 在 runWithRecovery 遇到跨 chunk 错误且未传入 res：仍映射为 404，不退化为 500。
+      setHeader.mockClear();
+      mocks.getSandboxClient.mockResolvedValueOnce({
+        getSandboxId: () => previewSandboxId,
+        exec: mocks.exec,
+        runWithRecovery: vi.fn().mockRejectedValueOnce(crossChunkMissingErr),
+        opensandbox: {
+          id: `remote-${previewSandboxId}`,
+          getEndpoint: mocks.getEndpoint,
+          readFiles: mocks.readFiles
+        }
+      });
+      const previewRecoveryErr = await getRejectedError(handler(createPreviewReq()));
+      expect(isApiHttpError(previewRecoveryErr)).toBe(true);
+      expect(previewRecoveryErr).toMatchObject({
+        statusCode: 404,
+        message: 'Sandbox source is missing or deleted: skillEdit/skill-deleted'
+      });
+
+      // 5. 普通沙盒基础设施故障保持原始异常并按 500 处理，不附加 x-preview-error-url。
+      mocks.getSandboxClient.mockRejectedValueOnce(new Error('OpenSandbox control plane timeout'));
+      const infraErr = await getRejectedError(handler(createPreviewReq(), { setHeader }));
+      expect(isApiHttpError(infraErr)).toBe(false);
+      expect(infraErr).toBeInstanceOf(Error);
+      expect((infraErr as Error).message).toBe('OpenSandbox control plane timeout');
+      expect(setHeader).not.toHaveBeenCalled();
+    } finally {
+      getTestInstanceConfig().site.publicUrl = prevPublicUrl;
+    }
+  });
+
+  it('responds 404 without System unexpected error log for deleted sources through createApiEntry', async () => {
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://app.example.com';
+
+    try {
+      const { apiI18n } = await import('@/service/middleware/i18n');
+      const wrapped = createApiEntry<NextApiRequest, NextApiResponse>({ requestI18n: apiI18n })(
+        apiHandler
+      );
+
+      // WS Ticket 遇到已删除来源：HTTP 404、不写 error 日志、不附带 preview 错误页头。
+      mocks.getSandboxClient.mockRejectedValueOnce(
+        new SandboxSourceMissingError({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'app-deleted'
+        })
+      );
+      const wsCtx = createNextHttpContext({
+        method: 'GET',
+        url: '/api/core/ai/sandbox/verifyTicket',
+        query: { ticket: createTicket('fs') }
+      });
+      await wrapped(wsCtx.req, wsCtx.res);
+      expect(wsCtx.res.statusCode).toBe(404);
+      expect(wsCtx.res.getHeader('x-preview-error-url')).toBeUndefined();
+      expect(wsCtx.res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 404,
+          message: 'Sandbox source is missing or deleted: app/app-deleted'
+        })
+      );
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+
+      // Preview Session 遇到跨 chunk 已删除来源：HTTP 404、附带 x-preview-error-url、不写 error 日志。
+      const crossChunkMissingErr = Object.assign(
+        new Error('Sandbox source is missing or deleted: skillEdit/skill-deleted'),
+        {
+          [Symbol.for('fastgpt.SandboxSourceMissingError')]: true
+        }
+      );
+      mocks.getSandboxClient.mockRejectedValueOnce(crossChunkMissingErr);
+      const previewCtx = createNextHttpContext({
+        method: 'GET',
+        url: '/api/core/ai/sandbox/verifyTicket',
+        headers: { 'x-sandbox-preview-session': previewSessionId }
+      });
+      await wrapped(previewCtx.req, previewCtx.res);
+      expect(previewCtx.res.statusCode).toBe(404);
+      expect(previewCtx.res.getHeader('x-preview-error-url')).toBe(
+        'https://app.example.com/error/link'
+      );
+      expect(previewCtx.res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 404,
+          message: 'Sandbox source is missing or deleted: skillEdit/skill-deleted'
+        })
+      );
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+
+      // 沙盒运行期基础设施故障仍返回 HTTP 500 并记录 System unexpected error。
+      mocks.getSandboxClient.mockRejectedValueOnce(new Error('OpenSandbox unreachable'));
+      const infraCtx = createNextHttpContext({
+        method: 'GET',
+        url: '/api/core/ai/sandbox/verifyTicket',
+        headers: { 'x-sandbox-preview-session': previewSessionId }
+      });
+      await wrapped(infraCtx.req, infraCtx.res);
+      expect(infraCtx.res.statusCode).toBe(500);
+      expect(infraCtx.res.getHeader('x-preview-error-url')).toBeUndefined();
       expect(mocks.loggerError).toHaveBeenCalledWith('System unexpected error', expect.anything());
     } finally {
       getTestInstanceConfig().site.publicUrl = prevPublicUrl;

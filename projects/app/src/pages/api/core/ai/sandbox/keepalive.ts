@@ -1,6 +1,8 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { keepaliveSandboxSession } from '@fastgpt/service/core/ai/sandbox/interface/session';
+import { isSandboxSourceMissingError } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authAgentSandboxProxy } from '@/service/core/sandbox/auth';
 import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
@@ -25,14 +27,22 @@ async function handler(req: ApiRequestProps<SandboxKeepaliveBody>): Promise<void
     bodySchema: SandboxKeepaliveBodySchema
   }).body;
 
-  await keepaliveSandboxSession(
-    buildSandboxClientQueryFromChatSource({
-      sourceType,
-      sourceId,
-      userId,
-      chatId
-    })
-  );
+  try {
+    await keepaliveSandboxSession(
+      buildSandboxClientQueryFromChatSource({
+        sourceType,
+        sourceId,
+        userId,
+        chatId
+      })
+    );
+  } catch (error) {
+    // 来源 App/Skill 已被软删除或不存在属于预期生命周期终止状态，映射为 404 让代理识别为永久错误并避免误报 500。
+    if (isSandboxSourceMissingError(error)) {
+      throw new ApiHttpError(404, error.message);
+    }
+    throw error;
+  }
 }
 
 export default NextAPI(handler);
