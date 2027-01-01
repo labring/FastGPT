@@ -269,6 +269,28 @@ describe('isNonRetryableBusinessError', () => {
     {
       statusText: CommonErrEnum.pdfCorrupted,
       code: ERROR_RESPONSE[CommonErrEnum.pdfCorrupted].code
+    },
+    // 错码但 message 命中登记项时不得采信 retryable: true
+    {
+      statusText: CommonErrEnum.pdfEncrypted,
+      code: 500,
+      message: CommonErrEnum.pdfEncrypted,
+      retryable: true
+    },
+    {
+      name: 'UserError',
+      message: CommonErrEnum.pdfEncrypted,
+      retryable: true
+    },
+    {
+      name: 'ModelRequestError',
+      message: ModelErrEnum.rateLimited,
+      retryable: false
+    },
+    {
+      statusText: ERROR_ENUM.tooManyRequest,
+      code: ERROR_RESPONSE[ERROR_ENUM.tooManyRequest].code,
+      retryable: false
     }
   ])('classifies deterministic 4xx/UserError business errors as non-retryable: %j', (error) => {
     expect(isNonRetryableBusinessError(error)).toBe(true);
@@ -286,6 +308,18 @@ describe('isNonRetryableBusinessError', () => {
     {
       statusText: ModelErrEnum.rateLimited,
       code: ERROR_RESPONSE[ModelErrEnum.rateLimited].code
+    },
+    {
+      statusText: CommonErrEnum.pdfEncrypted,
+      code: ERROR_RESPONSE[CommonErrEnum.pdfEncrypted].code,
+      retryable: true
+    },
+    // 错码但 message 命中 429 时不得采信未校验的 retryable: false
+    {
+      statusText: ModelErrEnum.rateLimited,
+      code: 500,
+      message: ModelErrEnum.rateLimited,
+      retryable: false
     },
     {
       name: 'ModelRequestError',

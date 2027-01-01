@@ -166,10 +166,11 @@ export const isServerConfigError = (error: unknown): error is ServerConfigError 
     serverConfigErrorBrand in error &&
     (error as Record<symbol, unknown>)[serverConfigErrorBrand] === true);
 
-export const getRegisteredErrorResponseEntry = (error: unknown) => {
-  if (typeof error === 'string') {
-    return Object.hasOwn(ERROR_RESPONSE, error) ? ERROR_RESPONSE[error] : undefined;
-  }
+/**
+ * 仅按 `(statusText, code)` 严格校验已登记错误响应项，不回退到 `message` 匹配。
+ * 适用于跨服务 RPC 响应身份与 `retryable` 标记的可信度校验。
+ */
+export const getStrictRegisteredErrorResponseEntry = (error: unknown) => {
   if (typeof error !== 'object' || error === null) {
     return undefined;
   }
@@ -183,7 +184,20 @@ export const getRegisteredErrorResponseEntry = (error: unknown) => {
   ) {
     return ERROR_RESPONSE[error.statusText];
   }
+  return undefined;
+};
+
+export const getRegisteredErrorResponseEntry = (error: unknown) => {
+  if (typeof error === 'string') {
+    return Object.hasOwn(ERROR_RESPONSE, error) ? ERROR_RESPONSE[error] : undefined;
+  }
+  const strictEntry = getStrictRegisteredErrorResponseEntry(error);
+  if (strictEntry !== undefined) {
+    return strictEntry;
+  }
   if (
+    typeof error === 'object' &&
+    error !== null &&
     'message' in error &&
     typeof error.message === 'string' &&
     Object.hasOwn(ERROR_RESPONSE, error.message)
@@ -225,23 +239,38 @@ export const isExpectedBusinessError = (error: unknown): boolean => {
 // 408 / 429 虽属于 4xx 预期业务错误，但代表超时或限流等瞬态条件，不应短路重试。
 const RETRYABLE_CLIENT_HTTP_STATUSES = new Set<number>([408, 429]);
 
-const hasTrustedRetryableTrue = (error: unknown): boolean => {
-  if (typeof error !== 'object' || error === null) return false;
-  if (!('retryable' in error) || error.retryable !== true) return false;
+const MODEL_REQUEST_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'EmbeddingRequestError',
+  'ModelRequestError'
+]);
+
+/**
+ * 读取可信错误对象上显式携带的 `retryable` 标记（兼容跨 bundle 序列化与跨服务 RPC 响应）。
+ * 仅信任 `ModelRequestError` / `EmbeddingRequestError` 身份，或 `(statusText, code)` 严格匹配
+ * 已登记错误响应（且命中可选 `allowedStatusTexts` 范围）的对象；仅 `message` 命中或业务码不匹配时不采信。
+ */
+export const getTrustedErrorRetryable = (
+  error: unknown,
+  allowedStatusTexts?: ReadonlySet<string>
+): boolean | undefined => {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const retryable = 'retryable' in error ? error.retryable : undefined;
+  if (typeof retryable !== 'boolean') return undefined;
 
   const name = 'name' in error ? error.name : undefined;
-  if (name === 'EmbeddingRequestError' || name === 'ModelRequestError') {
-    return true;
+  if (typeof name === 'string' && MODEL_REQUEST_ERROR_NAMES.has(name)) {
+    return retryable;
   }
 
-  return (
-    'statusText' in error &&
-    typeof error.statusText === 'string' &&
-    'code' in error &&
-    typeof error.code === 'number' &&
-    Object.hasOwn(ERROR_RESPONSE, error.statusText) &&
-    ERROR_RESPONSE[error.statusText]?.code === error.code
-  );
+  const strictEntry = getStrictRegisteredErrorResponseEntry(error);
+  if (
+    strictEntry !== undefined &&
+    (allowedStatusTexts === undefined || allowedStatusTexts.has(strictEntry.statusText))
+  ) {
+    return retryable;
+  }
+
+  return undefined;
 };
 
 /**
@@ -250,7 +279,7 @@ const hasTrustedRetryableTrue = (error: unknown): boolean => {
  * 判定规则：
  * 1. 非预期业务错误（含 `ServerConfigError`、已登记 5xx 及未知异常）保留重试（false）；
  * 2. `UserConfigError` 明确不可重试（true）；
- * 3. 可信模型请求错误或已登记 `(statusText, code)` 响应显式声明 `retryable: true` 时保留重试（false）；
+ * 3. 可信模型请求错误或 `(statusText, code)` 严格匹配的已登记响应显式声明 `retryable` 时，按其取反判定（仅 `message` 命中不采信）；
  * 4. 已登记为 408 / 429 的瞬态超时或限流错误保留重试（false）；
  * 5. 其余确定性 4xx 业务码与未登记 `UserError` 返回 true。
  */
@@ -261,8 +290,9 @@ export const isNonRetryableBusinessError = (error: unknown): boolean => {
   if (isUserConfigError(error)) {
     return true;
   }
-  if (hasTrustedRetryableTrue(error)) {
-    return false;
+  const explicitRetryable = getTrustedErrorRetryable(error);
+  if (explicitRetryable !== undefined) {
+    return !explicitRetryable;
   }
   const registeredEntry = getRegisteredErrorResponseEntry(error);
   if (
