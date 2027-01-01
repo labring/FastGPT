@@ -30,10 +30,15 @@ import {
   parseDatasetImportFile,
   validateDatasetImportFile
 } from '@fastgpt/service/core/dataset/importFile';
+import { isDatasetImportFormatError } from '@fastgpt/service/core/dataset/read';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
-import { isExpectedBusinessError, UserConfigError } from '@fastgpt/global/common/error/utils';
+import {
+  isExpectedBusinessError,
+  isServerConfigError,
+  UserConfigError
+} from '@fastgpt/global/common/error/utils';
 import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   getZodParseErrorInputSource,
@@ -41,6 +46,31 @@ import {
 } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+
+/**
+ * 仅把已确认的文件格式/表头校验失败映射为带 i18n 提示的 400 UserConfigError；
+ * 读取 S3、Worker 调度/超时及未知异常保留服务端 5xx 分类与告警，并向客户端返回安全通用提示。
+ */
+const mapStructuredImportParseError = ({
+  error,
+  invalidKey,
+  warnMessage,
+  filename
+}: {
+  error: unknown;
+  invalidKey: string;
+  warnMessage: string;
+  filename: string;
+}) => {
+  if (isDatasetImportFormatError(error)) {
+    logger.warn(warnMessage, { filename, error });
+    return new UserConfigError(invalidKey, undefined, { cause: error });
+  }
+  if (isExpectedBusinessError(error) || isServerConfigError(error) || isApiHttpError(error)) {
+    return error;
+  }
+  return new Error(i18nT('common:api_error.request_failed'), { cause: error });
+};
 
 /**
  * 按错误归属分级记录结构化导入失败：入参 Zod 错误交由响应层静默返回 400，
@@ -185,13 +215,16 @@ export const handleLegacySyncDatasetImport = async (
       tmbId: prepared.tmbId,
       source: prepared.source,
       filename: prepared.filename
-    }).catch((error) => {
-      logger.warn(`${isTemplate ? 'Template' : 'Backup'} dataset import file parse failed`, {
-        filename: prepared.filename,
-        error
-      });
-      return Promise.reject(new UserConfigError(invalidKey, undefined, { cause: error }));
-    });
+    }).catch((error) =>
+      Promise.reject(
+        mapStructuredImportParseError({
+          error,
+          invalidKey,
+          warnMessage: `${isTemplate ? 'Template' : 'Backup'} dataset import file parse failed`,
+          filename: prepared.filename
+        })
+      )
+    );
 
     const collectionType = DatasetCollectionTypeEnum.file;
     const collectionResult = await createCollectionAndInsertData({
@@ -265,13 +298,16 @@ export const handleAsyncDatasetImportV2 = async (
       tmbId: prepared.tmbId,
       source: prepared.source,
       filename: prepared.filename
-    }).catch((error) => {
-      logger.warn(`${isTemplate ? 'Template' : 'Backup'} V2 dataset import validation failed`, {
-        filename: prepared.filename,
-        error
-      });
-      return Promise.reject(new UserConfigError(invalidKey, undefined, { cause: error }));
-    });
+    }).catch((error) =>
+      Promise.reject(
+        mapStructuredImportParseError({
+          error,
+          invalidKey,
+          warnMessage: `${isTemplate ? 'Template' : 'Backup'} V2 dataset import validation failed`,
+          filename: prepared.filename
+        })
+      )
+    );
 
     const collectionType = DatasetCollectionTypeEnum.file;
     const collectionResult = await createCollectionAndInsertData({

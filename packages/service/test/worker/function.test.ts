@@ -50,8 +50,13 @@ vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {
 });
 
 // 必须在 vi.mock 之后再 import 被测模块
-const { text2Chunks, readRawContentFromBuffer, readRawContentFromSource } =
-  await import('@fastgpt/service/worker/function');
+const {
+  text2Chunks,
+  readRawContentFromBuffer,
+  readRawContentFromSource,
+  ReadFileParseError,
+  isReadFileParseError
+} = await import('@fastgpt/service/worker/function');
 const { htmlToMarkdown } = await import('@fastgpt/service/common/string/utils');
 
 describe('worker/function', () => {
@@ -751,6 +756,112 @@ describe('worker/function', () => {
       // 迟到的 worker 失败不会导致未处理拒绝。
       pendingWorker.reject(new Error('late worker failure'));
       await Promise.resolve();
+    });
+
+    it('sparseXlsxRows 仅在 worker 进入解析阶段后失败时包装为 ReadFileParseError，读取与调度故障保持原样', async () => {
+      const xlsxSource = {
+        kind: 's3' as const,
+        sizeBytes: 64,
+        metadata: { filename: 'template.xlsx', extension: 'xlsx' },
+        materialize: vi.fn()
+      };
+
+      const parseErr = new Error('Excel dataset import requires exactly one worksheet');
+      mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'xlsx',
+          outcome: 'error',
+          firstTask: true,
+          queueDurationMs: 1,
+          executionDurationMs: 15,
+          processingDurationMs: 12
+        });
+        return Promise.reject(parseErr);
+      });
+
+      const wrapped = await readRawContentFromSource({
+        extension: 'xlsx',
+        caller: 'dataset_import',
+        sparseXlsxRows: true,
+        source: xlsxSource
+      }).catch((err) => err);
+
+      expect(wrapped).toBeInstanceOf(ReadFileParseError);
+      expect(isReadFileParseError(wrapped)).toBe(true);
+      expect(wrapped).toMatchObject({
+        message: 'Excel dataset import requires exactly one worksheet',
+        cause: parseErr
+      });
+
+      const infraFailures = [
+        {
+          label: 'S3 loadFile 失败（未进入解析计时）',
+          outcome: 'error' as const,
+          error: Object.assign(new Error('read ECONNRESET 10.0.0.5:9000'), { code: 'ECONNRESET' })
+        },
+        {
+          label: 'worker 排队超时',
+          outcome: 'queue_timeout' as const,
+          error: new Error('Worker resources remained busy for 1 minutes. Try again later.')
+        },
+        {
+          label: 'worker 线程异常退出',
+          outcome: 'worker_error' as const,
+          error: new Error('Worker exited unexpectedly with code 1')
+        }
+      ];
+
+      for (const item of infraFailures) {
+        mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
+          handlers?.onFinished?.({
+            type: 'finished',
+            taskType: 'xlsx',
+            outcome: item.outcome,
+            firstTask: false,
+            queueDurationMs: 5,
+            executionDurationMs: 0
+          });
+          return Promise.reject(item.error);
+        });
+
+        const rejected = await readRawContentFromSource({
+          extension: 'xlsx',
+          caller: 'dataset_import',
+          sparseXlsxRows: true,
+          source: xlsxSource
+        }).catch((err) => err);
+
+        expect(rejected, item.label).toBe(item.error);
+        expect(isReadFileParseError(rejected), item.label).toBe(false);
+      }
+
+      // 非 sparseXlsxRows 路径保持原错误不变
+      const plainErr = new Error('csv worker error');
+      mockRun.mockImplementationOnce((_data, _transfer, handlers) => {
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'csv',
+          outcome: 'error',
+          firstTask: false,
+          queueDurationMs: 1,
+          executionDurationMs: 10,
+          processingDurationMs: 8
+        });
+        return Promise.reject(plainErr);
+      });
+      const csvRejected = await readRawContentFromSource({
+        extension: 'csv',
+        caller: 'dataset_import',
+        source: {
+          kind: 's3',
+          sizeBytes: 16,
+          metadata: { filename: 'template.csv', extension: 'csv' },
+          materialize: vi.fn()
+        }
+      }).catch((err) => err);
+      expect(csvRejected).toBe(plainErr);
+      expect(isReadFileParseError(csvRejected)).toBe(false);
     });
   });
 

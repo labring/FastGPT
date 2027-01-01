@@ -1,5 +1,5 @@
 import type { SplitProps, SplitResponse } from '../common/string/textSplitter';
-import { getWorkerController, WorkerNameEnum } from './utils';
+import { getWorkerController, WorkerNameEnum, type WorkerRunHandlers } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
 import { normalizeDocumentFileExtension } from '@fastgpt/global/common/file/utils';
@@ -27,6 +27,27 @@ import { resolveFileSourceEncoding } from '../common/file/read/source';
 import { isValidFileExtension } from '../common/file/read/sniff';
 import { getLightweightWorkerPoolOptions } from './lightweightResource';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
+
+const readFileParseErrorBrand = Symbol.for('fastgpt.ReadFileParseError');
+
+/**
+ * 标记 readFile worker 在文件物化完成后、解析内容阶段抛出的错误；
+ * 与 S3/远端读取失败、排队/执行超时、资源上限及线程异常隔离。
+ */
+export class ReadFileParseError extends Error {
+  readonly [readFileParseErrorBrand] = true;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ReadFileParseError';
+  }
+}
+
+export const isReadFileParseError = (error: unknown): error is ReadFileParseError =>
+  error instanceof ReadFileParseError ||
+  (typeof error === 'object' &&
+    error !== null &&
+    Reflect.get(error, readFileParseErrorBrand) === true);
 
 export const text2Chunks = async (props: SplitProps) => {
   // Test env, not run worker
@@ -175,81 +196,101 @@ export const readRawContentFromSource = ({
         )
       : getFileParseMemoryRule(extension).baseBytes;
 
-  const runPromise = getReadFileWorker().run(
-    {
-      extension,
-      encoding: source.metadata.encoding ?? '',
-      bufferSize: source.kind === 'externalHttp' ? 0 : source.sizeBytes,
-      initialResourceBytes,
-      sourceKind: source.kind,
-      imageKeyOptions,
-      ...(sparseXlsxRows ? { sparseXlsxRows } : {}),
-      ...(getFormatText === false ? { getFormatText: false } : {})
-    },
-    undefined,
-    withReadFileMetrics({
-      source: source.kind,
-      caller,
-      extension,
-      sizeBytes: source.kind === 'externalHttp' ? undefined : source.sizeBytes,
-      signal: sparseXlsxRows ? callerSignal : undefined,
-      uploadFile: createUploadFileHandler(imageKeyOptions),
-      loadFile: async ({ controller, signal: workerSignal, onMaterialized }) => {
-        // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
-        const effectiveSignal = callerSignal
-          ? AbortSignal.any([workerSignal, callerSignal])
-          : workerSignal;
-        throwIfAborted(effectiveSignal);
-        const materialized = await source.materialize({
-          signal: effectiveSignal,
-          onReadBytes:
-            source.kind === 'externalHttp'
-              ? (readBytes) => {
-                  controller.updateResourceBytes(
-                    estimateFileMaterializationMemoryBytes({
-                      extension,
-                      fileSizeBytes: readBytes
-                    })
-                  );
-                }
-              : undefined
+  const metricsHandlers = withReadFileMetrics({
+    source: source.kind,
+    caller,
+    extension,
+    sizeBytes: source.kind === 'externalHttp' ? undefined : source.sizeBytes,
+    signal: sparseXlsxRows ? callerSignal : undefined,
+    uploadFile: createUploadFileHandler(imageKeyOptions),
+    loadFile: async ({ controller, signal: workerSignal, onMaterialized }) => {
+      // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
+      const effectiveSignal = callerSignal
+        ? AbortSignal.any([workerSignal, callerSignal])
+        : workerSignal;
+      throwIfAborted(effectiveSignal);
+      const materialized = await source.materialize({
+        signal: effectiveSignal,
+        onReadBytes:
+          source.kind === 'externalHttp'
+            ? (readBytes) => {
+                controller.updateResourceBytes(
+                  estimateFileMaterializationMemoryBytes({
+                    extension,
+                    fileSizeBytes: readBytes
+                  })
+                );
+              }
+            : undefined
+      });
+      // 文件已完整读取。后续即使解析预算超限，终态指标也要保留已确认格式与实际字节大小。
+      onMaterialized({ extension, sizeBytes: materialized.buffer.length });
+      const finalEncoding = resolveFileSourceEncoding(materialized);
+
+      if (source.kind === 'externalHttp') {
+        const materializeBytes = estimateFileMaterializationMemoryBytes({
+          extension,
+          fileSizeBytes: materialized.buffer.length
         });
-        // 文件已完整读取。后续即使解析预算超限，终态指标也要保留已确认格式与实际字节大小。
-        onMaterialized({ extension, sizeBytes: materialized.buffer.length });
-        const finalEncoding = resolveFileSourceEncoding(materialized);
-
-        if (source.kind === 'externalHttp') {
-          const materializeBytes = estimateFileMaterializationMemoryBytes({
-            extension,
-            fileSizeBytes: materialized.buffer.length
-          });
-          const parseBytes = estimateFileParseMemoryBytes({
-            extension,
-            fileSizeBytes: materialized.buffer.length
-          });
-          controller.updateResourceBytes(Math.max(materializeBytes, parseBytes));
-        }
-
-        const sourceArrayBuffer = materialized.buffer.buffer;
-        const transferableBuffer =
-          materialized.buffer.byteOffset === 0 &&
-          materialized.buffer.byteLength === sourceArrayBuffer.byteLength &&
-          sourceArrayBuffer instanceof ArrayBuffer
-            ? sourceArrayBuffer
-            : Uint8Array.from(materialized.buffer).buffer;
-
-        return {
-          buffer: transferableBuffer,
-          bufferSize: materialized.buffer.length,
-          metadata: {
-            ...materialized.metadata,
-            extension,
-            encoding: finalEncoding
-          }
-        };
+        const parseBytes = estimateFileParseMemoryBytes({
+          extension,
+          fileSizeBytes: materialized.buffer.length
+        });
+        controller.updateResourceBytes(Math.max(materializeBytes, parseBytes));
       }
-    })
-  );
+
+      const sourceArrayBuffer = materialized.buffer.buffer;
+      const transferableBuffer =
+        materialized.buffer.byteOffset === 0 &&
+        materialized.buffer.byteLength === sourceArrayBuffer.byteLength &&
+        sourceArrayBuffer instanceof ArrayBuffer
+          ? sourceArrayBuffer
+          : Uint8Array.from(materialized.buffer).buffer;
+
+      return {
+        buffer: transferableBuffer,
+        bufferSize: materialized.buffer.length,
+        metadata: {
+          ...materialized.metadata,
+          extension,
+          encoding: finalEncoding
+        }
+      };
+    }
+  });
+  let failedDuringParse = false;
+  const handlers: WorkerRunHandlers = {
+    ...metricsHandlers,
+    onFinished: (event) => {
+      // 仅 worker 在完成 loadFile 物化并进入解析阶段后返回的业务错误才带 processingDurationMs；
+      // 排队/执行超时、资源上限、线程异常及 S3 读取失败均无该计时，避免误判为文件格式错误。
+      failedDuringParse = event.outcome === 'error' && event.processingDurationMs !== undefined;
+      metricsHandlers.onFinished?.(event);
+    }
+  };
+
+  const runPromise = getReadFileWorker()
+    .run(
+      {
+        extension,
+        encoding: source.metadata.encoding ?? '',
+        bufferSize: source.kind === 'externalHttp' ? 0 : source.sizeBytes,
+        initialResourceBytes,
+        sourceKind: source.kind,
+        imageKeyOptions,
+        ...(sparseXlsxRows ? { sparseXlsxRows } : {}),
+        ...(getFormatText === false ? { getFormatText: false } : {})
+      },
+      undefined,
+      handlers
+    )
+    .catch((error) => {
+      if (sparseXlsxRows && failedDuringParse) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new ReadFileParseError(message, { cause: error });
+      }
+      throw error;
+    });
 
   if (!callerSignal) {
     return runPromise;

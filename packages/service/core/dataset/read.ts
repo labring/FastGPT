@@ -15,7 +15,7 @@ import { chunkByIultmzh } from '../../thirdProvider/sangfor/chunk';
 import { serviceEnv } from '../../env';
 import Papa from 'papaparse';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { readRawContentFromSource, text2Chunks } from '../../worker/function';
+import { isReadFileParseError, readRawContentFromSource, text2Chunks } from '../../worker/function';
 import { retryFn } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getS3DatasetSource } from '../../common/s3/sources/dataset';
@@ -29,6 +29,27 @@ import {
   type FileSource
 } from '../../common/file/read/source';
 import { getTeamFileSizeLimitBytes } from '../../support/permission/fileLimit';
+
+const datasetImportFormatErrorBrand = Symbol.for('fastgpt.DatasetImportFormatError');
+
+/**
+ * 已确认的模板/备份文件格式或结构校验失败（扩展名不支持、CSV 语法/表头非法、XLSX 结构/列非法等）。
+ * 继承 UserError 以兼容后台解析 Worker 预期业务错误降级，并通过跨 bundle 品牌与 S3/调度/系统故障区分。
+ */
+export class DatasetImportFormatError extends UserError {
+  readonly [datasetImportFormatErrorBrand] = true;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, undefined, options);
+    this.name = 'DatasetImportFormatError';
+  }
+}
+
+export const isDatasetImportFormatError = (error: unknown): error is DatasetImportFormatError =>
+  error instanceof DatasetImportFormatError ||
+  (typeof error === 'object' &&
+    error !== null &&
+    Reflect.get(error, datasetImportFormatErrorBrand) === true);
 
 const datasetCsvColumnTypes = new Set(['q', 'a', 'index', 'indexes', 'metadata']);
 const DATASET_CSV_CANDIDATE_DELIMITERS = [',', ';', '\t', '|'] as const;
@@ -70,7 +91,7 @@ export const assertValidDatasetCsvHeaders = (
     ? hasValidRequiredDatasetCsvColumns(parsedHeaders.normalized)
     : parsedHeaders.validTypedHeader;
   if (!isValid) {
-    throw new UserError('Invalid dataset import headers');
+    throw new DatasetImportFormatError('Invalid dataset import headers');
   }
   return parsedHeaders;
 };
@@ -147,15 +168,28 @@ export type DatasetImportTable = {
   rawTextLength: number;
 };
 
+/** 读取稀疏 XLSX 导入行，仅把 Worker 解析阶段确认的文件格式错误归类为 DatasetImportFormatError。 */
+const readSparseDatasetXlsxRows = async (source: FileSource) => {
+  try {
+    const { xlsxRows } = await readRawContentFromSource({
+      source,
+      extension: 'xlsx',
+      caller: 'dataset_import',
+      sparseXlsxRows: true
+    });
+    if (!xlsxRows) throw new Error('Missing structured XLSX import result');
+    return xlsxRows;
+  } catch (error) {
+    if (isReadFileParseError(error)) {
+      throw new DatasetImportFormatError(error.message, { cause: error });
+    }
+    throw error;
+  }
+};
+
 /** 校验 XLSX 单表结构与稀疏列约束并仅统计有效分块数，避免 V2 预检构建全量 chunk 对象。 */
 export const countDatasetXlsxImportRows = async (source: FileSource): Promise<number> => {
-  const { xlsxRows } = await readRawContentFromSource({
-    source,
-    extension: 'xlsx',
-    caller: 'dataset_import',
-    sparseXlsxRows: true
-  });
-  if (!xlsxRows) throw new Error('Missing structured XLSX import result');
+  const xlsxRows = await readSparseDatasetXlsxRows(source);
   assertValidDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? []));
   if (xlsxRows.length < 2) return 0;
 
@@ -167,7 +201,9 @@ export const countDatasetXlsxImportRows = async (source: FileSource): Promise<nu
     const row = xlsxRows[i];
     for (const column of row.keys()) {
       if (!isIndexColumn(column) && !declaredColumns.has(column)) {
-        throw new Error('XLSX dataset import has data in a column without a header');
+        throw new DatasetImportFormatError(
+          'XLSX dataset import has data in a column without a header'
+        );
       }
     }
     if ((qIdx >= 0 && row.get(qIdx)) || (aIdx >= 0 && row.get(aIdx))) {
@@ -179,13 +215,7 @@ export const countDatasetXlsxImportRows = async (source: FileSource): Promise<nu
 
 /** 读取知识库单表，按原始列坐标映射知识块。 */
 export const readDatasetXlsxTable = async (source: FileSource): Promise<DatasetImportTable> => {
-  const { xlsxRows } = await readRawContentFromSource({
-    source,
-    extension: 'xlsx',
-    caller: 'dataset_import',
-    sparseXlsxRows: true
-  });
-  if (!xlsxRows) throw new Error('Missing structured XLSX import result');
+  const xlsxRows = await readSparseDatasetXlsxRows(source);
   assertValidDatasetCsvHeaders(Array.from(xlsxRows[0]?.values() ?? []));
 
   let rawTextLength = 0;
@@ -523,7 +553,9 @@ const parseDatasetBackupRow = ({
       const text = value.trim();
       if (text) indexEntries.push([column, text]);
     } else if (sparse && !declaredColumns.has(column)) {
-      throw new Error('XLSX dataset import has data in a column without a header');
+      throw new DatasetImportFormatError(
+        'XLSX dataset import has data in a column without a header'
+      );
     }
   }
   const indexes = indexEntries.sort(([a], [b]) => a - b).map(([, value]) => value);
@@ -636,7 +668,7 @@ export const streamDatasetCsvRows = async ({
             return;
           }
           if (hasFatalCsvParseErrors(result.errors)) {
-            failStream(new UserError('Invalid dataset import content'), parser);
+            failStream(new DatasetImportFormatError('Invalid dataset import content'), parser);
             return;
           }
           try {
@@ -654,7 +686,7 @@ export const streamDatasetCsvRows = async ({
         complete: (result) => {
           if (aborted) return;
           if (hasFatalCsvParseErrors(result?.errors)) {
-            failStream(new UserError('Invalid dataset import content'));
+            failStream(new DatasetImportFormatError('Invalid dataset import content'));
             return;
           }
           Promise.resolve(onComplete?.()).then(
@@ -690,7 +722,7 @@ export const streamDatasetBackupCsvBatches = async ({
   onBatch: (batch: DatasetBackupChunk[]) => Promise<void>;
 }): Promise<{ totalChunks: number }> => {
   if (!rawText) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
 
   const safeBatchSize = Math.max(1, Math.floor(batchSize));
@@ -784,7 +816,7 @@ export const streamDatasetBackupCsvBatches = async ({
   });
 
   if (!layout) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
 
   return { totalChunks };
