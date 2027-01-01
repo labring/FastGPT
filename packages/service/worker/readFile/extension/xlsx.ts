@@ -1,3 +1,5 @@
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { CUSTOM_SPLIT_SIGN } from '../../../common/string/textSplitter';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import Papa from 'papaparse';
@@ -82,10 +84,11 @@ export const readXlsxRawText = async (
   { sparseRows = false }: { sparseRows?: boolean } = {}
 ): Promise<ReadFileResponse> => {
   const { maxCells, ...limits } = getXlsxParseLimits(buffer.length);
-  if (sparseRows) await checkSparseWorkbook({ buffer, sizeBytes: buffer.length });
-  else await preflightXlsx({ buffer, limits: { ...limits, maxCells } });
+  const preflight = sparseRows
+    ? await checkSparseWorkbook({ buffer, sizeBytes: buffer.length })
+    : await preflightXlsx({ buffer, limits: { ...limits, maxCells } });
 
-  const workbook = XLSX.read(buffer, {
+  const workbook = XLSX.read(preflight.normalizedBuffer ?? buffer, {
     type: 'buffer',
     // 保留 Excel 日期序列值；转成 Date 会丢失 1904 日期系统信息并引入本地时区转换。
     cellDates: false,
@@ -101,7 +104,13 @@ export const readXlsxRawText = async (
     if (workbook.SheetNames.length !== 1) {
       throw new Error('Excel dataset import requires exactly one worksheet');
     }
-    const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+    const sheetName = workbook.SheetNames[0];
+    const worksheet = workbook.Sheets[sheetName];
+    if (!worksheet) {
+      throw new UserError(CommonErrEnum.invalidParseFile, undefined, {
+        cause: new Error(`XLSX worksheet "${sheetName}" is missing from archive`)
+      });
+    }
     if (worksheet['!merges']?.length) {
       throw new Error('Excel dataset import does not support merged cells');
     }
@@ -146,6 +155,11 @@ export const readXlsxRawText = async (
 
   const worksheets = workbook.SheetNames.map((name) => {
     const worksheet = workbook.Sheets[name];
+    if (!worksheet) {
+      throw new UserError(CommonErrEnum.invalidParseFile, undefined, {
+        cause: new Error(`XLSX worksheet "${name}" is missing from archive`)
+      });
+    }
     const merges = worksheet['!merges'] ?? [];
     const fullSheetRef = worksheet['!fullref'] ?? worksheet['!ref'];
     const sheetRange = fullSheetRef ? XLSX.utils.decode_range(fullSheetRef) : undefined;
@@ -346,4 +360,5 @@ async function checkSparseWorkbook({
   if (structure.workbookMergedCellCount > 0) {
     throw new Error('Excel dataset import does not support merged cells');
   }
+  return structure;
 }

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
 import { createFastZipBuffer, precompressZipPayload } from '@test/utils/fastZip';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { isExpectedBusinessError, UserError } from '@fastgpt/global/common/error/utils';
+import { runWithWorkerLogger, type WorkerLogPayload } from '@fastgpt/service/worker/utils/logger';
 import {
   readOfdFile,
   detectBaseFontSize,
@@ -271,12 +273,138 @@ describe('readOfdFile', () => {
     );
   });
 
-  it('损坏的 zip 内容落通用解析失败兜底', async () => {
+  it('损坏的 zip 内容落通用解析失败兜底并记录 error 日志', async () => {
     const buffer = Buffer.from('this is not a zip file');
+    const logs: WorkerLogPayload[] = [];
 
-    await expect(readOfdFile({ buffer, encoding: '', extension: 'ofd' })).rejects.toThrow(
-      CommonErrEnum.pdfParseFailed
+    const error = await runWithWorkerLogger(
+      {
+        taskId: 'ofd-non-zip',
+        parentPort: {
+          postMessage: (msg: { data?: WorkerLogPayload }) => {
+            if (msg.data) logs.push(msg.data);
+          }
+        }
+      },
+      () => readOfdFile({ buffer, encoding: '', extension: 'ofd' })
+    ).catch((err) => err);
+
+    expect(error).toBeInstanceOf(UserError);
+    expect(error.message).toBe(CommonErrEnum.pdfParseFailed);
+    expect(isExpectedBusinessError(error)).toBe(false);
+    expect(logs.some((log) => log.level === 'error')).toBe(true);
+    expect(logs.some((log) => log.level === 'warn')).toBe(false);
+  });
+
+  it.each([
+    ['Doc_0/Document.xml', 'Doc_0/Pages/Page_0/Content.xml'],
+    ['Doc_0\\Document.xml', 'Doc_0\\Pages\\Page_0\\Content.xml']
+  ])(
+    '已打开 ZIP 但页面正文 DEFLATE 损坏时映射为 invalidParseFile 且仅记 warn（%s）',
+    async (docPath, pagePath) => {
+      const pageXml = `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Page xmlns:ofd="${OFD_NS}"><ofd:Content><ofd:Layer>
+  <ofd:TextObject Boundary="56 100 483 16" Size="10.5">
+    <ofd:TextCode X="0" Y="0">${'OFD 页面正文内容 '.repeat(20)}</ofd:TextCode>
+  </ofd:TextObject>
+</ofd:Layer></ofd:Content></ofd:Page>`;
+      const validPayload = precompressZipPayload(pageXml, { compression: 'DEFLATE', level: 6 });
+      const corruptedCompressed = Buffer.from(validPayload.compressed);
+      corruptedCompressed.fill(0xff, Math.min(2, corruptedCompressed.length));
+
+      const buffer = createFastZipBuffer([
+        {
+          path: docPath,
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`
+        },
+        {
+          path: pagePath,
+          content: '',
+          precompressed: {
+            ...validPayload,
+            compressed: corruptedCompressed
+          }
+        }
+      ]);
+
+      const logs: WorkerLogPayload[] = [];
+      const error = await runWithWorkerLogger(
+        {
+          taskId: 'ofd-corrupt-entry',
+          parentPort: {
+            postMessage: (msg: { data?: WorkerLogPayload }) => {
+              if (msg.data) logs.push(msg.data);
+            }
+          }
+        },
+        () => readOfdFile({ buffer, encoding: '', extension: 'ofd' })
+      ).catch((err) => err);
+
+      expect(error).toBeInstanceOf(UserError);
+      expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+      expect(isExpectedBusinessError(error)).toBe(true);
+      expect(logs.some((log) => log.level === 'warn')).toBe(true);
+      expect(logs.some((log) => log.level === 'error')).toBe(false);
+    }
+  );
+
+  it('条目 openReadStream 打开失败与伪造解压长度均映射为 invalidParseFile', async () => {
+    const buffer = createFastZipBuffer([
+      {
+        path: 'Doc_0/Document.xml',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`
+      },
+      {
+        path: 'Doc_0/Pages/Page_0/Content.xml',
+        content: `<ofd:Page xmlns:ofd="${OFD_NS}"/>`
+      }
+    ]);
+    const unsupportedMethodBuf = Buffer.from(buffer);
+    const cdSig = Buffer.allocUnsafe(4);
+    cdSig.writeUInt32LE(0x02014b50);
+    const cdOffset = unsupportedMethodBuf.lastIndexOf(cdSig);
+    expect(cdOffset).toBeGreaterThanOrEqual(0);
+    unsupportedMethodBuf.writeUInt16LE(99, cdOffset + 10);
+
+    const openErr = await readOfdFile({
+      buffer: unsupportedMethodBuf,
+      encoding: '',
+      extension: 'ofd'
+    }).catch((err) => err);
+    expect(openErr).toBeInstanceOf(UserError);
+    expect(openErr.message).toBe(CommonErrEnum.invalidParseFile);
+    expect(isExpectedBusinessError(openErr)).toBe(true);
+
+    // 伪造 uncompressedSize=1，yauzl AssertByteCountStream 在流解压阶段报错并映射为 invalidParseFile。
+    const oversizeBuf = createFastZipBuffer(
+      [
+        {
+          path: 'Doc_0/Document.xml',
+          content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`
+        },
+        {
+          path: 'Doc_0/Pages/Page_0/Content.xml',
+          content: padPageXml(64 * 1024)
+        }
+      ],
+      { compression: 'DEFLATE', level: 1 }
     );
+    const forgedSizeBuf = Buffer.from(oversizeBuf);
+    const forgedCdOffset = forgedSizeBuf.lastIndexOf(cdSig);
+    expect(forgedCdOffset).toBeGreaterThanOrEqual(0);
+    forgedSizeBuf.writeUInt32LE(1, forgedCdOffset + 24);
+
+    const forgedErr = await readOfdFile({
+      buffer: forgedSizeBuf,
+      encoding: '',
+      extension: 'ofd'
+    }).catch((err) => err);
+    expect(forgedErr).toBeInstanceOf(UserError);
+    expect(forgedErr.message).toBe(CommonErrEnum.invalidParseFile);
+    expect(isExpectedBusinessError(forgedErr)).toBe(true);
   });
 
   it('没有文档条目时返回诊断码', async () => {

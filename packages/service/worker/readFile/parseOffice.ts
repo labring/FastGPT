@@ -1,9 +1,8 @@
 import { DOMParser } from '@xmldom/xmldom';
 import { posix } from 'path';
 import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
-import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeZipEntryFileName } from '../../common/file/zipEntryPath';
+import { createInvalidZipEntryPathError, mapZipArchiveError } from './extension/zipPreflight';
 
 const powerPointXmlPathRegex = /^ppt\/(?:notesSlides\/notesSlide|slides\/slide)\d+\.xml$/;
 const powerPointSlidePathRegex = /^ppt\/slides\/slide\d+\.xml$/;
@@ -98,7 +97,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
       },
       (error, zipFile) => {
         if (error) {
-          reject(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }));
+          reject(mapZipArchiveError(error));
           return;
         }
         resolve(zipFile);
@@ -122,24 +121,30 @@ const parsePowerPoint = async (buffer: Buffer) => {
     const readEntryContent = (entry: Entry, normalizedFileName: string) => {
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
-          fail(error);
+          fail(mapZipArchiveError(error));
+          return;
+        }
+        if (settled) {
+          stream.destroy();
           return;
         }
 
         const chunks: Buffer[] = [];
         let entryBytes = 0;
         stream.on('data', (chunk: Buffer) => {
+          if (settled) return;
           entryBytes += chunk.length;
           totalXmlBytes += chunk.length;
 
-          // 元数据可被伪造，必须按流中真实输出字节中止解压。
+          // 元数据可被伪造，必须按流中真实输出字节中止解压，并保留独立限额语义。
           if (entryBytes > maxPowerPointXmlFileBytes || totalXmlBytes > maxPowerPointXmlBytes) {
-            stream.destroy(new Error('解析 PPT 失败'));
+            fail(new Error('解析 PPT 失败'));
+            stream.destroy();
             return;
           }
           chunks.push(chunk);
         });
-        stream.once('error', fail);
+        stream.on('error', (streamError) => fail(mapZipArchiveError(streamError)));
         stream.once('end', () => {
           if (settled) return;
           try {
@@ -156,9 +161,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
       });
     };
 
-    zip.once('error', (error) =>
-      fail(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }))
-    );
+    zip.on('error', (error) => fail(mapZipArchiveError(error)));
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
       entriesRead += 1;
@@ -169,11 +172,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
 
       const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
       if (!normalizedFileName) {
-        fail(
-          new UserError(CommonErrEnum.invalidParseFile, undefined, {
-            cause: new Error(`Invalid ZIP entry path: ${entry.fileName}`)
-          })
-        );
+        fail(createInvalidZipEntryPathError(entry.fileName));
         return;
       }
 

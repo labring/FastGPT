@@ -1,10 +1,11 @@
 import { DOMParser } from '@xmldom/xmldom';
 import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { isExpectedBusinessError, UserError } from '@fastgpt/global/common/error/utils';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import { getWorkerLogger } from '../../utils/logger';
 import { normalizeZipEntryFileName } from '../../../common/file/zipEntryPath';
+import { createInvalidZipEntryPathError, mapZipArchiveError } from './zipPreflight';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -288,9 +289,7 @@ const collectEntries = (zip: ZipFile) =>
       reject(error);
     };
 
-    zip.once('error', (error) =>
-      fail(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }))
-    );
+    zip.on('error', (error) => fail(mapZipArchiveError(error)));
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
       if (entries.size >= MAX_ZIP_ENTRIES) {
@@ -299,11 +298,7 @@ const collectEntries = (zip: ZipFile) =>
       }
       const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
       if (!normalizedFileName) {
-        fail(
-          new UserError(CommonErrEnum.invalidParseFile, undefined, {
-            cause: new Error(`Invalid ZIP entry path: ${entry.fileName}`)
-          })
-        );
+        fail(createInvalidZipEntryPathError(entry.fileName));
         return;
       }
       if (!normalizedFileName.endsWith('/')) {
@@ -338,7 +333,7 @@ const readEntryText = (zip: ZipFile, entry: Entry, totalBytes: { value: number }
 
     zip.openReadStream(entry, (error, stream) => {
       if (error) {
-        reject(error);
+        reject(mapZipArchiveError(error));
         return;
       }
 
@@ -352,15 +347,17 @@ const readEntryText = (zip: ZipFile, entry: Entry, totalBytes: { value: number }
       };
 
       stream.on('data', (chunk: Buffer) => {
+        if (settled) return;
         entryBytes += chunk.length;
         totalBytes.value += chunk.length;
         if (entryBytes > MAX_XML_FILE_BYTES || totalBytes.value > MAX_XML_TOTAL_BYTES) {
-          stream.destroy(new UserError(CommonErrEnum.officeConversionFailed));
+          fail(new UserError(CommonErrEnum.officeConversionFailed));
+          stream.destroy();
           return;
         }
         chunks.push(chunk);
       });
-      stream.once('error', fail);
+      stream.on('error', (streamError) => fail(mapZipArchiveError(streamError)));
       stream.once('end', () => {
         if (settled) return;
         settled = true;
@@ -492,11 +489,16 @@ export const readOfdFile = async ({ buffer }: ReadRawTextByBuffer): Promise<Read
       rawText: pageMarkdowns.join('\n\n')
     };
   } catch (error) {
-    logger.error('Failed to parse OFD file', { error });
-    if (error instanceof UserError) throw error;
-    // 结构类失败（缺 OFD.xml/Document.xml/Content.xml、加密、XML 损坏）与资源超限
-    // 已在上方映射诊断码；此处兜底未知失败为通用「文档解析失败」码
-    throw new UserError(CommonErrEnum.pdfParseFailed);
+    // 结构类失败（缺 OFD.xml/Document.xml/Content.xml、加密、XML/条目解压损坏）与资源超限
+    // 已在上方映射诊断码；非 ZIP 与其余未知失败兜底为通用「文档解析失败」码。
+    const resolvedError =
+      error instanceof UserError ? error : new UserError(CommonErrEnum.pdfParseFailed);
+    if (isExpectedBusinessError(resolvedError)) {
+      logger.warn('OFD parser rejected invalid archive', { error: resolvedError });
+    } else {
+      logger.error('Failed to parse OFD file', { error });
+    }
+    throw resolvedError;
   } finally {
     closeZip();
   }
