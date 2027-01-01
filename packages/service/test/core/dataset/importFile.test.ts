@@ -24,41 +24,12 @@ import {
   DatasetImportFormatError,
   isDatasetImportFormatError
 } from '@fastgpt/service/core/dataset/read';
-import * as workerUtils from '@fastgpt/service/worker/utils';
+import {
+  isReadFileLimitError,
+  ReadFileFormatError,
+  ReadFileLimitError
+} from '@fastgpt/service/worker/readFile/error';
 import { WorkerTaskQueueTimeoutError } from '@fastgpt/service/worker/utils';
-
-const mockRealXlsxWorkerParseFailure = async (error: unknown) => {
-  const actualWorkerFn = await vi.importActual<typeof import('@fastgpt/service/worker/function')>(
-    '@fastgpt/service/worker/function'
-  );
-  const poolStub: workerUtils.WorkerPool<unknown, unknown> = Object.assign(
-    Object.create(workerUtils.WorkerPool.prototype),
-    {
-      run: (
-        _data: unknown,
-        _transfer: unknown,
-        handlers?: workerUtils.WorkerRunHandlers
-      ): Promise<never> => {
-        handlers?.onFinished?.({
-          type: 'finished',
-          taskType: 'xlsx',
-          outcome: 'error',
-          firstTask: false,
-          queueDurationMs: 1,
-          executionDurationMs: 10,
-          processingDurationMs: 8
-        });
-        return Promise.reject(error);
-      }
-    }
-  );
-  const controllerSpy = vi.spyOn(workerUtils, 'getWorkerController').mockReturnValueOnce(poolStub);
-  mockReadRawContentFromSource.mockImplementationOnce(
-    (params: Parameters<typeof actualWorkerFn.readRawContentFromSource>[0]) =>
-      actualWorkerFn.readRawContentFromSource(params)
-  );
-  return () => controllerSpy.mockRestore();
-};
 
 const defaultParams = {
   teamId: 'team-id',
@@ -297,7 +268,7 @@ describe('parseDatasetImportFile', () => {
     expect(isDatasetImportFormatError(error)).toBe(false);
   });
 
-  it('marks confirmed CSV/XLSX format failures as DatasetImportFormatError while preserving read/queue failures', async () => {
+  it('marks confirmed CSV/XLSX format failures as DatasetImportFormatError while separating limit and unexpected/infra failures', async () => {
     const extErr = await parseDatasetImportFile({ ...defaultParams, filename: 'bad.txt' }).catch(
       (err) => err
     );
@@ -308,29 +279,40 @@ describe('parseDatasetImportFile', () => {
     const headerErr = await parseDatasetImportFile(defaultParams).catch((err) => err);
     expect(isDatasetImportFormatError(headerErr)).toBe(true);
 
-    const restoreMerged = await mockRealXlsxWorkerParseFailure(
-      new Error('Excel dataset import does not support merged cells')
+    mockReadRawContentFromSource.mockRejectedValueOnce(
+      new ReadFileFormatError('Excel dataset import does not support merged cells')
     );
     const xlsxParseErr = await parseDatasetImportFile({
       ...defaultParams,
       filename: 'merged.xlsx'
-    })
-      .catch((err) => err)
-      .finally(restoreMerged);
+    }).catch((err) => err);
     expect(isDatasetImportFormatError(xlsxParseErr)).toBe(true);
     expect(xlsxParseErr.message).toContain('merged cells');
 
-    const restoreLimit = await mockRealXlsxWorkerParseFailure(
-      new RangeError('XLSX workbook exceeds the maximum data cell limit of 1000')
+    // 解析预算超限保持独立 ReadFileLimitError（继承 RangeError），不归类为格式错误
+    const limitErr = new ReadFileLimitError(
+      'XLSX workbook exceeds the maximum data cell limit of 1000'
     );
+    mockReadRawContentFromSource.mockRejectedValueOnce(limitErr);
     const xlsxLimitErr = await parseDatasetImportFile({
       ...defaultParams,
       filename: 'oversized.xlsx'
-    })
-      .catch((err) => err)
-      .finally(restoreLimit);
-    expect(isDatasetImportFormatError(xlsxLimitErr)).toBe(true);
-    expect(xlsxLimitErr.message).toContain('maximum data cell limit');
+    }).catch((err) => err);
+    expect(xlsxLimitErr).toBe(limitErr);
+    expect(xlsxLimitErr).toBeInstanceOf(RangeError);
+    expect(isReadFileLimitError(xlsxLimitErr)).toBe(true);
+    expect(isDatasetImportFormatError(xlsxLimitErr)).toBe(false);
+
+    // 解析器意外抛出的普通 Error 不得误归类为格式错误或超限错误
+    const unexpectedParseErr = new Error('unexpected parser failure');
+    mockReadRawContentFromSource.mockRejectedValueOnce(unexpectedParseErr);
+    const xlsxUnexpectedErr = await parseDatasetImportFile({
+      ...defaultParams,
+      filename: 'valid.xlsx'
+    }).catch((err) => err);
+    expect(xlsxUnexpectedErr).toBe(unexpectedParseErr);
+    expect(isDatasetImportFormatError(xlsxUnexpectedErr)).toBe(false);
+    expect(isReadFileLimitError(xlsxUnexpectedErr)).toBe(false);
 
     const s3ReadErr = Object.assign(new Error('read ECONNRESET 10.0.0.5:9000'), {
       code: 'ECONNRESET'
@@ -473,16 +455,26 @@ describe('validateDatasetImportFile', () => {
     expect(isDatasetImportFormatError(undeclaredErr)).toBe(true);
     expect(undeclaredErr.message).toContain('without a header');
 
-    const restoreMultiSheet = await mockRealXlsxWorkerParseFailure(
-      new Error('Excel dataset import requires exactly one worksheet')
+    mockReadRawContentFromSource.mockRejectedValueOnce(
+      new ReadFileFormatError('Excel dataset import requires exactly one worksheet')
     );
     const multiSheetErr = await validateDatasetImportFile({
       ...defaultParams,
       filename: 'multi-sheet.xlsx'
-    })
-      .catch((err) => err)
-      .finally(restoreMultiSheet);
+    }).catch((err) => err);
     expect(isDatasetImportFormatError(multiSheetErr)).toBe(true);
+
+    const v2LimitErr = new ReadFileLimitError(
+      'XLSX workbook exceeds the maximum data cell limit of 1000'
+    );
+    mockReadRawContentFromSource.mockRejectedValueOnce(v2LimitErr);
+    const v2OversizedErr = await validateDatasetImportFile({
+      ...defaultParams,
+      filename: 'oversized.xlsx'
+    }).catch((err) => err);
+    expect(v2OversizedErr).toBe(v2LimitErr);
+    expect(isReadFileLimitError(v2OversizedErr)).toBe(true);
+    expect(isDatasetImportFormatError(v2OversizedErr)).toBe(false);
 
     const s3ReadErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
     mockReadFileContentBySource.mockRejectedValueOnce(s3ReadErr);

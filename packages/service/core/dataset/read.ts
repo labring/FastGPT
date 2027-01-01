@@ -15,7 +15,8 @@ import { chunkByIultmzh } from '../../thirdProvider/sangfor/chunk';
 import { serviceEnv } from '../../env';
 import Papa from 'papaparse';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import { isReadFileParseError, readRawContentFromSource, text2Chunks } from '../../worker/function';
+import { readRawContentFromSource, text2Chunks } from '../../worker/function';
+import { isReadFileFormatError } from '../../worker/readFile/error';
 import { retryFn } from '@fastgpt/global/common/system/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { getS3DatasetSource } from '../../common/s3/sources/dataset';
@@ -168,7 +169,10 @@ export type DatasetImportTable = {
   rawTextLength: number;
 };
 
-/** 读取稀疏 XLSX 导入行，仅把 Worker 解析阶段确认的文件格式错误归类为 DatasetImportFormatError。 */
+/**
+ * 读取稀疏 XLSX 导入行，仅把 Worker 显式确认的格式校验失败归类为 DatasetImportFormatError；
+ * 解析预算超限（ReadFileLimitError）与 S3/调度/意外解析异常保持原分类向上传播。
+ */
 const readSparseDatasetXlsxRows = async (source: FileSource) => {
   try {
     const { xlsxRows } = await readRawContentFromSource({
@@ -180,9 +184,8 @@ const readSparseDatasetXlsxRows = async (source: FileSource) => {
     if (!xlsxRows) throw new Error('Missing structured XLSX import result');
     return xlsxRows;
   } catch (error) {
-    if (isReadFileParseError(error)) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new DatasetImportFormatError(message, { cause: error });
+    if (isReadFileFormatError(error)) {
+      throw new DatasetImportFormatError(error.message, { cause: error });
     }
     throw error;
   }

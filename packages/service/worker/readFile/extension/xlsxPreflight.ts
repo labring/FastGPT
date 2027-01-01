@@ -1,3 +1,4 @@
+import { ReadFileFormatError, ReadFileLimitError } from '../error';
 import { preflightZipArchive } from './zipPreflight';
 
 const maxXlsxEntries = 10_000;
@@ -55,7 +56,9 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
 
   const appendByte = (byte: number) => {
     if (tagLength >= maxXmlTagBytes) {
-      throw new Error(`XLSX XML tag exceeds the maximum length of ${maxXmlTagBytes} bytes`);
+      throw new ReadFileLimitError(
+        `XLSX XML tag exceeds the maximum length of ${maxXmlTagBytes} bytes`
+      );
     }
     tagBuffer[tagLength] = byte;
     tagLength += 1;
@@ -71,7 +74,7 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
     if (tagLength === 9) {
       const prefix = tagBuffer.toString('ascii', 0, 9).toLowerCase();
       if (prefix === '<!doctype') {
-        throw new Error('XLSX XML must not contain a DOCTYPE declaration');
+        throw new ReadFileFormatError('XLSX XML must not contain a DOCTYPE declaration');
       }
       if (prefix === '<![cdata[') return ']]>';
     }
@@ -127,7 +130,7 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
       }
     },
     finish() {
-      if (insideTag) throw new Error('XLSX XML contains an unterminated tag');
+      if (insideTag) throw new ReadFileFormatError('XLSX XML contains an unterminated tag');
     },
     disable() {
       disabled = true;
@@ -141,19 +144,20 @@ const createXmlTagScanner = ({ onStartTag }: { onStartTag: (tag: string) => void
 
 const decodeCoordinate = ({ reference, path }: { reference: string; path: string }): Coordinate => {
   const match = reference.match(/^\$?([A-Za-z]+)\$?([1-9]\d*)$/);
-  if (!match) throw new Error(`XLSX worksheet "${path}" has an invalid cell reference`);
+  if (!match)
+    throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid cell reference`);
 
   const rowNumber = Number(match[2]);
   let columnNumber = 0;
   for (const character of match[1].toUpperCase()) {
     columnNumber = columnNumber * 26 + character.charCodeAt(0) - 64;
     if (!Number.isSafeInteger(columnNumber)) {
-      throw new Error(`XLSX worksheet "${path}" has an invalid cell reference`);
+      throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid cell reference`);
     }
   }
 
   if (!Number.isSafeInteger(rowNumber)) {
-    throw new Error(`XLSX worksheet "${path}" has an invalid cell reference`);
+    throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid cell reference`);
   }
 
   return {
@@ -165,13 +169,13 @@ const decodeCoordinate = ({ reference, path }: { reference: string; path: string
 const decodeRange = ({ reference, path }: { reference: string; path: string }): Range => {
   const references = reference.split(':');
   if (references.length > 2 || references.some((item) => item.length === 0)) {
-    throw new Error(`XLSX worksheet "${path}" has an invalid range`);
+    throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid range`);
   }
 
   const start = decodeCoordinate({ reference: references[0], path });
   const end = decodeCoordinate({ reference: references[1] ?? references[0], path });
   if (start.r > end.r || start.c > end.c) {
-    throw new Error(`XLSX worksheet "${path}" has an invalid range`);
+    throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid range`);
   }
   return { s: start, e: end };
 };
@@ -225,12 +229,12 @@ const validateRangeCoordinates = ({
   limits: XlsxPreflightLimits;
 }) => {
   if (range.e.r + 1 > limits.maxRows) {
-    throw new RangeError(
+    throw new ReadFileLimitError(
       `XLSX worksheet "${path}" exceeds the maximum row limit of ${limits.maxRows}`
     );
   }
   if (range.e.c + 1 > limits.maxColumns) {
-    throw new RangeError(
+    throw new ReadFileLimitError(
       `XLSX worksheet "${path}" exceeds the maximum column limit of ${limits.maxColumns}`
     );
   }
@@ -278,10 +282,11 @@ const createWorksheetInspector = ({
 
       if (name === 'dimension') {
         if (declaredRange) {
-          throw new Error(`XLSX worksheet "${path}" contains multiple dimensions`);
+          throw new ReadFileFormatError(`XLSX worksheet "${path}" contains multiple dimensions`);
         }
         const reference = getTagAttribute({ tag, name: 'ref' });
-        if (!reference) throw new Error(`XLSX worksheet "${path}" has an invalid range`);
+        if (!reference)
+          throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid range`);
         declaredRange = decodeRange({ reference, path });
         validateRangeCoordinates({ range: declaredRange, path, limits });
         return;
@@ -290,19 +295,19 @@ const createWorksheetInspector = ({
       if (name === 'row') {
         rowElementCount += 1;
         if (rowElementCount > limits.maxRows) {
-          throw new RangeError(
+          throw new ReadFileLimitError(
             `XLSX worksheet "${path}" exceeds the maximum row limit of ${limits.maxRows}`
           );
         }
         const rowReference = getTagAttribute({ tag, name: 'r' });
         const rowNumber = rowReference ? Number(rowReference) : currentRow + 2;
         if (!Number.isSafeInteger(rowNumber) || rowNumber < 1) {
-          throw new Error(`XLSX worksheet "${path}" has an invalid row reference`);
+          throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid row reference`);
         }
         currentRow = rowNumber - 1;
         currentColumn = -1;
         if (currentRow + 1 > limits.maxRows) {
-          throw new RangeError(
+          throw new ReadFileLimitError(
             `XLSX worksheet "${path}" exceeds the maximum row limit of ${limits.maxRows}`
           );
         }
@@ -312,7 +317,7 @@ const createWorksheetInspector = ({
       if (name === 'c') {
         cellElementCount += 1;
         if (cellElementCount > cellElementLimit.remaining) {
-          throw new RangeError(
+          throw new ReadFileLimitError(
             `XLSX workbook exceeds the maximum cell limit of ${cellElementLimit.total}`
           );
         }
@@ -320,7 +325,9 @@ const createWorksheetInspector = ({
         const coordinate = (() => {
           if (cellReference) return decodeCoordinate({ reference: cellReference, path });
           if (currentRow < 0) {
-            throw new Error(`XLSX worksheet "${path}" has a cell without a row reference`);
+            throw new ReadFileFormatError(
+              `XLSX worksheet "${path}" has a cell without a row reference`
+            );
           }
           return {
             r: currentRow,
@@ -333,7 +340,7 @@ const createWorksheetInspector = ({
           coordinate.r > 0 &&
           ++dataCells > limits.maxBackupDataCells
         ) {
-          throw new RangeError(
+          throw new ReadFileLimitError(
             `XLSX workbook exceeds the maximum data cell limit of ${limits.maxBackupDataCells}`
           );
         }
@@ -347,18 +354,20 @@ const createWorksheetInspector = ({
       if (name === 'mergecell') {
         const reference = getTagAttribute({ tag, name: 'ref' });
         if (!reference) {
-          throw new Error(`XLSX worksheet "${path}" has an invalid merge range`);
+          throw new ReadFileFormatError(`XLSX worksheet "${path}" has an invalid merge range`);
         }
         const range = decodeRange({ reference, path });
         const knownWorksheetRange = declaredRange ?? actualCellRange;
         if (knownWorksheetRange && !containsRange({ outer: knownWorksheetRange, inner: range })) {
-          throw new Error(`XLSX worksheet "${path}" has a merge range outside worksheet bounds`);
+          throw new ReadFileFormatError(
+            `XLSX worksheet "${path}" has a merge range outside worksheet bounds`
+          );
         }
         validateRangeCoordinates({ range, path, limits });
         const remainingMergedCells = getRemainingMergedCells() - mergedCellCount;
         const rangeCellCount = getRangeCellCount({ range, maxCells: remainingMergedCells });
         if (rangeCellCount > remainingMergedCells) {
-          throw new Error(
+          throw new ReadFileLimitError(
             `XLSX workbook exceeds the maximum merged-cell fill limit of ${limits.maxMergedCells}`
           );
         }
@@ -411,7 +420,9 @@ const createWorksheetInspector = ({
         actualCellRange &&
         !containsRange({ outer: declaredRange, inner: actualCellRange })
       ) {
-        throw new Error(`XLSX worksheet "${path}" contains cells outside its declared range`);
+        throw new ReadFileFormatError(
+          `XLSX worksheet "${path}" contains cells outside its declared range`
+        );
       }
 
       const worksheetRange = declaredRange ?? actualCellRange;
@@ -419,7 +430,9 @@ const createWorksheetInspector = ({
         mergeRange &&
         (!worksheetRange || !containsRange({ outer: worksheetRange, inner: mergeRange }))
       ) {
-        throw new Error(`XLSX worksheet "${path}" has a merge range outside worksheet bounds`);
+        throw new ReadFileFormatError(
+          `XLSX worksheet "${path}" has a merge range outside worksheet bounds`
+        );
       }
 
       return {
@@ -462,8 +475,10 @@ export const preflightXlsx = async ({
     maxUncompressedBytes: limits.maxUncompressedBytes,
     createEntryError: (kind, limit) =>
       kind === 'entries'
-        ? new Error(`XLSX exceeds the maximum ZIP entry limit of ${limit}`)
-        : new RangeError(`XLSX exceeds the maximum uncompressed data limit of ${limit} bytes`),
+        ? new ReadFileLimitError(`XLSX exceeds the maximum ZIP entry limit of ${limit}`)
+        : new ReadFileLimitError(
+            `XLSX exceeds the maximum uncompressed data limit of ${limit} bytes`
+          ),
     createEntryInspector: (entry) => {
       const inspector = createWorksheetInspector({
         path: entry.fileName,
@@ -485,7 +500,9 @@ export const preflightXlsx = async ({
               limits.maxCells !== undefined &&
               worksheet.cellCount > limits.maxCells - workbookCellCount
             ) {
-              throw new Error(`XLSX workbook exceeds the maximum cell limit of ${limits.maxCells}`);
+              throw new ReadFileLimitError(
+                `XLSX workbook exceeds the maximum cell limit of ${limits.maxCells}`
+              );
             }
             workbookCellCount += worksheet.cellCount;
             workbookCellElementCount += worksheet.cellElementCount;
@@ -496,7 +513,7 @@ export const preflightXlsx = async ({
     },
     onComplete: () => {
       if (worksheetCount === 0) {
-        throw new Error('XLSX does not contain a worksheet');
+        throw new ReadFileFormatError('XLSX does not contain a worksheet');
       }
     }
   });

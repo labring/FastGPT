@@ -137,6 +137,7 @@
   "import_confirm": "确认上传",
   "import_data_preview": "数据预览",
   "import_data_process_setting": "数据处理方式设置",
+  "import_file_limit_exceeded": "导入文件超出解析上限（行数、列数、单元格数或解压体积超限），请拆分文件后重试",
   "import_file_parse_setting": "文件解析设置",
   "import_param_setting": "参数设置",
   "import_select_file": "选择文件",

@@ -5,7 +5,8 @@ import { ServerConfigError, UserConfigError } from '@fastgpt/global/common/error
 import { createS3FileSource } from '@fastgpt/service/common/file/read/source';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { DatasetImportFormatError } from '@fastgpt/service/core/dataset/read';
-import * as workerUtils from '@fastgpt/service/worker/utils';
+import { ReadFileLimitError } from '@fastgpt/service/worker/readFile/error';
+import { WorkerTaskQueueTimeoutError } from '@fastgpt/service/worker/utils';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -28,6 +29,7 @@ const {
   mockLoggerInfo,
   mockLoggerWarn,
   mockLoggerError,
+  mockWorkerRun,
   modelAuthContext
 } = vi.hoisted(() => ({
   mockResolveFormData: vi.fn(),
@@ -44,6 +46,7 @@ const {
   mockLoggerInfo: vi.fn(),
   mockLoggerWarn: vi.fn(),
   mockLoggerError: vi.fn(),
+  mockWorkerRun: vi.fn(),
   modelAuthContext: { modelHandle: {}, authorizedIds: new Set<string>() }
 }));
 
@@ -102,6 +105,11 @@ vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
   })
 }));
 
+vi.mock('@fastgpt/service/worker/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/worker/utils')>()),
+  getWorkerController: () => ({ run: mockWorkerRun })
+}));
+
 import { processError } from '@fastgpt/service/common/response';
 import backupHandler from '@/pages/api/core/dataset/collection/create/backup';
 import backupV2Handler from '@/pages/api/core/dataset/collection/create/backupV2';
@@ -125,6 +133,7 @@ const source = {
 describe('dataset multipart file source lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockWorkerRun.mockReset();
     source.materialize.mockReset();
     mockResolveFormData.mockResolvedValue({
       data: { datasetId, tags: [{ tag: 'score', value: 10 }] },
@@ -373,151 +382,171 @@ describe('dataset multipart file source lifecycle', () => {
           getStream: () => getStream()
         });
 
-      const createWorkerPoolStub = (
-        run: workerUtils.WorkerPool<unknown, unknown>['run']
-      ): workerUtils.WorkerPool<unknown, unknown> =>
-        Object.assign(Object.create(workerUtils.WorkerPool.prototype), { run });
-      const workerControllerSpy = vi.spyOn(workerUtils, 'getWorkerController');
+      // 1. 同一份合法 CSV 在 S3 读取阶段遇到 ECONNRESET（模拟跨 worker 结构化克隆丢失 code）
+      const s3ReadError = Object.assign(new Error('read ECONNRESET 10.0.0.5:9000'), {
+        code: 'ECONNRESET'
+      });
+      mockGetDatasetFileSource.mockResolvedValueOnce(
+        createCsvSource(() => Promise.reject(s3ReadError), Buffer.byteLength(validCsv))
+      );
+      mockWorkerRun.mockImplementationOnce(async (_data, _transfer, handlers) => {
+        try {
+          await handlers?.loadFile?.(
+            { updateResourceBytes: vi.fn() },
+            new AbortController().signal
+          );
+        } catch (err) {
+          handlers?.onFinished?.({
+            type: 'finished',
+            taskType: 'csv',
+            outcome: 'error',
+            firstTask: false,
+            queueDurationMs: 1,
+            executionDurationMs: 2
+          });
+          throw structuredClone(err);
+        }
+      });
 
-      try {
-        // 1. 同一份合法 CSV 在 S3 读取阶段遇到 ECONNRESET（模拟跨 worker 结构化克隆丢失 code）
-        const s3ReadError = Object.assign(new Error('read ECONNRESET 10.0.0.5:9000'), {
-          code: 'ECONNRESET'
-        });
-        mockGetDatasetFileSource.mockResolvedValueOnce(
-          createCsvSource(() => Promise.reject(s3ReadError), Buffer.byteLength(validCsv))
-        );
-        workerControllerSpy.mockReturnValueOnce(
-          createWorkerPoolStub(async (_data, _transfer, handlers) => {
-            try {
-              await handlers?.loadFile?.(
-                { updateResourceBytes: vi.fn() },
-                new AbortController().signal
-              );
-            } catch (err) {
-              handlers?.onFinished?.({
-                type: 'finished',
-                taskType: 'csv',
-                outcome: 'error',
-                firstTask: false,
-                queueDurationMs: 1,
-                executionDurationMs: 2
-              });
-              throw structuredClone(err);
-            }
-          })
-        );
+      const readErr = await invokeHandler(handler).catch((err) => err);
+      expect(readErr).toBeInstanceOf(Error);
+      expect(readErr).not.toBeInstanceOf(UserConfigError);
+      expect(readErr).toMatchObject({
+        message: 'common:api_error.request_failed',
+        cause: expect.objectContaining({ message: 'read ECONNRESET 10.0.0.5:9000' })
+      });
+      expect(mockLoggerWarn).not.toHaveBeenCalled();
+      expect(mockLoggerInfo).not.toHaveBeenCalled();
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
+      expect(processError({ error: readErr, defaultCode: 500 })).toMatchObject({
+        code: 500,
+        httpStatus: 500,
+        message: 'common:api_error.request_failed'
+      });
+      expect(mockLoggerError).toHaveBeenCalledTimes(2);
+      expect(mockRemoveObject).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
 
-        const readErr = await invokeHandler(handler).catch((err) => err);
-        expect(readErr).toBeInstanceOf(Error);
-        expect(readErr).not.toBeInstanceOf(UserConfigError);
-        expect(readErr).toMatchObject({
-          message: 'common:api_error.request_failed',
-          cause: expect.objectContaining({ message: 'read ECONNRESET 10.0.0.5:9000' })
+      // 2. 同一份合法 CSV 在 Worker 排队阶段超时
+      mockLoggerInfo.mockClear();
+      mockLoggerWarn.mockClear();
+      mockLoggerError.mockClear();
+      const queueTimeoutError = new WorkerTaskQueueTimeoutError(60_000);
+      mockGetDatasetFileSource.mockResolvedValueOnce(
+        createCsvSource(
+          async () => Readable.from([Buffer.from(validCsv)]),
+          Buffer.byteLength(validCsv)
+        )
+      );
+      mockWorkerRun.mockImplementationOnce(async (_data, _transfer, handlers) => {
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'csv',
+          outcome: 'queue_timeout',
+          firstTask: false,
+          queueDurationMs: 60_000,
+          executionDurationMs: 0
         });
-        expect(mockLoggerWarn).not.toHaveBeenCalled();
-        expect(mockLoggerInfo).not.toHaveBeenCalled();
-        expect(mockLoggerError).toHaveBeenCalledTimes(1);
-        expect(processError({ error: readErr, defaultCode: 500 })).toMatchObject({
-          code: 500,
-          httpStatus: 500,
-          message: 'common:api_error.request_failed'
-        });
-        expect(mockLoggerError).toHaveBeenCalledTimes(2);
-        expect(mockRemoveObject).not.toHaveBeenCalled();
-        expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+        throw queueTimeoutError;
+      });
 
-        // 2. 同一份合法 CSV 在 Worker 排队阶段超时
-        mockLoggerInfo.mockClear();
-        mockLoggerWarn.mockClear();
-        mockLoggerError.mockClear();
-        const queueTimeoutError = new workerUtils.WorkerTaskQueueTimeoutError(60_000);
-        mockGetDatasetFileSource.mockResolvedValueOnce(
-          createCsvSource(
-            async () => Readable.from([Buffer.from(validCsv)]),
-            Buffer.byteLength(validCsv)
-          )
-        );
-        workerControllerSpy.mockReturnValueOnce(
-          createWorkerPoolStub(async (_data, _transfer, handlers) => {
-            handlers?.onFinished?.({
-              type: 'finished',
-              taskType: 'csv',
-              outcome: 'queue_timeout',
-              firstTask: false,
-              queueDurationMs: 60_000,
-              executionDurationMs: 0
-            });
-            throw queueTimeoutError;
-          })
-        );
+      const queueErr = await invokeHandler(handler).catch((err) => err);
+      expect(queueErr).toBeInstanceOf(Error);
+      expect(queueErr).not.toBeInstanceOf(UserConfigError);
+      expect(queueErr).toMatchObject({
+        message: 'common:api_error.request_failed',
+        cause: queueTimeoutError
+      });
+      expect(mockLoggerWarn).not.toHaveBeenCalled();
+      expect(mockLoggerInfo).not.toHaveBeenCalled();
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
+      expect(processError({ error: queueErr, defaultCode: 500 })).toMatchObject({
+        code: 500,
+        httpStatus: 500,
+        message: 'common:api_error.request_failed'
+      });
+      expect(mockLoggerError).toHaveBeenCalledTimes(2);
+      expect(mockRemoveObject).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
 
-        const queueErr = await invokeHandler(handler).catch((err) => err);
-        expect(queueErr).toBeInstanceOf(Error);
-        expect(queueErr).not.toBeInstanceOf(UserConfigError);
-        expect(queueErr).toMatchObject({
-          message: 'common:api_error.request_failed',
-          cause: queueTimeoutError
-        });
-        expect(mockLoggerWarn).not.toHaveBeenCalled();
-        expect(mockLoggerInfo).not.toHaveBeenCalled();
-        expect(mockLoggerError).toHaveBeenCalledTimes(1);
-        expect(processError({ error: queueErr, defaultCode: 500 })).toMatchObject({
-          code: 500,
-          httpStatus: 500,
-          message: 'common:api_error.request_failed'
-        });
-        expect(mockLoggerError).toHaveBeenCalledTimes(2);
-        expect(mockRemoveObject).not.toHaveBeenCalled();
-        expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
-
-        // 3. 对照：表头非法的 CSV 经真实解析链返回 400 UserConfigError 且不记 error
-        mockLoggerInfo.mockClear();
-        mockLoggerWarn.mockClear();
-        mockLoggerError.mockClear();
-        mockGetDatasetFileSource.mockResolvedValueOnce(
-          createCsvSource(
-            async () => Readable.from([Buffer.from(invalidHeaderCsv)]),
-            Buffer.byteLength(invalidHeaderCsv)
-          )
+      // 3. 对照：表头非法的 CSV 经真实解析链返回 400 UserConfigError 且不记 error
+      mockLoggerInfo.mockClear();
+      mockLoggerWarn.mockClear();
+      mockLoggerError.mockClear();
+      mockGetDatasetFileSource.mockResolvedValueOnce(
+        createCsvSource(
+          async () => Readable.from([Buffer.from(invalidHeaderCsv)]),
+          Buffer.byteLength(invalidHeaderCsv)
+        )
+      );
+      mockWorkerRun.mockImplementationOnce(async (_data, _transfer, handlers) => {
+        const loaded = await handlers?.loadFile?.(
+          { updateResourceBytes: vi.fn() },
+          new AbortController().signal
         );
-        workerControllerSpy.mockReturnValueOnce(
-          createWorkerPoolStub(async (_data, _transfer, handlers) => {
-            const loaded = await handlers?.loadFile?.(
-              { updateResourceBytes: vi.fn() },
-              new AbortController().signal
-            );
-            handlers?.onFinished?.({
-              type: 'finished',
-              taskType: 'csv',
-              outcome: 'success',
-              firstTask: false,
-              queueDurationMs: 1,
-              executionDurationMs: 3,
-              processingDurationMs: 1
-            });
-            return {
-              rawText: Buffer.from(loaded!.buffer).toString('utf-8'),
-              sourceMetadata: loaded?.metadata
-            };
-          })
-        );
-
-        const formatErr = await invokeHandler(handler).catch((err) => err);
-        expect(formatErr).toBeInstanceOf(UserConfigError);
-        expect(formatErr).toMatchObject({ message: expectedInvalidKey });
-        expect(processError({ error: formatErr, defaultCode: 500 })).toMatchObject({
-          code: 400,
-          httpStatus: 400,
-          message: expectedInvalidKey
+        handlers?.onFinished?.({
+          type: 'finished',
+          taskType: 'csv',
+          outcome: 'success',
+          firstTask: false,
+          queueDurationMs: 1,
+          executionDurationMs: 3,
+          processingDurationMs: 1
         });
-        expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
-        expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
-        expect(mockLoggerError).not.toHaveBeenCalled();
-        expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
-      } finally {
-        workerControllerSpy.mockRestore();
+        return {
+          rawText: Buffer.from(loaded!.buffer).toString('utf-8'),
+          sourceMetadata: loaded?.metadata
+        };
+      });
+
+      const formatErr = await invokeHandler(handler).catch((err) => err);
+      expect(formatErr).toBeInstanceOf(UserConfigError);
+      expect(formatErr).toMatchObject({ message: expectedInvalidKey });
+      expect(processError({ error: formatErr, defaultCode: 500 })).toMatchObject({
+        code: 400,
+        httpStatus: 400,
+        message: expectedInvalidKey
+      });
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+      expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+      expect(mockLoggerError).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['template', templateHandler, true],
+    ['backup', backupHandler, true],
+    ['templateV2', templateV2Handler, false],
+    ['backupV2', backupV2Handler, false]
+  ])(
+    'maps active parse budget rejections (ReadFileLimitError) to dedicated 400 limit hint on %s',
+    async (_, handler, isV1) => {
+      const limitError = new ReadFileLimitError(
+        'XLSX workbook exceeds the maximum data cell limit of 1000'
+      );
+      if (isV1) {
+        mockParseDatasetImportFile.mockRejectedValueOnce(limitError);
+      } else {
+        mockValidateDatasetImportFile.mockRejectedValueOnce(limitError);
       }
+
+      const error = await invokeHandler(handler).catch((err) => err);
+      expect(error).toBeInstanceOf(UserConfigError);
+      expect(error).toMatchObject({
+        message: limitError.message,
+        displayMessage: 'dataset:import_file_limit_exceeded',
+        cause: limitError
+      });
+      expect(processError({ error, defaultCode: 500 })).toMatchObject({
+        code: 400,
+        httpStatus: 400,
+        message: 'dataset:import_file_limit_exceeded'
+      });
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+      expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+      expect(mockLoggerError).not.toHaveBeenCalled();
+      expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
     }
   );
 

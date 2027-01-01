@@ -6,7 +6,12 @@ import path from 'path';
 import { getLogger, LogCategories } from '../common/logger';
 import { getSystemMemoryInfo } from '../common/system/resource';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import {
+  createWorkerCallbackErrorSnapshot,
+  resolveWorkerTaskFailure,
+  type WorkerCallbackErrorSnapshot,
+  type WorkerErrorMeta
+} from './utils/error';
 import { parseWorkerLogPayload } from './utils/logger';
 
 type WorkerTaskOutcome =
@@ -166,10 +171,10 @@ type WorkerRunTaskType<T> = WorkerTaskLogContext & {
   abortController?: AbortController;
   lastLoggedResourceBytes: number;
   /**
-   * 主线程在失败发生处（此时错误尚未跨线程、仍是原始对象）判定的预期任务错误。
-   * 只用主线程状态传递，不放进 worker 消息：结构化克隆会把自定义 Error 压平成普通 Error。
+   * 主线程回调（loadFile）在失败发生处（错误尚未跨线程）记录的错误快照。
+   * 仅在旧 worker 终态缺失 `expectedTaskError` 且能关联到同一次回调错误时兜底。
    */
-  expectedTaskError?: boolean;
+  callbackError?: WorkerCallbackErrorSnapshot;
   resolve: (e: any) => void;
   reject: (e: any) => void;
 };
@@ -231,6 +236,8 @@ type WorkerResponse<T = any> = {
   type: string;
   requestId?: string;
   processingDurationMs?: number;
+  expectedTaskError?: boolean;
+  errorMeta?: WorkerErrorMeta;
   data: T;
 };
 
@@ -310,89 +317,6 @@ export class WorkerTaskExecutionTimeoutError extends Error {
     this.name = 'WorkerTaskExecutionTimeoutError';
   }
 }
-
-const WORKER_NETWORK_ERROR_CODES = [
-  'ENOTFOUND',
-  'ECONNREFUSED',
-  'ETIMEDOUT',
-  'ECONNRESET',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'ECONNABORTED',
-  'ERR_NETWORK',
-  'ERR_NAME_NOT_RESOLVED'
-];
-
-const WORKER_PLACEHOLDER_DOMAIN_PATTERN = /(?:^|[^a-zA-Z0-9-])example\.com(?=$|[^a-zA-Z0-9-])/i;
-const WORKER_NETWORK_ERROR_PATTERN = new RegExp(
-  `\\b(?:${WORKER_NETWORK_ERROR_CODES.join('|')})\\b`
-);
-
-/**
- * 校验 Worker 任务执行错误是否属于预期的网络/DNS 故障或用户业务异常。
- *
- * 只在**主线程发生失败的位置**调用（此时拿到的是未跨线程的原始错误对象，`instanceof` 与自定义字段都有效），
- * 判定结果记录到 task 上供 completeTask 使用。不要对跨线程克隆后的对象调用：
- * 结构化克隆会把 `UserError` 压平成 `name: 'Error'` 的普通 Error。
- *
- * 网络/DNS 故障（ENOTFOUND、ECONNREFUSED 等）允许降级为 warn，不区分任务来源。
- * 先检查原始消息中的配置占位符，再识别 UserError 和本层/cause 的错误码；
- * 仅在缺少错误码时兼容明确的错误码文案与旧版文件超限错误，未知错误保留 error。
- *
- * 该函数必须对任意输入安全返回，读取错误属性失败时保守地保留 error，
- * 避免分类异常中断 loadFileError 回传，使任务只能等待执行超时。
- */
-export const isExpectedWorkerTaskError = (error: unknown): boolean => {
-  try {
-    /** 只读取分类所需的原始字段，避免展示文案或 URL 脱敏改变错误含义。 */
-    const getErrorDetails = (value: unknown) => {
-      const isObject = typeof value === 'object' && value !== null;
-      return {
-        code: isObject && 'code' in value && typeof value.code === 'string' ? value.code : '',
-        name: isObject && 'name' in value && typeof value.name === 'string' ? value.name : '',
-        message:
-          typeof value === 'string'
-            ? value
-            : isObject && 'message' in value && typeof value.message === 'string'
-              ? value.message
-              : '',
-        cause: isObject && 'cause' in value ? value.cause : undefined
-      };
-    };
-    const current = getErrorDetails(error);
-    const cause = getErrorDetails(current.cause);
-    const messages = [current.message, cause.message];
-
-    // 占位符检查必须覆盖参与分类的 cause，否则 cause 里的占位域名会被误降级
-    if (messages.some((message) => WORKER_PLACEHOLDER_DOMAIN_PATTERN.test(message))) {
-      return false;
-    }
-
-    if (
-      error instanceof UserError ||
-      current.name === 'UserError' ||
-      current.name === 'UserConfigError'
-    ) {
-      return true;
-    }
-
-    // 错误码优先于文案：getaddrinfo 的 EAI_MEMORY 等基础设施故障不能因文本相似而降级。
-    const codes = [current.code, cause.code].filter(Boolean);
-    if (codes.length > 0) {
-      return codes.some((code) => WORKER_NETWORK_ERROR_CODES.includes(code));
-    }
-
-    // 兼容只保留消息的旧错误；按完整错误码匹配，避免误认其他标识符中的片段。
-    return messages.some(
-      (message) =>
-        WORKER_NETWORK_ERROR_PATTERN.test(message) || message.includes('maximum allowed size')
-    );
-  } catch {
-    // 分类失败时保守地按未知异常处理（保持 error 级别）
-    return false;
-  }
-};
 
 /*
   多线程任务管理
@@ -1065,7 +989,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     // watch response
     worker.on('message', (message: WorkerResponse<Response>) => {
-      const { id, type, requestId, data, processingDurationMs } = message;
+      const { id, type, requestId, data, processingDurationMs, expectedTaskError, errorMeta } =
+        message;
       if (id !== item.id) {
         const error = new Error(`Worker response id mismatch: expected ${item.id}, received ${id}`);
         handleWorkerFailure({
@@ -1093,7 +1018,13 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       }
 
       if (type === 'success' || type === 'error') {
-        this.completeTask(item, { type, data, processingDurationMs });
+        this.completeTask(item, {
+          type,
+          data,
+          processingDurationMs,
+          expectedTaskError,
+          errorMeta
+        });
       } else {
         const error = new Error(`Unknown worker response type: ${type}`);
         handleWorkerFailure({
@@ -1143,7 +1074,13 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
   private completeTask(
     item: WorkerQueueItem<Props>,
-    result: { type: 'success' | 'error'; data: unknown; processingDurationMs?: number }
+    result: {
+      type: 'success' | 'error';
+      data: unknown;
+      processingDurationMs?: number;
+      expectedTaskError?: boolean;
+      errorMeta?: unknown;
+    }
   ) {
     const task = item.currentTask as WorkerRunTaskType<Props> | undefined;
     if (!task) return;
@@ -1173,10 +1110,18 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       this.releaseReservedResourceBytes(task.resourceBytes);
     }
 
-    if (result.type === 'error') {
-      // 使用主线程在失败处判定的结果，而不是在这里猜测跨线程克隆后的错误形态
-      const isExpected = task.expectedTaskError === true;
-      const logFn = isExpected
+    const taskFailure =
+      result.type === 'error'
+        ? resolveWorkerTaskFailure({
+            error: result.data,
+            expectedTaskError: result.expectedTaskError,
+            errorMeta: result.errorMeta,
+            callbackError: task.callbackError
+          })
+        : undefined;
+
+    if (taskFailure) {
+      const logFn = taskFailure.isExpected
         ? this.logger.warn.bind(this.logger)
         : this.logger.error.bind(this.logger);
 
@@ -1188,7 +1133,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         taskType: task.taskType,
         taskResourceBytes: task.resourceBytes,
         executionDurationMs: durationMs,
-        error: result.data,
+        error: taskFailure.error,
         ...this.getPoolSnapshot(resourceSnapshot)
       });
     }
@@ -1205,7 +1150,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     if (result.type === 'success') {
       task.resolve(result.data);
     } else {
-      task.reject(result.data);
+      task.reject(taskFailure?.error);
     }
 
     if (deleteReason) {
@@ -1306,11 +1251,17 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     item: WorkerQueueItem<Props>;
     requestId?: string;
   }) {
-    const reply = (
-      type: 'loadFileResult' | 'loadFileError',
-      data: unknown,
-      transferList?: TransferListItem[]
-    ) => {
+    const reply = ({
+      type,
+      data,
+      transferList,
+      errorMeta
+    }: {
+      type: 'loadFileResult' | 'loadFileError';
+      data: unknown;
+      transferList?: TransferListItem[];
+      errorMeta?: WorkerErrorMeta;
+    }) => {
       if (!this.workerQueue.includes(item) || item.status !== 'running') return;
       try {
         item.worker.postMessage(
@@ -1318,7 +1269,8 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
             id: item.id,
             type,
             requestId,
-            data
+            data,
+            ...(errorMeta ? { errorMeta } : {})
           },
           transferList
         );
@@ -1337,17 +1289,17 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
     const task = item.currentTask;
     if (!requestId) {
-      reply('loadFileError', new Error('Missing loadFile requestId'));
+      reply({ type: 'loadFileError', data: new Error('Missing loadFile requestId') });
       return;
     }
     if (!task?.abortController) {
-      reply('loadFileError', new Error('Missing running worker task'));
+      reply({ type: 'loadFileError', data: new Error('Missing running worker task') });
       return;
     }
 
     const handler = item.handlers?.loadFile;
     if (!handler) {
-      reply('loadFileError', new Error('Missing loadFile handler'));
+      reply({ type: 'loadFileError', data: new Error('Missing loadFile handler') });
       return;
     }
 
@@ -1421,12 +1373,13 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           taskFinalResourceBytes: task.resourceBytes,
           materializeDurationMs: Date.now() - materializeStartedAt
         });
-        reply('loadFileResult', result, [result.buffer]);
+        reply({ type: 'loadFileResult', data: result, transferList: [result.buffer] });
       })
       .catch((error) => {
         // 预期内的失败（用户业务异常、网络/DNS 故障）降级为 warn，不区分任务来源：
-        // 来源相关的处理由上游调用方负责。判定在此进行：此刻 error 尚未跨线程，instanceof 与 cause 都有效。
-        task.expectedTaskError = isExpectedWorkerTaskError(error);
+        // 来源相关的处理由上游调用方负责。快照在此记录：此刻 error 尚未跨线程，instanceof、code 与 cause 都有效。
+        const callbackError = createWorkerCallbackErrorSnapshot(error);
+        task.callbackError = callbackError;
 
         this.logger.warn('Worker task file source failed', {
           eventName:
@@ -1441,7 +1394,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
           materializeDurationMs: Date.now() - materializeStartedAt,
           error
         });
-        reply('loadFileError', error);
+        reply({ type: 'loadFileError', data: error, errorMeta: callbackError.errorMeta });
       });
   }
 

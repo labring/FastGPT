@@ -5,7 +5,19 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Worker } from 'node:worker_threads';
-import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { ServerConfigError, UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  isReadFileFormatError,
+  isReadFileLimitError,
+  ReadFileFormatError,
+  ReadFileLimitError
+} from '@fastgpt/service/worker/readFile/error';
+import {
+  createWorkerTaskErrorPayload,
+  isExpectedWorkerTaskError,
+  resolveWorkerTaskFailure,
+  restoreWorkerTaskError
+} from '@fastgpt/service/worker/utils/error';
 import type { WorkerPool as WorkerPoolType, WorkerPoolEvent } from '@fastgpt/service/worker/utils';
 
 const { mockEnv } = vi.hoisted(() => ({
@@ -22,14 +34,8 @@ vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: mockEnv
 }));
 
-const {
-  getSafeEnv,
-  getWorkerController,
-  getWorkerResourceLimits,
-  WorkerPool,
-  WorkerNameEnum,
-  isExpectedWorkerTaskError
-} = await import('@fastgpt/service/worker/utils');
+const { getSafeEnv, getWorkerController, getWorkerResourceLimits, WorkerPool, WorkerNameEnum } =
+  await import('@fastgpt/service/worker/utils');
 
 const workerScript = `
 const { parentPort } = require('worker_threads');
@@ -1748,5 +1754,61 @@ describe('worker/utils isExpectedWorkerTaskError', () => {
 
     expect(isExpectedWorkerTaskError(error)).toBe(true);
     expect(isExpectedWorkerTaskError(JSON.parse(JSON.stringify(error)))).toBe(true);
+  });
+
+  it('仅对显式分类的格式与预算错误跨线程还原，普通意外异常与 ServerConfigError 保持未降级', () => {
+    const formatError = new ReadFileFormatError(
+      'Excel dataset import requires exactly one worksheet'
+    );
+    const formatPayload = createWorkerTaskErrorPayload(formatError);
+    expect(formatPayload.expectedTaskError).toBe(true);
+    expect(formatPayload.errorMeta?.kind).toBe('ReadFileFormatError');
+    const restoredFormat = restoreWorkerTaskError({
+      error: structuredClone(formatPayload.data),
+      errorMeta: formatPayload.errorMeta
+    });
+    expect(restoredFormat).toBeInstanceOf(ReadFileFormatError);
+    expect(restoredFormat).toBeInstanceOf(UserError);
+    expect(isReadFileFormatError(restoredFormat)).toBe(true);
+    expect(isReadFileLimitError(restoredFormat)).toBe(false);
+
+    const limitError = new ReadFileLimitError(
+      'XLSX workbook exceeds the maximum data cell limit of 10'
+    );
+    const limitPayload = createWorkerTaskErrorPayload(limitError);
+    expect(limitPayload.expectedTaskError).toBe(true);
+    expect(limitPayload.errorMeta?.kind).toBe('ReadFileLimitError');
+    const restoredLimit = restoreWorkerTaskError({
+      error: structuredClone(limitPayload.data),
+      errorMeta: limitPayload.errorMeta
+    });
+    expect(restoredLimit).toBeInstanceOf(ReadFileLimitError);
+    expect(restoredLimit).toBeInstanceOf(RangeError);
+    expect(isReadFileLimitError(restoredLimit)).toBe(true);
+    expect(isReadFileFormatError(restoredLimit)).toBe(false);
+
+    // 解析器意外抛出的普通 Error 或原生 RangeError 不附带分类元数据，在主线程保持 5xx/error 语义
+    const unexpectedError = new Error('unexpected parser failure');
+    const unexpectedPayload = createWorkerTaskErrorPayload(unexpectedError);
+    expect(unexpectedPayload.expectedTaskError).toBe(false);
+    expect(unexpectedPayload.errorMeta).toBeUndefined();
+    const resolvedUnexpected = resolveWorkerTaskFailure({
+      error: structuredClone(unexpectedPayload.data),
+      expectedTaskError: unexpectedPayload.expectedTaskError,
+      errorMeta: unexpectedPayload.errorMeta
+    });
+    expect(resolvedUnexpected.isExpected).toBe(false);
+    expect(isReadFileFormatError(resolvedUnexpected.error)).toBe(false);
+    expect(isReadFileLimitError(resolvedUnexpected.error)).toBe(false);
+
+    const unexpectedRangeError = new RangeError('Invalid array length');
+    const unexpectedRangePayload = createWorkerTaskErrorPayload(unexpectedRangeError);
+    expect(unexpectedRangePayload.expectedTaskError).toBe(false);
+    expect(unexpectedRangePayload.errorMeta).toBeUndefined();
+
+    const serverConfigError = new ServerConfigError('default model disabled');
+    const serverConfigPayload = createWorkerTaskErrorPayload(serverConfigError);
+    expect(serverConfigPayload.expectedTaskError).toBe(false);
+    expect(serverConfigPayload.errorMeta?.kind).toBe('ServerConfigError');
   });
 });

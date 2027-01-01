@@ -137,6 +137,7 @@
   "import_confirm": "Start import",
   "import_data_preview": "Data preview",
   "import_data_process_setting": "Data processing method settings",
+  "import_file_limit_exceeded": "The imported file exceeds the parsing limits (rows, columns, cells, or uncompressed size). Please split the file and try again",
   "import_file_parse_setting": "File parsing settings",
   "import_param_setting": "Parameter settings",
   "import_select_file": "Select a file",

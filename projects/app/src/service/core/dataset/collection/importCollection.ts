@@ -31,6 +31,7 @@ import {
   validateDatasetImportFile
 } from '@fastgpt/service/core/dataset/importFile';
 import { isDatasetImportFormatError } from '@fastgpt/service/core/dataset/read';
+import { isReadFileLimitError } from '@fastgpt/service/worker/readFile/error';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
@@ -48,8 +49,10 @@ import {
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 /**
- * 仅把已确认的文件格式/表头校验失败映射为带 i18n 提示的 400 UserConfigError；
- * 读取 S3、Worker 调度/超时及未知异常保留服务端 5xx 分类与告警，并向客户端返回安全通用提示。
+ * 仅把明确分类的客户端文件错误映射为 400 UserConfigError：
+ * 1. 已确认的文件格式/表头/结构校验失败（DatasetImportFormatError）→ 格式提示；
+ * 2. 输入超出解析安全预算的主动拒绝（ReadFileLimitError）→ 独立超限提示（不误提示检查格式）；
+ * 3. 读取 S3、Worker 调度/超时及解析器内部意外异常 → 保留 500 服务端分类与运维 error 告警，并返回安全通用提示。
  */
 const mapStructuredImportParseError = ({
   error,
@@ -65,6 +68,12 @@ const mapStructuredImportParseError = ({
   if (isDatasetImportFormatError(error)) {
     logger.warn(warnMessage, { filename, error });
     return new UserConfigError(invalidKey, undefined, { cause: error });
+  }
+  if (isReadFileLimitError(error)) {
+    logger.warn(warnMessage, { filename, error });
+    return new UserConfigError(error.message, i18nT('dataset:import_file_limit_exceeded'), {
+      cause: error
+    });
   }
   if (isExpectedBusinessError(error) || isServerConfigError(error) || isApiHttpError(error)) {
     return error;

@@ -137,6 +137,7 @@
   "import_confirm": "가져오기 시작",
   "import_data_preview": "데이터 미리보기",
   "import_data_process_setting": "데이터 처리 방식 설정",
+  "import_file_limit_exceeded": "가져온 파일이 구문 분석 한도(행, 열, 셀 수 또는 압축 해제 크기)를 초과했습니다. 파일을 분할한 후 다시 시도하세요",
   "import_file_parse_setting": "파일 분석 설정",
   "import_param_setting": "파라미터 설정",
   "import_select_file": "파일 선택",

@@ -6,7 +6,11 @@ import {
 } from '@fastgpt/service/worker/utils';
 import { withReadFileMetrics } from '@fastgpt/service/common/metrics/readFileWorker';
 
-const { add, record, run } = vi.hoisted(() => ({ add: vi.fn(), record: vi.fn(), run: vi.fn() }));
+const { add, record, run } = vi.hoisted(() => ({
+  add: vi.fn(),
+  record: vi.fn(),
+  run: vi.fn().mockResolvedValue({ rawText: '' })
+}));
 vi.mock('@fastgpt/service/worker/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/worker/utils')>()),
   getWorkerController: () => ({ run })
