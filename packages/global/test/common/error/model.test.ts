@@ -5,7 +5,9 @@ import {
   isModelConfigError,
   isNonRetryableModelError
 } from '../../../common/error/model';
+import { CommonErrEnum } from '../../../common/error/code/common';
 import modelErrs, { ModelErrEnum } from '../../../common/error/code/model';
+import { ERROR_RESPONSE } from '../../../common/error/errorCode';
 import { UserError } from '../../../common/error/utils';
 
 describe('isModelConfigError', () => {
@@ -142,12 +144,20 @@ describe('isNonRetryableModelError', () => {
         retryable: true
       })
     ).toBe(false);
-    // 未登记或业务码不匹配的对象不得采信 retryable 字段
+    // 未登记、业务码不匹配或非模型业务码对象不得采信 retryable 字段（且不得回退到 message 匹配）
     expect(
       getModelErrorRetryable({
         code: 500,
         statusText: ModelErrEnum.imageDownloadFailed,
+        message: ModelErrEnum.imageDownloadFailed,
         retryable: false
+      })
+    ).toBeUndefined();
+    expect(
+      getModelErrorRetryable({
+        code: ERROR_RESPONSE[CommonErrEnum.pdfEncrypted].code,
+        statusText: CommonErrEnum.pdfEncrypted,
+        retryable: true
       })
     ).toBeUndefined();
     expect(

@@ -52,12 +52,30 @@ export const delayWithSignal = (ms: number, signal?: AbortSignal) =>
     signal.addEventListener('abort', onAbort, { once: true });
   });
 
-export const retryFn = async <T>(fn: () => Promise<T>, attempts = 3): Promise<T> => {
+export type RetryFnOptions = {
+  attempts?: number;
+  shouldRetry?: (error: unknown) => boolean;
+};
+
+/**
+ * 失败后固定间隔 500ms 重试异步函数，默认额外重试 3 次（共执行 4 次）。
+ * 第二参数兼容直接传重试次数，或传 `{ attempts, shouldRetry }`；
+ * 当 `shouldRetry(error)` 返回 `false` 时立即停止重试并抛出原错误。
+ */
+export const retryFn = async <T>(
+  fn: () => Promise<T>,
+  attemptsOrOptions: number | RetryFnOptions = 3
+): Promise<T> => {
+  let attempts =
+    typeof attemptsOrOptions === 'number' ? attemptsOrOptions : (attemptsOrOptions.attempts ?? 3);
+  const shouldRetry =
+    typeof attemptsOrOptions === 'number' ? undefined : attemptsOrOptions.shouldRetry;
+
   while (true) {
     try {
       return await fn();
     } catch (error) {
-      if (attempts <= 0) {
+      if (attempts <= 0 || shouldRetry?.(error) === false) {
         return Promise.reject(error);
       }
       await delay(500);

@@ -1,5 +1,9 @@
-import modelErrs, { ModelErrEnum } from './code/model';
-import { UserError } from './utils';
+import { ModelErrEnum } from './code/model';
+import {
+  getStrictRegisteredErrorResponseEntry,
+  getTrustedErrorRetryable,
+  UserError
+} from './utils';
 
 const NON_RETRYABLE_MODEL_ERROR_LIST = [
   ModelErrEnum.unExist,
@@ -24,13 +28,7 @@ export const NON_RETRYABLE_MODEL_ERROR_CODES: ReadonlySet<string> = new Set<Mode
   NON_RETRYABLE_MODEL_ERROR_LIST
 );
 
-const NON_RETRYABLE_MODEL_ERROR_CODE_MAP: ReadonlyMap<string, number> = new Map(
-  NON_RETRYABLE_MODEL_ERROR_LIST.map((statusText) => [statusText, modelErrs[statusText].code])
-);
-
-const MODEL_ERROR_CODE_MAP: ReadonlyMap<string, number> = new Map(
-  Object.values(ModelErrEnum).map((statusText) => [statusText, modelErrs[statusText].code])
-);
+const MODEL_ERROR_CODES: ReadonlySet<string> = new Set<ModelErrEnum>(Object.values(ModelErrEnum));
 
 /**
  * 判断模型未配置、下架、停用或类型不匹配等配置错误。
@@ -43,30 +41,10 @@ export const isModelConfigError = (error: unknown): error is UserError =>
 /**
  * 读取模型请求错误对象上显式携带的 retryable 标记（兼容跨 bundle 序列化与跨服务 RPC 响应）。
  * 仅信任 `ModelRequestError` / `EmbeddingRequestError` 实例形态，或 `(statusText, code)` 同时匹配
- * 已登记 `ModelErrEnum` 的跨服务响应对象，避免采信任意未校验错误上的同名字段。
+ * 已登记 `ModelErrEnum` 的跨服务响应对象，避免采信任意未校验错误或非模型业务码上的同名字段。
  */
-export const getModelErrorRetryable = (error: unknown): boolean | undefined => {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const retryable = 'retryable' in error ? error.retryable : undefined;
-  if (typeof retryable !== 'boolean') return undefined;
-
-  const name = 'name' in error ? error.name : undefined;
-  if (name === 'EmbeddingRequestError' || name === 'ModelRequestError') {
-    return retryable;
-  }
-
-  const statusText = 'statusText' in error ? error.statusText : undefined;
-  const code = 'code' in error ? error.code : undefined;
-  if (
-    typeof statusText === 'string' &&
-    typeof code === 'number' &&
-    MODEL_ERROR_CODE_MAP.get(statusText) === code
-  ) {
-    return retryable;
-  }
-
-  return undefined;
-};
+export const getModelErrorRetryable = (error: unknown): boolean | undefined =>
+  getTrustedErrorRetryable(error, MODEL_ERROR_CODES);
 
 /**
  * 判断模型或向量化调用错误是否属于确定性失败（重试无法恢复）。
@@ -81,13 +59,8 @@ export const isNonRetryableModelError = (error: unknown): boolean => {
 
   if (typeof error === 'object' && error !== null) {
     // 跨服务（如 Pro RPC）返回的响应体 message 已被翻译，缺少显式 retryable 标记时校验 statusText 与登记业务码。
-    const statusText = 'statusText' in error ? error.statusText : undefined;
-    const code = 'code' in error ? error.code : undefined;
-    if (
-      typeof statusText === 'string' &&
-      typeof code === 'number' &&
-      NON_RETRYABLE_MODEL_ERROR_CODE_MAP.get(statusText) === code
-    ) {
+    const strictEntry = getStrictRegisteredErrorResponseEntry(error);
+    if (strictEntry !== undefined && NON_RETRYABLE_MODEL_ERROR_CODES.has(strictEntry.statusText)) {
       return true;
     }
 

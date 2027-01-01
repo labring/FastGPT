@@ -3,6 +3,7 @@ import {
   getErrorMessage,
   getErrText,
   isExpectedBusinessError,
+  isNonRetryableBusinessError,
   isServerConfigError,
   isUserConfigError,
   ServerConfigError,
@@ -12,6 +13,7 @@ import {
 } from '@fastgpt/global/common/error/utils';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
@@ -247,6 +249,103 @@ describe('isExpectedBusinessError', () => {
     undefined
   ])('keeps server config and unexpected/5xx errors as false: %j', (error) => {
     expect(isExpectedBusinessError(error)).toBe(false);
+  });
+});
+
+describe('isNonRetryableBusinessError', () => {
+  it.each([
+    new UserError(
+      'The current file extension is "json". Only the following file types are supported.'
+    ),
+    new UserError('Invalid dataset import headers'),
+    { name: 'UserError', message: 'cross-bundle deterministic error' },
+    new UserConfigError('invalid key'),
+    new UserConfigError(CommonErrEnum.pdfParseFailed),
+    new UserError(CommonErrEnum.unsupportedParseFileType),
+    new UserError(CommonErrEnum.pdfEncrypted),
+    new UserError(CommonErrEnum.invalidParseFile),
+    DatasetErrEnum.unAuthDatasetFile,
+    TeamErrEnum.datasetSizeNotEnough,
+    {
+      statusText: CommonErrEnum.pdfCorrupted,
+      code: ERROR_RESPONSE[CommonErrEnum.pdfCorrupted].code
+    },
+    // 错码但 message 命中登记项时不得采信 retryable: true
+    {
+      statusText: CommonErrEnum.pdfEncrypted,
+      code: 500,
+      message: CommonErrEnum.pdfEncrypted,
+      retryable: true
+    },
+    {
+      name: 'UserError',
+      message: CommonErrEnum.pdfEncrypted,
+      retryable: true
+    },
+    {
+      name: 'ModelRequestError',
+      message: ModelErrEnum.rateLimited,
+      retryable: false
+    },
+    {
+      statusText: ERROR_ENUM.tooManyRequest,
+      code: ERROR_RESPONSE[ERROR_ENUM.tooManyRequest].code,
+      retryable: false
+    }
+  ])('classifies deterministic 4xx/UserError business errors as non-retryable: %j', (error) => {
+    expect(isNonRetryableBusinessError(error)).toBe(true);
+  });
+
+  it.each([
+    new ServerConfigError(ModelErrEnum.unExist, 'Model is disabled'),
+    new ServerConfigError('Instance config missing'),
+    ModelErrEnum.rateLimited,
+    new Error(ModelErrEnum.rateLimited),
+    new UserError(ModelErrEnum.rateLimited),
+    { name: 'UserError', message: ModelErrEnum.rateLimited },
+    ERROR_ENUM.tooManyRequest,
+    ERROR_ENUM.uploadFileIntervalLimit,
+    {
+      statusText: ModelErrEnum.rateLimited,
+      code: ERROR_RESPONSE[ModelErrEnum.rateLimited].code
+    },
+    {
+      statusText: CommonErrEnum.pdfEncrypted,
+      code: ERROR_RESPONSE[CommonErrEnum.pdfEncrypted].code,
+      retryable: true
+    },
+    // 错码但 message 命中 429 时不得采信未校验的 retryable: false
+    {
+      statusText: ModelErrEnum.rateLimited,
+      code: 500,
+      message: ModelErrEnum.rateLimited,
+      retryable: false
+    },
+    {
+      name: 'ModelRequestError',
+      message: ModelErrEnum.invalidRequest,
+      retryable: true
+    },
+    {
+      name: 'EmbeddingRequestError',
+      message: ModelErrEnum.invalidRequest,
+      retryable: true
+    },
+    {
+      statusText: ModelErrEnum.invalidRequest,
+      code: ERROR_RESPONSE[ModelErrEnum.invalidRequest].code,
+      message: 'translated retryable rpc error',
+      retryable: true
+    },
+    new UserError(CommonErrEnum.pdfParseFailed),
+    new UserError(CommonErrEnum.officeConversionFailed),
+    new UserError(OutLinkErrEnum.mcpWorkflowFailed),
+    new Error('ECONNRESET'),
+    'unregistered plain error',
+    null,
+    undefined
+  ])('keeps rate-limit/retryable/server-config/5xx/unknown errors retryable: %j', (error) => {
+    expect(isNonRetryableBusinessError(error)).toBe(false);
   });
 });
 

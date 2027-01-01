@@ -38,7 +38,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import {
   getErrText,
   isExpectedBusinessError,
-  isUserConfigError
+  isNonRetryableBusinessError
 } from '@fastgpt/global/common/error/utils';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
@@ -1815,7 +1815,7 @@ async function runItem<T>(
           !(error instanceof VectorInsertOutcomeUnknownError) &&
           !getDatasetParseQuotaErrorCode(error) &&
           !isNonRetryableModelError(error) &&
-          !isUserConfigError(error)
+          !isNonRetryableBusinessError(error)
         ) {
           if (retryDelayMs !== undefined) {
             if (!(await waitForRateLimitWindow({ ownership, retryAfterMs: retryDelayMs }))) return;

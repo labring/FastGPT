@@ -1,10 +1,15 @@
+import linkHandler from '@/pages/api/core/dataset/collection/create/link';
 import rebuildHandler from '@/pages/api/core/dataset/training/rebuildEmbedding';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetTrainingJobData } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { ServerConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum,
   DatasetDataIndexStatusEnum,
@@ -12,13 +17,15 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { normalizeEmbeddingError } from '@fastgpt/service/core/ai/embedding/error';
 import { ModelRequestError } from '@fastgpt/service/core/ai/error';
+import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { getRootUser } from '@test/datas/users';
 import { mockListVectorIds, mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { findDatasetDataDocById, insertDatasetDataDoc } from '@test/utils/datasetDataFixture';
 import { Call } from '@test/utils/request';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   queuePaused: false,
@@ -96,6 +103,31 @@ const createRebuildFixture = async () => {
   return { ...fixture, indexed };
 };
 
+const createParseFixture = async (link = 'https://example.com/payload.json') => {
+  const root = await getRootUser();
+  const { llm, embedding } = getModelTestDefaults();
+  if (!llm || !embedding) throw new Error('Default test models are not initialized');
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Parse retry boundary dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: embedding.modelId,
+      agentModelId: llm.modelId
+    }
+  });
+  const created = await Call(linkHandler, {
+    auth: root,
+    body: {
+      datasetId: String(dataset._id),
+      trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+      link
+    }
+  });
+  expect(created.code).toBe(200);
+  return { collectionId: created.data.collectionId };
+};
+
 const runTrainingJob = (collectionId: string) => {
   if (!state.processJob) throw new Error('Expected dataset training worker processor');
   return state.processJob({ data: { collectionId } });
@@ -115,7 +147,35 @@ beforeEach(() => {
   mockListVectorIds.mockReset().mockResolvedValue([]);
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('documentWorker rate-limit retry boundaries', () => {
+  it('retries upstream 429 without Retry-After header and succeeds on the second attempt', async () => {
+    const { scope, indexed } = await createRebuildFixture();
+    mockGetVectors
+      .mockRejectedValueOnce(
+        new ModelRequestError(ModelErrEnum.rateLimited, {
+          category: 'rateLimited',
+          retryable: true,
+          upstreamStatus: 429
+        })
+      )
+      .mockImplementationOnce(async ({ inputs }) =>
+        createMockVectorsResponse(inputs.map(({ input }) => input))
+      );
+
+    await runTrainingJob(scope.collectionId);
+
+    expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    expect(state.delays).toEqual([500]);
+    const updated = await findDatasetDataDocById(indexed._id);
+    expect(updated?.indexStatus).toBeUndefined();
+    expect(updated?.indexError).toBeUndefined();
+    expect(updated?.indexes[0]?.dataId).toBe('new-vector-1');
+  });
+
   it('retries upstream 429 with Retry-After: 12 on rebuildIndex and succeeds on the second attempt', async () => {
     const { scope, indexed } = await createRebuildFixture();
     mockGetVectors
@@ -215,5 +275,68 @@ describe('documentWorker rate-limit retry boundaries', () => {
     expect(lostRunDoc?.indexStatus).toBe(DatasetDataIndexStageEnum.rebuildIndexRunning);
     expect(lostRunDoc?.indexError).toBeUndefined();
     expect(lostRunDoc?.indexErrorMsg).toBeUndefined();
+  });
+});
+
+describe('documentWorker business error retry boundaries', () => {
+  it.each([
+    {
+      label: 'unsupported file extension UserError',
+      error: new UserError(
+        'The current file extension is "json". Only the following file types are supported: .txt, .md.'
+      ),
+      expectedErrorMsg:
+        'The current file extension is "json". Only the following file types are supported: .txt, .md.'
+    },
+    {
+      label: 'deterministic 4xx registered parse error',
+      error: new UserError(CommonErrEnum.pdfEncrypted),
+      expectedErrorMsg: ERROR_RESPONSE[CommonErrEnum.pdfEncrypted].message
+    }
+  ])(
+    'fails parse immediately on first attempt without retrying for $label',
+    async ({ error, expectedErrorMsg }) => {
+      const { collectionId } = await createParseFixture();
+      const readSpy = vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockRejectedValue(error);
+
+      await runTrainingJob(collectionId);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(state.delays).toEqual([]);
+      const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+        id: collectionId
+      });
+      expect(collection?.training?.parse?.errorMsg).toBe(expectedErrorMsg);
+    }
+  );
+
+  it.each([
+    {
+      label: 'registered 5xx UserError (pdfParseFailed)',
+      error: new UserError(CommonErrEnum.pdfParseFailed),
+      expectedErrorMsg: ERROR_RESPONSE[CommonErrEnum.pdfParseFailed].message
+    },
+    {
+      label: 'ServerConfigError',
+      error: new ServerConfigError('Default parse service is unavailable'),
+      expectedErrorMsg: 'Default parse service is unavailable'
+    },
+    {
+      label: 'unknown runtime Error',
+      error: new Error('Temporary socket hang up'),
+      expectedErrorMsg: 'Temporary socket hang up'
+    }
+  ])('preserves 3 attempts with 500ms backoff for $label', async ({ error, expectedErrorMsg }) => {
+    const { collectionId } = await createParseFixture();
+    const readSpy = vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockRejectedValue(error);
+
+    await runTrainingJob(collectionId);
+
+    expect(readSpy).toHaveBeenCalledTimes(3);
+    expect(state.delays).toEqual([500, 500]);
+    const collection = await injectRepo(DatasetCollectionRepoToken).findById({
+      id: collectionId
+    });
+    expect(collection?.training?.parse?.errorMsg).toBe(expectedErrorMsg);
   });
 });
