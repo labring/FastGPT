@@ -1,6 +1,9 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { DatasetSourceReadTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { getLogger } from '@fastgpt/service/common/logger';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -167,5 +170,43 @@ describe('getPreviewChunks', () => {
         trainingType: 'chunk'
       })
     );
+  });
+
+  it('propagates UserConfigError on link fetch failure so jsonRes responds with HTTP 400 without error logs', async () => {
+    const linkError = new UserConfigError('Can not fetch content from link');
+    mocks.readDatasetSourceRawText.mockRejectedValueOnce(linkError);
+
+    const rejected = await callHandler({
+      type: DatasetSourceReadTypeEnum.link,
+      datasetId,
+      overlapRatio: 0.2,
+      sourceId: 'https://example.com/empty'
+    }).catch((err: unknown) => err);
+
+    expect(rejected).toBe(linkError);
+
+    const errorLogSpy = vi.spyOn(getLogger(), 'error').mockImplementation(() => {});
+    try {
+      const { jsonRes } = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+        '@fastgpt/service/common/response'
+      );
+      const { res } = createNextHttpContext();
+      jsonRes(res, {
+        code: 500,
+        error: rejected,
+        url: '/api/core/dataset/file/getPreviewChunks'
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 400,
+          message: 'Can not fetch content from link',
+          errorType: 'UserError'
+        })
+      );
+      expect(errorLogSpy).not.toHaveBeenCalled();
+    } finally {
+      errorLogSpy.mockRestore();
+    }
   });
 });

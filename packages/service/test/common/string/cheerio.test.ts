@@ -1,6 +1,12 @@
+import { ServerConfigError } from '@fastgpt/global/common/error/utils';
+import { axios } from '@fastgpt/service/common/api/axios';
+import { getLogger } from '@fastgpt/service/common/logger';
 import * as cheerio from 'cheerio';
-import { describe, expect, it } from 'vitest';
-import { cheerioToHtml } from '@fastgpt/service/common/string/cheerio';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cheerioToHtml, urlsFetch } from '@fastgpt/service/common/string/cheerio';
+import * as stringUtils from '@fastgpt/service/common/string/utils';
+import * as systemUtils from '@fastgpt/service/common/system/utils';
 
 const toHtml = (body: string, fetchUrl = 'https://example.com/docs/guide/index.html') =>
   cheerioToHtml({ fetchUrl, $: cheerio.load(`<html><body>${body}</body></html>`) }).html;
@@ -56,5 +62,84 @@ describe('cheerioToHtml', () => {
     expect(html).toContain('href="mailto:me@example.com"');
     expect(html).toContain('href="#top"');
     expect(html).toContain('src="data:image/png;base64,AAAA"');
+  });
+});
+
+describe('urlsFetch', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('logs a sanitized warning when an HTTP 200 page converts to empty markdown', async () => {
+    const logger = getLogger();
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false);
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200,
+      data: '<html><body><script>boot()</script><style>.x{}</style></body></html>'
+    });
+    vi.spyOn(stringUtils, 'htmlToMarkdown').mockResolvedValue('');
+
+    const url = 'https://user:pass-secret@example.com/app/shell?token=query-secret#frag';
+    const result = await urlsFetch({ urlList: [url], selector: 'body' });
+
+    expect(result).toEqual([{ url, title: url, content: '', selector: 'body' }]);
+    expect(warnSpy).toHaveBeenCalledWith('Fetched url content is empty after markdown conversion', {
+      url: 'https://example.com/app/shell',
+      status: 200,
+      htmlLength: 0,
+      usedSelector: 'body'
+    });
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('pass-secret');
+    expect(serialized).not.toContain('query-secret');
+  });
+
+  it('logs sanitized diagnostics on Axios fetch failure and returns empty content', async () => {
+    const logger = getLogger();
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false);
+    const url = 'https://example.com/private?token=query-secret';
+    const config = {
+      url,
+      headers: new AxiosHeaders({ Authorization: 'Bearer header-secret' })
+    };
+    const error = new AxiosError(
+      'Request failed with status code 404',
+      'ERR_BAD_REQUEST',
+      config,
+      undefined,
+      {
+        status: 404,
+        statusText: 'Not Found',
+        headers: {},
+        config,
+        data: 'body-secret'
+      }
+    );
+    vi.spyOn(axios, 'get').mockRejectedValue(error);
+
+    const result = await urlsFetch({ urlList: [url] });
+
+    expect(result).toEqual([{ url, title: '', content: '', selector: '' }]);
+    expect(warnSpy).toHaveBeenCalledWith('Failed to fetch url content', {
+      url: 'https://example.com/private',
+      error: {
+        name: 'HttpRequestError',
+        message: 'HTTP request failed',
+        code: 'ERR_BAD_REQUEST',
+        status: 404
+      }
+    });
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('query-secret');
+    expect(serialized).not.toContain('header-secret');
+    expect(serialized).not.toContain('body-secret');
+  });
+
+  it('rethrows ServerConfigError instead of downgrading proxy misconfiguration to empty content', async () => {
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false);
+    const proxyError = new ServerConfigError('Invalid outbound proxy URL configuration');
+    vi.spyOn(axios, 'get').mockRejectedValue(proxyError);
+
+    await expect(urlsFetch({ urlList: ['https://example.com/doc'] })).rejects.toBe(proxyError);
   });
 });

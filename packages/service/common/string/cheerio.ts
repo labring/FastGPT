@@ -1,11 +1,25 @@
+import { isServerConfigError } from '@fastgpt/global/common/error/utils';
 import { type UrlFetchParams, type UrlFetchResponse } from '@fastgpt/global/common/file/api';
+import { replaceSensitiveText } from '@fastgpt/global/common/string/tools';
+import { isAxiosError } from 'axios';
 import * as cheerio from 'cheerio';
 import { axios } from '../api/axios';
+import { getSafeHttpErrorLog } from '../api/httpError';
 import { htmlToMarkdown } from './utils';
 import { isInternalAddress } from '../system/utils';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
+
+/** 日志记录前剔除 URL 中的凭据、查询参数与锚点，避免泄露签名或敏感参数。 */
+const sanitizeUrlForLog = (rawUrl: string): string => {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return replaceSensitiveText(rawUrl.replace(/[?#].*$/, ''));
+  }
+};
 
 export const cheerioToHtml = ({
   fetchUrl,
@@ -101,6 +115,14 @@ export const urlsFetch = async ({
         });
 
         const md = await htmlToMarkdown(html);
+        if (!md) {
+          logger.warn('Fetched url content is empty after markdown conversion', {
+            url: sanitizeUrlForLog(url),
+            status: fetchRes.status,
+            htmlLength: html.length,
+            usedSelector
+          });
+        }
 
         return {
           url,
@@ -109,7 +131,13 @@ export const urlsFetch = async ({
           selector: usedSelector
         };
       } catch (error) {
-        logger.warn('Failed to fetch url content', { url, error });
+        if (isServerConfigError(error)) {
+          throw error;
+        }
+        logger.warn('Failed to fetch url content', {
+          url: sanitizeUrlForLog(url),
+          error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+        });
 
         return {
           url,

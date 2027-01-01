@@ -10,6 +10,8 @@ import { initDatasetTrainingWorker } from '@/service/core/dataset/training/docum
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getLogger } from '@fastgpt/service/common/logger';
+import * as webFetch from '@fastgpt/service/common/string/cheerio';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
@@ -869,6 +871,107 @@ it('commits media parse chunks and usage atomically, writes cache after commit, 
     ).rejects.toThrow('usage tx failed');
     expect(await countDatasetDataDocs({ collectionId: rollback.collectionId })).toBe(0);
     expect(writeCacheSpy).not.toHaveBeenCalled();
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+it('logs info and skips futile retries when link parse receives empty content', async () => {
+  const root = await getRootUser();
+  const models = getModelTestDefaults();
+  if (!models.embedding?.modelId || !models.llm?.modelId) {
+    throw new Error('Expected default test models');
+  }
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Empty Link Parse Boundary',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding.modelId,
+      agentModelId: models.llm.modelId
+    }
+  });
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const [col] = await collectionRepo.createMany({
+    items: [
+      {
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        datasetId: String(dataset._id),
+        name: 'empty-link',
+        nameSortKey: buildDatasetCollectionNameSortKey('empty-link'),
+        type: DatasetCollectionTypeEnum.link,
+        rawLink: 'https://example.com/empty-shell',
+        trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      }
+    ]
+  });
+
+  let capturedProcessor: ((job: { data: { collectionId: string } }) => Promise<void>) | undefined;
+  const fakeQueue: ReturnType<typeof datasetTrainingMQService.getQueue> = Object.assign(
+    Object.create(null),
+    {
+      setGlobalConcurrency: vi.fn().mockResolvedValue(undefined),
+      isPaused: vi.fn().mockResolvedValue(false)
+    }
+  );
+  const fakeWorker: ReturnType<typeof datasetTrainingMQService.getWorker> = Object.assign(
+    Object.create(null),
+    { off: vi.fn().mockReturnThis(), on: vi.fn().mockReturnThis() }
+  );
+  const urlsFetchSpy = vi
+    .spyOn(webFetch, 'urlsFetch')
+    .mockResolvedValue([
+      { url: 'https://example.com/empty-shell', title: '', content: '', selector: '' }
+    ]);
+  const logger = getLogger();
+  const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => {});
+  const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+  const spies = [
+    vi.spyOn(datasetTrainingMQService, 'getQueue').mockReturnValue(fakeQueue),
+    vi.spyOn(datasetTrainingMQService, 'getWorker').mockImplementation((processor) => {
+      capturedProcessor = (job) =>
+        Promise.resolve(Reflect.apply(processor, undefined, [job])).then(() => undefined);
+      return fakeWorker;
+    }),
+    vi.spyOn(teamLimit, 'checkTeamAIPoints').mockResolvedValue(undefined),
+    vi
+      .spyOn(teamLimit, 'checkDatasetIndexLimit')
+      .mockResolvedValue({ totalPoints: null, usedPoints: null }),
+    urlsFetchSpy,
+    infoSpy,
+    errorSpy
+  ];
+
+  try {
+    await initDatasetTrainingWorker();
+    expect(capturedProcessor).toBeDefined();
+
+    await capturedProcessor!({ data: { collectionId: String(col._id) } });
+
+    expect(urlsFetchSpy).toHaveBeenCalledTimes(1);
+    expect(infoSpy).toHaveBeenCalledWith(
+      'Document training item failed',
+      expect.objectContaining({
+        collectionId: String(col._id),
+        stage: TrainingModeEnum.parse
+      })
+    );
+    expect(errorSpy).not.toHaveBeenCalledWith('Document training item failed', expect.anything());
+    expect(await collectionRepo.findById({ id: String(col._id) })).toMatchObject({
+      training: {
+        parse: {
+          status: 'error',
+          errorMsg: 'Can not fetch content from link'
+        }
+      }
+    });
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }

@@ -1,6 +1,8 @@
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { DatasetSourceReadTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { axios, axiosWithoutSSRF } from '@fastgpt/service/common/api/axios';
+import * as cheerioUtils from '@fastgpt/service/common/string/cheerio';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import * as workerFn from '@fastgpt/service/worker/function';
 import { readCsvRawText } from '@fastgpt/service/worker/readFile/extension/csv';
@@ -172,6 +174,60 @@ describe('readDatasetSourceRawText', () => {
         usageId: 'usage-a'
       })
     );
+  });
+
+  it.each([
+    {
+      label: 'empty fetched content',
+      sourceId: 'https://example.com/empty',
+      fetched: [{ url: 'https://example.com/empty', title: '', content: '', selector: '' }],
+      expectedMessage: 'Can not fetch content from link'
+    },
+    {
+      label: 'SSRF internal url',
+      sourceId: 'http://127.0.0.1/internal',
+      fetched: [
+        {
+          url: 'http://127.0.0.1/internal',
+          title: '',
+          content: 'Cannot fetch internal url',
+          selector: ''
+        }
+      ],
+      expectedMessage: 'Cannot fetch internal url'
+    }
+  ])(
+    'rejects link source with UserConfigError on $label',
+    async ({ sourceId, fetched, expectedMessage }) => {
+      const spy = vi.spyOn(cheerioUtils, 'urlsFetch').mockResolvedValue(fetched);
+      try {
+        const error = await readDatasetSourceRawText({
+          teamId: 'team-a',
+          tmbId: 'tmb-a',
+          type: DatasetSourceReadTypeEnum.link,
+          sourceId,
+          datasetId: 'dataset-a'
+        }).catch((err: unknown) => err);
+
+        expect(error).toBeInstanceOf(UserConfigError);
+        expect((error as UserConfigError).message).toBe(expectedMessage);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  it('rejects link source with UserConfigError instead of TypeError when urlsFetch filters out an invalid protocol URL', async () => {
+    const error = await readDatasetSourceRawText({
+      teamId: 'team-a',
+      tmbId: 'tmb-a',
+      type: DatasetSourceReadTypeEnum.link,
+      sourceId: 'ftp://example.com/unsupported',
+      datasetId: 'dataset-a'
+    }).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(UserConfigError);
+    expect((error as UserConfigError).message).toBe('Can not fetch content from link');
   });
 });
 
