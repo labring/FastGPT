@@ -1,19 +1,79 @@
 import type http from 'http';
 import { isIP } from 'net';
+import tls from 'tls';
 import { HttpProxyAgent, type HttpProxyAgentOptions } from 'http-proxy-agent';
 import { HttpsProxyAgent, type HttpsProxyAgentOptions } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { ProxyAgent as UndiciProxyAgent } from 'undici';
+import { isServerConfigError } from '@fastgpt/global/common/error/utils';
 import {
+  createOutboundProxyConfigError,
   parseSupportedOutboundProxyUrl,
   PROXY_AUTHORIZATION_HEADER,
   resolveValidatedHttpForwardTargetUri,
   SUPPORTED_SOCKS5_PROXY_PROTOCOLS
 } from '@fastgpt/global/common/proxy/utils';
 
+type HttpProxyConnectArgs = Parameters<HttpProxyAgent<string>['connect']>;
 type HttpProxySetRequestPropsArgs = Parameters<HttpProxyAgent<string>['setRequestProps']>;
 type HttpsProxyConnectArgs = Parameters<HttpsProxyAgent<string>['connect']>;
 type SocksProxyConnectArgs = Parameters<SocksProxyAgent['connect']>;
+
+/** 出站代理自身建连与鉴权正常，但远端目标被代理拒绝（如 SOCKS5 目标不可达）。 */
+class OutboundProxyTargetRejectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OutboundProxyTargetRejectionError';
+  }
+}
+
+export const isOutboundProxyTargetRejectionError = (error: unknown): boolean =>
+  error instanceof OutboundProxyTargetRejectionError;
+
+/** 等待 https:// 转发代理的 TLS 握手完成，避免代理证书失败在 connect() 返回后被误判为目标站点异常。 */
+const waitForProxyTlsHandshake = (
+  socket: tls.TLSSocket,
+  req: http.ClientRequest
+): Promise<void> => {
+  if (socket.authorized) {
+    return Promise.resolve();
+  }
+  if (socket.destroyed || req.destroyed) {
+    return Promise.reject(new Error('Proxy TLS socket closed before handshake completed'));
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      socket.off('secureConnect', onSecureConnect);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      req.off('close', onReqClose);
+    };
+    const onSecureConnect = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: unknown) => {
+      cleanup();
+      socket.destroy();
+      reject(err);
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('Proxy TLS socket closed before handshake completed'));
+    };
+    const onReqClose = () => {
+      cleanup();
+      socket.destroy();
+      reject(new Error('Request closed during proxy TLS handshake'));
+    };
+
+    socket.once('secureConnect', onSecureConnect);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+    req.once('close', onReqClose);
+  });
+};
 
 const buildProxyTlsOptions = (proxyUrl: URL): { rejectUnauthorized: true; servername?: string } => {
   const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '');
@@ -61,6 +121,28 @@ class PinnedHttpProxyAgent extends HttpProxyAgent<string> {
       requestPath: req.path
     });
   }
+
+  override async connect(req: HttpProxyConnectArgs[0], opts: HttpProxyConnectArgs[1]) {
+    try {
+      const socket = await super.connect(req, opts);
+      // HttpProxyAgent.connect 只等待 TCP connect，https:// 代理的 TLS 握手在其后进行；
+      // 在代理建连阶段等待 secureConnect，确保代理证书/握手失败归类为实例代理系统故障。
+      if (this.proxy.protocol === 'https:' && socket instanceof tls.TLSSocket) {
+        await waitForProxyTlsHandshake(socket, req);
+      }
+      return socket;
+    } catch (error) {
+      if (req.destroyed || isServerConfigError(error)) {
+        throw error;
+      }
+      throw createOutboundProxyConfigError(
+        this.proxy.protocol === 'https:'
+          ? 'Outbound proxy TLS handshake or connection failed'
+          : 'Outbound proxy connection failed',
+        error
+      );
+    }
+  }
 }
 
 /**
@@ -84,15 +166,24 @@ class TwoLayerHttpsProxyAgent extends HttpsProxyAgent<string> {
   }
 
   override async connect(req: HttpsProxyConnectArgs[0], opts: HttpsProxyConnectArgs[1]) {
-    return super.connect(
-      req,
-      opts.secureEndpoint
-        ? {
-            ...opts,
-            rejectUnauthorized: this.targetRejectUnauthorized
-          }
-        : opts
-    );
+    try {
+      // super.connect() 仅覆盖代理建连、外层代理 TLS 握手与 CONNECT 协商；
+      // 隧道建立后返回的内层目标 tls.Socket 在本函数返回后才执行目标 TLS 握手，不受此 catch 影响。
+      return await super.connect(
+        req,
+        opts.secureEndpoint
+          ? {
+              ...opts,
+              rejectUnauthorized: this.targetRejectUnauthorized
+            }
+          : opts
+      );
+    } catch (error) {
+      if (req.destroyed || isServerConfigError(error)) {
+        throw error;
+      }
+      throw createOutboundProxyConfigError('Outbound proxy connection failed', error);
+    }
   }
 }
 
@@ -110,15 +201,33 @@ class TwoLayerSocksProxyAgent extends SocksProxyAgent {
   }
 
   override async connect(req: SocksProxyConnectArgs[0], opts: SocksProxyConnectArgs[1]) {
-    return super.connect(
-      req,
-      opts.secureEndpoint
-        ? {
-            ...opts,
-            rejectUnauthorized: this.targetRejectUnauthorized
-          }
-        : opts
-    );
+    try {
+      return await super.connect(
+        req,
+        opts.secureEndpoint
+          ? {
+              ...opts,
+              rejectUnauthorized: this.targetRejectUnauthorized
+            }
+          : opts
+      );
+    } catch (error) {
+      if (req.destroyed || isServerConfigError(error)) {
+        throw error;
+      }
+      if (error instanceof Error && error.message.startsWith('Socks5 proxy rejected connection')) {
+        // 剥离 SocksClientError.options（含代理主机与凭据），保留远端目标拒绝语义。
+        throw new OutboundProxyTargetRejectionError(error.message);
+      }
+      const isAuthFailure =
+        error instanceof Error &&
+        (error.message.includes('Socks5 Authentication failed') ||
+          error.message.includes('no accepted authentication type'));
+      throw createOutboundProxyConfigError(
+        isAuthFailure ? 'Outbound proxy authentication failed' : 'Outbound proxy connection failed',
+        error
+      );
+    }
   }
 }
 
@@ -175,12 +284,6 @@ export const createNodeOutboundProxyAgent = ({
   return new PinnedHttpProxyAgent(parsedProxy, targetUrl, headersOption);
 };
 
-/** 返回共享出站代理工厂构造的 Agent 类型；非代理或直连 Agent 返回 undefined。 */
-export const getNodeOutboundProxyKind = (
-  agent: unknown
-): 'http' | 'https' | 'socks' | undefined => {
-  if (agent instanceof PinnedHttpProxyAgent) return 'http';
-  if (agent instanceof TwoLayerHttpsProxyAgent) return 'https';
-  if (agent instanceof TwoLayerSocksProxyAgent) return 'socks';
-  return undefined;
-};
+/** 判断 Agent 是否为共享出站代理工厂构造的 HTTP/HTTPS 代理（用于识别代理返回的 407）。 */
+export const isHttpOutboundProxyAgent = (agent: unknown): boolean =>
+  agent instanceof PinnedHttpProxyAgent || agent instanceof TwoLayerHttpsProxyAgent;

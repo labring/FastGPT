@@ -15,6 +15,7 @@ import tls from 'node:tls';
 import zlib from 'node:zlib';
 import {
   createProxyAxios,
+  isSafeAxiosTargetRejectionError,
   resolveSafeRequestAgents,
   type SafeAxiosRequestConfig
 } from '../../../common/api/axios';
@@ -596,6 +597,28 @@ describe('axios.ts', () => {
       await expect(
         instance.request({ method: 'GET', baseURL: 'not-a-url', url: '/admin' })
       ).rejects.toThrow('Invalid request URL');
+
+      // 畸形目标地址与非法重定向 Location 统一标记为受控目标拒绝错误（与代理配置错误区分）。
+      const malformedBracketErr = await instance
+        .get('http://[bad/doc')
+        .catch((err: unknown) => err);
+      expect(isSafeAxiosTargetRejectionError(malformedBracketErr)).toBe(true);
+      expect((malformedBracketErr as Error).message).toBe('Invalid request URL');
+
+      const badRedirectInstance = createProxyAxios({
+        adapter: vi.fn(async (config) => ({
+          data: '',
+          status: 302,
+          statusText: 'Found',
+          headers: { location: 'http://example.test:badport/doc' },
+          config
+        }))
+      });
+      const invalidRedirectErr = await badRedirectInstance
+        .get('http://8.8.8.8/start')
+        .catch((err: unknown) => err);
+      expect(isSafeAxiosTargetRejectionError(invalidRedirectErr)).toBe(true);
+      expect((invalidRedirectErr as Error).message).toBe('Invalid redirect URL');
 
       // 缺少 "//" 的畸形 HTTP(S) 协议 URL（与 Axios getUri 保持一致，在解析阶段即拒绝，不进入策略校验）
       const validateUrlSpy = vi.fn(() => true);

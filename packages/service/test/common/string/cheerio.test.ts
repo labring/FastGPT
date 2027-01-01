@@ -14,22 +14,28 @@ import { WorkerTaskQueueTimeoutError } from '@fastgpt/service/worker/utils';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import { AxiosError, AxiosHeaders } from 'axios';
 import * as cheerio from 'cheerio';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const listenHttpServer = (handler: http.RequestListener): Promise<http.Server> =>
+const listenServer = <T extends http.Server | https.Server>(server: T): Promise<T> =>
   new Promise((resolve, reject) => {
-    const server = http.createServer(handler);
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => resolve(server));
   });
 
-const closeHttpServer = (server: http.Server): Promise<void> =>
+const listenHttpServer = (handler: http.RequestListener): Promise<http.Server> =>
+  listenServer(http.createServer(handler));
+
+const closeServer = (server: http.Server | https.Server): Promise<void> =>
   new Promise((resolve, reject) => {
     server.close((err) => (err ? reject(err) : resolve()));
   });
 
-const getServerPort = (server: http.Server): number => {
+const getServerPort = (server: http.Server | https.Server): number => {
   const address = server.address();
   if (!address || typeof address === 'string') {
     throw new Error('Expected TCP server address');
@@ -340,7 +346,205 @@ describe('urlsFetch', () => {
       expect(noProxy407.statusCode).toBe(400);
       expect(noProxy407.errorLogCalls).toBe(0);
     } finally {
-      await closeHttpServer(server);
+      await closeServer(server);
+    }
+  });
+
+  it('treats untrusted self-signed cert on HTTPS proxy as HTTP 500 + error alert while keeping direct and tunneled target cert failures as HTTP 400', async () => {
+    clearProxyEnvs();
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false);
+    vi.spyOn(getLogger(), 'warn').mockImplementation(() => {});
+    const errorLogSpy = vi.spyOn(getLogger(), 'error').mockImplementation(() => {});
+    const { jsonRes } = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+      '@fastgpt/service/common/response'
+    );
+
+    const cert = readFileSync(
+      new URL('../api/fixtures/connect-test-cert.pem.txt', import.meta.url)
+    );
+    const key = readFileSync(new URL('../api/fixtures/connect-test-key.pem.txt', import.meta.url));
+
+    let httpsRequestsReceived = 0;
+    let httpsConnectsReceived = 0;
+    const selfSignedServer = await listenServer(
+      https.createServer({ cert, key }, (_req, res) => {
+        httpsRequestsReceived += 1;
+        res.end('<html><body>should-not-trust</body></html>');
+      })
+    );
+    selfSignedServer.on('connect', (_req, socket) => {
+      httpsConnectsReceived += 1;
+      socket.destroy();
+    });
+
+    const selfSignedPort = getServerPort(selfSignedServer);
+    const tunnelSockets = new Set<Duplex>();
+    let tunnelConnectCount = 0;
+    const httpConnectProxy = await listenHttpServer((_req, res) => {
+      res.writeHead(405);
+      res.end();
+    });
+    httpConnectProxy.on('connect', (_req, clientSocket, head) => {
+      tunnelConnectCount += 1;
+      tunnelSockets.add(clientSocket);
+      const upstream = net.connect(selfSignedPort, '127.0.0.1', () => {
+        tunnelSockets.add(upstream);
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) upstream.write(head);
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('close', () => {
+        tunnelSockets.delete(clientSocket);
+        tunnelSockets.delete(upstream);
+        upstream.destroy();
+      });
+    });
+
+    const runThroughReaderAndJsonRes = async (sourceId: string) => {
+      errorLogSpy.mockClear();
+      const caught = await readDatasetSourceRawText({
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        type: DatasetSourceReadTypeEnum.link,
+        sourceId,
+        datasetId: 'dataset-a'
+      }).catch((err: unknown) => err);
+      const { res } = createNextHttpContext();
+      jsonRes(res, {
+        code: 500,
+        error: caught,
+        url: '/api/core/dataset/collection/sync'
+      });
+      return { caught, statusCode: res.statusCode, errorLogCalls: errorLogSpy.mock.calls.length };
+    };
+
+    try {
+      // 1. 同一自签证书作为 HTTPS 代理请求明文 HTTP 目标（PinnedHttpProxyAgent）：目标 0 请求，返回 500 + 系统告警，不泄露代理凭据。
+      vi.stubEnv('HTTP_PROXY', `https://proxy-user:proxy-tls-secret@127.0.0.1:${selfSignedPort}`);
+      const httpViaUntrustedHttpsProxy = await runThroughReaderAndJsonRes(
+        'http://target.example.test/plain?token=plain-query-secret'
+      );
+      expect(isServerConfigError(httpViaUntrustedHttpsProxy.caught)).toBe(true);
+      expect(httpViaUntrustedHttpsProxy.caught).toMatchObject({
+        code: 'DEPTH_ZERO_SELF_SIGNED_CERT'
+      });
+      expect(httpViaUntrustedHttpsProxy.statusCode).toBe(500);
+      expect(httpViaUntrustedHttpsProxy.errorLogCalls).toBe(1);
+      expect(httpsRequestsReceived).toBe(0);
+      const serializedPlainProxy = JSON.stringify([
+        httpViaUntrustedHttpsProxy.caught,
+        errorLogSpy.mock.calls
+      ]);
+      expect(serializedPlainProxy).not.toContain('proxy-tls-secret');
+      expect(serializedPlainProxy).not.toContain('plain-query-secret');
+
+      // 2. 同一自签证书作为 HTTPS 代理请求 HTTPS 目标（TwoLayerHttpsProxyAgent）：代理 0 CONNECT，返回 500 + 系统告警。
+      vi.stubEnv('HTTPS_PROXY', `https://proxy-user:https-tls-secret@127.0.0.1:${selfSignedPort}`);
+      const httpsViaUntrustedHttpsProxy = await runThroughReaderAndJsonRes(
+        'https://target.example.test/secure?token=secure-query-secret'
+      );
+      expect(isServerConfigError(httpsViaUntrustedHttpsProxy.caught)).toBe(true);
+      expect(httpsViaUntrustedHttpsProxy.caught).toMatchObject({
+        code: 'DEPTH_ZERO_SELF_SIGNED_CERT'
+      });
+      expect(httpsViaUntrustedHttpsProxy.statusCode).toBe(500);
+      expect(httpsViaUntrustedHttpsProxy.errorLogCalls).toBe(1);
+      expect(httpsConnectsReceived).toBe(0);
+      const serializedHttpsProxy = JSON.stringify([
+        httpsViaUntrustedHttpsProxy.caught,
+        errorLogSpy.mock.calls
+      ]);
+      expect(serializedHttpsProxy).not.toContain('https-tls-secret');
+      expect(serializedHttpsProxy).not.toContain('secure-query-secret');
+
+      // 3. 同一自签证书用于直连 HTTPS 目标（保持证书校验开启）：归类为外部目标错误，返回 400 且无系统告警。
+      clearProxyEnvs();
+      const directSelfSignedTarget = await runThroughReaderAndJsonRes(
+        `https://127.0.0.1:${selfSignedPort}/direct-target`
+      );
+      expect(directSelfSignedTarget.caught).toBeInstanceOf(UserConfigError);
+      expect(directSelfSignedTarget.statusCode).toBe(400);
+      expect(directSelfSignedTarget.errorLogCalls).toBe(0);
+
+      // 4. 同一自签证书用于经 HTTP CONNECT 隧道访问的 HTTPS 目标（保持证书校验开启）：归类为外部目标错误，返回 400 且无系统告警。
+      vi.stubEnv('HTTPS_PROXY', `http://127.0.0.1:${getServerPort(httpConnectProxy)}`);
+      const tunneledSelfSignedTarget = await runThroughReaderAndJsonRes(
+        `https://tunneled.example.test:${selfSignedPort}/tunneled-target`
+      );
+      expect(tunnelConnectCount).toBe(1);
+      expect(tunneledSelfSignedTarget.caught).toBeInstanceOf(UserConfigError);
+      expect(tunneledSelfSignedTarget.statusCode).toBe(400);
+      expect(tunneledSelfSignedTarget.errorLogCalls).toBe(0);
+    } finally {
+      for (const socket of tunnelSockets) socket.destroy();
+      await Promise.all([closeServer(httpConnectProxy), closeServer(selfSignedServer)]);
+    }
+  });
+
+  it('maps malformed target URLs and invalid redirect Locations to HTTP 400 without error alerts while preserving proxy config errors as HTTP 500', async () => {
+    clearProxyEnvs();
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false);
+    vi.spyOn(getLogger(), 'warn').mockImplementation(() => {});
+    const errorLogSpy = vi.spyOn(getLogger(), 'error').mockImplementation(() => {});
+    const { jsonRes } = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+      '@fastgpt/service/common/response'
+    );
+
+    const redirectServer = await listenHttpServer((_req, res) => {
+      res.writeHead(302, { Location: 'http://example.test:badport/doc?token=redirect-secret' });
+      res.end();
+    });
+
+    const runThroughReaderAndJsonRes = async (sourceId: string) => {
+      errorLogSpy.mockClear();
+      const caught = await readDatasetSourceRawText({
+        teamId: 'team-a',
+        tmbId: 'tmb-a',
+        type: DatasetSourceReadTypeEnum.link,
+        sourceId,
+        datasetId: 'dataset-a'
+      }).catch((err: unknown) => err);
+      const { res } = createNextHttpContext();
+      jsonRes(res, {
+        code: 500,
+        error: caught,
+        url: '/api/core/dataset/file/getPreviewChunks'
+      });
+      return { caught, statusCode: res.statusCode, errorLogCalls: errorLogSpy.mock.calls.length };
+    };
+
+    try {
+      // 1. 畸形初始目标 URL（即使环境里配置了代理也不再重解析被拒地址）：返回 400 且无系统告警。
+      vi.stubEnv('HTTP_PROXY', 'http://127.0.0.1:8080');
+      const malformedTarget = await runThroughReaderAndJsonRes('http://[bad/doc');
+      expect(malformedTarget.caught).toBeInstanceOf(UserConfigError);
+      expect(malformedTarget.statusCode).toBe(400);
+      expect(malformedTarget.errorLogCalls).toBe(0);
+
+      // 2. 有效链接返回 302 且 Location 端口非法：返回 400 且无系统告警。
+      clearProxyEnvs();
+      const invalidRedirect = await runThroughReaderAndJsonRes(
+        `http://127.0.0.1:${getServerPort(redirectServer)}/start`
+      );
+      expect(invalidRedirect.caught).toBeInstanceOf(UserConfigError);
+      expect(invalidRedirect.statusCode).toBe(400);
+      expect(invalidRedirect.errorLogCalls).toBe(0);
+
+      // 3. 真正的实例代理配置非法（有效目标 URL + 非法 HTTP_PROXY）：仍保留脱敏 ServerConfigError / HTTP 500 + 系统告警。
+      vi.stubEnv('HTTP_PROXY', 'http://proxy-user:bad-proxy-secret@bad host:8080');
+      const invalidProxyConfig = await runThroughReaderAndJsonRes('http://valid.example.test/doc');
+      expect(isServerConfigError(invalidProxyConfig.caught)).toBe(true);
+      expect(invalidProxyConfig.statusCode).toBe(500);
+      expect(invalidProxyConfig.errorLogCalls).toBe(1);
+      const serializedInvalidProxy = JSON.stringify([
+        invalidProxyConfig.caught,
+        errorLogSpy.mock.calls
+      ]);
+      expect(serializedInvalidProxy).not.toContain('bad-proxy-secret');
+    } finally {
+      await closeServer(redirectServer);
     }
   });
 

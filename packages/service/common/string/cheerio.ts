@@ -4,12 +4,11 @@ import { createOutboundProxyConfigError } from '@fastgpt/global/common/proxy/uti
 import { replaceSensitiveText } from '@fastgpt/global/common/string/tools';
 import { isAxiosError } from 'axios';
 import * as cheerio from 'cheerio';
-import { getProxyForUrl } from 'proxy-from-env';
-import { axios } from '../api/axios';
-import { getSafeHttpErrorLog } from '../api/httpError';
-import { getNodeOutboundProxyKind } from '../proxy/utils';
+import { axios, isSafeAxiosTargetRejectionError } from '../api/axios';
+import { getSafeHttpErrorFields, getSafeHttpErrorLog } from '../api/httpError';
+import { isHttpOutboundProxyAgent, isOutboundProxyTargetRejectionError } from '../proxy/utils';
 import { htmlToMarkdown } from './utils';
-import { isInternalAddress, PRIVATE_URL_TEXT } from '../system/utils';
+import { isInternalAddress } from '../system/utils';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
@@ -63,17 +62,6 @@ const isExternalErrorCode = (code: string): boolean =>
   code.startsWith('ERR_SSL_') ||
   code.startsWith('HPE_');
 
-/** 共享 safe axios 拦截器拒绝目标 URL/重定向/SSRF 时抛出的受控错误文案。 */
-const isSafeAxiosTargetRejection = (message: string): boolean =>
-  message === PRIVATE_URL_TEXT ||
-  message === 'Invalid request URL' ||
-  message === 'Invalid file URL domain' ||
-  message === 'DNS lookup returned no address' ||
-  message.startsWith('Maximum redirects exceeded:') ||
-  message.startsWith('Unsupported redirect protocol:') ||
-  message.startsWith('Unsupported request protocol:') ||
-  message.startsWith('Socks5 proxy rejected connection');
-
 /** 日志记录前剔除 URL 中的凭据、查询参数与锚点，避免泄露签名或敏感参数。 */
 const sanitizeUrlForLog = (rawUrl: string): string => {
   try {
@@ -117,53 +105,6 @@ const readErrorCode = (error: unknown): string | undefined => {
   return undefined;
 };
 
-const readErrorMessage = (error: unknown): string | undefined => {
-  if (typeof error === 'string') return error;
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    return typeof error.message === 'string' ? error.message : undefined;
-  }
-  return undefined;
-};
-
-const readHttpStatus = (error: unknown): number | undefined => {
-  if (!isAxiosError(error)) return undefined;
-  const status = error.response?.status ?? error.status;
-  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
-    ? status
-    : undefined;
-};
-
-const resolveHopProxyKind = (
-  error: unknown,
-  fallbackUrl: string
-): 'http' | 'https' | 'socks' | undefined => {
-  if (isAxiosError(error) && error.config) {
-    const activeAgent: unknown = error.config.httpsAgent ?? error.config.httpAgent;
-    if (activeAgent !== undefined) {
-      return getNodeOutboundProxyKind(activeAgent);
-    }
-  }
-
-  const hopUrl =
-    isAxiosError(error) && typeof error.config?.url === 'string' && error.config.url
-      ? error.config.url
-      : fallbackUrl;
-  const envProxy = getProxyForUrl(hopUrl);
-  if (!envProxy) return undefined;
-
-  const lower = envProxy.trim().toLowerCase();
-  if (lower.startsWith('https://')) return 'https';
-  if (lower.startsWith('http://')) return 'http';
-  if (
-    lower.startsWith('socks://') ||
-    lower.startsWith('socks5://') ||
-    lower.startsWith('socks5h://')
-  ) {
-    return 'socks';
-  }
-  return undefined;
-};
-
 const createSanitizedSystemFetchError = (message: string, code?: string): Error => {
   const err = new Error(message);
   if (code && /^[A-Z0-9_]+$/.test(code)) {
@@ -173,24 +114,20 @@ const createSanitizedSystemFetchError = (message: string, code?: string): Error 
 };
 
 /**
- * 区分 HTTP 抓取阶段的「系统/代理/本机故障」与「外部目标源失败」：
- * 1. 显式 ServerConfigError 直接透传；
- * 2. 任意 cause/errors 命中本机资源耗尽码（EMFILE/ENFILE/ENOSPC/ENOMEM/EAI_MEMORY）→ 脱敏系统错误；
- * 3. 实际经 HTTP/HTTPS 实例代理路由且返回 407、经实例代理发生 SOCKS5 鉴权失败，
- *    或真实 HTTP/HTTPS 代理 Agent 建连被拒/无法解析代理主机 → 脱敏 ServerConfigError；
- * 4. 其余非代理 407 的 HTTP 状态码、明确外部网络/TLS/协议错误码、或 safe axios 目标拒绝 → 返回 undefined（按外部失败降级为空正文）；
- * 5. 未识别的本地/通用异常（含无外部错误码的 `fetch failed`）→ 脱敏系统错误，不静默降级为 400。
+ * 区分 HTTP 抓取阶段的「系统/代理/本机故障」与「外部目标源失败」（按优先级全集判定）：
+ * 1. 任意 cause/errors 命中本机资源耗尽码（EMFILE/ENFILE/ENOSPC/ENOMEM/EAI_MEMORY）→ 脱敏系统错误；
+ * 2. 错误链中含 ServerConfigError（含代理配置/建连/代理 TLS 握手/SOCKS 鉴权失败，含挂在 AxiosError.cause 上）→ 透传该脱敏 ServerConfigError；
+ * 3. 错误链中含 safe axios 受控目标/跳转/SSRF 拒绝或 SOCKS5 目标拒绝 → 返回 undefined（按外部失败降级为空正文，不再重新解析被拒地址）；
+ * 4. Axios 经共享 HTTP/HTTPS 代理 Agent 收到 407 → 脱敏 ServerConfigError；
+ * 5. 其余 Axios HTTP 状态码（含直连或 NO_PROXY 目标返回 407、目标 404/5xx）→ 返回 undefined；
+ * 6. 明确外部网络/DNS/TLS/协议错误码（含直连或隧道后的目标站点证书异常）→ 返回 undefined；
+ * 7. 未识别异常（含无外部错误码的通用 `fetch failed` 或内部运行错误）→ 脱敏系统错误，不静默降级为 400。
  */
-const classifyHttpFetchSystemError = (error: unknown, fallbackUrl: string): Error | undefined => {
-  if (isServerConfigError(error)) {
-    return error;
-  }
-
+const classifyHttpFetchSystemError = (error: unknown): Error | undefined => {
   const chain = collectErrorChain(error);
   const codes = chain.map(readErrorCode).filter((code): code is string => code !== undefined);
-  const messages = chain.map(readErrorMessage).filter((msg): msg is string => Boolean(msg));
 
-  // 1. 本机资源耗尽优先保留系统错误，防止外层 Axios/undici 错误码掩盖底层 cause。
+  // 1. 本机资源耗尽优先保留系统错误，防止外层 Axios/代理错误掩盖底层 cause。
   const localSystemCode = codes.find((code) => LOCAL_SYSTEM_ERROR_CODES.has(code));
   if (localSystemCode) {
     return createSanitizedSystemFetchError(
@@ -199,52 +136,44 @@ const classifyHttpFetchSystemError = (error: unknown, fallbackUrl: string): Erro
     );
   }
 
-  // 2. 实例级出站代理拒绝或建连故障：依据实际代理路由和响应判定，构造不含凭据/URL 的 ServerConfigError。
-  const status = readHttpStatus(error);
-  const proxyKind = resolveHopProxyKind(error, fallbackUrl);
+  // 2. 代理配置/建连/TLS 握手/SOCKS 鉴权等已由归属层构造脱敏 ServerConfigError。
+  const serverConfigError = chain.find(isServerConfigError);
+  if (serverConfigError) {
+    return serverConfigError;
+  }
+
+  // 3. safe axios 目标/跳转/SSRF 受控拒绝或 SOCKS5 远端目标拒绝：按外部失败降级。
+  if (
+    chain.some(
+      (item) => isSafeAxiosTargetRejectionError(item) || isOutboundProxyTargetRejectionError(item)
+    )
+  ) {
+    return undefined;
+  }
+
+  // 4. 仅当请求经由共享 HTTP/HTTPS 代理 Agent 发出且响应 407 时，归类为实例代理鉴权故障。
+  const status = isAxiosError(error)
+    ? getSafeHttpErrorFields({ error, statusSource: 'responseOrDirect' }).status
+    : undefined;
   const activeAgent: unknown =
     isAxiosError(error) && error.config
       ? (error.config.httpsAgent ?? error.config.httpAgent)
       : undefined;
-  const activeAgentProxyKind = getNodeOutboundProxyKind(activeAgent);
-  const hasRealHttpProxyAgent = activeAgentProxyKind === 'http' || activeAgentProxyKind === 'https';
-
-  if (status === 407 && (proxyKind === 'http' || proxyKind === 'https')) {
+  if (status === 407 && isHttpOutboundProxyAgent(activeAgent)) {
     return createOutboundProxyConfigError('Outbound proxy authentication required (407)', error);
   }
 
-  if (
-    proxyKind === 'socks' &&
-    messages.some((msg) => msg.includes('Socks5 Authentication failed'))
-  ) {
-    return createOutboundProxyConfigError('Outbound proxy authentication failed', error);
-  }
-
-  if (
-    hasRealHttpProxyAgent &&
-    status === undefined &&
-    codes.some((code) => code === 'ECONNREFUSED' || code === 'ENOTFOUND')
-  ) {
-    const proxyCode = codes.find((code) => code === 'ECONNREFUSED' || code === 'ENOTFOUND');
-    return createOutboundProxyConfigError('Outbound proxy connection failed', {
-      code: proxyCode
-    });
-  }
-
-  // 3. 外部目标返回了 HTTP 状态码（含直连目标自行返回 407）：按外部源失败降级。
+  // 5. 外部目标返回了 HTTP 状态码（含直连或 NO_PROXY 目标自行返回 407）：按外部源失败降级。
   if (status !== undefined) {
     return undefined;
   }
 
-  // 4. 明确的外部网络/DNS/TLS/协议错误码或 safe axios 目标策略拒绝：按外部源失败降级。
+  // 6. 明确的外部网络/DNS/TLS/协议错误码（含直连或隧道后的目标证书异常）：按外部源失败降级。
   if (codes.length > 0 && codes.every(isExternalErrorCode)) {
     return undefined;
   }
-  if (codes.length === 0 && messages.some(isSafeAxiosTargetRejection)) {
-    return undefined;
-  }
 
-  // 5. 未识别异常（含无外部错误码的通用 fetch failed 或本地运行错误）：保留脱敏系统错误。
+  // 7. 未识别异常（含无外部错误码的通用 fetch failed 或本地运行错误）：保留脱敏系统错误。
   const safeCode = codes[0];
   return createSanitizedSystemFetchError(
     safeCode
@@ -341,7 +270,7 @@ export const urlsFetch = async ({
             timeout: 30000
           });
         } catch (error) {
-          const systemError = classifyHttpFetchSystemError(error, url);
+          const systemError = classifyHttpFetchSystemError(error);
           if (systemError) {
             throw systemError;
           }

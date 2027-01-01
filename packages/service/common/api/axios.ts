@@ -25,6 +25,17 @@ import {
 } from '../system/utils';
 import { getServiceAxiosMaxContentLength } from '../system/constants';
 
+/** safe axios 在目标 URL、重定向或 SSRF 策略校验阶段主动拒绝请求时抛出的受控错误。 */
+class SafeAxiosTargetRejectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SafeAxiosTargetRejectionError';
+  }
+}
+
+export const isSafeAxiosTargetRejectionError = (error: unknown): boolean =>
+  error instanceof SafeAxiosTargetRejectionError;
+
 /**
  * 给 shared axios 实例添加 SSRF 防护。
  *
@@ -74,12 +85,16 @@ const addSSRFInterceptor = (instance: AxiosInstance) => {
     const currentUrl = parseSafeRequestUrl(config).toString();
 
     if (redirectState.count >= redirectState.maxRedirects) {
-      return Promise.reject(new Error(`Maximum redirects exceeded: ${redirectState.maxRedirects}`));
+      return Promise.reject(
+        new SafeAxiosTargetRejectionError(
+          `Maximum redirects exceeded: ${redirectState.maxRedirects}`
+        )
+      );
     }
 
     const redirectUrl = resolveRedirectUrl(response.headers.location, currentUrl);
     if (await isInternalAddress(redirectUrl)) {
-      return Promise.reject(new Error(PRIVATE_URL_TEXT));
+      return Promise.reject(new SafeAxiosTargetRejectionError(PRIVATE_URL_TEXT));
     }
 
     const redirectConfig = getRedirectConfig(config, response, currentUrl, redirectUrl);
@@ -166,11 +181,11 @@ const prepareSafeRequestConfig = async (
   const requestUrl = parsedUrl.toString();
 
   if (config.__safeAxios?.validateUrl && !config.__safeAxios.validateUrl(requestUrl)) {
-    throw new Error('Invalid file URL domain');
+    throw new SafeAxiosTargetRejectionError('Invalid file URL domain');
   }
 
   if (await isInternalAddress(requestUrl)) {
-    return Promise.reject(new Error(PRIVATE_URL_TEXT));
+    return Promise.reject(new SafeAxiosTargetRejectionError(PRIVATE_URL_TEXT));
   }
 
   if (config.headers.has('host') && isAllowlistedOrigin(parsedUrl)) {
@@ -260,7 +275,7 @@ export const resolveSafeRequestAgents = async ({
   const parsedUrl = parseSafeHttpUrl(url);
 
   if (await isInternalAddress(url)) {
-    throw new Error(PRIVATE_URL_TEXT);
+    throw new SafeAxiosTargetRejectionError(PRIVATE_URL_TEXT);
   }
 
   const rawProxyUrl = getProxyForUrl(url) || undefined;
@@ -330,11 +345,11 @@ const resolveSafeConnectAddress = async (target: URL): Promise<ResolvedAddress> 
 
   const resolved = await dns.lookup(normalizedHostname, { all: true, verbatim: true });
   if (resolved.length === 0) {
-    return Promise.reject(new Error('DNS lookup returned no address'));
+    return Promise.reject(new SafeAxiosTargetRejectionError('DNS lookup returned no address'));
   }
 
   if (resolved.some(({ address }) => isInternalResolvedIP(address, target))) {
-    return Promise.reject(new Error(PRIVATE_URL_TEXT));
+    return Promise.reject(new SafeAxiosTargetRejectionError(PRIVATE_URL_TEXT));
   }
 
   return resolved[0] as ResolvedAddress;
@@ -368,11 +383,11 @@ const parseSafeHttpUrl = (rawUrl: string): URL => {
   try {
     parsedUrl = new URL(rawUrl);
   } catch {
-    throw new Error('Invalid request URL');
+    throw new SafeAxiosTargetRejectionError('Invalid request URL');
   }
 
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-    throw new Error(`Unsupported request protocol: ${parsedUrl.protocol}`);
+    throw new SafeAxiosTargetRejectionError(`Unsupported request protocol: ${parsedUrl.protocol}`);
   }
 
   return parsedUrl;
@@ -397,7 +412,7 @@ const parseSafeRequestUrl = (config: AxiosRequestConfig): URL => {
       allowAbsoluteUrls: config.allowAbsoluteUrls
     });
   } catch {
-    throw new Error('Invalid request URL');
+    throw new SafeAxiosTargetRejectionError('Invalid request URL');
   }
 
   return parseSafeHttpUrl(requestTarget || '');
@@ -406,13 +421,20 @@ const parseSafeRequestUrl = (config: AxiosRequestConfig): URL => {
 /**
  * 解析 Location 头为下一跳绝对 URL,并限制协议。
  *
- * file://、gopher:// 等非 HTTP 协议不能进入后续请求流程,否则 SSRF 防护的
- * 地址策略和 axios 出站语义都会变得不明确。
+ * file://、gopher:// 等非 HTTP 协议与无法解析的 Location 都不能进入后续请求流程,
+ * 统一以受控目标拒绝错误 fail-closed,避免暴露底层 URL 解析异常或被误判为系统故障。
  */
 const resolveRedirectUrl = (location: string, currentUrl: string): string => {
-  const redirectUrl = new URL(location, currentUrl);
+  let redirectUrl: URL;
+  try {
+    redirectUrl = new URL(location, currentUrl);
+  } catch {
+    throw new SafeAxiosTargetRejectionError('Invalid redirect URL');
+  }
   if (redirectUrl.protocol !== 'http:' && redirectUrl.protocol !== 'https:') {
-    throw new Error(`Unsupported redirect protocol: ${redirectUrl.protocol}`);
+    throw new SafeAxiosTargetRejectionError(
+      `Unsupported redirect protocol: ${redirectUrl.protocol}`
+    );
   }
   return redirectUrl.toString();
 };
