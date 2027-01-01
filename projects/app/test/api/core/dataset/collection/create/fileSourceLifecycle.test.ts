@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { ServerConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
 } from '@fastgpt/service/common/zod/requestParseError';
+
+vi.unmock('@fastgpt/service/common/response');
 
 const {
   mockResolveFormData,
@@ -16,6 +21,8 @@ const {
   mockValidateDatasetImportFile,
   mockCreateCollectionAndInsertData,
   mockGetDatasetModelAuthContext,
+  mockLoggerInfo,
+  mockLoggerWarn,
   mockLoggerError,
   modelAuthContext
 } = vi.hoisted(() => ({
@@ -30,6 +37,8 @@ const {
   mockValidateDatasetImportFile: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockGetDatasetModelAuthContext: vi.fn(),
+  mockLoggerInfo: vi.fn(),
+  mockLoggerWarn: vi.fn(),
   mockLoggerError: vi.fn(),
   modelAuthContext: { modelHandle: {}, authorizedIds: new Set<string>() }
 }));
@@ -79,18 +88,16 @@ vi.mock('@fastgpt/global/common/i18n/utils', () => ({
   i18nT: (key: string) => key
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  LogCategories: {
-    MODULE: { DATASET: { COLLECTION: 'dataset-collection' } },
-    // 审计模块顶层会取 INFRA.MONGO 建 logger；漏掉会在模块初始化阶段直接抛错
-    INFRA: { MONGO: 'mongo' }
-  },
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/logger')>()),
   getLogger: () => ({
-    warn: vi.fn(),
+    info: mockLoggerInfo,
+    warn: mockLoggerWarn,
     error: mockLoggerError
   })
 }));
 
+import { processError } from '@fastgpt/service/common/response';
 import backupHandler from '@/pages/api/core/dataset/collection/create/backup';
 import backupV2Handler from '@/pages/api/core/dataset/collection/create/backupV2';
 import localFileHandler from '@/pages/api/core/dataset/collection/create/localFile';
@@ -270,11 +277,25 @@ describe('dataset multipart file source lifecycle', () => {
     ['templateV2', templateV2Handler, 'dataset:template_file_invalid'],
     ['backupV2', backupV2Handler, 'dataset:backup_template_invalid']
   ])(
-    'rejects invalid %s file before creating collection and leaves S3 upload for TTL cleanup',
+    'rejects invalid %s file with UserConfigError (HTTP 400) before creating collection without error logs',
     async (_, handler, expectedErr) => {
-      mockValidateDatasetImportFile.mockRejectedValueOnce(new Error('invalid headers'));
+      const validationError = new Error('invalid headers');
+      mockValidateDatasetImportFile.mockRejectedValueOnce(validationError);
 
-      await expect(invokeHandler(handler)).rejects.toBe(expectedErr);
+      const error = await invokeHandler(handler).catch((err) => err);
+      expect(error).toBeInstanceOf(UserConfigError);
+      expect(error).toMatchObject({
+        message: expectedErr,
+        cause: validationError
+      });
+      expect(processError({ error, defaultCode: 500 })).toMatchObject({
+        code: 400,
+        httpStatus: 400,
+        message: expectedErr
+      });
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+      expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+      expect(mockLoggerError).not.toHaveBeenCalled();
       expect(mockRemoveObject).not.toHaveBeenCalled();
       expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
     }
@@ -300,15 +321,78 @@ describe('dataset multipart file source lifecycle', () => {
     ['template', templateHandler, 'dataset:template_file_invalid'],
     ['backup', backupHandler, 'dataset:backup_template_invalid']
   ])(
-    'leaves unpromoted %s upload for TTL cleanup and preserves the parse error',
-    async (_, handler, error) => {
-      mockParseDatasetImportFile.mockRejectedValueOnce(new Error('malformed file'));
+    'leaves unpromoted %s upload for TTL cleanup and wraps parse failures as UserConfigError (HTTP 400)',
+    async (_, handler, expectedErr) => {
+      const parseError = new Error('malformed file');
+      mockParseDatasetImportFile.mockRejectedValueOnce(parseError);
 
-      await expect(invokeHandler(handler)).rejects.toBe(error);
+      const error = await invokeHandler(handler).catch((err) => err);
+      expect(error).toBeInstanceOf(UserConfigError);
+      expect(error).toMatchObject({
+        message: expectedErr,
+        cause: parseError
+      });
+      expect(processError({ error, defaultCode: 500 })).toMatchObject({
+        code: 400,
+        httpStatus: 400,
+        message: expectedErr
+      });
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1);
+      expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+      expect(mockLoggerError).not.toHaveBeenCalled();
       expect(mockRemoveObject).not.toHaveBeenCalled();
       expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    ['template', templateHandler],
+    ['backup', backupHandler],
+    ['templateV2', templateV2Handler],
+    ['backupV2', backupV2Handler]
+  ])(
+    'downgrades expected business errors (datasetSizeNotEnough, 4xx ApiHttpError) to info logs on %s',
+    async (_, handler) => {
+      mockCheckDatasetIndexLimit.mockRejectedValueOnce(TeamErrEnum.datasetSizeNotEnough);
+
+      const quotaError = await invokeHandler(handler).catch((err) => err);
+      expect(quotaError).toBe(TeamErrEnum.datasetSizeNotEnough);
+      expect(processError({ error: quotaError, defaultCode: 500 }).httpStatus).toBe(403);
+      expect(mockLoggerError).not.toHaveBeenCalled();
+      expect(mockLoggerInfo).toHaveBeenCalled();
+
+      mockLoggerInfo.mockClear();
+      mockLoggerError.mockClear();
+
+      const clientHttpError = new ApiHttpError(400, 'invalid import state');
+      mockCreateCollectionAndInsertData.mockRejectedValueOnce(clientHttpError);
+
+      await expect(invokeHandler(handler)).rejects.toBe(clientHttpError);
+      expect(mockLoggerInfo).toHaveBeenCalledTimes(1);
+      expect(mockLoggerError).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
+  ])('keeps ServerConfigError and 5xx ApiHttpError at error level on %s', async (_, handler) => {
+    const serverConfigError = new ServerConfigError('default embedding model disabled');
+    mockGetDatasetModelAuthContext.mockRejectedValueOnce(serverConfigError);
+
+    await expect(invokeHandler(handler)).rejects.toBe(serverConfigError);
+    expect(mockLoggerError).toHaveBeenCalledTimes(1);
+    expect(mockLoggerInfo).not.toHaveBeenCalled();
+
+    mockLoggerError.mockClear();
+
+    const serverHttpError = new ApiHttpError(503, 'storage unavailable');
+    mockCreateCollectionAndInsertData.mockRejectedValueOnce(serverHttpError);
+
+    await expect(invokeHandler(handler)).rejects.toBe(serverHttpError);
+    expect(mockLoggerError).toHaveBeenCalledTimes(1);
+    expect(mockLoggerInfo).not.toHaveBeenCalled();
+  });
 
   it('leaves template upload for TTL cleanup when collection creation fails', async () => {
     const createError = new Error('collection insert failed');

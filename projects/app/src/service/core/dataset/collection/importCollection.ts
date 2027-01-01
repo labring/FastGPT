@@ -33,12 +33,32 @@ import {
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { isExpectedBusinessError, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   getZodParseErrorInputSource,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+
+/**
+ * 按错误归属分级记录结构化导入失败：入参 Zod 错误交由响应层静默返回 400，
+ * 预期业务与 4xx 客户端错误降级为 info，仅对未预期异常与 5xx 故障打 error。
+ */
+const logStructuredImportError = (message: string, error: unknown) => {
+  if (getZodParseErrorInputSource(error)) {
+    return;
+  }
+  if (
+    isExpectedBusinessError(error) ||
+    (isApiHttpError(error) && error.statusCode >= 400 && error.statusCode < 500)
+  ) {
+    logger.info(message, { error });
+    return;
+  }
+  logger.error(message, { error });
+};
 
 export type StructuredImportKind = 'template' | 'backup';
 
@@ -170,7 +190,7 @@ export const handleLegacySyncDatasetImport = async (
         filename: prepared.filename,
         error
       });
-      return Promise.reject(invalidKey);
+      return Promise.reject(new UserConfigError(invalidKey, undefined, { cause: error }));
     });
 
     const collectionType = DatasetCollectionTypeEnum.file;
@@ -213,11 +233,10 @@ export const handleLegacySyncDatasetImport = async (
 
     return CreateCollectionWithResultResponseSchema.parse(collectionResult);
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
-      logger.error(`${isTemplate ? 'Template' : 'Backup'} dataset collection create error`, {
-        error
-      });
-    }
+    logStructuredImportError(
+      `${isTemplate ? 'Template' : 'Backup'} dataset collection create error`,
+      error
+    );
     return Promise.reject(error);
   } finally {
     multer.clearDiskTempFiles(filepaths);
@@ -251,7 +270,7 @@ export const handleAsyncDatasetImportV2 = async (
         filename: prepared.filename,
         error
       });
-      return Promise.reject(invalidKey);
+      return Promise.reject(new UserConfigError(invalidKey, undefined, { cause: error }));
     });
 
     const collectionType = DatasetCollectionTypeEnum.file;
@@ -294,11 +313,10 @@ export const handleAsyncDatasetImportV2 = async (
       collectionId: collectionResult.collectionId
     });
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
-      logger.error(`${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`, {
-        error
-      });
-    }
+    logStructuredImportError(
+      `${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`,
+      error
+    );
     return Promise.reject(error);
   } finally {
     multer.clearDiskTempFiles(filepaths);
