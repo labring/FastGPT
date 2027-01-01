@@ -210,6 +210,46 @@ describe('readOfdFile', () => {
     expect(result.rawText).toBe('无 OFD.xml 回退正文');
   });
 
+  it('兼容含 Windows 反斜杠条目路径的合法 OFD 归档', async () => {
+    const buffer = createFastZipBuffer([
+      { path: 'Doc_0\\Pages\\', content: Buffer.alloc(0), compression: 'STORE' },
+      {
+        path: 'Doc_0\\Document.xml',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>`
+      },
+      {
+        path: 'Doc_0\\Pages\\Page_0\\Content.xml',
+        content: `<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Page xmlns:ofd="${OFD_NS}"><ofd:Content><ofd:Layer>
+  <ofd:TextObject Boundary="56 100 483 16" Size="10.5">
+    <ofd:TextCode X="0" Y="0">反斜杠路径正文</ofd:TextCode>
+  </ofd:TextObject>
+</ofd:Layer></ofd:Content></ofd:Page>`
+      }
+    ]);
+
+    const result = await readOfdFile({ buffer, encoding: '', extension: 'ofd' });
+    expect(result.rawText).toBe('反斜杠路径正文');
+  });
+
+  it.each(['..\\evil.xml', '\\etc\\passwd', 'C:\\foo', 'Doc_0//Document.xml', 'Doc_0/a\0b.xml'])(
+    '拒绝含非法路径条目 %j 的 OFD 归档',
+    async (badPath) => {
+      const buffer = createFastZipBuffer([
+        { path: badPath, content: '' },
+        {
+          path: 'Doc_0/Document.xml',
+          content: `<?xml version="1.0" encoding="UTF-8"?><ofd:Document xmlns:ofd="${OFD_NS}"><ofd:Pages><ofd:Page/></ofd:Pages></ofd:Document>`
+        }
+      ]);
+
+      await expect(readOfdFile({ buffer, encoding: '', extension: 'ofd' })).rejects.toThrow(
+        CommonErrEnum.invalidParseFile
+      );
+    }
+  );
+
   it('加密 OFD 拒绝解析', async () => {
     const zip = new JSZip();
     zip.file(

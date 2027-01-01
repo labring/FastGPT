@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
+import { createFastZipBuffer } from '@test/utils/fastZip';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import {
   preflightXlsx,
   type XlsxPreflightLimits
@@ -472,10 +475,70 @@ describe('preflightXlsx', () => {
     );
   });
 
-  it('rejects a damaged ZIP archive', async () => {
+  it('rejects a damaged ZIP archive with UserError(invalidParseFile)', async () => {
     await expect(
       preflightXlsx({ buffer: Buffer.from('not-a-zip'), limits: defaultLimits })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
+  });
+
+  it('accepts valid Windows backslash paths such as xl\\theme/ and xl\\worksheets\\sheet1.xml', async () => {
+    const buffer = createFastZipBuffer([
+      { path: 'xl\\theme/', content: Buffer.alloc(0), compression: 'STORE' },
+      {
+        path: 'xl\\worksheets\\sheet1.xml',
+        content: worksheetXml({
+          dimension: 'A1:B1',
+          rows: '<row r="1"><c r="A1"/><c r="B1"/></row>'
+        })
+      }
+    ]);
+
+    await expect(preflightXlsx({ buffer, limits: defaultLimits })).resolves.toMatchObject({
+      worksheetCount: 1,
+      workbookCellCount: 2
+    });
+  });
+
+  it.each([
+    '..\\evil.xml',
+    '\\etc\\passwd',
+    'C:\\foo',
+    'xl//theme/',
+    'xl/worksheets/sheet1\0.xml',
+    'xl/worksheets/sheet1\n.xml'
+  ])('rejects unsafe ZIP entry path %j with UserError(invalidParseFile)', async (badPath) => {
+    const buffer = createFastZipBuffer([
+      { path: badPath, content: '' },
+      {
+        path: 'xl/worksheets/sheet1.xml',
+        content: worksheetXml({ dimension: 'A1', rows: '<row r="1"><c r="A1"/></row>' })
+      }
+    ]);
+
+    const error = await preflightXlsx({ buffer, limits: defaultLimits }).catch((err) => err);
+    expect(error).toBeInstanceOf(UserError);
+    expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+  });
+
+  it('preserves RangeError for uncompressed size and row/column limits', async () => {
+    const oversizeContent = worksheetXml({
+      dimension: 'A1',
+      rows: `<row r="1"><c r="A1"><v>${'x'.repeat(2048)}</v></c></row>`
+    });
+    const oversizeBuf = createFastZipBuffer([
+      { path: 'xl\\theme/', content: Buffer.alloc(0), compression: 'STORE' },
+      { path: 'xl/worksheets/sheet1.xml', content: oversizeContent }
+    ]);
+
+    await expect(
+      preflightXlsx({
+        buffer: oversizeBuf,
+        limits: { ...defaultLimits, maxUncompressedBytes: 1024 }
+      })
+    ).rejects.toBeInstanceOf(RangeError);
   });
 
   it('rejects archives without worksheets', async () => {

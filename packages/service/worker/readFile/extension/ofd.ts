@@ -4,6 +4,7 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import { getWorkerLogger } from '../../utils/logger';
+import { normalizeZipEntryFileName } from '../../../common/file/zipEntryPath';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -261,7 +262,7 @@ const openZip = (buffer: Buffer) =>
         lazyEntries: true,
         decodeStrings: true,
         validateEntrySizes: true,
-        strictFileNames: true
+        strictFileNames: false
       },
       (error, zipFile) => {
         if (error) {
@@ -287,15 +288,26 @@ const collectEntries = (zip: ZipFile) =>
       reject(error);
     };
 
-    zip.once('error', fail);
+    zip.once('error', (error) =>
+      fail(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }))
+    );
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
       if (entries.size >= MAX_ZIP_ENTRIES) {
         fail(new UserError(CommonErrEnum.officeConversionFailed));
         return;
       }
-      if (!entry.fileName.endsWith('/')) {
-        entries.set(entry.fileName, entry);
+      const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
+      if (!normalizedFileName) {
+        fail(
+          new UserError(CommonErrEnum.invalidParseFile, undefined, {
+            cause: new Error(`Invalid ZIP entry path: ${entry.fileName}`)
+          })
+        );
+        return;
+      }
+      if (!normalizedFileName.endsWith('/')) {
+        entries.set(normalizedFileName, entry);
       }
       zip.readEntry();
     });

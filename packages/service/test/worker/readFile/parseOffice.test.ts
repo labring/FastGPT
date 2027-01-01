@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { createFastZipBuffer, precompressZipPayload } from '@test/utils/fastZip';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { detectFileEncoding } from '@fastgpt/global/common/file/tools';
 import { parseOffice } from '@fastgpt/service/worker/readFile/parseOffice';
 
@@ -447,6 +448,39 @@ describe('parseOffice', () => {
     });
 
     await expect(parsePptx(buffer)).rejects.toBe('解析 PPT 失败');
+  });
+
+  it('兼容含 Windows 反斜杠目录与部件路径的合法 PPTX 归档', async () => {
+    const buffer = createFastZipBuffer([
+      { path: 'ppt\\theme/', content: Buffer.alloc(0), compression: 'STORE' },
+      {
+        path: 'ppt\\slides\\slide1.xml',
+        content: `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>Hello Backslash PPTX</a:t></a:p></fixture>`
+      }
+    ]);
+
+    await expect(parsePptx(buffer)).resolves.toBe('Hello Backslash PPTX');
+  });
+
+  it.each([
+    '..\\ppt\\slides\\slide1.xml',
+    '\\etc\\passwd',
+    'C:\\foo',
+    'ppt//slides/slide1.xml',
+    'ppt/slides/slide1\0.xml'
+  ])('拒绝含非法路径条目 %j 的 PPTX 归档', async (badPath) => {
+    const buffer = createFastZipBuffer([
+      { path: badPath, content: '' },
+      {
+        path: 'ppt/slides/slide1.xml',
+        content: `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>Slide 1</a:t></a:p></fixture>`
+      }
+    ]);
+
+    await expect(parsePptx(buffer)).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
   });
 
   it('拒绝经 JSZip 规范化后伪装成 slide XML 的 traversal entry', async () => {

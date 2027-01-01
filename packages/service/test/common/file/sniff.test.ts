@@ -101,13 +101,43 @@ describe('common/file/read/sniff', () => {
     const pad12k: [string, Buffer, boolean] = ['pad/b', Buffer.alloc(12288, 0x61), true];
     const fullCases: [Buffer, string][] = [
       [z([['./word/document.xml', '<w/>']]), 'docx'],
+      [
+        z([
+          ['word\\theme/', '', true],
+          ['word/document.xml', '<w/>']
+        ]),
+        'docx'
+      ],
+      [
+        z([
+          ['xl\\theme/', '', true],
+          ['xl\\workbook.xml', '<w/>']
+        ]),
+        'xlsx'
+      ],
       [z([['ppt/presentation.xml', '<p/>']]), 'pptx'],
+      [z([['ppt\\presentation.xml', '<p/>']]), 'pptx'],
       [z([['OFD.xml', '<o/>']]), 'ofd'],
       [z([['Doc_0/Document.xml', '<d/>']]), 'ofd'],
+      [z([['Doc_0\\Document.xml', '<d/>']]), 'ofd'],
       [z([sCt, rels, ['xl/workbook.xml', '<w/>'], ['xl/workbook.bin', Buffer.from([1])]]), 'xlsb'],
       [z([bCt, rels, ['xl/workbook.bin', Buffer.from([1])]]), 'xlsb']
     ];
     for (const [buf, ext] of fullCases) expect(await docExt(buf)).toBe(ext);
+
+    for (const badPath of [
+      '..\\evil.xml',
+      '\\etc\\passwd',
+      'C:\\foo',
+      'word//theme/',
+      'word/a\0b.xml'
+    ]) {
+      const unsafeZip = z([
+        [badPath, ''],
+        ['word/document.xml', '<w/>']
+      ]);
+      expect(await docExt(unsafeZip)).toBe('');
+    }
 
     const stdXlsx = z([sCt, rels, ['xl/workbook.xml', '<w/>'], pad12k]);
     const specXlsb = z([bCt, rels, pad12k, ['xl/workbook.bin', Buffer.from([1])]]);

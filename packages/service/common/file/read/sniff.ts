@@ -15,6 +15,7 @@ import {
   normalizeMimeType,
   resolveMimeType
 } from '../../s3/utils/mime';
+import { normalizeZipEntryFileName } from '../zipEntryPath';
 import { isLikelyTextBuffer } from './text';
 
 /** 前置有限流式探测最大字节数（8 KiB），所有来源共用同一上限。 */
@@ -76,7 +77,7 @@ const sniffCompleteZipContainer = (buffer: Buffer): Promise<SniffedFileContent |
   new Promise((resolve) => {
     fromBuffer(
       buffer,
-      { lazyEntries: true, decodeStrings: true, validateEntrySizes: true, strictFileNames: true },
+      { lazyEntries: true, decodeStrings: true, validateEntrySizes: true, strictFileNames: false },
       (error, zip) => {
         if (error || !zip) return resolve(undefined);
         let settled = false;
@@ -93,7 +94,9 @@ const sniffCompleteZipContainer = (buffer: Buffer): Promise<SniffedFileContent |
         zip.on('entry', (entry: Entry) => {
           if (settled) return;
           if (++entriesRead > MAX_SNIFF_ZIP_ENTRIES) return finish(undefined);
-          const name = entry.fileName.replace(/^(?:\.\/)+/, '').toLowerCase();
+          const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
+          if (!normalizedFileName) return finish(undefined);
+          const name = normalizedFileName.replace(/^(?:\.\/)+/, '').toLowerCase();
           const immediate = IMMEDIATE_ZIP_ENTRIES.get(name);
           if (immediate) return finish(immediate);
           if (name === 'xl/workbook.xml') deferredMatch = { ext: 'xlsx', mime: XLSX_CONTENT_TYPE };

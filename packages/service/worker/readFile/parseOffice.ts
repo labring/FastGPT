@@ -1,6 +1,9 @@
 import { DOMParser } from '@xmldom/xmldom';
 import { posix } from 'path';
 import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeZipEntryFileName } from '../../common/file/zipEntryPath';
 
 const powerPointXmlPathRegex = /^ppt\/(?:notesSlides\/notesSlide|slides\/slide)\d+\.xml$/;
 const powerPointSlidePathRegex = /^ppt\/slides\/slide\d+\.xml$/;
@@ -91,11 +94,11 @@ const parsePowerPoint = async (buffer: Buffer) => {
         lazyEntries: true,
         decodeStrings: true,
         validateEntrySizes: true,
-        strictFileNames: true
+        strictFileNames: false
       },
       (error, zipFile) => {
         if (error) {
-          reject(error);
+          reject(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }));
           return;
         }
         resolve(zipFile);
@@ -116,7 +119,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
       reject(error);
     };
 
-    const readEntryContent = (entry: Entry) => {
+    const readEntryContent = (entry: Entry, normalizedFileName: string) => {
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
           fail(error);
@@ -141,7 +144,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
           if (settled) return;
           try {
             result.push({
-              path: entry.fileName,
+              path: normalizedFileName,
               content: decodeXml(Buffer.concat(chunks, entryBytes))
             });
           } catch (error) {
@@ -153,11 +156,24 @@ const parsePowerPoint = async (buffer: Buffer) => {
       });
     };
 
-    zip.once('error', fail);
+    zip.once('error', (error) =>
+      fail(new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error }))
+    );
     zip.on('entry', (entry: Entry) => {
+      if (settled) return;
       entriesRead += 1;
       if (entriesRead > maxPowerPointEntries) {
         fail('解析 PPT 失败');
+        return;
+      }
+
+      const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
+      if (!normalizedFileName) {
+        fail(
+          new UserError(CommonErrEnum.invalidParseFile, undefined, {
+            cause: new Error(`Invalid ZIP entry path: ${entry.fileName}`)
+          })
+        );
         return;
       }
 
@@ -165,17 +181,17 @@ const parsePowerPoint = async (buffer: Buffer) => {
       const unixMode = entry.externalFileAttributes >>> 16;
       const unixFileType = unixMode & 0xf000;
       const isRegularFile =
-        !entry.fileName.endsWith('/') &&
+        !normalizedFileName.endsWith('/') &&
         (!createdOnUnix || unixFileType === 0 || unixFileType === 0x8000);
 
-      // yauzl 在 entry 事件前校验原始路径；这里只读取锚定 OOXML 路径下的普通文件。
+      // yauzl 与 normalizeZipEntryFileName 联合完成反斜杠归一化与路径安全校验；这里只读取锚定 OOXML 路径下的普通文件。
       if (
         !isRegularFile ||
         !(
-          powerPointXmlPathRegex.test(entry.fileName) ||
-          powerPointSlideRelsPathRegex.test(entry.fileName) ||
-          entry.fileName === presentationPath ||
-          entry.fileName === presentationRelsPath
+          powerPointXmlPathRegex.test(normalizedFileName) ||
+          powerPointSlideRelsPathRegex.test(normalizedFileName) ||
+          normalizedFileName === presentationPath ||
+          normalizedFileName === presentationRelsPath
         )
       ) {
         zip.readEntry();
@@ -189,7 +205,7 @@ const parsePowerPoint = async (buffer: Buffer) => {
         fail('解析 PPT 失败');
         return;
       }
-      readEntryContent(entry);
+      readEntryContent(entry, normalizedFileName);
     });
     zip.once('end', () => {
       if (settled) return;

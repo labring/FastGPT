@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import Papa from 'papaparse';
 import XLSX from 'xlsx';
+import { createFastZipBuffer } from '@test/utils/fastZip';
 import { writeXlsxFixture } from '@test/utils/xlsx';
 import {
   getXlsxParseLimits,
@@ -520,6 +521,46 @@ describe('readXlsxRawText', () => {
     await expect(readXlsxRawText({ extension: 'xlsx', buffer, encoding: 'utf-8' })).rejects.toThrow(
       'merge range outside worksheet bounds'
     );
+  });
+
+  it('should parse a valid XLSX workbook containing Windows backslash xl\\theme/ entry', async () => {
+    const baseBuffer = writeXlsxFixture([
+      {
+        name: 'Dataset',
+        rows: [
+          ['q', 'a'],
+          ['Question 1', 'Answer 1']
+        ]
+      }
+    ]);
+    const loaded = await JSZip.loadAsync(baseBuffer);
+    const entries: Array<{ path: string; content: Buffer; compression?: 'STORE' | 'DEFLATE' }> = [
+      { path: 'xl\\theme/', content: Buffer.alloc(0), compression: 'STORE' }
+    ];
+    for (const [entryPath, file] of Object.entries(loaded.files)) {
+      if (!file.dir) {
+        entries.push({ path: entryPath, content: await file.async('nodebuffer') });
+      }
+    }
+    const buffer = createFastZipBuffer(entries);
+
+    const parsed = await readXlsxRawText({ extension: 'xlsx', buffer, encoding: 'utf-8' });
+    expect(parsed.rawText).toContain('Question 1,Answer 1');
+
+    const sparse = await readXlsxRawText(
+      { extension: 'xlsx', buffer, encoding: '' },
+      { sparseRows: true }
+    );
+    expect(sparse.xlsxRows).toEqual([
+      new Map([
+        [0, 'q'],
+        [1, 'a']
+      ]),
+      new Map([
+        [0, 'Question 1'],
+        [1, 'Answer 1']
+      ])
+    ]);
   });
 
   it('should reject overlapping merges that exceed the global fill limit', async () => {
