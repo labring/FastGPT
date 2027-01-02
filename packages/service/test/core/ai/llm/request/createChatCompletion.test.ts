@@ -509,6 +509,14 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.imageDownloadFailed
     },
     {
+      name: 'bare 400 multimodal content download failure',
+      status: 400,
+      code: 'invalid_parameter_error',
+      type: 'invalid_request_error',
+      message: '400 Failed to download multimodal content',
+      expectedCode: ModelErrEnum.imageDownloadFailed
+    },
+    {
       name: 'Volcengine 403 image_url download failure',
       status: 400,
       code: 'InvalidParameter',
@@ -661,6 +669,67 @@ describe('createChatCompletion', () => {
           code: 'InvalidParameter',
           type: 'BadRequest',
           param: 'image_url'
+        }
+      )
+    },
+    {
+      name: 'Failed to download multimodal content timeout',
+      error: Object.assign(new Error('400 Failed to download multimodal content: timed out'), {
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        error: {
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: timed out'
+        }
+      })
+    },
+    {
+      name: 'Failed to download multimodal content 524',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: status code: 524'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: status code: 524'
+          }
+        }
+      )
+    },
+    {
+      name: 'Failed to download multimodal content context deadline exceeded',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: context deadline exceeded'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: context deadline exceeded'
+          }
+        }
+      )
+    },
+    {
+      name: 'Failed to download multimodal content connect ECONNREFUSED',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: connect ECONNREFUSED'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: connect ECONNREFUSED'
+          }
         }
       )
     }

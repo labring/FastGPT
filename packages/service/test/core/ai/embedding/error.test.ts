@@ -322,6 +322,69 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
           code: 'InvalidParameter',
           message: '图片下载超时'
         })
+      },
+      {
+        name: 'DashScope multimodal download failure with transient 500 detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: 500 Internal Server Error'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with timeout detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: request timed out'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with unenumerated 524 status detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: status code: 524'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with context deadline exceeded detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: context deadline exceeded'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with connect ECONNREFUSED detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: connect ECONNREFUSED'
+        })
+      },
+      {
+        name: 'unstructured upstream_error multimodal download failure without permanent detail',
+        error: makeApiError({
+          status: 400,
+          code: 'BadRequest',
+          type: 'upstream_error',
+          message: 'Failed to download multimodal content'
+        })
+      },
+      {
+        name: 'HTTP 429 multimodal download failure without transient text',
+        error: makeApiError({
+          status: 429,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content'
+        })
       }
     ])('classifies transient $name as retryable imageDownloadFailed', ({ error }) => {
       const classified = classifyModelUpstreamError(error);
@@ -830,6 +893,36 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         errorCode: ModelErrEnum.imageDownloadFailed
       },
       {
+        name: 'bare 400 multimodal download failure without embedded status code',
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        message: 'Failed to download multimodal content',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'bare 400 PascalCase InvalidParameter multimodal download failure',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: 'Failed to download multimodal content',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'bare 400 multimodal download failure with request id stripped',
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        message: 'Failed to download multimodal content. Request id: req-500-abc',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
         name: 'fetch object failed',
         status: 400,
         code: 'invalid_argument',
@@ -944,11 +1037,15 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       'classifies production upstream error ($name) into ModelErrEnum',
       ({ status, code, type, message, category, retryable, errorCode }) => {
         const raw = makeApiError({ status, code, type, message });
-        expect(classifyModelUpstreamError(raw)).toMatchObject({
+        const classified = classifyModelUpstreamError(raw);
+        expect(classified).toMatchObject({
           category,
           retryable,
           errorCode
         });
+        if (category === 'imageDownloadFailed') {
+          expect(isFixedUpstreamModelError(classified)).toBe(!retryable);
+        }
 
         const normalized = normalizeEmbeddingError(raw);
         expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);
