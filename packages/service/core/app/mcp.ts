@@ -14,7 +14,12 @@ import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { isPlainRecord, retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import {
+  getAbortError,
+  isPlainRecord,
+  retryFn,
+  throwIfAborted
+} from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
@@ -65,6 +70,9 @@ type McpChildToolType = McpToolConfigType & {
 };
 
 const MCP_SAFE_FETCH_MAX_REDIRECTS = 5;
+// SDK 的 DEFAULT_REQUEST_TIMEOUT_MSEC 仅覆盖 initialize 请求，不覆盖 SSEClientTransport.start() 等待 endpoint 事件；
+// 30s 上限低于常见 60s 网关超时，防止异常远端长期挂起占用连接或导致网关先断连。
+const MCP_SSE_CONNECT_TIMEOUT_MS = 30_000;
 const MCP_LIST_TOOLS_MAX_PAGES = 100;
 // 对齐接口响应与应用发布体量限制，防止恶意或超大 MCP 工具目录跨页累积耗尽内存。
 const MCP_LIST_TOOLS_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
@@ -645,15 +653,48 @@ export const createMcpSseFetch = (fetchImpl: McpFetch): McpSseFetch => {
   );
 };
 
+const isEmptySseErrorMessage = (error: SseError): boolean => {
+  const eventMessage =
+    typeof error.event === 'object' && error.event !== null && 'message' in error.event
+      ? error.event.message
+      : undefined;
+  if (typeof eventMessage === 'string' && eventMessage.trim() !== '') {
+    return false;
+  }
+  return error.message === 'SSE error: undefined' || error.message.trim() === 'SSE error:';
+};
+
 /**
- * EventSource 捕获 GET 握手 fetch 异常时会把错误扁平化为纯文本并构造无 code/cause 的 SseError。
- * 在收到无状态码的 SseError 时还原本次握手的原始 fetch 异常，避免丢失 UserConfigError 或底层错误码。
+ * 还原并归一化 SSE transport 抛出的无状态码 SseError：
+ * 1. EventSource 捕获 GET 握手 fetch 异常时会把错误扁平化为纯文本并构造无 code/cause 的 SseError，
+ *    必须优先还原本次握手的原始 fetch 异常，确保 UserConfigError 与 EMFILE/DNS 等系统异常分类不丢失。
+ * 2. 若 GET 握手本身未抛错（handshakeError === undefined），说明异常来自远端 SSE 流阶段
+ *    （例如返回 200 text/event-stream 后未下发 endpoint 事件即 EOF 产生 `SSE error: undefined`，或流读取中断），
+ *    统一归一化为可读的 UserConfigError，避免误报 HTTP 500 系统异常。
  */
-const resolveSseHandshakeError = (error: unknown, handshakeError: unknown): unknown => {
-  if (error instanceof SseError && error.code === undefined && handshakeError !== undefined) {
+const resolveSseError = ({
+  error,
+  handshakeError,
+  stage
+}: {
+  error: unknown;
+  handshakeError: unknown;
+  stage: 'handshake' | 'connection';
+}): unknown => {
+  if (!(error instanceof SseError) || error.code !== undefined) {
+    return error;
+  }
+  if (handshakeError !== undefined) {
     return handshakeError;
   }
-  return error;
+
+  const message = isEmptySseErrorMessage(error)
+    ? stage === 'handshake'
+      ? 'MCP SSE stream closed before returning an endpoint event'
+      : 'MCP SSE stream closed unexpectedly'
+    : error.message;
+
+  return new UserConfigError(message, undefined, { cause: error });
 };
 
 /**
@@ -819,7 +860,7 @@ export class MCPClient {
     });
   }
 
-  private async getConnection(): Promise<Client> {
+  private async getConnection(signal?: AbortSignal): Promise<Client> {
     if (this.connectionPromise) {
       return this.connectionPromise;
     }
@@ -828,7 +869,7 @@ export class MCPClient {
     const clearConnection = () => {
       if (this.connectionPromise === connection) this.connectionPromise = null;
     };
-    const connection = this.doConnect(clearConnection).catch((error) => {
+    const connection = this.doConnect({ clearConnection, signal }).catch((error) => {
       clearConnection();
       throw error;
     });
@@ -836,8 +877,16 @@ export class MCPClient {
     return connection;
   }
 
-  private async doConnect(clearConnection: () => void): Promise<Client> {
+  private async doConnect({
+    clearConnection,
+    signal
+  }: {
+    clearConnection: () => void;
+    signal?: AbortSignal;
+  }): Promise<Client> {
+    throwIfAborted(signal);
     await assertMCPUrlNotInternal(this.url);
+    throwIfAborted(signal);
 
     this.client.onerror = undefined;
     // 避免连接重复，强制关闭一次
@@ -855,8 +904,16 @@ export class MCPClient {
             headers: this.headers
           }
         });
-        await this.client.connect(transport);
+        await (signal
+          ? this.client.connect(transport, { signal })
+          : this.client.connect(transport));
       } catch (streamableError: any) {
+        if (signal?.aborted) {
+          await this.client.close().catch(() => {});
+          await this.closeSafeFetch(safeFetch);
+          throw getAbortError(signal);
+        }
+
         // 外部 server 返回不合规响应时，直接转换为用户配置错误，避免继续探测 SSE。
         if (isMcpResponseFormatError(streamableError)) {
           await this.closeSafeFetch(safeFetch);
@@ -874,20 +931,76 @@ export class MCPClient {
 
         const sseFetch = createMcpSseFetch(safeFetch);
         activeSseFetch = sseFetch;
-        try {
-          await this.client.connect(
-            new SSEClientTransport(new URL(this.url), {
-              fetch: sseFetch,
-              requestInit: {
-                headers: this.headers
+        const sseTransport = new SSEClientTransport(new URL(this.url), {
+          fetch: sseFetch,
+          requestInit: {
+            headers: this.headers
+          }
+        });
+
+        const connectSseWithTimeout = async () => {
+          throwIfAborted(signal);
+          const connectPromise = this.client.connect(sseTransport, {
+            timeout: MCP_SSE_CONNECT_TIMEOUT_MS,
+            ...(signal ? { signal } : {})
+          });
+          // SSEClientTransport.start() 在 close() 时不会 settle，且超时/取消后底层 connect 可能延迟拒绝，
+          // 挂载兜底避免触发 UnhandledPromiseRejection。
+          connectPromise.catch(() => {});
+
+          return await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const cleanup = () => {
+              clearTimeout(timeoutId);
+              signal?.removeEventListener('abort', onAbort);
+            };
+            const finishResolve = () => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve();
+            };
+            const finishReject = (error: unknown, shouldCloseTransport = false) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              if (shouldCloseTransport) {
+                void sseTransport.close().catch(() => {});
               }
-            })
-          );
+              reject(error);
+            };
+            const onAbort = () => {
+              finishReject(getAbortError(signal!), true);
+            };
+            const timeoutId = setTimeout(() => {
+              finishReject(
+                new UserConfigError(
+                  `MCP SSE connection timed out after ${MCP_SSE_CONNECT_TIMEOUT_MS}ms`
+                ),
+                true
+              );
+            }, MCP_SSE_CONNECT_TIMEOUT_MS);
+
+            signal?.addEventListener('abort', onAbort, { once: true });
+            connectPromise.then(finishResolve, (error) => finishReject(error));
+          });
+        };
+
+        try {
+          await connectSseWithTimeout();
         } catch (sseError: any) {
           const handshakeError = sseFetch.getLastHandshakeError();
           await this.client.close().catch(() => {});
           await this.closeSafeFetch(safeFetch);
-          const resolvedSseError = resolveSseHandshakeError(sseError, handshakeError);
+          if (signal?.aborted) {
+            throw getAbortError(signal);
+          }
+
+          const resolvedSseError = resolveSseError({
+            error: sseError,
+            handshakeError,
+            stage: 'handshake'
+          });
           if (isMcpResponseFormatError(resolvedSseError)) {
             throw toMcpProtocolUserError(resolvedSseError);
           }
@@ -922,10 +1035,11 @@ export class MCPClient {
       ) {
         return;
       }
-      const resolvedError = resolveSseHandshakeError(
+      const resolvedError = resolveSseError({
         error,
-        activeSseFetch?.getLastHandshakeError()
-      );
+        handshakeError: activeSseFetch?.getLastHandshakeError(),
+        stage: 'connection'
+      });
       logger.warn('MCP client connection error', {
         urlHost: getMcpLogHost(this.url),
         error: normalizeMcpClientError(resolvedError)
@@ -981,8 +1095,15 @@ export class MCPClient {
    * Get available tools list across all MCP `tools/list` pages.
    * @returns List of tools
    */
-  public async getTools(): Promise<McpToolConfigType[]> {
+  public async getTools(options?: { signal?: AbortSignal }): Promise<McpToolConfigType[]> {
     type RawMcpTool = Awaited<ReturnType<Client['listTools']>>['tools'][number];
+    const signal = options?.signal;
+    throwIfAborted(signal);
+
+    const onAbort = () => {
+      void this.closeConnection();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const measureJsonBytes = (value: unknown): number => {
       const serialized = JSON.stringify(value);
@@ -1055,7 +1176,8 @@ export class MCPClient {
     };
 
     try {
-      const client = await this.getConnection();
+      const client = await this.getConnection(signal);
+      throwIfAborted(signal);
       const tools: McpToolConfigType[] = [];
       const seenCursors = new Set<string>();
       const limit = pLimit(MCP_LIST_TOOLS_DEREFERENCE_CONCURRENCY);
@@ -1065,8 +1187,12 @@ export class MCPClient {
 
       // 逐页拉取、校验大小预算并按受控并发展开 Schema，只按序保留归一化结果。
       for (let page = 0; page < MCP_LIST_TOOLS_MAX_PAGES; page++) {
-        const response =
-          cursor !== undefined ? await client.listTools({ cursor }) : await client.listTools();
+        throwIfAborted(signal);
+        const response = signal
+          ? await client.listTools(cursor !== undefined ? { cursor } : undefined, { signal })
+          : cursor !== undefined
+            ? await client.listTools({ cursor })
+            : await client.listTools();
 
         if (!Array.isArray(response?.tools)) {
           throw new UserConfigError('[MCP Client] Get tools response is not an array');
@@ -1137,6 +1263,9 @@ export class MCPClient {
 
       return tools;
     } catch (error) {
+      if (signal?.aborted) {
+        return Promise.reject(getAbortError(signal));
+      }
       const normalizedError = normalizeMcpClientError(error);
       logger.warn('MCP client failed to get tools', {
         urlHost: getMcpLogHost(this.url),
@@ -1144,6 +1273,7 @@ export class MCPClient {
       });
       return Promise.reject(normalizedError);
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       await this.closeConnection();
     }
   }
@@ -1175,7 +1305,7 @@ export class MCPClient {
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const client = await this.getConnection();
+      const client = await this.getConnection(signal);
       throwIfAborted(signal);
       logger.debug('MCP client calling tool', {
         urlHost: getMcpLogHost(this.url),
@@ -1201,14 +1331,15 @@ export class MCPClient {
         ? McpCallIdempotencyKeyContext.run(idempotencyKey, runCall)
         : runCall());
     } catch (error) {
-      const normalizedError = normalizeMcpClientError(error);
-      if (!signal?.aborted) {
-        logger.warn('MCP client tool call failed', {
-          urlHost: getMcpLogHost(this.url),
-          toolName,
-          error: normalizedError
-        });
+      if (signal?.aborted) {
+        return Promise.reject(getAbortError(signal));
       }
+      const normalizedError = normalizeMcpClientError(error);
+      logger.warn('MCP client tool call failed', {
+        urlHost: getMcpLogHost(this.url),
+        toolName,
+        error: normalizedError
+      });
       return Promise.reject(normalizedError);
     } finally {
       signal?.removeEventListener('abort', onAbort);

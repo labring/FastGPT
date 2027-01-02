@@ -112,7 +112,11 @@ describe('standalone toolset debug API compatibility', () => {
       }
     });
     expect(result.code).toBe(200);
-    expect(mocks.toolCall).toHaveBeenCalledWith({ toolName: 'unsaved-tool', params });
+    expect(mocks.toolCall).toHaveBeenCalledWith({
+      toolName: 'unsaved-tool',
+      params,
+      signal: expect.any(AbortSignal)
+    });
     expect(mocks.constructor).toHaveBeenCalledWith({
       url: 'https://203.0.113.10/mcp',
       headers: { Authorization: 'fake-debug-token' }

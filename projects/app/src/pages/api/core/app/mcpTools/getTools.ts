@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
-import type { ApiRequestProps } from '@fastgpt/next/type';
+import { createProxyClientAbortGuard } from '@/service/common/proxy';
+import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { assertMCPUrlNotInternal, MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getSecretValue } from '@fastgpt/service/common/secret/utils';
 import {
@@ -12,7 +13,8 @@ import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(
-  req: ApiRequestProps<GetMcpToolsBodyType>
+  req: ApiRequestProps<GetMcpToolsBodyType>,
+  res: ApiResponseType
 ): Promise<GetMcpToolsResponseType> {
   await authCert({ req, authToken: true });
 
@@ -25,15 +27,29 @@ async function handler(
 
   await assertMCPUrlNotInternal(url);
 
-  const mcpClient = new MCPClient({
-    url,
-    headers: getSecretValue({
-      storeSecret: headerSecret
-    })
-  });
+  if (res.destroyed || res.writableEnded) {
+    return [];
+  }
 
-  const result = await mcpClient.getTools();
-  return GetMcpToolsResponseSchema.parse(result);
+  const abortGuard = createProxyClientAbortGuard(res);
+
+  try {
+    const mcpClient = new MCPClient({
+      url,
+      headers: getSecretValue({
+        storeSecret: headerSecret
+      })
+    });
+    const result = await mcpClient.getTools({ signal: abortGuard.signal });
+    return GetMcpToolsResponseSchema.parse(result);
+  } catch (error) {
+    if (abortGuard.isClientAbortError(error)) {
+      return [];
+    }
+    throw error;
+  } finally {
+    abortGuard.cleanup();
+  }
 }
 
 export default NextAPI(handler);

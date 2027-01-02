@@ -34,7 +34,7 @@ vi.mock('@apidevtools/json-schema-ref-parser', () => ({
 }));
 
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -2300,6 +2300,241 @@ describe('SSE fallback redirect and error classification', () => {
           error: caughtError
         })
       );
+    } finally {
+      await closeServer(proxyServer);
+    }
+  });
+
+  it.each([
+    {
+      entry: 'getTools',
+      invoke: (client: MCPClient) => client.getTools(),
+      url: '/api/core/app/mcpTools/getTools'
+    },
+    {
+      entry: 'toolCall',
+      invoke: (client: MCPClient) => client.toolCall({ toolName: 'search', params: {} }),
+      url: '/api/core/app/mcpTools/runTool'
+    }
+  ])(
+    'classifies real SDK SSE fallback EOF before endpoint event as UserConfigError in $entry',
+    async ({ invoke, url }) => {
+      getTestInstanceConfig().security.checkInternalIp = true;
+      vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
+
+      const methods: string[] = [];
+      const proxyServer = await listen((req, res) => {
+        methods.push(req.method ?? '');
+        if (req.method === 'POST') {
+          res.writeHead(405, 'Method Not Allowed');
+          res.end();
+          return;
+        }
+        // 模拟远端返回 200 text/event-stream 后未下发 endpoint 事件直接干净关闭（EOF）。
+        res.writeHead(200, 'OK', { 'Content-Type': 'text/event-stream' });
+        res.end();
+      });
+
+      const mcpLogger = getLogger(LogCategories.MODULE.APP.MCP_TOOLS);
+      const infoLog = vi.spyOn(mcpLogger, 'info');
+      const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+      const errorLog = vi.spyOn(httpErrorLogger, 'error');
+      const { processError } = await vi.importActual<typeof import('../../../common/response')>(
+        '../../../common/response'
+      );
+
+      try {
+        vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(proxyServer)}`);
+        vi.stubEnv('NO_PROXY', '');
+        vi.stubEnv('no_proxy', '');
+
+        const mcpClient = new MCPClient({
+          url: 'http://eof-sse.example.test/mcp',
+          headers: {}
+        });
+
+        let caughtError: unknown;
+        try {
+          await invoke(mcpClient);
+        } catch (error) {
+          caughtError = error;
+        }
+
+        expect(methods).toEqual(['POST', 'GET']);
+        expect(caughtError).toBeInstanceOf(UserConfigError);
+        if (!(caughtError instanceof UserConfigError)) {
+          throw new Error('Expected UserConfigError');
+        }
+        expect(caughtError.message).toContain(
+          'MCP SSE stream closed before returning an endpoint event'
+        );
+        expect(caughtError.message).not.toContain('SSE error: undefined');
+        expect(caughtError.cause).toBeInstanceOf(UserConfigError);
+        if (caughtError.cause instanceof UserConfigError) {
+          expect(caughtError.cause.cause).toBeInstanceOf(SseError);
+        }
+        expect(infoLog).not.toHaveBeenCalledWith('SSE error', expect.anything());
+
+        const processed = processError({
+          error: caughtError,
+          url
+        });
+        expect(processed.httpStatus).toBe(400);
+        expect(processed.message).toContain(
+          'MCP SSE stream closed before returning an endpoint event'
+        );
+        expect(processed.message).not.toContain('SSE error: undefined');
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        await closeServer(proxyServer);
+      }
+    }
+  );
+
+  it('normalizes late clean SSE EOF on an established connection as UserConfigError', async () => {
+    const mcpClient = new MCPClient({
+      url: 'https://example.com/mcp',
+      headers: {}
+    });
+    const client = getPrivateClient(mcpClient);
+    client.connect = vi
+      .fn()
+      .mockRejectedValueOnce(new StreamableHTTPError(405, 'Method Not Allowed'))
+      .mockResolvedValueOnce(undefined);
+    const warnLog = vi.spyOn(getLogger(LogCategories.MODULE.APP.MCP_TOOLS), 'warn');
+
+    try {
+      await (mcpClient as any).getConnection();
+      const onError = (client as any).onerror as ((error: Error) => void) | undefined;
+      expect(onError).toBeTypeOf('function');
+
+      const eofError = new SseError(undefined, undefined, new Event('error'));
+      onError?.(eofError);
+
+      expect(warnLog).toHaveBeenCalledWith(
+        'MCP client connection error',
+        expect.objectContaining({
+          urlHost: 'example.com',
+          error: expect.objectContaining({
+            name: 'UserConfigError',
+            message: 'MCP SSE stream closed unexpectedly',
+            cause: eofError
+          })
+        })
+      );
+    } finally {
+      await mcpClient.closeConnection();
+    }
+  });
+
+  it('times out a hanging SSE handshake, closes the remote stream, and classifies as UserConfigError', async () => {
+    getTestInstanceConfig().security.checkInternalIp = true;
+    vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
+    vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
+
+    const sseGetOpened = Promise.withResolvers<void>();
+    const sseGetClosed = Promise.withResolvers<void>();
+    const proxyServer = await listen((req, res) => {
+      if (req.method === 'POST') {
+        res.writeHead(405, 'Method Not Allowed');
+        res.end();
+        return;
+      }
+      // 保持 SSE 流打开但不下发 endpoint 事件，模拟远端握手挂起。
+      res.writeHead(200, 'OK', { 'Content-Type': 'text/event-stream' });
+      res.flushHeaders();
+      req.once('close', () => sseGetClosed.resolve());
+      sseGetOpened.resolve();
+    });
+
+    const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+    const errorLog = vi.spyOn(httpErrorLogger, 'error');
+    const { processError } = await vi.importActual<typeof import('../../../common/response')>(
+      '../../../common/response'
+    );
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(proxyServer)}`);
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+
+      const mcpClient = new MCPClient({
+        url: 'http://hanging-sse.example.test/mcp',
+        headers: {}
+      });
+
+      const pendingTools = mcpClient.getTools().catch((error: unknown) => error);
+      await sseGetOpened.promise;
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const caughtError = await pendingTools;
+      await sseGetClosed.promise;
+
+      expect(caughtError).toBeInstanceOf(UserConfigError);
+      if (!(caughtError instanceof UserConfigError)) {
+        throw new Error('Expected UserConfigError');
+      }
+      expect(caughtError.message).toContain('MCP SSE connection timed out after 30000ms');
+
+      const processed = processError({
+        error: caughtError,
+        url: '/api/core/app/mcpTools/getTools'
+      });
+      expect(processed.httpStatus).toBe(400);
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await closeServer(proxyServer);
+    }
+  });
+
+  it('aborts a hanging SSE handshake promptly when caller AbortSignal fires', async () => {
+    getTestInstanceConfig().security.checkInternalIp = true;
+    vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
+    vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
+
+    const sseGetOpened = Promise.withResolvers<void>();
+    const sseGetClosed = Promise.withResolvers<void>();
+    const proxyServer = await listen((req, res) => {
+      if (req.method === 'POST') {
+        res.writeHead(405, 'Method Not Allowed');
+        res.end();
+        return;
+      }
+      res.writeHead(200, 'OK', { 'Content-Type': 'text/event-stream' });
+      res.flushHeaders();
+      req.once('close', () => sseGetClosed.resolve());
+      sseGetOpened.resolve();
+    });
+
+    const warnLog = vi.spyOn(getLogger(LogCategories.MODULE.APP.MCP_TOOLS), 'warn');
+
+    try {
+      vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(proxyServer)}`);
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+
+      const mcpClient = new MCPClient({
+        url: 'http://abort-sse.example.test/mcp',
+        headers: {}
+      });
+      const controller = new AbortController();
+
+      const pendingTools = mcpClient
+        .getTools({ signal: controller.signal })
+        .catch((error: unknown) => error);
+      await sseGetOpened.promise;
+
+      controller.abort();
+      const caughtError = await pendingTools;
+      await sseGetClosed.promise;
+
+      expect(caughtError).toBeInstanceOf(Error);
+      expect(caughtError).not.toBeInstanceOf(UserConfigError);
+      expect((caughtError as Error).name).toBe('AbortError');
+      expect(warnLog).not.toHaveBeenCalled();
     } finally {
       await closeServer(proxyServer);
     }
