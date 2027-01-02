@@ -693,11 +693,17 @@ export const classifyModelUpstreamError = (
     const downloadDetailText = signals.payloadText
       .replace(/https?:\/\/[^\s'"<>]+/gi, ' ')
       .replace(/\brequest[_\s-]?id\s*[:=]\s*[\w-]+/gi, ' ');
+    // 瞬时故障信号优先保持可重试；无内嵌状态码的 HTTP 400 确定性拉取拒绝（如 fetch object failed、
+    // 结构化 invalid_parameter_error/invalid_request_error 下的 Failed to download multimodal content）
+    // 归为永久失败，避免被误判为可重试并触发 error 级请求快照日志。
     const isTransientDownloadFailure = TRANSIENT_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText);
     const isPermanentDownloadFailure =
       !isTransientDownloadFailure &&
       (PERMANENT_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText) ||
-        (signals.status === 400 && /fetch object failed/i.test(downloadDetailText)));
+        (signals.status === 400 &&
+          (/fetch object failed/i.test(downloadDetailText) ||
+            (isStructuredInvalidRequest &&
+              /failed to download multimodal content/i.test(downloadDetailText)))));
     const retryable = !isPermanentDownloadFailure;
 
     return classified({
