@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import { runApiDatasetHttpRequest } from '@fastgpt/service/core/dataset/apiDataset/httpError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -32,9 +33,12 @@ async function handler(
     per: ReadPermissionVal
   });
 
-  const files = await (
-    await getApiDatasetRequest(dataset.apiDatasetServer, { cache: browseCache })
-  ).listFiles({ searchKey: searchKey, parentId });
+  const files = await runApiDatasetHttpRequest(async () =>
+    (await getApiDatasetRequest(dataset.apiDatasetServer, { cache: browseCache })).listFiles({
+      searchKey,
+      parentId
+    })
+  );
 
   return GetApiDatasetFileListResponseSchema.parse(files);
 }
