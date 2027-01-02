@@ -574,6 +574,7 @@ export const useDatasetTagFilterPrune = ({
 
   useEffect(() => {
     if (!hasStaticDatasetIds || !rawValue) return;
+    // 自动过滤的条件恒为空：共享裁剪入口对自动值原样返回，此处不再重复判断。
     if (resolvedDatasetIds.length === 0) {
       const next = pruneTagFilterConditions(rawValue, []);
       if (next !== rawValue && JSON.stringify(next) !== JSON.stringify(rawValue)) {

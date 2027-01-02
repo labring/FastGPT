@@ -25,6 +25,11 @@ import {
   resolveDatasetTagFilterVersion,
   serializeDatasetTagFilterValue
 } from '@fastgpt/global/core/dataset/search/tagFilter';
+// 自动过滤判定函数的定义文件是 normalizer，按定义文件引入而不是聚合入口。
+import {
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 
 describe('dataset tag filter version', () => {
   it('uses structured only when explicitly marked and does not infer from the filter value', () => {
@@ -391,6 +396,20 @@ describe('pruneTagFilterConditions', () => {
     expect(result.conditions).toEqual([stringCondition]);
   });
 
+  it('keeps the automatic filter marker unchanged when no dataset is selected', () => {
+    const autoValue = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      mode: 'auto' as const,
+      conditions: []
+    };
+
+    // 空知识库时不得注入空手动行，否则会破坏「自动过滤 conditions 恒为空」的契约。
+    expect(pruneTagFilterConditions(autoValue, [])).toBe(autoValue);
+
+    const closedAutoValue = { ...autoValue, open: false };
+    expect(pruneTagFilterConditions(closedAutoValue, [])).toBe(closedAutoValue);
+  });
+
   it('preserves unknown tagType, unknown field, and extension fields without widening filter scope', () => {
     const rawWithMixed = {
       logic: DatasetTagFilterLogicEnum.AND,
@@ -512,6 +531,49 @@ describe('isDatasetTagFilterOpen & getNextDatasetTagFilterValue', () => {
     // Empty filter without open is closed by default
     expect(isDatasetTagFilterOpen(createEmptyTagFilterValue())).toBe(false);
     expect(isDatasetTagFilterOpen(undefined)).toBe(false);
+
+    // 自动过滤仅保存模式标记，默认开启；显式关闭仍视为关闭
+    const autoFilter = {
+      logic: DatasetTagFilterLogicEnum.AND,
+      mode: 'auto' as const,
+      conditions: []
+    };
+    expect(isAutoDatasetTagFilterValue(autoFilter)).toBe(true);
+    expect(isAutoDatasetTagFilterValue({ ...autoFilter, mode: undefined })).toBe(false);
+    // Plugin manifest inputs serialize auto markers to JSON strings; keep them recognizable
+    // so workflow runtime params pass the original string through unchanged.
+    const serializedAutoWithModel = JSON.stringify({
+      ...autoFilter,
+      collectionFilterModelId: 'model-123'
+    });
+    expect(isAutoDatasetTagFilterValue(serializedAutoWithModel)).toBe(true);
+    expect(isAutoDatasetTagFilterValue('{"logic":"AND","conditions":[]}')).toBe(false);
+    expect(isAutoDatasetTagFilterValue('not-json')).toBe(false);
+    expect(formatCollectionFilterMatchParam({ value: serializedAutoWithModel })).toBe(
+      serializedAutoWithModel
+    );
+    expect(formatCollectionFilterMatchParam({ value: autoFilter })).toBe(
+      JSON.stringify(autoFilter)
+    );
+    expect(isDatasetTagFilterOpen(autoFilter)).toBe(true);
+    expect(isDatasetTagFilterOpen({ ...autoFilter, open: false })).toBe(false);
+    expect(isDatasetTagFilterOpen(serializedAutoWithModel)).toBe(true);
+    expect(isDatasetTagFilterOpen(JSON.stringify({ ...autoFilter, open: false }))).toBe(false);
+    // 关闭态 auto 标记（open:false）不应触发抽取/计费，也不应传给检索层。
+    expect(isActiveAutoDatasetTagFilterValue(autoFilter)).toBe(true);
+    expect(isActiveAutoDatasetTagFilterValue(serializedAutoWithModel)).toBe(true);
+    expect(isActiveAutoDatasetTagFilterValue({ ...autoFilter, open: false })).toBe(false);
+    expect(isActiveAutoDatasetTagFilterValue(JSON.stringify({ ...autoFilter, open: false }))).toBe(
+      false
+    );
+    expect(formatCollectionFilterMatchParam({ value: { ...autoFilter, open: false } })).toBe(
+      undefined
+    );
+    expect(
+      formatCollectionFilterMatchParam({
+        value: JSON.stringify({ ...autoFilter, open: false })
+      })
+    ).toBeUndefined();
 
     expect(
       getNextDatasetTagFilterValue({

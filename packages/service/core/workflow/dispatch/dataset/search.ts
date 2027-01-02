@@ -6,6 +6,11 @@ import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { getChatItemTextContent } from '@fastgpt/global/core/chat/utils';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { stripExternalTargetFingerprint } from '../../../../common/response/externalQuote';
+import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import {
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
@@ -15,6 +20,8 @@ import { type ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { resolveReadableCollectionIds } from '../../../../support/permission/collection/auth';
+import { getTeamModelHandle } from '../../../ai/model/catalog/service';
+import { extractMetadataFilter } from '../../../ai/functions/metadataFilter';
 import { defaultSearchDatasetData } from '../../../dataset/search';
 import {
   filterExternalSearchDatasets,
@@ -23,7 +30,11 @@ import {
 import { createDatasetSearchUsageCollector } from '../../../dataset/search/usage';
 import { filterDatasetsByTmbId } from '../../../dataset/utils';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
-import { isWorkflowResourceError, loadWorkflowDatasetResources } from '../../resource/service';
+import {
+  isWorkflowResourceError,
+  loadWorkflowDatasetResources,
+  loadWorkflowModelResource
+} from '../../resource/service';
 import { getNodeErrResponse } from '../utils';
 import { resolveWorkflowDatasetSearchModels } from './models';
 import {
@@ -50,7 +61,8 @@ type DatasetSearchProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.datasetSearchRerankWeight]?: number;
   [NodeInputKeyEnum.datasetSearchRerankCandidateNum]?: number;
 
-  [NodeInputKeyEnum.collectionFilterMatch]: string;
+  [NodeInputKeyEnum.collectionFilterMatch]: unknown;
+  [NodeInputKeyEnum.collectionFilterModelId]?: string;
   [NodeInputKeyEnum.authTmbId]?: boolean;
 
   [NodeInputKeyEnum.datasetSearchUsingExtensionQuery]: boolean;
@@ -98,6 +110,7 @@ export const dispatchDatasetSearch = async (
       datasetSearchInput = [],
       authTmbId = false,
       collectionFilterMatch,
+      collectionFilterModelId,
       searchMode,
       embeddingWeight,
       usingReRank,
@@ -217,6 +230,69 @@ export const dispatchDatasetSearch = async (
       vlmModel
     });
 
+    // 自动标记只是「按问题生成条件」的开关，不是静态过滤条件：
+    // 直接透传会让检索侧按「有过滤」记录性能指标，只有抽取成功后才有可下发的过滤值。
+    let effectiveCollectionFilterMatch: string | undefined =
+      typeof collectionFilterMatch === 'string' &&
+      !isAutoDatasetTagFilterValue(collectionFilterMatch)
+        ? collectionFilterMatch
+        : undefined;
+    let autoCollectionFilterMatch:
+      | {
+          logic: 'AND' | 'OR';
+          mode: 'auto';
+          conditions: DatasetTagFilterValue['conditions'];
+          filterTime?: number;
+        }
+      | undefined;
+    // 只选外部库时没有本地标签目录；纯图片检索也没有可抽取的问题：两种情况都不加载标签模型、不发起抽取。
+    if (
+      isProVersion() &&
+      isActiveAutoDatasetTagFilterValue(collectionFilterMatch) &&
+      nativeDatasetIds.length > 0 &&
+      textQueries.length > 0
+    ) {
+      try {
+        const modelHandle = await getTeamModelHandle({ teamId });
+        const filterModel = await loadWorkflowModelResource({
+          appTeamId: teamId,
+          userInfo,
+          modelId: collectionFilterModelId,
+          modelHandle
+        });
+        const extracted = await extractMetadataFilter({
+          query: textQueries.join('\n'),
+          // 标签目录只存在于本地原生库：外部库没有本地标签，按原生库读取目录即可，避免对外部库的空目录查询。
+          datasetIds: nativeDatasetIds,
+          model: filterModel,
+          teamId,
+          userKey: externalProvider.openaiAccount,
+          signal: WorkflowContext.getStore()?.stopSignal
+        });
+
+        // 模型返回即登记抽取用量：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗。
+        if (extracted) {
+          // 用量整体透传：调用明细由归集器统一展开，此处只关联模型。
+          searchUsageCollector.recordCollectionFilterUsage({
+            model: filterModel,
+            usage: extracted.usage
+          });
+        }
+
+        // 仅在解析出过滤条件时应用；解析失败按无过滤降级。
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted?.value) {
+          autoCollectionFilterMatch = {
+            ...extracted.value,
+            mode: 'auto',
+            filterTime: extracted.seconds
+          };
+        }
+      } catch (error) {
+        logger.warn('Automatic collection filter failed open', { error });
+        effectiveCollectionFilterMatch = undefined;
+      }
+    }
     // start search（原生单/多 Embedding、单/多外部库及原生+外部混合库走统一多源召回管道）
     const {
       searchRes,
@@ -260,7 +336,7 @@ export const dispatchDatasetSearch = async (
       rerankModel: rerankModelData,
       rerankWeight: effectiveRerankWeight,
       rerankCandidateNum: effectiveRerankCandidateNum,
-      collectionFilterMatch,
+      collectionFilterMatch: effectiveCollectionFilterMatch,
       metadataFilterEnabled: isProVersion(),
       readableCollectionIdList,
       stopSignal: WorkflowContext.getStore()?.stopSignal,
@@ -284,7 +360,6 @@ export const dispatchDatasetSearch = async (
     });
     const childrenResponses: ChatHistoryItemResType[] = [];
     let childrenResponsePoints = 0;
-
     if (queryExtensionResult && extensionModelData) {
       const childUsage: ChatNodeUsageType = queryExtensionUsage ?? {
         totalPoints: 0,
@@ -370,6 +445,7 @@ export const dispatchDatasetSearch = async (
           reRankInputTokens
         }),
         searchUsingReRank,
+        ...(autoCollectionFilterMatch ? { collectionFilterMatch: autoCollectionFilterMatch } : {}),
         ...(childrenResponses.length > 0 ? { childrenResponses } : {}),
         // Results
         quoteList: searchRes,

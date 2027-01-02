@@ -6,6 +6,7 @@ import {
   DatasetTagFilterLogicEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 
 const mocks = vi.hoisted(() => ({
   selectAiModel: vi.fn(),
@@ -19,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   setTab: vi.fn(),
   toggle: undefined as ((event: { target: { checked: boolean } }) => void) | undefined,
   toast: vi.fn(),
+  nodeInputSelectProps: undefined as
+    | {
+        selectedType?: string;
+        onChange?: (type: string) => void;
+      }
+    | undefined,
   completeDisabled: undefined as boolean | undefined,
   complete: undefined as (() => void) | undefined
 }));
@@ -32,6 +39,13 @@ vi.mock('react', async (importOriginal) => {
   };
 });
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock('@fastgpt/web/components/core/workflow/NodeInputSelect', () => ({
+  default: (props: { selectedType?: string; onChange?: (type: string) => void }) => {
+    mocks.nodeInputSelectProps = props;
+    return null;
+  }
+}));
+
 vi.mock('react-hook-form', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-hook-form')>();
   return {
@@ -136,6 +150,7 @@ describe('DatasetParamsModal', () => {
     mocks.setTab.mockClear();
     mocks.toast.mockClear();
     mocks.toggle = undefined;
+    mocks.nodeInputSelectProps = undefined;
   });
 
   it.each([undefined, 'second'])(
@@ -452,6 +467,140 @@ describe('DatasetParamsModal', () => {
         datasetIds: ['ds-1']
       })
     );
+  });
+
+  it('writes the automatic filter marker when switching the tag filter mode', async () => {
+    mocks.tab = 'limit';
+    const onSuccess = vi.fn();
+    renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        showTagFilter: true,
+        collectionFilterMatch: {
+          logic: DatasetTagFilterLogicEnum.AND,
+          conditions: [],
+          open: true
+        },
+        onClose: vi.fn(),
+        onSuccess
+      })
+    );
+
+    expect(mocks.nodeInputSelectProps?.selectedType).toBe(FlowNodeInputTypeEnum.datasetTagFilter);
+    mocks.nodeInputSelectProps?.onChange?.(FlowNodeInputTypeEnum.datasetTagFilterAuto);
+    mocks.complete?.();
+    await vi.waitFor(() =>
+      expect(onSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collectionFilterMatch: {
+            logic: DatasetTagFilterLogicEnum.AND,
+            mode: 'auto',
+            conditions: []
+          }
+        })
+      )
+    );
+  });
+
+  it('renders a closed automatic filter as off and hides the automatic tip', () => {
+    mocks.tab = 'limit';
+    const html = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        showTagFilter: true,
+        autoTagFilterTip: '按用户问题自动生成条件',
+        collectionFilterMatch: {
+          logic: DatasetTagFilterLogicEnum.AND,
+          mode: 'auto',
+          conditions: [],
+          open: false
+        },
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+
+    // 关闭态（open:false）按关闭展示：不选中自动过滤，也不显示自动提示。
+    expect(mocks.nodeInputSelectProps?.selectedType).toBe(FlowNodeInputTypeEnum.off);
+    expect(html).not.toContain('按用户问题自动生成条件');
+  });
+
+  it('re-enables the automatic filter after it was closed', async () => {
+    mocks.tab = 'limit';
+    const onSuccess = vi.fn();
+    renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        showTagFilter: true,
+        autoTagFilterTip: '按用户问题自动生成条件',
+        collectionFilterMatch: {
+          logic: DatasetTagFilterLogicEnum.AND,
+          mode: 'auto',
+          conditions: [],
+          open: false
+        },
+        onClose: vi.fn(),
+        onSuccess
+      })
+    );
+
+    expect(mocks.nodeInputSelectProps?.selectedType).toBe(FlowNodeInputTypeEnum.off);
+    mocks.nodeInputSelectProps?.onChange?.(FlowNodeInputTypeEnum.datasetTagFilterAuto);
+    mocks.complete?.();
+    await vi.waitFor(() =>
+      expect(onSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          collectionFilterMatch: {
+            logic: DatasetTagFilterLogicEnum.AND,
+            mode: 'auto',
+            conditions: []
+          }
+        })
+      )
+    );
+  });
+
+  it('does not expose the tag filter modes for a legacy node', async () => {
+    mocks.tab = 'limit';
+    const onSuccess = vi.fn();
+    const html = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        showTagFilter: true,
+        isLegacyTagFilter: true,
+        collectionFilterMatch: '{"tags":{"$and":["legacy"]}}',
+        onClose: vi.fn(),
+        onSuccess
+      })
+    );
+
+    // 旧版节点未升级：弹窗不开放新模式入口，也不回写旧版过滤值。
+    expect(mocks.nodeInputSelectProps).toBeUndefined();
+    expect(html).not.toContain('workflow:tag_filter');
+    mocks.complete?.();
+    await vi.waitFor(() => expect(onSuccess).toHaveBeenCalledOnce());
+    expect(onSuccess.mock.calls[0][0]).not.toHaveProperty('collectionFilterMatch');
+  });
+
+  it('renders the automatic filter tip instead of manual condition rows', () => {
+    mocks.tab = 'limit';
+    const html = renderToStaticMarkup(
+      React.createElement(DatasetParamsModal, {
+        searchMode: DatasetSearchModeEnum.embedding,
+        showTagFilter: true,
+        autoTagFilterTip: '按用户问题自动生成条件',
+        collectionFilterMatch: {
+          logic: DatasetTagFilterLogicEnum.AND,
+          mode: 'auto',
+          conditions: []
+        },
+        onClose: vi.fn(),
+        onSuccess: vi.fn()
+      })
+    );
+
+    expect(html).toContain('按用户问题自动生成条件');
+    expect(mocks.tagFilterRowsProps).toBeUndefined();
   });
 
   it('normalizes a cleared rerank candidate num on submit', () => {

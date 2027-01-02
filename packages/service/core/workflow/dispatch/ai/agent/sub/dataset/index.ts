@@ -9,7 +9,12 @@ import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toUniqueNormalizedIds } from '@fastgpt/global/common/string/entityId';
-import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
+import type { DatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import {
+  formatCollectionFilterMatchParam,
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
@@ -21,6 +26,7 @@ import { resolveReadableCollectionIds } from '../../../../../../../support/permi
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import { calculateCompressionThresholds } from '../../../../../../ai/llm/compress/constants';
 import { createLLMResponse } from '../../../../../../ai/llm/request';
+import { extractMetadataFilter } from '../../../../../../ai/functions/metadataFilter';
 import { parseJsonArgs } from '../../../../../../ai/utils';
 import { defaultSearchDatasetData } from '../../../../../../dataset/search';
 import type { DefaultSearchDatasetDataProps } from '../../../../../../dataset/search/type';
@@ -322,6 +328,66 @@ export const dispatchAgentDatasetSearch = async ({
       vlmModel: vlmModelData
     });
 
+    // 自动标记只是「按问题生成条件」的开关，不是静态过滤条件：
+    // 直接透传会让检索侧按「有过滤」记录性能指标，只有抽取成功后才有可下发的过滤值。
+    let effectiveCollectionFilterMatch = isAutoDatasetTagFilterValue(
+      datasetParams.collectionFilterMatch
+    )
+      ? undefined
+      : formatCollectionFilterMatchParam({
+          value: datasetParams.collectionFilterMatch
+        });
+    let autoCollectionFilterMatch:
+      | {
+          logic: 'AND' | 'OR';
+          mode: 'auto';
+          conditions: DatasetTagFilterValue['conditions'];
+          filterTime?: number;
+        }
+      | undefined;
+    // 只选外部库时没有本地标签目录：不再加载标签模型，也不发起抽取。
+    if (
+      isProVersion() &&
+      isActiveAutoDatasetTagFilterValue(datasetParams.collectionFilterMatch) &&
+      nativeDatasetIds.length > 0
+    ) {
+      try {
+        const extracted = await extractMetadataFilter({
+          // 自动标签条件来自用户的原始问题：Agent 生成的工具检索词往往会去掉“标签=值”约束只留正文关键词。
+          query: userQuery || query || '',
+          // 标签目录只存在于本地原生库：外部库没有本地标签，按原生库读取目录即可，避免对外部库的空目录查询。
+          datasetIds: nativeDatasetIds,
+          model: llmModel,
+          // 与工作流检索节点一致：标签目录按应用所属团队读取（跨团队共享/代跑时用户团队可能读不到标签）。
+          teamId: effectiveAppTeamId,
+          userKey,
+          signal: stopSignal
+        });
+
+        // 模型返回即登记抽取用量：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗。
+        if (extracted) {
+          // 用量整体透传：调用明细由归集器统一展开，此处只关联模型。
+          searchUsageCollector.recordCollectionFilterUsage({
+            model: llmModel,
+            usage: extracted.usage
+          });
+        }
+
+        // 仅在解析出过滤条件时应用；解析失败按无过滤降级。
+        effectiveCollectionFilterMatch = extracted?.filter;
+        if (extracted?.value) {
+          autoCollectionFilterMatch = {
+            ...extracted.value,
+            mode: 'auto',
+            filterTime: extracted.seconds
+          };
+        }
+      } catch (error) {
+        logger.warn('Automatic collection filter failed open', { error });
+        effectiveCollectionFilterMatch = undefined;
+      }
+    }
+
     const searchData: DefaultSearchDatasetDataProps = {
       histories: [],
       teamId,
@@ -351,9 +417,7 @@ export const dispatchAgentDatasetSearch = async ({
       datasetSearchExtensionModel: extensionModelData,
       datasetSearchExtensionBg: datasetParams.datasetSearchExtensionBg,
       onStageUsage: searchUsageCollector.recordStageUsage,
-      collectionFilterMatch: formatCollectionFilterMatchParam({
-        value: datasetParams.collectionFilterMatch
-      }),
+      collectionFilterMatch: effectiveCollectionFilterMatch,
       readableCollectionIdList,
       metadataFilterEnabled: isProVersion(),
       userKey,
@@ -504,7 +568,8 @@ export const dispatchAgentDatasetSearch = async ({
       quoteList: searchResults,
       // 融合候选集快照：检索层仅在重排开启且 RETRIEVAL_RESULTS_LIMIT > 0 时产出。
       // Agent 原样透出，与原生检索节点保持同一份「召回 vs 重排」对比语义。
-      ...(retrievalResults?.length ? { retrievalResults } : {})
+      ...(retrievalResults?.length ? { retrievalResults } : {}),
+      ...(autoCollectionFilterMatch ? { collectionFilterMatch: autoCollectionFilterMatch } : {})
     };
 
     return {

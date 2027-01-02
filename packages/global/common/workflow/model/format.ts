@@ -18,7 +18,9 @@ import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
 import {
   getAgentDatasetParams,
+  getWorkflowMainModelReference,
   getWorkflowNodeModelInputs,
+  isAppDerivedCollectionFilterModelInput,
   isWorkflowModelExpression,
   isWorkflowModelSlotEnabled,
   isWorkflowSystemModelInput,
@@ -30,7 +32,8 @@ const featureNames: Record<WorkflowModelFeature, string> = {
   question_guide: 'Question guide',
   rerank: 'Rerank',
   tts: 'TTS',
-  node_model: 'Model'
+  node_model: 'Model',
+  collection_filter: 'Tag filter'
 };
 
 const isDynamicModelValue = (value: unknown) =>
@@ -173,7 +176,8 @@ export const formatModels = ({
     modelIdKey = 'modelId',
     type,
     featureEnabled,
-    feature
+    feature,
+    defaultWhenEmpty = true
   }: {
     config?: Record<string, unknown>;
     legacyKey?: string;
@@ -181,6 +185,8 @@ export const formatModels = ({
     type: ModelTypeEnum;
     featureEnabled: boolean;
     feature: WorkflowModelFeature;
+    /** 空值是否回填默认模型，与 checkWorkflowModels 的同名参数保持同一口径。 */
+    defaultWhenEmpty?: boolean;
   }) => {
     if (!config) return;
     const modelId = config[modelIdKey];
@@ -202,7 +208,7 @@ export const formatModels = ({
       model,
       type,
       featureEnabled,
-      defaultWhenEmpty: true,
+      defaultWhenEmpty,
       feature
     });
     delete config[legacyKey];
@@ -212,19 +218,24 @@ export const formatModels = ({
     config: chatConfig?.questionGuide,
     type: ModelTypeEnum.llm,
     featureEnabled: chatConfig?.questionGuide?.open === true,
-    feature: 'question_guide'
+    feature: 'question_guide',
+    defaultWhenEmpty: true
   });
   formatConfigModelReference({
     config: chatConfig?.ttsConfig,
     type: ModelTypeEnum.tts,
     featureEnabled: chatConfig?.ttsConfig?.type === 'model',
-    feature: 'tts'
+    feature: 'tts',
+    defaultWhenEmpty: true
   });
 
   if (!nodes) {
     throwModelValidationErrors();
     return nodes;
   }
+
+  // 表单应用的标签过滤模型复用主模型：主模型引用在此统一解析，各节点不再各自兜底。
+  const mainModelReference = getWorkflowMainModelReference({ nodes });
 
   nodes.forEach((node) => {
     for (const slot of workflowSystemModelSlots) {
@@ -263,9 +274,14 @@ export const formatModels = ({
       const fallbackLegacyModel = legacyInputs[0]?.value;
       for (const targetInput of targetInputs) {
         if (!nodeInputIsReference(targetInput) && !isDynamicModelValue(targetInput.value)) {
+          const modelId = targetInput.key === modelIdKey ? targetInput.value : undefined;
+          const model = targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel;
+          // 派生输入缺省时继承主模型引用（含旧名），不再要求选择没有入口的标签模型。
+          const inheritsMainModel =
+            isAppDerivedCollectionFilterModelInput(targetInput) && isEmptyModelValue(modelId);
           targetInput.value = resolveModelId({
-            modelId: targetInput.key === modelIdKey ? targetInput.value : undefined,
-            model: targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel,
+            modelId: inheritsMainModel ? mainModelReference.modelId : modelId,
+            model: inheritsMainModel ? (model ?? mainModelReference.model) : model,
             type,
             featureEnabled,
             defaultWhenEmpty,
@@ -295,7 +311,8 @@ export const formatModels = ({
         modelIdKey: slot.modelIdKey,
         type: slot.type,
         featureEnabled: hasSelectedAgentDataset && datasetParams[slot.featureKey] === true,
-        feature: slot.feature
+        feature: slot.feature,
+        defaultWhenEmpty: slot.defaultWhenEmpty
       });
     }
   });

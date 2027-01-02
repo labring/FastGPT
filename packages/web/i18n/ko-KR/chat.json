@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "이 외부 지식 베이스는 청크 내용 보기를 지원하지 않습니다",
   "external_chunk_not_found": "이 청크는 외부 지식 베이스에 더 이상 존재하지 않습니다",
   "external_chunk_unavailable": "외부 지식 베이스 플러그인 또는 설정을 사용할 수 없어 청크를 읽을 수 없습니다",
-  "external_chunk_load_failed": "청크를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요"
+  "external_chunk_load_failed": "청크를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요",
+  "auto_generated_tag_filter": "자동 생성된 태그 필터 조건"
 }

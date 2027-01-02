@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "Bu üçüncü taraf bilgi tabanı parça içeriğini görüntülemeyi desteklemiyor",
   "external_chunk_not_found": "Bu parça artık üçüncü taraf bilgi tabanında mevcut değil",
   "external_chunk_unavailable": "Harici bilgi tabanı eklentisi veya yapılandırması kullanılamıyor",
-  "external_chunk_load_failed": "Parça yüklenemedi. Lütfen daha sonra tekrar deneyin"
+  "external_chunk_load_failed": "Parça yüklenemedi. Lütfen daha sonra tekrar deneyin",
+  "auto_generated_tag_filter": "Otomatik olarak oluşturulan etiket filtre koşulları"
 }

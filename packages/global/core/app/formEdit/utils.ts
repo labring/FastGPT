@@ -51,6 +51,8 @@ const agentGeneratedDenyRenderTypes = new Set<FlowNodeInputTypeEnum>([
   FlowNodeInputTypeEnum.selectDatasetParamsModal,
   FlowNodeInputTypeEnum.settingDatasetQuotePrompt,
   FlowNodeInputTypeEnum.datasetTagFilter,
+  // 自动标签过滤同样不是 Agent 可生成的入参：过滤条件由运行时按问题抽取，入参只表达开关。
+  FlowNodeInputTypeEnum.datasetTagFilterAuto,
   // off 面向第三方接口调用方，不参与 Agent 生成。
   FlowNodeInputTypeEnum.off
 ]);

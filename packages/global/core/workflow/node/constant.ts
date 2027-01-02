@@ -39,6 +39,7 @@ export enum FlowNodeInputTypeEnum {
   password = 'password',
 
   datasetTagFilter = 'datasetTagFilter',
+  datasetTagFilterAuto = 'datasetTagFilterAuto',
 
   off = 'off', // 关闭
 
@@ -123,6 +124,9 @@ export const FlowNodeInputMap: Record<
     icon: 'core/workflow/inputType/password'
   },
   [FlowNodeInputTypeEnum.datasetTagFilter]: {
+    icon: 'core/workflow/inputType/input'
+  },
+  [FlowNodeInputTypeEnum.datasetTagFilterAuto]: {
     icon: 'core/workflow/inputType/input'
   },
   [FlowNodeInputTypeEnum.off]: {

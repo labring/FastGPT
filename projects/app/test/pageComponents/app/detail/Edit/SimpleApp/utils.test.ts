@@ -189,6 +189,46 @@ describe('form2AppWorkflow model reference', () => {
     );
   });
 
+  it('reuses the app main model as the tag filter model of the search node', () => {
+    const form = getFormWithDataset();
+    form.aiSettings.modelId = 'main-model-id';
+
+    const inputs = form2AppWorkflow(form, (key: string) => key).nodes.flatMap(
+      (node) => node.inputs
+    );
+
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: NodeInputKeyEnum.collectionFilterModelId,
+          value: 'main-model-id'
+        })
+      ])
+    );
+  });
+
+  it('writes the legacy main model name into the tag filter model name channel', () => {
+    const form = getFormWithDataset();
+    form.aiSettings.model = 'legacy-model';
+
+    const inputs = form2AppWorkflow(form, (key: string) => key).nodes.flatMap(
+      (node) => node.inputs
+    );
+
+    // 旧名主模型走标签模型的旧名通道，稳定 ID 通道留空：引用不再依赖控件类型推断。
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: NodeInputKeyEnum.collectionFilterModel,
+          value: 'legacy-model'
+        })
+      ])
+    );
+    expect(
+      inputs.filter((input) => input.key === NodeInputKeyEnum.collectionFilterModelId)
+    ).toEqual([]);
+  });
+
   it('saves a structured filter marker and round-trips conditions without a form version', () => {
     const form = getFormWithDataset();
     form.dataset.collectionFilterMatch = {
@@ -206,7 +246,9 @@ describe('form2AppWorkflow model reference', () => {
         }),
         expect.objectContaining({
           key: NodeInputKeyEnum.collectionFilterMatch,
-          renderTypeList: ['datasetTagFilter', 'reference'],
+          // 控件类型与检索节点模板保持一致，手动条件仍是手动控件。
+          renderTypeList: ['datasetTagFilter', 'datasetTagFilterAuto', 'off', 'reference'],
+          selectedType: 'datasetTagFilter',
           value: form.dataset.collectionFilterMatch
         })
       ])

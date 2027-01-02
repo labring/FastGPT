@@ -9,6 +9,7 @@ import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../../core/workflow/
 import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
 import type { StoreNodeItemType } from '../../../core/workflow/type/node';
 import { nodeInputIsReference } from '../reference';
+import { isActiveAutoDatasetTagFilterValue } from '../../../core/dataset/search/tagFilter/normalizer';
 
 /** 工作流模型格式化与导出共用的最小模型目录项契约。 */
 export type WorkflowModelCatalogItem = {
@@ -142,6 +143,13 @@ export const isWorkflowSystemModelInput = ({
     );
   }
 
+  if (
+    input.key === NodeInputKeyEnum.collectionFilterModelId ||
+    input.key === NodeInputKeyEnum.collectionFilterModel
+  ) {
+    return node.flowNodeType === FlowNodeTypeEnum.datasetSearchNode;
+  }
+
   return false;
 };
 
@@ -167,21 +175,35 @@ export const isWorkflowModelSlotEnabled = ({
   node,
   slot
 }: {
-  node: Pick<StoreNodeItemType, 'inputs'>;
+  node: Pick<StoreNodeItemType, 'inputs'> & { flowNodeType?: FlowNodeTypeEnum };
   slot: (typeof workflowSystemModelSlots)[number];
 }) => {
   if (!slot.featureKey) return true;
+  if (
+    slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId &&
+    node.flowNodeType &&
+    node.flowNodeType !== FlowNodeTypeEnum.datasetSearchNode
+  ) {
+    return false;
+  }
   const dataset = node.inputs.find((input) => input.key === NodeInputKeyEnum.datasetSelectList);
   const hasDataset =
     !dataset ||
     nodeInputIsReference(dataset) ||
     (Array.isArray(dataset.value) && dataset.value.length > 0);
-  return (
-    hasDataset &&
-    node.inputs.some(
-      (input) =>
-        input.key === slot.featureKey && !nodeInputIsReference(input) && input.value === true
-    )
+  if (!hasDataset) return false;
+  if (slot.modelIdKey === NodeInputKeyEnum.collectionFilterModelId) {
+    const filterInput = node.inputs.find(
+      (input) => input.key === NodeInputKeyEnum.collectionFilterMatch
+    );
+    return (
+      !!filterInput &&
+      !nodeInputIsReference(filterInput) &&
+      isActiveAutoDatasetTagFilterValue(filterInput.value)
+    );
+  }
+  return node.inputs.some(
+    (input) => input.key === slot.featureKey && !nodeInputIsReference(input) && input.value === true
   );
 };
 
@@ -193,3 +215,37 @@ export const getAgentDatasetParams = (
   const input = node.inputs.find((item) => item.key === NodeInputKeyEnum.datasetParams);
   return isPlainRecord(input?.value) ? input.value : undefined;
 };
+
+/**
+ * 读取工作流主模型引用（chat 节点的 aiModelId / aiModel）。
+ * 表单应用的标签过滤模型复用主模型：主模型只有旧名时按同一引用解析，
+ * 不要求用户选择没有入口的隐藏模型。
+ * 开启沙箱后主模型改由 toolCall 节点承载，两种图都要能取到同一份引用。
+ */
+export const getWorkflowMainModelReference = ({
+  nodes
+}: {
+  nodes: ReadonlyArray<Pick<StoreNodeItemType, 'flowNodeType' | 'inputs'>> | undefined;
+}): { modelId?: string; model?: string } => {
+  const mainModelNode =
+    nodes?.find((node) => node.flowNodeType === FlowNodeTypeEnum.chatNode) ??
+    nodes?.find((node) => node.flowNodeType === FlowNodeTypeEnum.toolCall);
+  if (!mainModelNode) return {};
+  const modelId = mainModelNode.inputs.find(
+    (input) => input.key === NodeInputKeyEnum.aiModelId
+  )?.value;
+  const model = mainModelNode.inputs.find((input) => input.key === NodeInputKeyEnum.aiModel)?.value;
+  return {
+    ...(typeof modelId === 'string' && modelId ? { modelId } : {}),
+    ...(typeof model === 'string' && model ? { model } : {})
+  };
+};
+
+/**
+ * 标签过滤模型输入是否由应用配置派生。
+ * 派生输入没有用户可选入口（不是模型选择器），缺省时复用应用主模型；
+ * 工作流检索节点上用户可选择的模型槽位不受此规则影响。
+ */
+export const isAppDerivedCollectionFilterModelInput = (input: FlowNodeInputItemType) =>
+  input.key === NodeInputKeyEnum.collectionFilterModelId &&
+  !input.renderTypeList.includes(FlowNodeInputTypeEnum.selectLLMModel);

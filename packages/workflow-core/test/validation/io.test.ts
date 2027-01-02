@@ -437,6 +437,57 @@ describe('validateNodeIO', () => {
     expect(check(node)).toEqual([]);
   });
 
+  it.each([
+    {
+      type: 'array',
+      items: { type: 'object', properties: { datasetId: { type: 'string' } } }
+    },
+    {
+      type: 'array',
+      items: { type: 'string', minLength: 1 }
+    }
+  ])(
+    'keeps dataset object values when validating datasetSearchNode datasets with customJsonSchema',
+    (customJsonSchema) => {
+      const node = makeNode({
+        flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+        inputs: [
+          makeInput({
+            key: NodeInputKeyEnum.datasetSelectList,
+            renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+            selectedType: FlowNodeInputTypeEnum.selectDataset,
+            valueType: WorkflowIOValueTypeEnum.selectDataset,
+            customJsonSchema,
+            value: [{ datasetId: '507f1f77bcf86cd799439011' }]
+          })
+        ]
+      });
+      expect(check(node)).toEqual([]);
+    }
+  );
+
+  it('still rejects missing datasetId on datasetSearchNode when customJsonSchema is present', () => {
+    const node = makeNode({
+      flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+      inputs: [
+        makeInput({
+          key: NodeInputKeyEnum.datasetSelectList,
+          renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+          selectedType: FlowNodeInputTypeEnum.selectDataset,
+          valueType: WorkflowIOValueTypeEnum.selectDataset,
+          customJsonSchema: { type: 'array', items: { type: 'string' } },
+          value: [{ name: 'Missing ID' }]
+        })
+      ]
+    });
+    expect(check(node)).toEqual([
+      expect.objectContaining({
+        code: WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid,
+        inputKey: NodeInputKeyEnum.datasetSelectList
+      })
+    ]);
+  });
+
   it.each([LoopRunModeEnum.array, LoopRunModeEnum.conditional])(
     'requires the loop array only when its mode consumes it: %s',
     (mode) => {

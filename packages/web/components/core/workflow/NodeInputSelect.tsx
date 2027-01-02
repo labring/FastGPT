@@ -163,7 +163,17 @@ const NodeInputSelect = ({
       {
         type: FlowNodeInputTypeEnum.datasetTagFilter,
         icon: FlowNodeInputMap[FlowNodeInputTypeEnum.datasetTagFilter].icon,
-        title: t('common:core.workflow.inputType.Manual input')
+        title: t('workflow:tag_filter_manual')
+      },
+      {
+        type: FlowNodeInputTypeEnum.datasetTagFilterAuto,
+        icon: FlowNodeInputMap[FlowNodeInputTypeEnum.datasetTagFilterAuto].icon,
+        title: t('workflow:tag_filter_auto')
+      },
+      {
+        type: FlowNodeInputTypeEnum.off,
+        icon: FlowNodeInputMap[FlowNodeInputTypeEnum.off].icon,
+        title: t('workflow:tag_filter_closed')
       }
     ],
     [t]
@@ -209,6 +219,8 @@ const NodeInputSelect = ({
   );
   const shouldShowActiveCheck =
     isAgentGeneratedMode || renderTypeList.includes(FlowNodeInputTypeEnum.agentGenerated);
+  // 标签过滤选择器宽度随文案自适应，保证「关闭/手动输入/自动过滤」单行显示
+  const isTagFilterSelect = renderTypeList.includes(FlowNodeInputTypeEnum.datasetTagFilterAuto);
 
   return (
     <MyMenu
@@ -244,7 +256,11 @@ const NodeInputSelect = ({
           bg={bg}
           minH={'28px'}
           h={'28px'}
-          w={renderType === FlowNodeInputTypeEnum.datasetTagFilter ? '90px' : undefined}
+          w={isTagFilterSelect ? 'auto' : undefined}
+          py={0}
+          whiteSpace={'nowrap'}
+          lineHeight={undefined}
+          justifyContent={'center'}
         >
           {renderTypeData.title}
         </Button>

@@ -9,6 +9,7 @@ import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constant
 import { modelCallCharges } from '@fastgpt/global/support/wallet/usage/tools';
 import { formatModelChars2Points } from '../../../support/wallet/usage/utils';
 import type {
+  DatasetSearchCollectionFilterUsage,
   DatasetSearchCompletedStageUsage,
   DatasetSearchEmbeddingUsage,
   DatasetSearchUsage,
@@ -35,6 +36,7 @@ export const createDatasetSearchUsageCollector = ({
 }) => {
   let queryExtensionResult: SearchDatasetDataResponse['queryExtensionResult'];
   let imageCaptionResult: SearchDatasetDataResponse['imageCaptionResult'];
+  let collectionFilterUsage: DatasetSearchCollectionFilterUsage | undefined;
   let hasReRank = false;
   let reRankInputTokens = 0;
   const embeddingUsageMap = new Map<string, DatasetSearchEmbeddingUsage>();
@@ -70,6 +72,15 @@ export const createDatasetSearchUsageCollector = ({
         reRankInputTokens = stage.reRankInputTokens;
       }
     }
+  };
+
+  /**
+   * 登记自动标签过滤抽取的模型用量。
+   * 模型返回即登记：条件解析失败、用户取消或后续召回失败时，异常出口也从同一账源结算该次抽取消耗，且只登记一次。
+   */
+  const recordCollectionFilterUsage = (usage: DatasetSearchCollectionFilterUsage) => {
+    if (collectionFilterUsage) return;
+    collectionFilterUsage = usage;
   };
 
   /** 导出 `DatasetSearchUsage['items']` 供公开搜索 API 与反向调用入口统一结算。 */
@@ -159,7 +170,42 @@ export const createDatasetSearchUsageCollector = ({
     usages: ChatNodeUsageType[];
     queryExtensionUsage?: ChatNodeUsageType;
     imageCaptionUsage?: ChatNodeUsageType;
-  } => getDatasetSearchBilling(toUsageItems(), { datasetId, embeddingModuleName });
+  } => {
+    const billing = getDatasetSearchBilling(toUsageItems(), { datasetId, embeddingModuleName });
+    // 显式标注为 ChatNodeUsageType[]：自动标签过滤是一次独立的模型调用，没有对应的账单分类。
+    const usages: ChatNodeUsageType[] = [...billing.usages];
+
+    // 自动标签过滤抽取是一次独立的计费模型调用：与检索阶段共用同一账源，
+    // 成功、失败、取消任一出口都恰好结算一次。
+    if (collectionFilterUsage) {
+      const { totalPoints } = formatModelChars2Points({
+        model: collectionFilterUsage.model,
+        inputTokens: collectionFilterUsage.usage.inputTokens,
+        outputTokens: collectionFilterUsage.usage.outputTokens,
+        cacheReadTokens: collectionFilterUsage.usage.cacheReadTokens,
+        cacheCreationTokens: collectionFilterUsage.usage.cacheCreationTokens
+      });
+      const stage = {
+        moduleName: i18nT('workflow:collection_filter_model'),
+        modelId: collectionFilterUsage.model.modelId
+      };
+      // 与检索阶段一致：按上游调用明细展开账单行，保留上游明确给出的总 token，
+      // 不再用输入输出重算总量（用户 Key 时积分仍为 0）。
+      // 明细展开只在这一处发生：调用方传入的用量对象即为上游原始用量。
+      usages.push(
+        ...modelCallCharges(
+          collectionFilterUsage.usage,
+          collectionFilterUsage.usage.usedUserOpenAIKey ? 0 : totalPoints
+        ).map((call) => ({ ...stage, ...call }))
+      );
+    }
+
+    return {
+      usages,
+      queryExtensionUsage: billing.queryExtensionUsage,
+      imageCaptionUsage: billing.imageCaptionUsage
+    };
+  };
 
   /** 导出 `ChatNodeUsageType[]` 供工作流与 Agent 在异常/中断出口一次性结算全部已完成阶段用量。 */
   const toChatNodeUsages = ({
@@ -170,6 +216,7 @@ export const createDatasetSearchUsageCollector = ({
 
   return {
     recordStageUsage,
+    recordCollectionFilterUsage,
     toUsageItems,
     toChatNodeBilling,
     toChatNodeUsages,

@@ -2,6 +2,7 @@ import { SandboxInputConfig } from '../../components/WorkflowSandboxConfig';
 import React from 'react';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { Box, Flex } from '@chakra-ui/react';
+import type { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import dynamic from 'next/dynamic';
 import InputLabel from './Label';
@@ -15,8 +16,31 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
-import { isDatasetTagFilterOpen } from '@fastgpt/global/core/dataset/search/tagFilter';
-import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
+import {
+  isAutoDatasetTagFilterValue,
+  isDatasetTagFilterOpen
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
+import {
+  datasetSearchUsesLegacyFilter,
+  isCollectionFilterModelInputHidden
+} from '@/global/core/workflow/datasetFilter';
+
+/**
+ * 标签过滤的「关闭」渲染类型在画布上仍按手动/自动展示：实际开关由过滤值决定。
+ * 关闭态只是状态值，不改变控件类型，筛选与展示两处共用同一份映射。
+ */
+const resolveCollectionFilterRenderType = (input: FlowNodeInputItemType) => {
+  const rawRenderType = getSelectedInputRenderType(input);
+  if (
+    input.key !== NodeInputKeyEnum.collectionFilterMatch ||
+    rawRenderType !== FlowNodeInputTypeEnum.off
+  ) {
+    return rawRenderType;
+  }
+  return isAutoDatasetTagFilterValue(input.value)
+    ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+    : FlowNodeInputTypeEnum.datasetTagFilter;
+};
 
 const RenderList: Record<
   FlowNodeInputTypeEnum,
@@ -98,6 +122,11 @@ const RenderList: Record<
       import('./templates/DatasetTagFilter').then((mod) => mod.DatasetTagFilterLogic)
     )
   },
+  [FlowNodeInputTypeEnum.datasetTagFilterAuto]: {
+    Component: dynamic(() =>
+      import('./templates/DatasetTagFilter').then((mod) => mod.DatasetTagFilterAutoTip)
+    )
+  },
 
   [FlowNodeInputTypeEnum.agentGenerated]: undefined,
   [FlowNodeInputTypeEnum.customVariable]: undefined,
@@ -129,6 +158,7 @@ type Props = {
   settingLLMModelProps?: RenderInputProps['settingLLMModelProps'];
   mb?: number;
   isTool?: boolean;
+  flowNodeType?: FlowNodeTypeEnum;
   onChangeSandbox?: (checked: boolean) => void;
 };
 const AgentGeneratedPlaceholder = ({ isRowUI }: { isRowUI: boolean }) => {
@@ -168,6 +198,7 @@ const RenderInput = ({
   settingLLMModelProps,
   mb = 5,
   isTool,
+  flowNodeType,
   onChangeSandbox
 }: Props) => {
   const { feConfigs } = useSystemStore();
@@ -180,9 +211,21 @@ const RenderInput = ({
     });
   }, [feConfigs?.isPlus, flowInputList]);
 
+  const collectionFilterInput = useMemoEnhance(
+    () => flowInputList.find((input) => input.key === NodeInputKeyEnum.collectionFilterMatch),
+    [flowInputList]
+  );
+  const isAutoCollectionFilter = useMemoEnhance(
+    () =>
+      !!collectionFilterInput &&
+      isAutoDatasetTagFilterValue(collectionFilterInput.value) &&
+      isDatasetTagFilterOpen(collectionFilterInput.value),
+    [collectionFilterInput]
+  );
+
   const filterInputs = useMemoEnhance(() => {
     return filterProInputs.filter((input) => {
-      const renderType = getSelectedInputRenderType(input);
+      const renderType = resolveCollectionFilterRenderType(input);
       const isDynamic = !!input.canEdit;
 
       // Agent 的过滤来源由知识库参数弹窗编辑，引用模式也不重复生成独立输入行。
@@ -191,6 +234,10 @@ const RenderInput = ({
         input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden)
       )
         return false;
+
+      if (isCollectionFilterModelInputHidden({ input, isAutoCollectionFilter, flowNodeType })) {
+        return false;
+      }
 
       if (
         input.key === NodeInputKeyEnum.skills &&
@@ -208,12 +255,12 @@ const RenderInput = ({
 
       return true;
     });
-  }, [canUseSandbox, filterProInputs]);
+  }, [canUseSandbox, filterProInputs, flowInputList, isAutoCollectionFilter, flowNodeType]);
 
   return (
     <>
       {filterInputs.map((input) => {
-        const renderType = getSelectedInputRenderType(input) ?? FlowNodeInputTypeEnum.custom;
+        const renderType = resolveCollectionFilterRenderType(input) ?? FlowNodeInputTypeEnum.custom;
         const agentGeneratedDeveloperType =
           input.renderTypeList.find((type) => type !== FlowNodeInputTypeEnum.agentGenerated) ??
           FlowNodeInputTypeEnum.input;

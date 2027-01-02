@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
 import {
   Box,
@@ -13,11 +13,17 @@ import {
 } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetSearchModeEnum,
+  DatasetTagFilterLogicEnum
+} from '@fastgpt/global/core/dataset/constants';
+import { createEmptyTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   getNextDatasetTagFilterValue,
+  isActiveAutoDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import {
   datasetTagFilterValueDesc,
   FlowNodeInputTypeEnum
@@ -102,7 +108,9 @@ const DatasetParamsModal = ({
   datasetSearchExtensionBg,
   collectionFilterMatch,
   showTagFilter = false,
+  isLegacyTagFilter = false,
   canSwitchTagFilterMode = false,
+  autoTagFilterTip,
   datasetIds,
   hasMultiEmbeddingModels = false,
   hasExternalDataset = false,
@@ -113,7 +121,9 @@ const DatasetParamsModal = ({
   onSuccess
 }: DatasetParamsModalFormType & {
   showTagFilter?: boolean;
+  isLegacyTagFilter?: boolean;
   canSwitchTagFilterMode?: boolean;
+  autoTagFilterTip?: string;
   datasetIds?: string[];
   hasMultiEmbeddingModels?: boolean;
   hasExternalDataset?: boolean;
@@ -127,6 +137,10 @@ const DatasetParamsModal = ({
   const { toast } = useToast();
   const [refresh, setRefresh] = useState(false);
   const [currentTabType, setCurrentTabType] = useState(SearchSettingTabEnum.searchMode);
+
+  // 旧版节点尚未升级：弹窗不开放新的过滤模式入口（含自动过滤），
+  // 也不提交 collectionFilterMatch，避免改写旧版过滤值。
+  const showTagFilterSection = showTagFilter && !isLegacyTagFilter;
 
   // 固定本次弹窗的初始值；values 接受完整业务类型，避免 DeepPartial 将 unknown 条件值收窄成对象。
   const [initialValues] = useState<DatasetParamsModalFormType>(() => ({
@@ -144,7 +158,7 @@ const DatasetParamsModal = ({
     datasetSearchExtensionModelId,
     datasetSearchExtensionModel,
     datasetSearchExtensionBg,
-    ...(showTagFilter ? { collectionFilterMatch } : {})
+    ...(showTagFilterSection ? { collectionFilterMatch } : {})
   }));
   const { register, setValue, getValues, handleSubmit, watch } =
     useForm<DatasetParamsModalFormType>({ values: initialValues });
@@ -164,8 +178,23 @@ const DatasetParamsModal = ({
   const rerankWeightWatch = watch('rerankWeight');
   const rerankCandidateNumWatch = watch('rerankCandidateNum');
   const collectionFilterMatchWatch = watch('collectionFilterMatch');
+  // 关闭态（mode:auto 且 open:false）按关闭展示：选中项与自动提示都以「已开启的自动过滤」判定。
+  const isAutoTagFilter = isActiveAutoDatasetTagFilterValue(collectionFilterMatchWatch);
   const isTagFilterOpen = isDatasetTagFilterOpen(collectionFilterMatchWatch);
   const isTagFilterReference = canSwitchTagFilterMode && Array.isArray(collectionFilterMatchWatch);
+  const manualTagFilterRef = useRef<DatasetParamsModalFormType['collectionFilterMatch']>(
+    initialValues.collectionFilterMatch &&
+      !Array.isArray(initialValues.collectionFilterMatch) &&
+      !isAutoDatasetTagFilterValue(initialValues.collectionFilterMatch)
+      ? initialValues.collectionFilterMatch
+      : undefined
+  );
+  const getManualTagFilterValue = () => {
+    const stored = manualTagFilterRef.current;
+    return stored
+      ? getNextDatasetTagFilterValue({ value: stored, isReference: false, open: true })
+      : { ...createEmptyTagFilterValue(), open: true };
+  };
   const stringTagFilterReferenceList = useMemo(
     () => filterTagFilterReferenceList(tagFilterReferenceList, [WorkflowIOValueTypeEnum.string]),
     [tagFilterReferenceList]
@@ -488,7 +517,7 @@ const DatasetParamsModal = ({
                 </Box>
               </Box>
             )}
-            <Box display={['block', 'flex']} mt={[6, 10]} mb={showTagFilter ? 0 : 4}>
+            <Box display={['block', 'flex']} mt={[6, 10]} mb={showTagFilterSection ? 0 : 4}>
               <Flex flex={'0 0 120px'} alignItems={'center'} mb={[5, 0]}>
                 <FormLabel>{t('common:min_similarity')}</FormLabel>
                 <QuestionTip label={t('common:min_similarity_tip')} />
@@ -512,7 +541,7 @@ const DatasetParamsModal = ({
                 )}
               </Box>
             </Box>
-            {showTagFilter && (
+            {showTagFilterSection && (
               <Box mt={[6, 10]} mb={4}>
                 <Box display={['block', 'flex']} alignItems={'center'} minH={'28px'}>
                   <Flex flex={'0 0 120px'} alignItems={'center'} mb={[5, 0]}>
@@ -520,54 +549,67 @@ const DatasetParamsModal = ({
                     <QuestionTip label={t('workflow:tag_filter_description')} />
                   </Flex>
                   <Flex flex={'1 0 0'} alignItems={'center'} gap={4}>
-                    <Switch
-                      name={'collectionFilterOpen'}
-                      isChecked={isTagFilterOpen}
-                      onChange={(event) => {
+                    {isTagFilterReference && (
+                      <ValueTypeLabel
+                        valueType={WorkflowIOValueTypeEnum.string}
+                        valueDesc={datasetTagFilterValueDesc}
+                        ml={0}
+                      />
+                    )}
+                    <NodeInputSelect
+                      renderTypeList={
+                        canSwitchTagFilterMode
+                          ? [
+                              FlowNodeInputTypeEnum.off,
+                              FlowNodeInputTypeEnum.datasetTagFilterAuto,
+                              FlowNodeInputTypeEnum.datasetTagFilter,
+                              FlowNodeInputTypeEnum.reference
+                            ]
+                          : [
+                              FlowNodeInputTypeEnum.off,
+                              FlowNodeInputTypeEnum.datasetTagFilterAuto,
+                              FlowNodeInputTypeEnum.datasetTagFilter
+                            ]
+                      }
+                      selectedType={
+                        isAutoTagFilter
+                          ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+                          : isTagFilterReference
+                            ? FlowNodeInputTypeEnum.reference
+                            : isTagFilterOpen
+                              ? FlowNodeInputTypeEnum.datasetTagFilter
+                              : FlowNodeInputTypeEnum.off
+                      }
+                      onChange={(nextType) => {
+                        const current = getValues('collectionFilterMatch');
+                        if (
+                          current &&
+                          !Array.isArray(current) &&
+                          !isAutoDatasetTagFilterValue(current)
+                        ) {
+                          manualTagFilterRef.current = current;
+                        }
                         setValue(
                           'collectionFilterMatch',
-                          getNextDatasetTagFilterValue({
-                            value: getValues('collectionFilterMatch'),
-                            isReference: isTagFilterReference,
-                            open: event.target.checked
-                          }),
+                          nextType === FlowNodeInputTypeEnum.off
+                            ? undefined
+                            : nextType === FlowNodeInputTypeEnum.datasetTagFilterAuto
+                              ? {
+                                  logic: DatasetTagFilterLogicEnum.AND,
+                                  mode: 'auto',
+                                  conditions: []
+                                }
+                              : nextType === FlowNodeInputTypeEnum.reference
+                                ? getNextDatasetTagFilterValue({
+                                    value: current,
+                                    isReference: true,
+                                    open: true
+                                  })
+                                : getManualTagFilterValue(),
                           { shouldDirty: true }
                         );
                       }}
                     />
-                    {isTagFilterOpen && canSwitchTagFilterMode && (
-                      <>
-                        {isTagFilterReference && (
-                          <ValueTypeLabel
-                            valueType={WorkflowIOValueTypeEnum.string}
-                            valueDesc={datasetTagFilterValueDesc}
-                            ml={0}
-                          />
-                        )}
-                        <NodeInputSelect
-                          renderTypeList={[
-                            FlowNodeInputTypeEnum.datasetTagFilter,
-                            FlowNodeInputTypeEnum.reference
-                          ]}
-                          selectedType={
-                            isTagFilterReference
-                              ? FlowNodeInputTypeEnum.reference
-                              : FlowNodeInputTypeEnum.datasetTagFilter
-                          }
-                          onChange={(nextType) => {
-                            setValue(
-                              'collectionFilterMatch',
-                              getNextDatasetTagFilterValue({
-                                value: getValues('collectionFilterMatch'),
-                                isReference: nextType === FlowNodeInputTypeEnum.reference,
-                                open: true
-                              }),
-                              { shouldDirty: true }
-                            );
-                          }}
-                        />
-                      </>
-                    )}
                   </Flex>
                 </Box>
                 {hasExternalDataset && (
@@ -575,41 +617,44 @@ const DatasetParamsModal = ({
                     {t('dataset:external_dataset_tag_filter_native_only_tip')}
                   </Box>
                 )}
-                {isTagFilterOpen &&
-                  (isTagFilterReference ? (
-                    <Box mt={2}>
-                      <ReferSelector
-                        placeholder={t('common:select_reference_variable')}
-                        list={stringTagFilterReferenceList}
-                        value={
-                          Array.isArray(collectionFilterMatchWatch)
-                            ? (collectionFilterMatchWatch as ReferenceItemValueType)
-                            : undefined
-                        }
-                        onSelect={(val) => {
-                          setValue('collectionFilterMatch', val ?? [], { shouldDirty: true });
-                        }}
-                        isArray={false}
-                        ButtonProps={{
-                          h: '40px',
-                          w: '100%',
-                          borderRadius: 'md'
-                        }}
-                      />
-                    </Box>
-                  ) : (
-                    <Box mt={4}>
-                      <DatasetTagFilterRows
-                        usePortal
-                        value={collectionFilterMatchWatch}
-                        onChange={(value) => {
-                          setValue('collectionFilterMatch', value, { shouldDirty: true });
-                        }}
-                        datasetIds={datasetIds}
-                        referenceList={tagFilterReferenceList}
-                      />
-                    </Box>
-                  ))}
+                {isTagFilterReference ? (
+                  <Box mt={2}>
+                    <ReferSelector
+                      placeholder={t('common:select_reference_variable')}
+                      list={stringTagFilterReferenceList}
+                      value={
+                        Array.isArray(collectionFilterMatchWatch)
+                          ? (collectionFilterMatchWatch as ReferenceItemValueType)
+                          : undefined
+                      }
+                      onSelect={(val) => {
+                        setValue('collectionFilterMatch', val ?? [], { shouldDirty: true });
+                      }}
+                      isArray={false}
+                      ButtonProps={{
+                        h: '40px',
+                        w: '100%',
+                        borderRadius: 'md'
+                      }}
+                    />
+                  </Box>
+                ) : isAutoTagFilter ? (
+                  <Box mt={4} fontSize={'sm'} color={'myGray.500'}>
+                    {autoTagFilterTip ?? t('workflow:tag_filter_auto_tip_no_model')}
+                  </Box>
+                ) : isTagFilterOpen ? (
+                  <Box mt={4}>
+                    <DatasetTagFilterRows
+                      usePortal
+                      value={collectionFilterMatchWatch}
+                      onChange={(value) => {
+                        setValue('collectionFilterMatch', value, { shouldDirty: true });
+                      }}
+                      datasetIds={datasetIds}
+                      referenceList={tagFilterReferenceList}
+                    />
+                  </Box>
+                ) : null}
               </Box>
             )}
           </Box>

@@ -5,7 +5,10 @@ import {
   getDatasetSearchParams,
   getStaticDatasetIds
 } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/RenderInput/templates/SelectDatasetParams.utils';
-import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetSearchModeEnum,
+  DatasetTagFilterLogicEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { AgentNode } from '@fastgpt/global/core/workflow/template/system/agent';
 import { DatasetSearchModule } from '@fastgpt/global/core/workflow/template/system/datasetSearch';
@@ -123,6 +126,25 @@ describe('getDatasetSearchParamInputs', () => {
         template.inputs.find((input) => input.key === NodeInputKeyEnum.collectionFilterMatch)
           ?.renderTypeList[0]
       );
+
+      const [autoInput] = getDatasetSearchParamInputs({
+        inputs,
+        values: {
+          collectionFilterMatch: {
+            logic: DatasetTagFilterLogicEnum.AND,
+            mode: 'auto',
+            conditions: []
+          }
+        }
+      });
+      expect(autoInput.renderTypeList).toContain(FlowNodeInputTypeEnum.datasetTagFilterAuto);
+      expect(
+        template.flowNodeType === 'datasetSearchNode'
+          ? autoInput.selectedType === FlowNodeInputTypeEnum.datasetTagFilterAuto
+          : autoInput.selectedType ===
+              template.inputs.find((input) => input.key === NodeInputKeyEnum.collectionFilterMatch)
+                ?.renderTypeList[0]
+      ).toBe(true);
 
       const clearedInputs = getDatasetSearchParamInputs({
         inputs,

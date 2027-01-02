@@ -269,9 +269,8 @@ export const extractAppResources = ({
     if (!isRecord(params)) return;
     if (!Array.isArray(params.datasets) || params.datasets.length === 0) return;
     for (const { featureKey, modelIdKey } of workflowDatasetParamModelSlots) {
-      if (params[featureKey] === true) {
-        addModelReference(params[modelIdKey]);
-      }
+      if (params[featureKey] !== true) continue;
+      addModelReference(params[modelIdKey]);
     }
   };
 

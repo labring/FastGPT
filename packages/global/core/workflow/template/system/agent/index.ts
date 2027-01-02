@@ -263,7 +263,12 @@ export const AgentNode: FlowNodeTemplateType = {
     Input_Template_Dataset_Tag_Filter_Version,
     {
       key: NodeInputKeyEnum.collectionFilterMatch,
-      renderTypeList: [FlowNodeInputTypeEnum.hidden, FlowNodeInputTypeEnum.reference],
+      renderTypeList: [
+        FlowNodeInputTypeEnum.hidden,
+        FlowNodeInputTypeEnum.datasetTagFilterAuto,
+        FlowNodeInputTypeEnum.datasetTagFilter,
+        FlowNodeInputTypeEnum.reference
+      ],
       label: i18nT('workflow:tag_filter'),
       valueType: WorkflowIOValueTypeEnum.string,
       isPro: true,

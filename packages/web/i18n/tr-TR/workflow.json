@@ -417,5 +417,12 @@
   "workflow_builder_preview_cancel": "Bu kurulumu iptal et",
   "workflow_builder_preview_revise_placeholder": "Ayarlanması gereken düğümü veya akışı açıkla",
   "workflow_builder_preview_pending": "Onay bekliyor",
-  "workflow_builder_preview_flow": "Akış önizleme"
+  "workflow_builder_preview_flow": "Akış önizleme",
+  "collection_filter_model": "Etiket modeli",
+  "collection_filter_model_tip": "Kullanıcı sorusundan etiket filtre koşullarını otomatik olarak oluşturmak için kullanılan model",
+  "tag_filter_auto_tip": "Oluşturma sapmalarını önlemek için seçilen bilgi tabanlarında aynı adı taşıyan etiketler olmadığından emin olun.",
+  "tag_filter_auto_tip_no_model": "Kullanıcının arama içeriğine göre etiket filtre koşullarını otomatik olarak oluşturmak için kullanılır. Oluşturma sapmalarını önlemek için seçilen bilgi tabanlarında aynı adı taşıyan etiketler olmadığından emin olun.",
+  "tag_filter_closed": "Kapat",
+  "tag_filter_auto": "Otomatik filtreleme",
+  "tag_filter_manual": "Elle giriş"
 }

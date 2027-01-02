@@ -2,6 +2,7 @@ import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/refe
 import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeFlowNodeInputType } from '@fastgpt/global/core/app/formEdit/utils';
 import { DatasetTagFilterVersionEnum } from '@fastgpt/global/core/dataset/constants';
+import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { getDatasetSearchFilterVersion } from './datasetFilter';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { workflowModelKeyMappings } from '@fastgpt/global/core/workflow/model/constants';
@@ -204,6 +205,19 @@ export const materializeNode = ({
               storeInput.selectedType === FlowNodeInputTypeEnum.textarea
             ) {
               return FlowNodeInputTypeEnum.datasetTagFilter;
+            }
+            // 自动过滤值统一归一到自动渲染类型：表单转图与存量数据可能只带自动标记，
+            // selectedType 缺省或仍是手动输入时会被固化为手动控件，画布会同时渲染手动条件行
+            // 与标签模型选择器，用户改写的手动条件也会被运行时的自动抽取彻底忽略。
+            if (
+              inputTemplate.key === NodeInputKeyEnum.collectionFilterMatch &&
+              !usesLegacyDatasetSearchFilter &&
+              inputTemplate.renderTypeList.includes(FlowNodeInputTypeEnum.datasetTagFilterAuto) &&
+              (storeInput.selectedType === undefined ||
+                storeInput.selectedType === FlowNodeInputTypeEnum.datasetTagFilter) &&
+              isAutoDatasetTagFilterValue(storeInput.value)
+            ) {
+              return FlowNodeInputTypeEnum.datasetTagFilterAuto;
             }
             return storeInput.selectedType ?? inputTemplate.selectedType;
           })(),

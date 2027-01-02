@@ -1,5 +1,5 @@
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { Box, Flex } from '@chakra-ui/react';
 
@@ -22,10 +22,13 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getToolInputDisplayRenderTypeList } from '@fastgpt/global/core/app/formEdit/utils';
 import { getHandleId, getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
+import { DatasetTagFilterLogicEnum } from '@fastgpt/global/core/dataset/constants';
+import { createEmptyTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/type';
 import {
   getNextDatasetTagFilterValue,
+  isAutoDatasetTagFilterValue,
   isDatasetTagFilterOpen
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { datasetSearchUsesLegacyFilter } from '@/global/core/workflow/datasetFilter';
 import type { WorkflowCommand, WorkflowNodeData } from '@fastgpt/global/core/workflow/editor/types';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
@@ -56,19 +59,48 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
   const isLegacyTagFilter = isCollectionFilter && datasetSearchUsesLegacyFilter(node?.inputs ?? []);
   const isTagFilterClosed =
     isCollectionFilter && !isLegacyTagFilter && !isDatasetTagFilterOpen(input.value);
-  const renderType =
+  const rawRenderType =
     getSelectedInputRenderType(input) ?? renderTypeList?.[0] ?? FlowNodeInputTypeEnum.input;
+  // 关闭模式仅是标签过滤的状态值，画布仍按手动/自动渲染类型保留入口与右侧开关。
+  const renderType =
+    isCollectionFilter && rawRenderType === FlowNodeInputTypeEnum.off
+      ? isAutoDatasetTagFilterValue(input.value)
+        ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+        : FlowNodeInputTypeEnum.datasetTagFilter
+      : rawRenderType;
+  const manualFilterMemoryRef = useRef<{ key: string; value: unknown }>({
+    key: '',
+    value: undefined
+  });
+  const manualFilterKey = `${nodeId}:${input.key}`;
+  // 旧版节点升级前只保留旧编辑器与升级操作：
+  // 自动过滤与变量引用都依赖新版结构化过滤值，提前切换会清空原过滤条件；
+  // 关闭态同样会把手写 JSON 覆盖成空值，因此升级前不提供关闭入口。
+  const legacyUnsupportedRenderTypes = useMemo(
+    () =>
+      isLegacyTagFilter
+        ? [
+            FlowNodeInputTypeEnum.datasetTagFilterAuto,
+            FlowNodeInputTypeEnum.reference,
+            FlowNodeInputTypeEnum.off
+          ]
+        : [],
+    [isLegacyTagFilter]
+  );
   const displayRenderTypeList = useMemo(
     () =>
       getToolInputDisplayRenderTypeList({
         input,
         showAgentGenerated: !!isTool
-      }),
-    [input, isTool]
+      }).filter((type) => !legacyUnsupportedRenderTypes.includes(type)),
+    [input, isTool, legacyUnsupportedRenderTypes]
   );
   const onChangeRenderType = useCallback(
     (e: string) => {
       const nextRenderType = e as FlowNodeInputTypeEnum;
+
+      // 旧版节点不接受新模式：保留原过滤值与版本，等升级动作同时更新版本与过滤值。
+      if (legacyUnsupportedRenderTypes.includes(nextRenderType)) return;
 
       const nextValue = (() => {
         if (isUserSelectOptions) {
@@ -77,8 +109,38 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
             : USER_SELECT_DEFAULT_OPTIONS.map((item) => ({ ...item }));
         }
         if (isCollectionFilter && !isLegacyTagFilter) {
+          const current = input.value;
+          if (current && !Array.isArray(current) && !isAutoDatasetTagFilterValue(current)) {
+            manualFilterMemoryRef.current = { key: manualFilterKey, value: current };
+          }
+          if (nextRenderType === FlowNodeInputTypeEnum.off) {
+            return getNextDatasetTagFilterValue({
+              value: current,
+              isReference: false,
+              open: false
+            });
+          }
+          if (nextRenderType === FlowNodeInputTypeEnum.datasetTagFilterAuto) {
+            return {
+              logic: DatasetTagFilterLogicEnum.AND,
+              mode: 'auto' as const,
+              conditions: []
+            };
+          }
+          if (
+            nextRenderType === FlowNodeInputTypeEnum.datasetTagFilter &&
+            (isAutoDatasetTagFilterValue(current) || Array.isArray(current))
+          ) {
+            const remembered =
+              manualFilterMemoryRef.current.key === manualFilterKey
+                ? manualFilterMemoryRef.current.value
+                : undefined;
+            return remembered
+              ? getNextDatasetTagFilterValue({ value: remembered, isReference: false, open: true })
+              : { ...createEmptyTagFilterValue(), open: true };
+          }
           return getNextDatasetTagFilterValue({
-            value: input.value,
+            value: current,
             isReference: nextRenderType === FlowNodeInputTypeEnum.reference,
             open: true
           });
@@ -86,11 +148,17 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
         return undefined;
       })();
 
+      const nextSelectedType =
+        isCollectionFilter && nextRenderType === FlowNodeInputTypeEnum.off
+          ? isAutoDatasetTagFilterValue(input.value)
+            ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+            : FlowNodeInputTypeEnum.datasetTagFilter
+          : nextRenderType;
       const nextInput = {
         ...input,
         ...getSelectedRenderTypeState({
           renderTypeList: [...displayRenderTypeList],
-          selectedType: nextRenderType
+          selectedType: nextSelectedType
         }),
         value: nextValue
       };
@@ -168,6 +236,8 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
       isCollectionFilter,
       isLegacyTagFilter,
       isUserSelectOptions,
+      legacyUnsupportedRenderTypes,
+      manualFilterKey,
       nodeId,
       nodeActions,
       runtime

@@ -321,6 +321,12 @@ export const formatCollectionFilterMatchParam = ({
 
   const structured = parseDatasetTagFilterValue(parsed);
 
+  // 自动过滤只保存模式标记（conditions 恒为空，且可能内嵌 collectionFilterModelId），不能按静态条件序列化（会丢成 undefined）。
+  if (structured?.mode === 'auto') {
+    if (structured.open === false) return undefined;
+    return typeof sourceValue === 'string' ? sourceValue : JSON.stringify(parsed);
+  }
+
   // 1. 表单 AST 结构：解析 reference 模式下的引用变量并序列化为检索 JSON
   if (structured) {
     if (structured.open === false) return undefined;
@@ -420,15 +426,50 @@ export const formatCollectionFilterMatchParam = ({
   return undefined;
 };
 
+const parseStructuredDatasetTagFilterValue = (
+  value: unknown
+): DatasetTagFilterValue | undefined => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('{')) return undefined;
+    try {
+      return parseDatasetTagFilterValue(JSON.parse(trimmed));
+    } catch {
+      return undefined;
+    }
+  }
+  return parseDatasetTagFilterValue(value);
+};
+
+/**
+ * 是否为「自动过滤」值：条件在检索时按用户问题动态生成。
+ * 插件字符串入参同样识别，但字符串无法收窄为对象，因此这里只给出布尔判定，由调用方另行取解析结果。
+ */
+export const isAutoDatasetTagFilterValue = (value: unknown): boolean => {
+  return parseStructuredDatasetTagFilterValue(value)?.mode === 'auto';
+};
+
+/**
+ * 是否为「已开启」的自动过滤值：带 mode:auto 且未被显式关闭。
+ * 运行、计费、模型槽位校验与资源收集统一使用该判定，避免关闭态（open:false）仍触发抽取或要求标签模型。
+ */
+export const isActiveAutoDatasetTagFilterValue = (value: unknown): boolean => {
+  const parsed = parseStructuredDatasetTagFilterValue(value);
+  return parsed?.mode === 'auto' && parsed.open !== false;
+};
+
 /**
  * 判断标签过滤是否处于开启状态。
  * - 变量引用模式下，数组形式（含已开启待选的空数组）视为开启；
+ * - 自动过滤模式无需静态条件，默认开启；显式 open=false 视为关闭；
  * - 手动输入模式下，以开关状态 open 为准；缺省 open 的历史数据复用序列化结果判定。
  */
 export const isDatasetTagFilterOpen = (value: unknown): boolean => {
   if (Array.isArray(value)) return true;
-  const parsed = parseDatasetTagFilterValue(value);
+  const parsed = parseStructuredDatasetTagFilterValue(value);
   if (!parsed) return false;
+  if (parsed.open === false) return false;
+  if (parsed.mode === 'auto') return true;
   return parsed.open ?? Boolean(serializeDatasetTagFilterValue(parsed));
 };
 

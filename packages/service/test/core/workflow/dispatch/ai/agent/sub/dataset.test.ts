@@ -1,5 +1,6 @@
 import type { DefaultSearchDatasetDataProps } from '@fastgpt/service/core/dataset/search/type';
 import { reportSearchUsage } from '../../../dataset/search.fixture';
+import { createTestLLMModelData } from '../../../dataset/searchDispatch.fixture';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -25,7 +26,9 @@ const {
   findFirstDatasetSearchVlmModelMock,
   formatModelChars2PointsMock,
   getTeamModelHandleOverrideMock,
-  resolveReadableCollectionIdsMock
+  resolveReadableCollectionIdsMock,
+  isProVersionMock,
+  extractMetadataFilterMock
 } = vi.hoisted(() => ({
   countPromptTokensMock: vi.fn(),
   createLLMResponseMock: vi.fn(),
@@ -36,7 +39,18 @@ const {
   findFirstDatasetSearchVlmModelMock: vi.fn(),
   formatModelChars2PointsMock: vi.fn(),
   getTeamModelHandleOverrideMock: vi.fn(),
-  resolveReadableCollectionIdsMock: vi.fn()
+  resolveReadableCollectionIdsMock: vi.fn(),
+  isProVersionMock: vi.fn(() => false),
+  extractMetadataFilterMock: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/system/constants')>()),
+  isProVersion: isProVersionMock
+}));
+
+vi.mock('@fastgpt/service/core/ai/functions/metadataFilter', () => ({
+  extractMetadataFilter: extractMetadataFilterMock
 }));
 
 vi.mock('@fastgpt/service/core/dataset/search', () => ({
@@ -153,15 +167,485 @@ const dispatchAgentDatasetSearch = createTestWorkflowDispatch(
   dispatchAgentDatasetSearchWithoutContext
 );
 
+// 模型数据取自共享夹具：字段与 LLMModelDataType 一致，不再用 as any 强转残缺对象。
 const llmModelData = (model: string) =>
-  ({
-    modelId: '68ad85a7463006c963799a43',
+  createTestLLMModelData({
     model,
-    name: `${model} name`,
-    config: { maxContext: 1000 }
-  }) as any;
+    name: `${model} name`
+  });
 
 describe('dispatchAgentDatasetSearch', () => {
+  beforeEach(() => {
+    isProVersionMock.mockReset().mockReturnValue(false);
+    extractMetadataFilterMock.mockReset();
+  });
+
+  it('extracts automatic tag filter from the original user question rather than rewritten tool keywords', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    const autoFilterJson = '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}';
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: autoFilterJson,
+      requestId: 'req-auto-1',
+      seconds: 0.25,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      // Agent rewrites search keywords and drops the tag constraint.
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+        datasetIds: ['dataset_1']
+      })
+    );
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: autoFilterJson })
+    );
+    expect(result.nodeResponse?.collectionFilterMatch).toMatchObject({
+      mode: 'auto',
+      filterTime: 0.25,
+      conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+    });
+    expect(result.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: '68ad85a7463006c963799a43',
+          inputTokens: 10,
+          outputTokens: 8
+        })
+      ])
+    );
+  });
+
+  it('reads the automatic tag filter catalog from the native datasets only', async () => {
+    isProVersionMock.mockReturnValue(true);
+    // 外部库没有本地标签目录：抽取只按原生库读取，避免对外部库的空目录查询。
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'native_1', type: DatasetTypeEnum.dataset, vectorModel: 'embedding-model' },
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    extractMetadataFilterMock.mockResolvedValue({
+      value: { logic: 'AND', mode: 'auto', conditions: [] },
+      filter: '{"tags":{"$and":[]}}',
+      requestId: 'req-auto-native',
+      seconds: 0.2,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'native_1',
+            name: 'Native 1',
+            vectorModel: { model: 'embedding-model' }
+          },
+          {
+            datasetId: 'ext_1',
+            name: 'External 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(extractMetadataFilterMock).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetIds: ['native_1'] })
+    );
+  });
+
+  it('skips the automatic tag filter extraction when only external datasets are selected', async () => {
+    isProVersionMock.mockReturnValue(true);
+    // 只选外部库时没有本地标签目录：不加载标签模型，也不发起抽取。
+    loadWorkflowDatasetResourcesMock.mockResolvedValueOnce([
+      { _id: 'ext_1', type: DatasetTypeEnum.externalDataset }
+    ]);
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'ext_1',
+            name: 'External 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+    // 自动标记不是静态过滤条件：不下发给召回侧，避免被记成「有过滤」。
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: undefined })
+    );
+  });
+
+  it('skips extraction when auto filter is explicitly closed (open:false)', async () => {
+    isProVersionMock.mockReturnValue(true);
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: {
+          logic: 'AND',
+          mode: 'auto',
+          conditions: [],
+          open: false
+        },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).not.toHaveBeenCalled();
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: undefined })
+    );
+    expect(result.nodeResponse?.collectionFilterMatch).toBeUndefined();
+  });
+
+  it('extracts automatic tag filter from stringified plugin auto markers', async () => {
+    isProVersionMock.mockReturnValue(true);
+    const autoFilterJson = '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}';
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: autoFilterJson,
+      requestId: 'req-auto-string',
+      seconds: 0.3,
+      usage: {
+        inputTokens: 9,
+        outputTokens: 5,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: JSON.stringify({
+          logic: 'AND',
+          mode: 'auto',
+          conditions: []
+        }),
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(extractMetadataFilterMock).toHaveBeenCalledTimes(1);
+    expect(defaultSearchDatasetDataMock).toHaveBeenCalledWith(
+      expect.objectContaining({ collectionFilterMatch: autoFilterJson })
+    );
+    expect(result.nodeResponse?.collectionFilterMatch).toMatchObject({
+      mode: 'auto',
+      filterTime: 0.3
+    });
+  });
+
+  it('settles the automatic tag filter extraction exactly once when the recall fails', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    formatModelChars2PointsMock.mockImplementation(
+      ({ inputTokens = 0, outputTokens = 0 }: { inputTokens?: number; outputTokens?: number }) => ({
+        totalPoints: (inputTokens + outputTokens) / 100,
+        modelName: 'model'
+      })
+    );
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-fail',
+      seconds: 0.25,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockRejectedValue(new Error('external search rejected'));
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(result.errorMessage).toContain('Failed to search dataset:');
+    // 抽取发生在模型返回时：召回失败后仍从同一账源恰好结算一次。
+    expect(result.usages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a43',
+        inputTokens: 10,
+        outputTokens: 8
+      })
+    ]);
+  });
+
+  it('keeps the upstream total tokens of the automatic tag filter extraction', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-total',
+      seconds: 0.25,
+      usage: {
+        inputTokens: 5,
+        outputTokens: 2,
+        // 上游明确给出的总 token：账单按调用明细展开，不能退回输入输出之和。
+        calls: [{ inputTokens: 5, outputTokens: 2, totalTokens: 12 }],
+        usedUserOpenAIKey: false
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    expect(result.usages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: '68ad85a7463006c963799a43',
+          inputTokens: 5,
+          outputTokens: 2,
+          totalTokens: 12
+        })
+      ])
+    );
+  });
+
+  it('charges zero points for the automatic tag filter extraction when the user key is used', async () => {
+    isProVersionMock.mockReturnValue(true);
+    countPromptTokensMock.mockResolvedValue(0);
+    formatModelChars2PointsMock.mockImplementation(
+      ({ inputTokens = 0, outputTokens = 0 }: { inputTokens?: number; outputTokens?: number }) => ({
+        totalPoints: (inputTokens + outputTokens) / 100,
+        modelName: 'model'
+      })
+    );
+    extractMetadataFilterMock.mockResolvedValue({
+      value: {
+        logic: 'AND',
+        mode: 'auto',
+        conditions: [{ tag: '文档类型', tagType: 'string', op: '$eq', value: '同义词' }]
+      },
+      filter: '{"tags":{"$and":[{"文档类型":{"$eq":"同义词"}}]}}',
+      requestId: 'req-auto-user-key',
+      seconds: 0.25,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 8,
+        usedUserOpenAIKey: true
+      }
+    });
+    defaultSearchDatasetDataMock.mockResolvedValue({
+      searchRes: [],
+      embeddingTokens: 0,
+      reRankInputTokens: 0,
+      usingSimilarityFilter: false,
+      usingReRank: false
+    });
+
+    const result = await dispatchAgentDatasetSearch({
+      args: JSON.stringify({ query: ['洋柿子 评价 口感'] }),
+      teamId: 'team_1',
+      tmbId: 'tmb_1',
+      llmModel: llmModelData('gpt-main'),
+      userQuery: '请只查找“文档类型”标签为“同义词”的文档，洋柿子相关评价是什么？',
+      datasetParams: {
+        datasets: [
+          {
+            datasetId: 'dataset_1',
+            name: 'Dataset 1',
+            vectorModel: { model: 'embedding-model' }
+          }
+        ],
+        collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] },
+        similarity: 0.4,
+        limit: 5000,
+        searchMode: DatasetSearchModeEnum.embedding,
+        usingReRank: false
+      }
+    });
+
+    // 用户自带 Key 时不计积分，但仍登记 token 明细。
+    expect(result.usages).toEqual([
+      expect.objectContaining({
+        modelId: '68ad85a7463006c963799a43',
+        inputTokens: 10,
+        outputTokens: 8,
+        totalPoints: 0
+      })
+    ]);
+  });
+
   it.each([true, false])(
     'gates mapping fields and instructions with the deployment feature (%s)',
     async (enabled) => {

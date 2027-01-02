@@ -209,6 +209,99 @@ describe('checkWorkflowModels', () => {
     ).toEqual(item.expected);
   });
 
+  it('requires the tag filter model only when automatic tag filtering is enabled', () => {
+    const baseInputs = [
+      makeInput(NodeInputKeyEnum.datasetSelectList, { value: [{ datasetId: 'dataset' }] }),
+      makeInput(NodeInputKeyEnum.collectionFilterMatch, {
+        value: { logic: 'AND', mode: 'auto', conditions: [] }
+      }),
+      makeInput(NodeInputKeyEnum.collectionFilterModelId, {
+        renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+      })
+    ];
+    expect(
+      check(makeDocument(baseInputs, FlowNodeTypeEnum.datasetSearchNode)).map((issue) => [
+        issue.code,
+        issue.inputKey,
+        issue.params?.slotKey
+      ])
+    ).toEqual([
+      [
+        WorkflowDiagnosticCodeEnum.modelRequired,
+        NodeInputKeyEnum.collectionFilterModelId,
+        NodeInputKeyEnum.collectionFilterModelId
+      ]
+    ]);
+
+    const autoWithModel = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterModelId ? { ...input, value: 'llm-id' } : input
+    );
+    expect(check(makeDocument(autoWithModel, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+
+    const manualFilter = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterMatch
+        ? { ...input, value: { logic: 'AND', conditions: [] } }
+        : input
+    );
+    expect(check(makeDocument(manualFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+
+    const closedAutoFilter = baseInputs.map((input) =>
+      input.key === NodeInputKeyEnum.collectionFilterMatch
+        ? { ...input, value: { logic: 'AND', mode: 'auto', conditions: [], open: false } }
+        : input
+    );
+    expect(check(makeDocument(closedAutoFilter, FlowNodeTypeEnum.datasetSearchNode))).toEqual([]);
+  });
+
+  it('inherits the main model for app derived tag filter inputs', () => {
+    const document = createWorkflowDocument({
+      nodes: [
+        {
+          nodeId: 'chat',
+          name: 'Chat',
+          flowNodeType: FlowNodeTypeEnum.chatNode,
+          inputs: [makeInput(NodeInputKeyEnum.aiModel, { value: 'gpt-4o' })],
+          outputs: []
+        },
+        {
+          nodeId: 'dataset-search',
+          name: 'Dataset search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          inputs: [
+            makeInput(NodeInputKeyEnum.datasetSelectList, { value: [{ datasetId: 'dataset' }] }),
+            makeInput(NodeInputKeyEnum.collectionFilterMatch, {
+              value: { logic: 'AND', mode: 'auto', conditions: [] }
+            }),
+            makeInput(NodeInputKeyEnum.collectionFilterModelId, {
+              renderTypeList: [FlowNodeInputTypeEnum.hidden]
+            })
+          ],
+          outputs: []
+        }
+      ]
+    });
+
+    // 派生输入没有可选入口：标签过滤模型复用主模型（含旧名），不报缺项。
+    expect(checkWorkflowModels({ document, modelData, templates: moduleTemplatesFlat })).toEqual(
+      []
+    );
+  });
+
+  it('does not require a tag filter model in agent dataset params', () => {
+    const inputs = [
+      makeInput(NodeInputKeyEnum.aiModelId, { value: 'llm-id' }),
+      makeInput(NodeInputKeyEnum.datasetParams, {
+        value: {
+          datasets: [{ datasetId: 'dataset' }],
+          collectionFilterMatch: { logic: 'AND', mode: 'auto', conditions: [] }
+        }
+      })
+    ];
+
+    // Agent 复用主模型抽取标签条件，知识库参数内不存在标签模型槽位。
+    expect(check(makeDocument(inputs, FlowNodeTypeEnum.agent))).toEqual([]);
+  });
+
   it('keeps Web defaults for auxiliary slots and ignores retired search fields', () => {
     const inputs = [
       makeInput(NodeInputKeyEnum.datasetSearchUsingReRank, { value: true }),

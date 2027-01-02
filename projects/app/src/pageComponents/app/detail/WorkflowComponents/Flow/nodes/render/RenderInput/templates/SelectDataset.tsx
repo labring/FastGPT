@@ -255,6 +255,11 @@ export const SwitchAuthTmb = React.memo(function SwitchAuthTmb({
           maxTokens={llmMaxQuoteContext}
           showTagFilter={!!feConfigs?.isPlus}
           canSwitchTagFilterMode
+          autoTagFilterTip={
+            hasInlineDatasetParams
+              ? t('workflow:tag_filter_auto_tip_no_model')
+              : t('workflow:tag_filter_auto_tip')
+          }
           datasetIds={datasetIds}
           hasMultiEmbeddingModels={hasMultiEmbeddingModels}
           hasExternalDataset={hasExternalDataset}

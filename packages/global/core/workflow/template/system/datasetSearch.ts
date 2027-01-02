@@ -143,12 +143,26 @@ export const DatasetSearchModule: FlowNodeTemplateType = {
     Input_Template_Dataset_Tag_Filter_Version,
     {
       key: NodeInputKeyEnum.collectionFilterMatch,
-      renderTypeList: [FlowNodeInputTypeEnum.datasetTagFilter, FlowNodeInputTypeEnum.reference],
+      renderTypeList: [
+        FlowNodeInputTypeEnum.datasetTagFilter,
+        FlowNodeInputTypeEnum.datasetTagFilterAuto,
+        FlowNodeInputTypeEnum.off,
+        FlowNodeInputTypeEnum.reference
+      ],
       label: i18nT('workflow:tag_filter'),
       valueType: WorkflowIOValueTypeEnum.string,
       isPro: true,
       description: i18nT('workflow:tag_filter_description'),
       valueDesc: datasetTagFilterValueDesc
+    },
+    {
+      key: NodeInputKeyEnum.collectionFilterModelId,
+      renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+      label: i18nT('workflow:collection_filter_model'),
+      description: i18nT('workflow:collection_filter_model_tip'),
+      valueType: WorkflowIOValueTypeEnum.string,
+      isPro: true,
+      canAgentGenerated: false
     }
   ],
   outputs: [

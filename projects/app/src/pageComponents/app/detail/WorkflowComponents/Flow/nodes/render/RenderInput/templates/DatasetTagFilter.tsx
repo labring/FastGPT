@@ -8,11 +8,13 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   createEmptyTagFilterValue,
+  type DatasetTagFilterRawValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/type';
+import {
   getNextDatasetTagFilterValue,
   isDatasetTagFilterOpen,
-  normalizeLegacyDatasetTagFilterValue,
-  type DatasetTagFilterRawValue
-} from '@fastgpt/global/core/dataset/search/tagFilter';
+  normalizeLegacyDatasetTagFilterValue
+} from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { useReference } from './Reference';
 import { getStaticDatasetIds } from './SelectDatasetParams.utils';
@@ -133,6 +135,16 @@ const DatasetTagFilterRender = ({ item, nodeId }: RenderInputProps) => {
   );
 };
 
+/** Automatic mode stores only a marker and lets the engine generate conditions at runtime. */
+export const DatasetTagFilterAutoTip = () => {
+  const { t } = useTranslation();
+  return (
+    <Box fontSize={'xs'} color={'myGray.500'} whiteSpace={'normal'}>
+      {t('workflow:tag_filter_auto_tip')}
+    </Box>
+  );
+};
+
 /** 标题右侧组件：旧版显示升级按钮；新版显示开启/关闭按钮 */
 export const DatasetTagFilterLogic = React.memo(function DatasetTagFilterLogic({
   item,
@@ -162,8 +174,11 @@ export const DatasetTagFilterLogic = React.memo(function DatasetTagFilterLogic({
         onUpgrade={async () => {
           const upgradedInput = {
             ...item,
-            renderTypeList: [
+            renderTypeList: DatasetSearchModule.inputs.find((input) => input.key === item.key)
+              ?.renderTypeList ?? [
               FlowNodeInputTypeEnum.datasetTagFilter,
+              FlowNodeInputTypeEnum.datasetTagFilterAuto,
+              FlowNodeInputTypeEnum.off,
               FlowNodeInputTypeEnum.reference
             ],
             selectedType: FlowNodeInputTypeEnum.datasetTagFilter,

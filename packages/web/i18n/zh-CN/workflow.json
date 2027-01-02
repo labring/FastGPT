@@ -417,5 +417,12 @@
   "workflow_builder_preview_cancel": "取消本次搭建",
   "workflow_builder_preview_revise_placeholder": "请说明需要调整的节点或流程",
   "workflow_builder_preview_pending": "待确认",
-  "workflow_builder_preview_flow": "流程预览"
+  "workflow_builder_preview_flow": "流程预览",
+  "collection_filter_model": "标签模型",
+  "collection_filter_model_tip": "用于根据用户问题自动生成标签过滤条件的模型",
+  "tag_filter_auto_tip": "请保障所选知识库不存在同名标签，避免生成出现偏差。",
+  "tag_filter_auto_tip_no_model": "根据用户检索内容自动生成标签过滤条件。请保障所选知识库不存在同名标签，避免生成出现偏差。",
+  "tag_filter_closed": "关闭",
+  "tag_filter_auto": "自动过滤",
+  "tag_filter_manual": "手动输入"
 }

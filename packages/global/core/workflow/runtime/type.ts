@@ -88,6 +88,28 @@ export type RuntimeNodeItemType = {
   catchError?: boolean;
 };
 
+const RuntimeCollectionFilterMatchSchema = z.object({
+  logic: requiredFallbackEnum(['AND', 'OR']),
+  mode: z.literal('auto').optional(),
+  filterTime: z.number().optional(),
+  conditions: z.array(
+    z.object({
+      field: z.string().optional(),
+      tag: z.string().optional(),
+      tagType: z.string().optional(),
+      op: z.string().optional(),
+      valueMode: optionalFallbackEnum(['input', 'reference']),
+      value: z
+        .unknown()
+        .optional()
+        .meta({
+          description: '筛选值',
+          ...JsonValueOpenApiMeta
+        })
+    })
+  )
+});
+
 export const CompressTextAgentResponseSchema = z.object({
   inputTokens: z.number().meta({ description: '输入 token' }),
   cacheReadTokens: z.number().optional().meta({ description: '输入中缓存读取 token' }),
@@ -100,6 +122,7 @@ export type CompressTextAgentResponseType = z.infer<typeof CompressTextAgentResp
 // 知识库未 schema 改造，这里用不了
 export const DispatchNodeResponseSchema = z
   .object({
+    collectionFilterMatch: RuntimeCollectionFilterMatchSchema.optional(),
     // common
     moduleLogo: z.string().optional().meta({ description: '模块 logo' }),
     moduleNameArgs: z

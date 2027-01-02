@@ -51,6 +51,8 @@ export const DatasetTagFilterValueSchema = z.object({
   logic: strictEnum(DatasetTagFilterLogicEnum, {
     reason: '标签条件逻辑组合运算符决定与/或语义且用于工作流 IO 联合判别，不可静默降级'
   }),
+  /** 自动模式标记，条件在检索时按用户问题生成。 */
+  mode: z.literal('auto').optional(),
   conditions: z.array(DatasetTagFilterConditionSchema),
   open: z.boolean().optional()
 });

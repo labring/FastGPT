@@ -1,5 +1,5 @@
 import React, { useMemo, type ReactNode } from 'react';
-import { Box, type BoxProps } from '@chakra-ui/react';
+import { Box, Flex, type BoxProps } from '@chakra-ui/react';
 import Markdown from '@/components/Markdown';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import markdownStyles from '../../ChatContainer/ChatBox/components/AIChatBubble/index.module.scss';
@@ -17,23 +17,35 @@ export const responseRowValueBoxStyles: BoxProps = {
 const RowRender = ({
   children,
   label,
+  labelRight,
   ...props
 }: {
   children: ReactNode;
   label: string;
+  labelRight?: ReactNode;
 } & BoxProps) => {
+  const labelNode = (
+    <Box
+      fontSize={'12px'}
+      lineHeight={'18px'}
+      color={'myGray.900'}
+      fontWeight={500}
+      letterSpacing={'0.5px'}
+    >
+      {label}
+    </Box>
+  );
+
   return (
     <Box>
-      <Box
-        fontSize={'12px'}
-        lineHeight={'18px'}
-        mb={2}
-        color={'myGray.900'}
-        fontWeight={500}
-        letterSpacing={'0.5px'}
-      >
-        {label}
-      </Box>
+      {labelRight ? (
+        <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} mb={2}>
+          {labelNode}
+          {labelRight}
+        </Flex>
+      ) : (
+        <Box mb={2}>{labelNode}</Box>
+      )}
       <Box borderRadius={'6px'} fontSize={'12px'} bg={'myGray.50'} {...props}>
         {children}
       </Box>
@@ -43,6 +55,7 @@ const RowRender = ({
 
 export const Row = ({
   label,
+  labelRight,
   value,
   rawDom,
   rawDomBoxProps,
@@ -50,6 +63,7 @@ export const Row = ({
   renderStringAsMarkdown = true
 }: {
   label: string;
+  labelRight?: ReactNode;
   value?: string | number | boolean | object;
   rawDom?: ReactNode;
   rawDomBoxProps?: BoxProps;
@@ -72,7 +86,7 @@ export const Row = ({
 
   if (rawDom) {
     return (
-      <RowRender label={label} bg={'transparent'} {...rawDomBoxProps}>
+      <RowRender label={label} labelRight={labelRight} bg={'transparent'} {...rawDomBoxProps}>
         {rawDom}
       </RowRender>
     );
@@ -83,6 +97,7 @@ export const Row = ({
   return (
     <RowRender
       label={label}
+      labelRight={labelRight}
       {...(isObject
         ? { bg: 'transparent' }
         : {

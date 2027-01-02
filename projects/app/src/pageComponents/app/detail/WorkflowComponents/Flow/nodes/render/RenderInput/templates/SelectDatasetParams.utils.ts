@@ -7,6 +7,7 @@ import {
   isValidReferenceValueFormat,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
+import { isAutoDatasetTagFilterValue } from '@fastgpt/global/core/dataset/search/tagFilter/normalizer';
 import type { DeepReadonly } from '@fastgpt/global/core/workflow/editor/types';
 import { DatasetSearchModule } from '@fastgpt/global/core/workflow/template/system/datasetSearch';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
@@ -18,13 +19,10 @@ import { cloneDeep } from 'lodash-es';
  * 当静态选择为空数组时返回 []，供清理 Hook 清空已失效的自定义标签条件。
  */
 export const getStaticDatasetIds = (
-  input?: Pick<FlowNodeInputItemType, 'renderTypeList' | 'selectedType' | 'value'>
+  input?: Pick<FlowNodeInputItemType, 'value'> &
+    Partial<Pick<FlowNodeInputItemType, 'renderTypeList' | 'selectedType'>>
 ): string[] | undefined => {
-  if (
-    !input ||
-    nodeInputIsReference(input as FlowNodeInputItemType) ||
-    isValidReferenceValueFormat(input.value)
-  ) {
+  if (!input || nodeInputIsReference(input) || isValidReferenceValueFormat(input.value)) {
     return undefined;
   }
   if (!Array.isArray(input.value)) return [];
@@ -91,13 +89,30 @@ export const getDatasetSearchParamInputs = ({
           label: ''
         };
     if (key === NodeInputKeyEnum.collectionFilterMatch) {
+      const isAuto = isAutoDatasetTagFilterValue(value);
+      const isHiddenOnly =
+        input.renderTypeList.length === 1 &&
+        input.renderTypeList[0] === FlowNodeInputTypeEnum.hidden;
+      const renderTypeList = input.renderTypeList.includes(
+        FlowNodeInputTypeEnum.datasetTagFilterAuto
+      )
+        ? input.renderTypeList
+        : isHiddenOnly
+          ? [FlowNodeInputTypeEnum.hidden, FlowNodeInputTypeEnum.reference]
+          : [
+              input.renderTypeList[0],
+              FlowNodeInputTypeEnum.datasetTagFilterAuto,
+              ...input.renderTypeList.slice(1)
+            ];
       return [
         {
           ...input,
-          renderTypeList: [input.renderTypeList[0], FlowNodeInputTypeEnum.reference],
+          renderTypeList,
           selectedType: Array.isArray(value)
             ? FlowNodeInputTypeEnum.reference
-            : input.renderTypeList[0],
+            : isAuto && input.renderTypeList[0] !== FlowNodeInputTypeEnum.hidden
+              ? FlowNodeInputTypeEnum.datasetTagFilterAuto
+              : input.renderTypeList[0],
           value
         }
       ];

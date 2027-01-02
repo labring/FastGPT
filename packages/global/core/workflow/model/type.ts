@@ -5,7 +5,8 @@ export type WorkflowModelFeature =
   | 'question_guide'
   | 'rerank'
   | 'tts'
-  | 'node_model';
+  | 'node_model'
+  | 'collection_filter';
 
 export type WorkflowModelValidationIssue = {
   code: 'model_unavailable' | 'model_required';

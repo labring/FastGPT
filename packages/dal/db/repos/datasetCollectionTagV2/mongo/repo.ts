@@ -32,6 +32,8 @@ import {
   type FindDatasetCollectionTagsV2ByNamesInput,
   type FindDatasetCollectionTagsV2ForFilterInput,
   type ListDatasetCollectionTagsV2ByDatasetInput,
+  type ListDatasetCollectionTagsV2ForCatalogInput,
+  type ListDatasetCollectionTagsV2ForCatalogResult,
   type UpdateDatasetCollectionTagV2Input
 } from '../repo.type';
 import {
@@ -175,6 +177,44 @@ export class MongoDatasetCollectionTagV2Repository
       .sort({ _id: 1 })
       .lean();
     return this.parseList(rows);
+  }
+
+  /**
+   * 按行数与选项规模限制读取标签目录：读取量在仓储端即被截断，
+   * 超限信号在解析之前按原始行数判定：脏行同样占用读取额度并计入原始行数，解析后不进入 `rows`。
+   */
+  async listForCatalog({
+    teamId,
+    datasetId,
+    limit,
+    maxOptions,
+    tx,
+    useReadReplica
+  }: ListDatasetCollectionTagsV2ForCatalogInput): Promise<ListDatasetCollectionTagsV2ForCatalogResult> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (!teamOid || !datasetOid) return { rows: [], exceeded: false };
+
+    const query = this.model
+      .find(
+        { teamId: teamOid, datasetId: datasetOid },
+        {
+          ...DATASET_COLLECTION_TAG_V2_PROJECTION,
+          // 选项规模在读投影层截断：大目录不必把全部选项读回内存。
+          options: { $slice: maxOptions }
+        },
+        readOpts
+      )
+      // 按作用域内唯一的 tag 排序：命中 teamId_1_datasetId_1_tag_1 复合索引，
+      // limit 可在索引层早停，不必扫描目标库全部文档后再排序。
+      .sort({ tag: 1 })
+      // 多读一条：原始行数超过 limit 即说明目录超预算，调用方据此降级为无过滤。
+      .limit(limit + 1);
+    const rawRows = await query.lean();
+    // 超限判定在解析之前完成：被 parse 跳过的脏行同样占用读取额度，必须计入原始行数。
+    const exceeded = rawRows.length > limit;
+    return { rows: this.parseList(rawRows.slice(0, limit)), exceeded };
   }
 
   async findByNames({

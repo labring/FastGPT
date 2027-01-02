@@ -347,5 +347,6 @@
   "external_chunk_read_unsupported": "This third-party knowledge base does not support viewing chunk content",
   "external_chunk_not_found": "This chunk no longer exists in the third-party knowledge base",
   "external_chunk_unavailable": "The external knowledge base plugin or configuration is unavailable",
-  "external_chunk_load_failed": "Failed to load chunk. Please try again later"
+  "external_chunk_load_failed": "Failed to load chunk. Please try again later",
+  "auto_generated_tag_filter": "Auto-generated tag filter conditions"
 }
