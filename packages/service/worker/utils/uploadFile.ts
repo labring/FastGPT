@@ -1,11 +1,13 @@
 import type { MessagePort } from 'worker_threads';
 import { type UploadFileHandler, type UploadedFileResult } from '../readFile/type';
+import { restoreWorkerTaskError, type WorkerErrorMeta } from './error';
 
 type WorkerUploadFileResponse = {
   id: string;
   type?: string;
   requestId?: string;
   data?: UploadedFileResult | any;
+  errorMeta?: WorkerErrorMeta;
 };
 
 type PendingUploadFileRequest = {
@@ -28,12 +30,14 @@ export const handleWorkerUploadFileResponse = ({
   taskId,
   type,
   requestId,
-  data
+  data,
+  errorMeta
 }: {
   taskId: string;
   type?: string;
   requestId?: string;
   data?: any;
+  errorMeta?: unknown;
 }) => {
   if (!isWorkerUploadFileResponse(type) || !requestId) return false;
 
@@ -42,7 +46,7 @@ export const handleWorkerUploadFileResponse = ({
 
   pendingUploadFileRequests.delete(requestId);
   if (type === 'uploadFileError') {
-    pending.reject(data);
+    pending.reject(restoreWorkerTaskError({ error: data, errorMeta }));
   } else {
     pending.resolve(data as UploadedFileResult);
   }
@@ -121,13 +125,14 @@ export const createWorkerUploadFileHandlerWithListener = ({
 } => {
   if (!enabled) return { cleanup: () => {} };
 
-  const onMessage = ({ id, type, requestId, data }: WorkerUploadFileResponse) => {
+  const onMessage = ({ id, type, requestId, data, errorMeta }: WorkerUploadFileResponse) => {
     if (id !== taskId) return;
     handleWorkerUploadFileResponse({
       taskId,
       type,
       requestId,
-      data
+      data,
+      errorMeta
     });
   };
 

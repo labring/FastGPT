@@ -4,17 +4,48 @@ import { z } from 'zod';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { Worker } from 'node:worker_threads';
-import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { MessageChannel, Worker } from 'node:worker_threads';
+import {
+  isServerConfigError,
+  ServerConfigError,
+  UserConfigError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
+import { getLogger as getServiceLogger } from '@fastgpt/service/common/logger/client';
+import { LogCategories } from '@fastgpt/service/common/logger/categories';
 import type { WorkerPool as WorkerPoolType, WorkerPoolEvent } from '@fastgpt/service/worker/utils';
+import {
+  createWorkerCallbackErrorSnapshot,
+  createWorkerTaskErrorPayload,
+  isExpectedWorkerTaskError,
+  resolveWorkerTaskFailure,
+  restoreWorkerTaskError
+} from '@fastgpt/service/worker/utils/error';
+import {
+  createWorkerUploadFileHandler,
+  handleWorkerUploadFileResponse
+} from '@fastgpt/service/worker/utils/uploadFile';
 
-const { mockEnv } = vi.hoisted(() => ({
+const { mockEnv, sdkLoggerRef } = vi.hoisted(() => ({
   mockEnv: {
     MAX_HTML_TRANSFORM_CHARS: 1_000_000,
     XLSX_PARSE_MAX_ROWS: 100_000,
     XLSX_PARSE_MAX_COLUMNS: 1_000,
     XLSX_PARSE_MAX_CELLS: 1_000_000,
     XLSX_PARSE_MAX_MERGED_CELLS: 1_000_000
+  },
+  sdkLoggerRef: {
+    current: undefined as
+      | {
+          debug: ReturnType<typeof vi.fn>;
+          info: ReturnType<typeof vi.fn>;
+          warn: ReturnType<typeof vi.fn>;
+          warning: ReturnType<typeof vi.fn>;
+          error: ReturnType<typeof vi.fn>;
+          getChild: ReturnType<typeof vi.fn>;
+          with: ReturnType<typeof vi.fn>;
+        }
+      | undefined
   }
 }));
 
@@ -22,17 +53,61 @@ vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: mockEnv
 }));
 
-const {
-  getSafeEnv,
-  getWorkerController,
-  getWorkerResourceLimits,
-  WorkerPool,
-  WorkerNameEnum,
-  isExpectedWorkerTaskError
-} = await import('@fastgpt/service/worker/utils');
+vi.mock('@fastgpt-sdk/otel/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt-sdk/otel/logger')>();
+  return {
+    ...actual,
+    getLogger: (...args: Parameters<typeof actual.getLogger>) =>
+      sdkLoggerRef.current ?? actual.getLogger(...args)
+  };
+});
+
+const { getSafeEnv, getWorkerController, getWorkerResourceLimits, WorkerPool, WorkerNameEnum } =
+  await import('@fastgpt/service/worker/utils');
+
+type WorkerErrorFixture =
+  | string
+  | {
+      message: string;
+      cause?: unknown;
+      stack?: string;
+      expectedTaskError?: boolean;
+      errorMeta?: ReturnType<typeof createWorkerTaskErrorPayload>['errorMeta'];
+    };
+
+const toWorkerErrorFixture = (error: Error): Exclude<WorkerErrorFixture, string> => {
+  const payload = createWorkerTaskErrorPayload(error);
+  return {
+    message: error.message,
+    ...(error.cause !== undefined ? { cause: error.cause } : {}),
+    ...(error.stack !== undefined ? { stack: error.stack } : {}),
+    expectedTaskError: payload.expectedTaskError,
+    ...(payload.errorMeta !== undefined ? { errorMeta: payload.errorMeta } : {})
+  };
+};
 
 const workerScript = `
 const { parentPort } = require('worker_threads');
+
+const postWorkerError = (id, spec) => {
+  const payload = typeof spec === 'string' ? { message: spec } : spec;
+  const err = new Error(
+    payload.message,
+    payload.cause !== undefined ? { cause: payload.cause } : undefined
+  );
+  if (payload.stack) {
+    err.stack = payload.stack;
+  }
+  parentPort.postMessage({
+    id,
+    type: 'error',
+    data: err,
+    ...(typeof payload.expectedTaskError === 'boolean'
+      ? { expectedTaskError: payload.expectedTaskError }
+      : {}),
+    ...(payload.errorMeta !== undefined ? { errorMeta: payload.errorMeta } : {})
+  });
+};
 
 parentPort.on('message', (message) => {
   const { id } = message;
@@ -54,9 +129,19 @@ parentPort.on('message', (message) => {
         return;
       }
 
+      if (message.replaceLoadFileError) {
+        postWorkerError(id, message.replaceLoadFileError);
+        return;
+      }
+
       parentPort.postMessage({ id, type: 'error', data: response.data });
     });
     parentPort.postMessage({ id, type: 'loadFile', requestId: 'load-1' });
+    return;
+  }
+
+  if (message.workerError) {
+    postWorkerError(id, message.workerError);
     return;
   }
 
@@ -105,6 +190,11 @@ parentPort.on('message', (message) => {
       return;
     }
 
+    if (message.replaceUploadFileError) {
+      postWorkerError(id, message.replaceUploadFileError);
+      return;
+    }
+
     parentPort.postMessage({
       id,
       type: 'error',
@@ -147,6 +237,25 @@ describe('worker/utils WorkerPool', () => {
     warn: vi.fn(),
     error: vi.fn()
   });
+
+  /** 复用真实 common/logger/client 包装层，验证 UserConfigError 在 WorkerPool 日志中被降为仅本地 info(otel: false)。 */
+  const createLocalWrappedLogger = () => {
+    const backend = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      warning: vi.fn(),
+      error: vi.fn(),
+      getChild: vi.fn(),
+      with: vi.fn()
+    };
+    sdkLoggerRef.current = backend;
+    try {
+      return { logger: getServiceLogger(LogCategories.INFRA.WORKER), backend };
+    } finally {
+      sdkLoggerRef.current = undefined;
+    }
+  };
 
   const createPool = <Props, Response>(
     options: ConstructorParameters<typeof WorkerPool<Props, Response>>[0]
@@ -449,23 +558,388 @@ describe('worker/utils WorkerPool', () => {
     expect(pool.workerQueue[0].status).toBe('idle');
   });
 
-  it('uploadFile handler 失败时把错误回传给 worker', async () => {
+  it('uploadFile handler 失败时把错误回传给 worker，并还原预期业务错误类型', async () => {
     const logger = createLogger();
-    const pool = createPool<{ payload: string }, { key: string; src: string }>({
+    const postMessageSpy = vi.spyOn(Worker.prototype, 'postMessage');
+    const pool = createPool<
+      {
+        payload: string;
+        replaceUploadFileError?: WorkerErrorFixture;
+      },
+      { key: string; src: string }
+    >({
       name: WorkerNameEnum.readFile,
       maxReservedThreads: 1,
       logger
     });
-    const uploadError = new Error('upload failed');
-    const uploadFile = vi.fn().mockRejectedValue(uploadError);
+    try {
+      const uploadError = new Error('upload failed');
+      const uploadFile = vi.fn().mockRejectedValue(uploadError);
 
-    await expect(pool.run({ payload: 'run' }, undefined, { uploadFile })).rejects.toEqual(
-      uploadError
+      await expect(pool.run({ payload: 'run' }, undefined, { uploadFile })).rejects.toEqual(
+        uploadError
+      );
+      expect(logger.error).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: uploadError })
+      );
+
+      postMessageSpy.mockClear();
+      const userUploadError = new UserError('Image upload rejected', '图片大小超限');
+      const userUploadFile = vi.fn().mockRejectedValue(userUploadError);
+      const rejected = await pool
+        .run({ payload: 'run-user-error' }, undefined, { uploadFile: userUploadFile })
+        .catch((error: unknown) => error);
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'uploadFileError',
+          errorMeta: expect.objectContaining({
+            kind: 'UserError',
+            message: 'Image upload rejected',
+            displayMessage: '图片大小超限'
+          })
+        })
+      );
+      expect(rejected).toBeInstanceOf(UserError);
+      expect(rejected).toMatchObject({
+        name: 'UserError',
+        message: 'Image upload rejected',
+        displayMessage: '图片大小超限'
+      });
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: rejected })
+      );
+
+      // 前一次 uploadFile 抛预期 UserError，后续 worker 改抛普通 Error 或真实 ServerConfigError（含终态 false）仍须记 error。
+      logger.warn.mockClear();
+      logger.error.mockClear();
+      const serverErr = new ServerConfigError('Default OCR model disabled', '默认模型不可用');
+      const replacedServer = await pool
+        .run(
+          {
+            payload: 'run-upload-replaced-server',
+            replaceUploadFileError: toWorkerErrorFixture(serverErr)
+          },
+          undefined,
+          { uploadFile: userUploadFile }
+        )
+        .catch((error: unknown) => error);
+
+      expect(replacedServer).toBeInstanceOf(ServerConfigError);
+      expect(isServerConfigError(replacedServer)).toBe(true);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: replacedServer })
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+    } finally {
+      postMessageSpy.mockRestore();
+    }
+  });
+
+  it('worker 线程抛出 UserError / UserConfigError 经结构化克隆回传后记为 warn 并还原实例', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ workerError: WorkerErrorFixture }, never>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      logger
+    });
+
+    const userError = new UserError(
+      'The current file extension is "zip". Only the following file types are supported: txt.',
+      '不支持的文件类型',
+      { cause: { code: 'UNSUPPORTED_EXT' } }
     );
-    expect(logger.error).toHaveBeenCalledWith(
+    const rejectedUserError = await pool
+      .run({ workerError: toWorkerErrorFixture(userError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedUserError).toBeInstanceOf(UserError);
+    expect(rejectedUserError).toMatchObject({
+      name: 'UserError',
+      message: userError.message,
+      displayMessage: '不支持的文件类型',
+      cause: { code: 'UNSUPPORTED_EXT' }
+    });
+    expect((rejectedUserError as Error).stack).toBe(userError.stack);
+    expect(logger.warn).toHaveBeenCalledWith(
       'Worker task failed',
-      expect.objectContaining({ eventName: 'worker.task.failed', error: uploadError })
+      expect.objectContaining({ eventName: 'worker.task.failed', error: rejectedUserError })
     );
+    expect(logger.error).not.toHaveBeenCalled();
+
+    const userConfigError = new UserConfigError('Invalid parser endpoint', '解析地址配置错误');
+    const rejectedConfigError = await pool
+      .run({ workerError: toWorkerErrorFixture(userConfigError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedConfigError).toBeInstanceOf(UserConfigError);
+    expect(rejectedConfigError).toMatchObject({
+      name: 'UserConfigError',
+      message: 'Invalid parser endpoint',
+      displayMessage: '解析地址配置错误'
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('worker 线程抛出 ServerConfigError、占位符域名异常或普通 Error 保留 error 日志级别', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ workerError: WorkerErrorFixture }, never>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      logger
+    });
+
+    const serverConfigError = new ServerConfigError('Default OCR model disabled', '默认模型不可用');
+    const rejectedServerError = await pool
+      .run({ workerError: toWorkerErrorFixture(serverConfigError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedServerError).toBeInstanceOf(ServerConfigError);
+    expect(isServerConfigError(rejectedServerError)).toBe(true);
+    expect(rejectedServerError).toMatchObject({
+      name: 'ServerConfigError',
+      message: 'Default OCR model disabled',
+      displayMessage: '默认模型不可用'
+    });
+
+    const placeholderUserError = new UserError(
+      'getaddrinfo ENOTFOUND seedream.example.com',
+      '下载失败'
+    );
+    const rejectedPlaceholder = await pool
+      .run({ workerError: toWorkerErrorFixture(placeholderUserError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedPlaceholder).toBeInstanceOf(UserError);
+    expect(rejectedPlaceholder).toMatchObject({ displayMessage: '下载失败' });
+
+    const plainError = new Error('Unexpected WASM trap');
+    const rejectedPlain = await pool
+      .run({ workerError: toWorkerErrorFixture(plainError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedPlain).toBeInstanceOf(Error);
+    expect(rejectedPlain).not.toBeInstanceOf(UserError);
+    expect(logger.error).toHaveBeenCalledTimes(3);
+    expect(logger.warn).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+  });
+
+  it('worker 线程抛出 UserConfigError 经真实 logger 仍仅本地记录（info + otel: false）', async () => {
+    const { logger, backend } = createLocalWrappedLogger();
+    const pool = createPool<{ workerError?: WorkerErrorFixture; loadFile?: true }, never>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      logger
+    });
+    backend.info.mockClear();
+
+    const workerConfigError = new UserConfigError('Invalid parser endpoint', '解析地址配置错误');
+    const rejectedFromWorker = await pool
+      .run({ workerError: toWorkerErrorFixture(workerConfigError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedFromWorker).toBeInstanceOf(UserConfigError);
+    expect(backend.warn).not.toHaveBeenCalled();
+    expect(backend.error).not.toHaveBeenCalled();
+    expect(backend.info).toHaveBeenCalledWith(
+      'Worker task failed',
+      expect.objectContaining({
+        eventName: 'worker.task.failed',
+        error: rejectedFromWorker,
+        otel: false
+      })
+    );
+
+    backend.info.mockClear();
+    const loadConfigError = new UserConfigError('Invalid source URL', '文件地址无效');
+    const rejectedFromLoad = await pool
+      .run({ loadFile: true }, undefined, { loadFile: vi.fn().mockRejectedValue(loadConfigError) })
+      .catch((error: unknown) => error);
+
+    expect(rejectedFromLoad).toBeInstanceOf(UserConfigError);
+    expect(backend.warn).not.toHaveBeenCalled();
+    expect(backend.error).not.toHaveBeenCalled();
+    expect(backend.info).toHaveBeenCalledWith(
+      'Worker task failed',
+      expect.objectContaining({
+        eventName: 'worker.task.failed',
+        error: rejectedFromLoad,
+        otel: false
+      })
+    );
+  });
+
+  it('loadFile handler 抛出 UserError 经 worker 往返后保留实例与 warn；worker 改抛普通 Error / ServerConfigError 记为 error', async () => {
+    const logger = createLogger();
+    const postMessageSpy = vi.spyOn(Worker.prototype, 'postMessage');
+    const pool = createPool<
+      {
+        loadFile: true;
+        replaceLoadFileError?: WorkerErrorFixture;
+      },
+      never
+    >({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      logger
+    });
+
+    const sourceError = new UserError('File exceeds maximum allowed size', '文件超过大小限制');
+    const loadFile = vi.fn().mockRejectedValue(sourceError);
+
+    try {
+      // 1. 原 UserError 原样回传（旧协议缺失终态分类）：回包附带 errorMeta，主线程还原实例并记 warn。
+      const rejected = await pool
+        .run({ loadFile: true }, undefined, { loadFile })
+        .catch((error: unknown) => error);
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'loadFileError',
+          errorMeta: expect.objectContaining({
+            kind: 'UserError',
+            message: 'File exceeds maximum allowed size',
+            displayMessage: '文件超过大小限制'
+          })
+        }),
+        undefined
+      );
+      expect(rejected).toBeInstanceOf(UserError);
+      expect(rejected).toMatchObject({
+        name: 'UserError',
+        message: 'File exceeds maximum allowed size',
+        displayMessage: '文件超过大小限制'
+      });
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: rejected })
+      );
+      expect(logger.error).not.toHaveBeenCalled();
+
+      // 2. worker 改抛普通 Error（旧协议缺失终态分类）：无法关联回调错误，不继承 warn，记 error。
+      logger.warn.mockClear();
+      logger.error.mockClear();
+      const replacedLegacy = await pool
+        .run({ loadFile: true, replaceLoadFileError: 'Worker replaced error' }, undefined, {
+          loadFile
+        })
+        .catch((error: unknown) => error);
+
+      expect(replacedLegacy).toBeInstanceOf(Error);
+      expect(replacedLegacy).not.toBeInstanceOf(UserError);
+      expect((replacedLegacy as Error).message).toBe('Worker replaced error');
+      expect(logger.error).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: replacedLegacy })
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+
+      // 3. worker 改抛普通 Error（终态显式 expectedTaskError: false）：终态 false 优先，记 error。
+      logger.warn.mockClear();
+      logger.error.mockClear();
+      const replacedExplicit = await pool
+        .run(
+          {
+            loadFile: true,
+            replaceLoadFileError: {
+              message: 'Worker replaced explicit error',
+              expectedTaskError: false
+            }
+          },
+          undefined,
+          { loadFile }
+        )
+        .catch((error: unknown) => error);
+
+      expect(replacedExplicit).toBeInstanceOf(Error);
+      expect(replacedExplicit).not.toBeInstanceOf(UserError);
+      expect(logger.error).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: replacedExplicit })
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+
+      // 4. worker 改抛真实 ServerConfigError（终态 expectedTaskError: false + errorMeta）：还原品牌实例并记 error。
+      logger.warn.mockClear();
+      logger.error.mockClear();
+      const serverConfigError = new ServerConfigError(
+        'Default OCR model disabled',
+        '默认模型不可用'
+      );
+      const replacedServer = await pool
+        .run(
+          {
+            loadFile: true,
+            replaceLoadFileError: toWorkerErrorFixture(serverConfigError)
+          },
+          undefined,
+          { loadFile }
+        )
+        .catch((error: unknown) => error);
+
+      expect(replacedServer).toBeInstanceOf(ServerConfigError);
+      expect(isServerConfigError(replacedServer)).toBe(true);
+      expect(replacedServer).toMatchObject({
+        name: 'ServerConfigError',
+        message: 'Default OCR model disabled',
+        displayMessage: '默认模型不可用'
+      });
+      expect(logger.error).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: replacedServer })
+      );
+      expect(logger.warn).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+    } finally {
+      postMessageSpy.mockRestore();
+    }
+  });
+
+  it('loadFile 抛出仅靠 code 识别的网络错误跨线程丢 code 后仍按同一回调错误记 warn 并保留 code', async () => {
+    const logger = createLogger();
+    const postMessageSpy = vi.spyOn(Worker.prototype, 'postMessage');
+    const pool = createPool<{ loadFile: true }, never>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      logger
+    });
+    // 消息本身不含错误码（如 Axios 超时/网络异常），跨 postMessage 后结构化克隆会剥离 .code。
+    const networkError = Object.assign(new Error('timeout of 30000ms exceeded'), {
+      code: 'ECONNABORTED'
+    });
+    const loadFile = vi.fn().mockRejectedValue(networkError);
+
+    try {
+      const rejected = await pool
+        .run({ loadFile: true }, undefined, { loadFile })
+        .catch((error: unknown) => error);
+
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'loadFileError',
+          errorMeta: expect.objectContaining({
+            kind: 'Error',
+            message: 'timeout of 30000ms exceeded',
+            code: 'ECONNABORTED'
+          })
+        }),
+        undefined
+      );
+      expect(rejected).toBeInstanceOf(Error);
+      expect(rejected).toMatchObject({
+        message: 'timeout of 30000ms exceeded',
+        code: 'ECONNABORTED'
+      });
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({ eventName: 'worker.task.failed', error: rejected })
+      );
+      expect(logger.error).not.toHaveBeenCalled();
+    } finally {
+      postMessageSpy.mockRestore();
+    }
   });
 
   it.each([
@@ -1748,5 +2222,212 @@ describe('worker/utils isExpectedWorkerTaskError', () => {
 
     expect(isExpectedWorkerTaskError(error)).toBe(true);
     expect(isExpectedWorkerTaskError(JSON.parse(JSON.stringify(error)))).toBe(true);
+  });
+
+  it('ServerConfigError 即使继承自 UserError 也保留为非预期服务端故障', () => {
+    expect(isExpectedWorkerTaskError(new ServerConfigError('Default model disabled'))).toBe(false);
+    expect(
+      isExpectedWorkerTaskError({ name: 'ServerConfigError', message: 'Default model disabled' })
+    ).toBe(false);
+  });
+});
+
+describe('worker/utils/error 跨线程错误序列化与还原', () => {
+  it('经 structuredClone 压平后仍可还原 UserError / UserConfigError / ServerConfigError 及其属性', () => {
+    const userErr = new UserError('unsupported extension', '不支持的文件类型', {
+      cause: { ext: 'zip' }
+    });
+    const userPayload = createWorkerTaskErrorPayload(userErr);
+    const clonedUser = structuredClone(userPayload);
+    expect(clonedUser.data).not.toBeInstanceOf(UserError);
+    expect(clonedUser.expectedTaskError).toBe(true);
+
+    const restoredUser = restoreWorkerTaskError({
+      error: clonedUser.data,
+      errorMeta: clonedUser.errorMeta
+    });
+    expect(restoredUser).toBeInstanceOf(UserError);
+    expect(restoredUser).toMatchObject({
+      name: 'UserError',
+      message: 'unsupported extension',
+      displayMessage: '不支持的文件类型',
+      cause: { ext: 'zip' }
+    });
+    expect((restoredUser as Error).stack).toBe(userErr.stack);
+
+    const configErr = new UserConfigError('bad config', '配置无效');
+    const configPayload = createWorkerTaskErrorPayload(configErr);
+    const restoredConfig = restoreWorkerTaskError({
+      error: structuredClone(configPayload.data),
+      errorMeta: structuredClone(configPayload.errorMeta)
+    });
+    expect(restoredConfig).toBeInstanceOf(UserConfigError);
+    expect(restoredConfig).toMatchObject({ name: 'UserConfigError', displayMessage: '配置无效' });
+
+    const serverErr = new ServerConfigError('missing key', '服务端未配置');
+    const serverPayload = createWorkerTaskErrorPayload(serverErr);
+    expect(serverPayload.expectedTaskError).toBe(false);
+    const restoredServer = restoreWorkerTaskError({
+      error: structuredClone(serverPayload.data),
+      errorMeta: structuredClone(serverPayload.errorMeta)
+    });
+    expect(restoredServer).toBeInstanceOf(ServerConfigError);
+    expect(isServerConfigError(restoredServer)).toBe(true);
+    expect(restoredServer).toMatchObject({
+      name: 'ServerConfigError',
+      displayMessage: '服务端未配置'
+    });
+  });
+
+  it('普通对象伪造 ServerConfigError、非业务错误与异常 getter 均安全处理', () => {
+    const forged = { name: 'ServerConfigError', message: 'fake' };
+    const forgedPayload = createWorkerTaskErrorPayload(forged);
+    expect(forgedPayload.expectedTaskError).toBe(false);
+    expect(forgedPayload.errorMeta).toBeUndefined();
+
+    const plainPayload = createWorkerTaskErrorPayload(new Error('boom'));
+    expect(plainPayload.expectedTaskError).toBe(false);
+    expect(plainPayload.errorMeta).toBeUndefined();
+    expect(
+      restoreWorkerTaskError({ error: plainPayload.data, errorMeta: { kind: 'Unknown' } })
+    ).toBe(plainPayload.data);
+
+    const throwingError = {
+      get name() {
+        throw new Error('getter failed');
+      }
+    };
+    expect(createWorkerTaskErrorPayload(throwingError)).toEqual({
+      data: throwingError,
+      expectedTaskError: false
+    });
+  });
+
+  it('跨线程保留 Error 的 code 与 cause.code，维持网络错误与系统错误码分类语义', () => {
+    const timeoutErr = Object.assign(new Error('timeout of 30000ms exceeded'), {
+      code: 'ECONNABORTED'
+    });
+    const timeoutPayload = createWorkerTaskErrorPayload(timeoutErr);
+    const clonedTimeout = structuredClone(timeoutPayload);
+    expect('code' in (clonedTimeout.data as Record<string, unknown>)).toBe(false);
+
+    const restoredTimeout = restoreWorkerTaskError({
+      error: clonedTimeout.data,
+      errorMeta: clonedTimeout.errorMeta
+    });
+    expect(restoredTimeout).toBeInstanceOf(Error);
+    expect(restoredTimeout).toMatchObject({
+      message: 'timeout of 30000ms exceeded',
+      code: 'ECONNABORTED'
+    });
+    expect(isExpectedWorkerTaskError(restoredTimeout)).toBe(true);
+
+    const fetchErr = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' })
+    });
+    const fetchPayload = createWorkerTaskErrorPayload(fetchErr);
+    const restoredFetch = restoreWorkerTaskError({
+      error: structuredClone(fetchPayload.data),
+      errorMeta: structuredClone(fetchPayload.errorMeta)
+    });
+    expect(restoredFetch).toBeInstanceOf(TypeError);
+    expect(isExpectedWorkerTaskError(restoredFetch)).toBe(true);
+
+    // 结构化非网络错误码（EAI_MEMORY）跨线程保留后，不会被消息里的 ENOTFOUND 误降级。
+    const memoryErr = Object.assign(new Error('getaddrinfo ENOTFOUND files.acme.org'), {
+      code: 'EAI_MEMORY'
+    });
+    const memoryPayload = createWorkerTaskErrorPayload(memoryErr);
+    expect(memoryPayload.expectedTaskError).toBe(false);
+    const restoredMemory = restoreWorkerTaskError({
+      error: structuredClone(memoryPayload.data),
+      errorMeta: structuredClone(memoryPayload.errorMeta)
+    });
+    expect(isExpectedWorkerTaskError(restoredMemory)).toBe(false);
+  });
+
+  it('resolveWorkerTaskFailure 以终态布尔分类优先，缺失分类时仅对同一次回调错误兜底', () => {
+    const callbackUserErr = new UserError('File too large', '文件过大');
+    const callbackSnapshot = createWorkerCallbackErrorSnapshot(callbackUserErr);
+    const clonedCallbackErr = structuredClone(callbackUserErr);
+
+    // 1. 终态显式 false 优先，即使错误本身与回调一致也不继承旧 true 或旧 errorMeta。
+    const explicitFalse = resolveWorkerTaskFailure({
+      error: clonedCallbackErr,
+      expectedTaskError: false,
+      callbackError: callbackSnapshot
+    });
+    expect(explicitFalse.isExpected).toBe(false);
+    expect(explicitFalse.error).not.toBeInstanceOf(UserError);
+
+    // 2. 终态缺失分类 + 同一回调错误 → 复用回调快照的分类与元数据。
+    const legacyMatched = resolveWorkerTaskFailure({
+      error: clonedCallbackErr,
+      callbackError: callbackSnapshot
+    });
+    expect(legacyMatched.isExpected).toBe(true);
+    expect(legacyMatched.error).toBeInstanceOf(UserError);
+
+    // 3. 终态缺失分类 + 同文案但不同调用栈的新 Error → 不误关联，归类为非预期错误。
+    const sameMessageDifferentStack = new Error(callbackUserErr.message);
+    const legacyUnmatched = resolveWorkerTaskFailure({
+      error: sameMessageDifferentStack,
+      callbackError: callbackSnapshot
+    });
+    expect(legacyUnmatched.isExpected).toBe(false);
+    expect(legacyUnmatched.error).toBe(sameMessageDifferentStack);
+  });
+
+  it('uploadFileError 回包携带 errorMeta 时，worker 接收端还原 UserError 与网络错误码', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const { uploadFile, cleanup } = createWorkerUploadFileHandler({
+      taskId: 'task-upload-meta',
+      parentPort: port1
+    });
+
+    const expectUploadError = async (sourceError: Error) => {
+      const requestIdPromise = new Promise<string>((resolve) => {
+        port2.once('message', (msg: { requestId: string }) => resolve(msg.requestId));
+      });
+      const snapshot = createWorkerCallbackErrorSnapshot(sourceError);
+      const pending = uploadFile({
+        name: 'a.png',
+        mime: 'image/png',
+        buffer: new Uint8Array([1]).buffer
+      }).catch((error: unknown) => error);
+      const requestId = await requestIdPromise;
+      handleWorkerUploadFileResponse({
+        taskId: 'task-upload-meta',
+        type: 'uploadFileError',
+        requestId,
+        data: structuredClone(sourceError),
+        errorMeta: structuredClone(snapshot.errorMeta)
+      });
+      return pending;
+    };
+
+    try {
+      const restoredUser = await expectUploadError(
+        new UserError('Image upload rejected', '图片大小超限')
+      );
+      expect(restoredUser).toBeInstanceOf(UserError);
+      expect(restoredUser).toMatchObject({
+        message: 'Image upload rejected',
+        displayMessage: '图片大小超限'
+      });
+
+      const restoredTimeout = await expectUploadError(
+        Object.assign(new Error('timeout of 30000ms exceeded'), { code: 'ECONNABORTED' })
+      );
+      expect(restoredTimeout).toBeInstanceOf(Error);
+      expect(restoredTimeout).toMatchObject({
+        message: 'timeout of 30000ms exceeded',
+        code: 'ECONNABORTED'
+      });
+    } finally {
+      cleanup();
+      port1.close();
+      port2.close();
+    }
   });
 });

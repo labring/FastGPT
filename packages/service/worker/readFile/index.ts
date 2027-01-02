@@ -20,6 +20,11 @@ import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import {
+  createWorkerTaskErrorPayload,
+  restoreWorkerTaskError,
+  type WorkerErrorMeta
+} from '../utils/error';
 import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
@@ -42,6 +47,7 @@ type LoadFileResponse = {
   type?: 'loadFileResult' | 'loadFileError';
   requestId?: string;
   data?: MaterializedWorkerFile | unknown;
+  errorMeta?: WorkerErrorMeta;
 };
 
 type MaterializedWorkerFile = {
@@ -70,7 +76,7 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
 
       parentPort?.off('message', onMessage);
       if (message.type === 'loadFileError') {
-        reject(message.data);
+        reject(restoreWorkerTaskError({ error: message.data, errorMeta: message.errorMeta }));
       } else if (message.data && typeof message.data === 'object' && 'buffer' in message.data) {
         resolve(message.data as MaterializedWorkerFile);
       } else {
@@ -210,7 +216,7 @@ const finishReadTask = ({
       parentPort?.postMessage({
         id,
         type: 'error',
-        data: error,
+        ...createWorkerTaskErrorPayload(error),
         processingDurationMs:
           state.processingStartedAt === undefined
             ? undefined

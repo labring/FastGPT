@@ -4,6 +4,7 @@ import path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import XLSX from 'xlsx';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { writeXlsxFixture } from '@test/utils/xlsx';
 import { anydocTestExtensions, createAnydocFixture } from './anydocFixtures';
@@ -690,19 +691,109 @@ describeIfEnabled('readFile worker (real spawn integration)', () => {
     180000
   );
 
-  it('未知扩展名应被 reject', async () => {
-    await expect(
-      readRawContentFromBuffer({
-        extension: 'unknown_xyz',
+  it('未知扩展名应以 UserError 被 reject 并记录 warn 而非 error', async () => {
+    await parseText('warmup');
+    const pool = getReadFilePool();
+    const warnSpy = vi.spyOn(pool.logger, 'warn');
+    const errorSpy = vi.spyOn(pool.logger, 'error');
+
+    try {
+      const rejected = await readRawContentFromBuffer({
+        extension: 'zip',
         encoding: 'utf-8',
-        buffer: Buffer.from('x')
-      })
-    ).rejects.toBeTruthy();
+        buffer: Buffer.from('PK\x03\x04fakezip')
+      }).catch((error: unknown) => error);
+
+      expect(rejected).toBeInstanceOf(UserError);
+      expect(rejected).toMatchObject({
+        name: 'UserError',
+        message: expect.stringContaining('The current file extension is "zip"')
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Worker task failed',
+        expect.objectContaining({
+          eventName: 'worker.task.failed',
+          error: rejected
+        })
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
 
     // worker 在 reject 后应仍存活、可继续接任务
     const ok = await parseText('still alive');
     expect(ok.rawText).toBe('still alive');
   });
+
+  it.each([
+    {
+      label: '带展示文案的 UserError',
+      createError: () => new UserError('Source file access denied', '无权访问目标文件'),
+      assertRejected: (rejected: unknown) => {
+        expect(rejected).toBeInstanceOf(UserError);
+        expect(rejected).toMatchObject({
+          name: 'UserError',
+          message: 'Source file access denied',
+          displayMessage: '无权访问目标文件'
+        });
+      }
+    },
+    {
+      label: '仅靠 code 识别的超时 Error',
+      createError: () =>
+        Object.assign(new Error('timeout of 30000ms exceeded'), { code: 'ECONNABORTED' }),
+      assertRejected: (rejected: unknown) => {
+        expect(rejected).toBeInstanceOf(Error);
+        expect(rejected).not.toBeInstanceOf(UserError);
+        expect(rejected).toMatchObject({
+          message: 'timeout of 30000ms exceeded',
+          code: 'ECONNABORTED'
+        });
+      }
+    }
+  ])(
+    '延迟物化拒绝$label时，经真实 worker 往返仍保留实例或错误码并记 warn',
+    async ({ createError, assertRejected }) => {
+      await parseText('warmup');
+      const pool = getReadFilePool();
+      const warnSpy = vi.spyOn(pool.logger, 'warn');
+      const errorSpy = vi.spyOn(pool.logger, 'error');
+
+      try {
+        // 文案故意不含网络错误码或 maximum allowed size：若 loadFileError.errorMeta 或 worker 端还原丢失，
+        // 真实 readFile worker 会把压平后的普通 Error 判为显式 expectedTaskError: false，主线程不再兜底。
+        const sourceError = createError();
+        const rejected = await readRawContentFromSource({
+          source: {
+            kind: 'externalHttp',
+            maxSizeBytes: 1024,
+            metadata: {},
+            materialize: async () => {
+              throw sourceError;
+            }
+          }
+        }).catch((error: unknown) => error);
+
+        assertRejected(rejected);
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Worker task failed',
+          expect.objectContaining({
+            eventName: 'worker.task.failed',
+            error: rejected
+          })
+        );
+        expect(errorSpy).not.toHaveBeenCalledWith('Worker task failed', expect.anything());
+      } finally {
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+
+      const ok = await parseText('still alive');
+      expect(ok.rawText).toBe('still alive');
+    }
+  );
 
   it('worker 复用：顺序多次调用累积在同一 worker 上', async () => {
     await parseText('warmup');

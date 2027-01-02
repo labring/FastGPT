@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads';
+import { createWorkerTaskErrorPayload } from '../utils/error';
 import { getWorkerLogger, runWithWorkerLogger } from '../utils/logger';
 import { createTokenCountTask } from './task';
 import type { CountGptMessagesTokensWorkerPayload } from './protocol';
@@ -19,7 +20,9 @@ parentPort?.on(
         parentPort?.postMessage({
           id,
           type: 'error',
-          data: error instanceof Error ? error.message : String(error)
+          ...createWorkerTaskErrorPayload(error, {
+            data: error instanceof Error ? error.message : String(error)
+          })
         });
       }
     });

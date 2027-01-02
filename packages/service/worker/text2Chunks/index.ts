@@ -1,6 +1,7 @@
 import { parentPort } from 'worker_threads';
 import type { SplitProps } from '../../common/string/textSplitter';
 import { splitText2Chunks } from '../../common/string/textSplitter';
+import { createWorkerTaskErrorPayload } from '../utils/error';
 import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
@@ -16,7 +17,11 @@ parentPort?.on('message', async (props: IncomingMessage) => {
 
       parentPort?.postMessage({ id, type: 'success', data: result });
     } catch (error) {
-      parentPort?.postMessage({ id, type: 'error', data: error });
+      parentPort?.postMessage({
+        id,
+        type: 'error',
+        ...createWorkerTaskErrorPayload(error)
+      });
     }
   });
 });
