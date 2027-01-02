@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/global/core/dataset/synonym';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import {
@@ -94,17 +95,17 @@ export const createDatasetSynonymMutation = async ({
       : await datasetSynonymService.getConfig({ teamId, datasetId });
 
   if (type === DatasetSynonymMutationTypeEnum.delete && !current) {
-    throw new Error('同义词配置不存在');
+    throw new ApiHttpError(404, '同义词配置不存在');
   }
   if (
     expectedSynonymId &&
     (current?._id !== normalizeEntityId(expectedSynonymId) ||
       current?.version !== expectedFileVersion)
   ) {
-    throw new Error('同义词配置已变化，请刷新页面后重试');
+    throw new ApiHttpError(409, '同义词配置已变化，请刷新页面后重试');
   }
   if (type === DatasetSynonymMutationTypeEnum.upload && current?.enabled) {
-    throw new Error('知识库已配置同义词，请使用更新接口');
+    throw new ApiHttpError(409, '知识库已配置同义词，请使用更新接口');
   }
 
   const synonymId = current?._id ?? createEntityId();
@@ -126,13 +127,13 @@ export const createDatasetSynonymMutation = async ({
         activeOnly: true,
         tx
       });
-      if (!dataset) throw new Error('Dataset not found');
+      if (!dataset) throw new ApiHttpError(404, 'Dataset not found');
       if (await hasBlockingDatasetTrainingTask(scope, tx)) {
         // 并发上传的另一方可能已提交词表并开始重建。仍优先提示旧快照已失效，避免用户直接重试覆盖。
         const latest = await datasetSynonymService.getConfig({ ...scope, tx });
         if (latest?._id !== current?._id || latest?.version !== current?.version)
-          throw new Error('同义词配置已变化，请刷新页面后重试');
-        throw new Error('知识库正在训练或者重建中，请稍后再修改同义词');
+          throw new ApiHttpError(409, '同义词配置已变化，请刷新页面后重试');
+        throw new ApiHttpError(409, '知识库正在训练或者重建中，请稍后再修改同义词');
       }
       // 事务内先争用/切换聚合根配置版本再写 mappings：防止双并发首传相同标准词时先撞上映射唯一索引而暴露底层错误。
       if (current) {
@@ -169,7 +170,7 @@ export const createDatasetSynonymMutation = async ({
                 tx
               });
         if (!updated) {
-          throw new Error('同义词配置已变化，请刷新页面后重试');
+          throw new ApiHttpError(409, '同义词配置已变化，请刷新页面后重试');
         }
       } else {
         try {
@@ -193,7 +194,7 @@ export const createDatasetSynonymMutation = async ({
         } catch (error) {
           // 首次上传双并发命中 (teamId, datasetId) 唯一索引时，与版本更新冲突统一提示文案。
           if (isDbUniqueConflictError(error)) {
-            throw new Error('同义词配置已变化，请刷新页面后重试');
+            throw new ApiHttpError(409, '同义词配置已变化，请刷新页面后重试');
           }
           throw error;
         }

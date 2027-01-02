@@ -5,15 +5,22 @@ vi.mock('@fastgpt/dal/db/container', async (load) => ({
 import { StreamCall } from '@test/utils/request';
 import { readXlsxRows } from '@test/utils/xlsx';
 import { XLSX_CONTENT_TYPE } from '@fastgpt/global/common/file/constants';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockGetConfigById, mockAuthDataset, mockGetDatasetSynonymMappings, mockInjectRepo } =
-  vi.hoisted(() => ({
-    mockInjectRepo: vi.fn(),
-    mockGetConfigById: vi.fn(),
-    mockAuthDataset: vi.fn(),
-    mockGetDatasetSynonymMappings: vi.fn()
-  }));
+const {
+  mockAuthCert,
+  mockGetConfigById,
+  mockAuthDataset,
+  mockGetDatasetSynonymMappings,
+  mockInjectRepo
+} = vi.hoisted(() => ({
+  mockAuthCert: vi.fn(),
+  mockInjectRepo: vi.fn(),
+  mockGetConfigById: vi.fn(),
+  mockAuthDataset: vi.fn(),
+  mockGetDatasetSynonymMappings: vi.fn()
+}));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
@@ -21,6 +28,9 @@ vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
   datasetSynonymService: {
     getConfigById: mockGetConfigById
   }
+}));
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  authCert: mockAuthCert
 }));
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDataset: mockAuthDataset
@@ -39,10 +49,40 @@ describe('dataset synonym download API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockInjectRepo.mockReturnValue({ findExportPage: mockGetDatasetSynonymMappings });
+    mockAuthCert.mockResolvedValue({ teamId, tmbId: teamId });
     mockAuthDataset.mockResolvedValue({ teamId, tmbId: teamId });
     mockGetDatasetSynonymMappings.mockResolvedValue({
       items: [{ standardizedTerm: '退款', synonymTerms: ['退,款'] }]
     });
+  });
+
+  it('authenticates before querying synonym config by id', async () => {
+    mockAuthCert.mockRejectedValueOnce(new Error('unAuthorization'));
+
+    await expect(StreamCall(downloadHandler, { body: { id: synonymId } })).rejects.toThrow(
+      'unAuthorization'
+    );
+    expect(mockGetConfigById).not.toHaveBeenCalled();
+    expect(mockAuthDataset).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing config', null],
+    ['disabled config', { teamId, datasetId, version: 1, enabled: false }],
+    [
+      'cross-team config',
+      { teamId: '68ee0bd23d17260b7829b199', datasetId, version: 1, enabled: true }
+    ]
+  ])('returns uniform HTTP 404 without calling authDataset for %s', async (_label, config) => {
+    mockGetConfigById.mockResolvedValueOnce(config);
+
+    const rejection = StreamCall(downloadHandler, { body: { id: synonymId } });
+    await expect(rejection).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(rejection).rejects.toMatchObject({
+      statusCode: 404,
+      message: '同义词配置不存在'
+    });
+    expect(mockAuthDataset).not.toHaveBeenCalled();
   });
 
   it('stops before the final version lookup when the last mapping page disconnects', async () => {
@@ -138,6 +178,7 @@ describe('dataset synonym download API', () => {
 });
 
 it('rejects a replaced synonym version before reading either mapping set', async () => {
+  mockAuthCert.mockResolvedValue({ teamId, tmbId: teamId });
   mockAuthDataset.mockResolvedValue({ teamId, tmbId: teamId });
   const config = { teamId, datasetId, version: 1, enabled: true };
   mockGetConfigById.mockResolvedValueOnce(config).mockResolvedValueOnce({ ...config, version: 2 });

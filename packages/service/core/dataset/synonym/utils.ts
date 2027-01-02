@@ -5,6 +5,7 @@ import {
   type NormalizedSynonymMappingType
 } from '@fastgpt/global/core/dataset/synonym';
 import { XLSX_MAX_COLUMNS } from '@fastgpt/global/common/file/xlsx/workbook';
+import { ApiHttpError } from '../../../common/http/apiError';
 import { createHash } from 'node:crypto';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
@@ -54,7 +55,7 @@ export type DatasetSynonymMatcher = {
   };
 };
 
-export class DatasetSynonymValidationError extends Error {
+export class DatasetSynonymValidationError extends ApiHttpError {
   constructor(
     message: string,
     readonly code:
@@ -68,7 +69,7 @@ export class DatasetSynonymValidationError extends Error {
       | 'mapping_conflict',
     readonly rowNumber?: number
   ) {
-    super(message);
+    super(code === 'file_too_large' ? 413 : 400, message);
     this.name = 'DatasetSynonymValidationError';
   }
 }

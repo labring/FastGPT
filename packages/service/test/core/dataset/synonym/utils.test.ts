@@ -1,3 +1,4 @@
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   DatasetSynonymValidationError,
   buildSynonymMatcher,
@@ -86,13 +87,25 @@ describe('parseSynonymFileRows', () => {
     ]);
   });
 
-  it('rejects unsupported extensions and oversized files', () => {
-    expect(() =>
-      parseSynonymFileRows({ buffer: Buffer.from('a,b'), extension: 'txt' })
-    ).toThrowError(DatasetSynonymValidationError);
-    expect(() =>
-      parseSynonymFileRows({ buffer: Buffer.alloc(10 * 1024 * 1024 + 1), extension: 'csv' })
-    ).toThrow('同义词文件不能超过');
+  it('rejects unsupported extensions and oversized files with 4xx ApiHttpError', () => {
+    try {
+      parseSynonymFileRows({ buffer: Buffer.from('a,b'), extension: 'txt' });
+      throw new Error('Expected parsing to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DatasetSynonymValidationError);
+      expect(error).toBeInstanceOf(ApiHttpError);
+      expect((error as DatasetSynonymValidationError).statusCode).toBe(400);
+    }
+
+    try {
+      parseSynonymFileRows({ buffer: Buffer.alloc(10 * 1024 * 1024 + 1), extension: 'csv' });
+      throw new Error('Expected parsing to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DatasetSynonymValidationError);
+      expect(error).toBeInstanceOf(ApiHttpError);
+      expect((error as DatasetSynonymValidationError).statusCode).toBe(413);
+      expect((error as DatasetSynonymValidationError).message).toContain('同义词文件不能超过');
+    }
   });
 
   it('rejects invalid UTF-8 CSV and malformed Excel', () => {

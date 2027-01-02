@@ -17,6 +17,7 @@ import type {
   DatasetSynonymMappingRepository
 } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { ApiHttpError } from '../../../common/http/apiError';
 import { serviceEnv } from '../../../env';
 import {
   buildSynonymMatcher,
@@ -169,7 +170,7 @@ export const isDatasetSynonymEnabled = () => serviceEnv.DATASET_SYNONYM_ENABLED;
 /** 阻止关闭状态下的同义词管理操作进入解析、鉴权和数据访问链路。 */
 export const assertDatasetSynonymEnabled = () => {
   if (!isDatasetSynonymEnabled()) {
-    throw new Error('知识库同义词功能未启用');
+    throw new ApiHttpError(403, '知识库同义词功能未启用');
   }
 };
 

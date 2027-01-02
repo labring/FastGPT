@@ -136,6 +136,7 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
 
     expect(
       await Call(uploadHandler, {
+        method: 'POST',
         auth: root,
         body: {
           datasetId: scope.datasetId,

@@ -34,15 +34,22 @@
 };
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { DatasetSynonymMutationTypeEnum } from '@fastgpt/global/core/dataset/synonym';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { serviceEnv } from '@fastgpt/service/env';
 
-const { mockCreateDatasetSynonymMutation } = vi.hoisted(() => ({
+const { mockAuthCert, mockCreateDatasetSynonymMutation } = vi.hoisted(() => ({
+  mockAuthCert: vi.fn(),
   mockCreateDatasetSynonymMutation: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (handler: unknown) => handler
+}));
+
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  authCert: mockAuthCert
 }));
 
 vi.mock('@/service/core/dataset/synonym/mutation', () => ({
@@ -65,21 +72,49 @@ const response = {
 
 describe('dataset synonym JSON mutation APIs', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     vi.clearAllMocks();
+    mockAuthCert.mockResolvedValue({
+      teamId: '68ee0bd23d17260b7829b132',
+      tmbId: '68ee0bd23d17260b7829b133'
+    });
     mockCreateDatasetSynonymMutation.mockResolvedValue(response);
   });
 
+  it('rejects non-POST methods with HTTP 405 and disabled feature with HTTP 403', async () => {
+    for (const handler of [uploadHandler, updateHandler]) {
+      const { req, res } = createNextHttpContext({ method: 'GET', body: {} });
+      await expect(handler(req, res)).rejects.toMatchObject({
+        statusCode: 405,
+        message: 'Method not allowed'
+      });
+    }
+
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+    for (const handler of [uploadHandler, updateHandler]) {
+      const { req, res } = createNextHttpContext({ method: 'POST', body: {} });
+      const rejection = handler(req, res);
+      await expect(rejection).rejects.toBeInstanceOf(ApiHttpError);
+      await expect(rejection).rejects.toMatchObject({
+        statusCode: 403,
+        message: '知识库同义词功能未启用'
+      });
+    }
+    expect(mockAuthCert).not.toHaveBeenCalled();
+    expect(mockCreateDatasetSynonymMutation).not.toHaveBeenCalled();
+  });
+
   it('normalizes JSON mappings and creates an upload snapshot', async () => {
-    const req = {
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
       body: {
         datasetId,
         fileName: 'api-synonyms.csv',
         mappings: [{ standardizedTerm: 'Refund', synonymTerms: ['refund request'] }]
       }
-    } as any;
+    });
 
-    await expect(uploadHandler(req)).resolves.toEqual(response);
+    await expect(uploadHandler(req, res)).resolves.toEqual(response);
     expect(mockCreateDatasetSynonymMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         req,
@@ -99,16 +134,17 @@ describe('dataset synonym JSON mutation APIs', () => {
   });
 
   it('passes stale-page protection to a JSON update', async () => {
-    const req = {
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
       body: {
         datasetId,
         oldSynonymId: synonymId,
         oldFileVersion: 1,
         mappings: [{ standardizedTerm: 'Order', synonymTerms: ['purchase'] }]
       }
-    } as any;
+    });
 
-    await expect(updateHandler(req)).resolves.toEqual(response);
+    await expect(updateHandler(req, res)).resolves.toEqual(response);
     expect(mockCreateDatasetSynonymMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         expectedSynonymId: synonymId,
