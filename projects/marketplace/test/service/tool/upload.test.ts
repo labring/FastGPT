@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFastZipBuffer } from '../../../../../test/utils/fastZip';
 
 const sdkMocks = vi.hoisted(() => ({
   parsePkg: vi.fn()
@@ -347,5 +348,135 @@ describe('uploadMarketplacePkg', () => {
       'Unsupported plugin type: app'
     );
     expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+  });
+
+  it('rejects pkg with invalid engines.pluginServer semver range', async () => {
+    sdkMocks.parsePkg.mockResolvedValue([
+      {
+        info: {
+          ...createToolInfo(),
+          engines: { pluginServer: 'not-a-valid-range' }
+        },
+        files: {}
+      },
+      null
+    ]);
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
+    expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
+    expect(repoMocks.publishToolVersion).not.toHaveBeenCalled();
+  });
+
+  it('validates real pkg archives with locked SDK parsePkg: 200 for valid/omitted engines, 400 for invalid range/whitespace/number, and 500 for system errors', async () => {
+    const actualSdk = await vi.importActual<typeof import('@fastgpt/global/sdk/fastgpt-plugin')>(
+      '@fastgpt/global/sdk/fastgpt-plugin'
+    );
+    sdkMocks.parsePkg.mockImplementation((params) => actualSdk.parsePkg(params));
+
+    const makePkg = (engines?: unknown) =>
+      createFastZipBuffer(
+        [
+          { path: 'index.js', content: 'export default {};\n' },
+          { path: 'logo.svg', content: '<svg></svg>' },
+          {
+            path: 'manifest.json',
+            content: JSON.stringify({
+              type: 'tool',
+              pluginId: 'real-pkg-tool',
+              version: '1.0.0',
+              name: { en: 'Real Pkg Tool', 'zh-CN': '真实包工具' },
+              description: { en: 'Real pkg test', 'zh-CN': '真实包测试' },
+              icon: 'logo.svg',
+              tags: ['tools'],
+              inputSchema: { type: 'object', properties: {} },
+              outputSchema: { type: 'object', properties: {} },
+              secretSchema: { type: 'object', properties: {} },
+              ...(engines !== undefined ? { engines } : {})
+            })
+          }
+        ],
+        { compression: 'STORE' }
+      );
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    // 1. 合法 engines.pluginServer -> 成功持久化
+    const validRes = await uploadMarketplacePkg({ buffer: makePkg({ pluginServer: '>=1.4.0' }) });
+    expect(validRes.pluginId).toBe('real-pkg-tool');
+    expect(repoMocks.publishToolVersion).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        record: expect.objectContaining({
+          engines: { pluginServer: '>=1.4.0' }
+        })
+      })
+    );
+
+    // 2. 缺省 engines -> 成功
+    const omittedRes = await uploadMarketplacePkg({ buffer: makePkg(undefined) });
+    expect(omittedRes.pluginId).toBe('real-pkg-tool');
+
+    // 3. 非法范围字符串、纯空格、数字 -> 全部映射为 400 MarketplaceHttpError
+    for (const invalidEngines of [
+      { pluginServer: 'not-a-valid-range' },
+      { pluginServer: '   ' },
+      { pluginServer: 123 }
+    ]) {
+      await expect(
+        uploadMarketplacePkg({ buffer: makePkg(invalidEngines) })
+      ).rejects.toMatchObject({
+        name: MarketplaceHttpError.name,
+        statusCode: 400
+      });
+    }
+
+    // 4. S3 URL 解析抛出的系统异常保留 500 分类（不包装为 400 MarketplaceHttpError）
+    s3Mocks.getPublicURLByKey.mockImplementationOnce(() => {
+      throw new Error('S3 public endpoint not configured');
+    });
+    const sysErr = await uploadMarketplacePkg({ buffer: makePkg({ pluginServer: '>=1.4.0' }) }).catch(
+      (err: unknown) => err
+    );
+    expect(sysErr).toBeInstanceOf(Error);
+    expect(sysErr).not.toBeInstanceOf(MarketplaceHttpError);
+    if (sysErr instanceof Error) {
+      expect(sysErr.message).toBe('S3 public endpoint not configured');
+    }
+  });
+
+  it('preserves 500 for explicit structured server errors and maps structured client validation errors to 400', async () => {
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+    const { MarketplaceHttpError } = await import('../../../src/service/middleware/entry');
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.internal_server_error',
+        reason: { en: 'Upstream storage fault', 'zh-CN': '上游存储异常' }
+      }
+    ]);
+    const serverErr = await uploadMarketplacePkg({ buffer: Buffer.from('pkg') }).catch(
+      (err: unknown) => err
+    );
+    expect(serverErr).toBeInstanceOf(Error);
+    expect(serverErr).not.toBeInstanceOf(MarketplaceHttpError);
+
+    sdkMocks.parsePkg.mockResolvedValueOnce([
+      null,
+      {
+        code: 'http.validation_failed',
+        reason: { en: 'Invalid manifest schema', 'zh-CN': '清单格式非法' }
+      }
+    ]);
+    await expect(uploadMarketplacePkg({ buffer: Buffer.from('pkg') })).rejects.toMatchObject({
+      name: MarketplaceHttpError.name,
+      statusCode: 400
+    });
   });
 });

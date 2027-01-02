@@ -27,6 +27,7 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
 import {
   DEFAULT_MODERATION_PLUGIN_SOURCE,
+  ModerationEnableTargetChangedError,
   SystemModerationPluginDomainReadSchema,
   normalizeModerationPluginSource
 } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo.type';
@@ -1296,6 +1297,137 @@ describe('SystemModerationPluginRepository dual-engine contract suite', () => {
         }
       });
 
+      describe.skipIf(backend.dialect !== 'mongo')(
+        'optional Mongo-only methods (pending OceanBase adaptation)',
+        () => {
+          it('exposes findEnableTargetByPluginId and enableSingleIfMatchTarget with strict expectedTarget CAS and foreign-tx guards', async () => {
+            const repo = injectRepo(SystemModerationPluginRepoToken);
+            expect(repo.findEnableTargetByPluginId).toBeTypeOf('function');
+            expect(repo.enableSingleIfMatchTarget).toBeTypeOf('function');
+
+            const findEnableTargetByPluginId = repo.findEnableTargetByPluginId!;
+            const enableSingleIfMatchTarget = repo.enableSingleIfMatchTarget!;
+
+            // 1. 外部方言事务必须在 Zod 校验前首行 fail-fast 抛 DbConfigurationError
+            const foreignManaged = createManagedDbSession({
+              dialect: 'oceanbase',
+              datasource: 'main',
+              nativeTx: { engine: 'foreign-mock' }
+            });
+            try {
+              await expect(
+                findEnableTargetByPluginId({ pluginId: '', tx: foreignManaged.session })
+              ).rejects.toThrow(DbConfigurationError);
+              await expect(
+                enableSingleIfMatchTarget({
+                  data: { pluginId: '', expectedTarget: null },
+                  tx: foreignManaged.session
+                })
+              ).rejects.toThrow(DbConfigurationError);
+            } finally {
+              foreignManaged.dispose('aborted');
+            }
+
+            // 2. 尚无持久化记录时：expectedTarget=null 允许原子建行并启用；传入非 null 快照拒绝写入
+            expect(await findEnableTargetByPluginId({ pluginId: 'brand-new-mod' })).toBeNull();
+            await expect(
+              enableSingleIfMatchTarget({
+                data: {
+                  pluginId: 'brand-new-mod',
+                  expectedTarget: {
+                    _id: createEntityId(),
+                    source: 'system',
+                    version: '1.0.0'
+                  }
+                }
+              })
+            ).rejects.toThrow(ModerationEnableTargetChangedError);
+            expect(await repo.findEnabled()).toBeNull();
+
+            await enableSingleIfMatchTarget({
+              data: { pluginId: 'brand-new-mod', expectedTarget: null }
+            });
+            expect(await repo.findEnabled()).toMatchObject({
+              pluginId: 'brand-new-mod',
+              source: DEFAULT_MODERATION_PLUGIN_SOURCE,
+              enabled: true
+            });
+
+            // 3. 已有跨来源记录时：findEnableTargetByPluginId 返回窄目标，匹配快照可原子切换并停用旧插件，不匹配则拒绝落库
+            const olderTime = new Date('2026-10-01T00:00:00.000Z');
+            const newerTime = new Date('2026-10-02T00:00:00.000Z');
+            await repo.upsertConfig({
+              data: {
+                pluginId: 'cas-target-mod',
+                source: 'system',
+                version: '1.0.0',
+                enabled: false,
+                now: olderTime
+              }
+            });
+            const teamRow = await repo.upsertConfig({
+              data: {
+                pluginId: 'cas-target-mod',
+                source: 'team-custom',
+                version: '2.0.0',
+                enabled: false,
+                now: newerTime
+              }
+            });
+
+            const narrowTarget = await findEnableTargetByPluginId({ pluginId: 'cas-target-mod' });
+            expect(narrowTarget).toMatchObject({
+              _id: teamRow._id,
+              pluginId: 'cas-target-mod',
+              source: 'team-custom',
+              version: '2.0.0',
+              enabled: false,
+              deleted: false
+            });
+            expect(narrowTarget).not.toHaveProperty('secretsVal');
+
+            // expectedTarget=null 或版本/来源失配均拒绝写入且保留既有启用插件
+            await expect(
+              enableSingleIfMatchTarget({
+                data: { pluginId: 'cas-target-mod', expectedTarget: null }
+              })
+            ).rejects.toThrow(ModerationEnableTargetChangedError);
+            await expect(
+              enableSingleIfMatchTarget({
+                data: {
+                  pluginId: 'cas-target-mod',
+                  expectedTarget: {
+                    _id: teamRow._id,
+                    source: 'team-custom',
+                    version: '1.0.0'
+                  }
+                }
+              })
+            ).rejects.toThrow(ModerationEnableTargetChangedError);
+            expect((await repo.findEnabled())?.pluginId).toBe('brand-new-mod');
+
+            // 快照匹配时原子启用目标行并停用原启用插件
+            await enableSingleIfMatchTarget({
+              data: {
+                pluginId: 'cas-target-mod',
+                expectedTarget: {
+                  _id: teamRow._id,
+                  source: 'team-custom',
+                  version: '2.0.0'
+                }
+              }
+            });
+            expect(await repo.findEnabled()).toMatchObject({
+              _id: teamRow._id,
+              pluginId: 'cas-target-mod',
+              source: 'team-custom',
+              version: '2.0.0',
+              enabled: true
+            });
+          });
+        }
+      );
+
       it('keeps upsertConfig and softDelete write and read-back atomic under interleaved concurrent updates', async () => {
         const repo = injectRepo(SystemModerationPluginRepoToken);
         const created = await repo.upsertConfig({
@@ -2148,9 +2280,14 @@ describe('SystemModerationPluginRepository MongoDB legacy upgrade, explain plans
         nativeTx: nativeSession
       });
       dispose('aborted');
+      expect(repo.findEnableTargetByPluginId).toBeTypeOf('function');
+      expect(repo.enableSingleIfMatchTarget).toBeTypeOf('function');
       await expect(repo.findByPluginAndSource({ pluginId: '', tx: disposedTx })).rejects.toThrow(
         DbConfigurationError
       );
+      await expect(
+        repo.findEnableTargetByPluginId!({ pluginId: '', tx: disposedTx })
+      ).rejects.toThrow(DbConfigurationError);
       await expect(repo.listAll({ tx: disposedTx })).rejects.toThrow(DbConfigurationError);
       await expect(repo.findEnabled({ tx: disposedTx })).rejects.toThrow(DbConfigurationError);
       await expect(repo.upsertConfig({ data: { pluginId: '' }, tx: disposedTx })).rejects.toThrow(
@@ -2163,6 +2300,12 @@ describe('SystemModerationPluginRepository MongoDB legacy upgrade, explain plans
       await expect(repo.enableSingle({ data: { pluginId: '' }, tx: disposedTx })).rejects.toThrow(
         DbConfigurationError
       );
+      await expect(
+        repo.enableSingleIfMatchTarget!({
+          data: { pluginId: '', expectedTarget: null },
+          tx: disposedTx
+        })
+      ).rejects.toThrow(DbConfigurationError);
       await expect(repo.softDelete({ data: { pluginId: '' }, tx: disposedTx })).rejects.toThrow(
         DbConfigurationError
       );
@@ -2207,6 +2350,235 @@ describe('SystemModerationPluginRepository MongoDB legacy upgrade, explain plans
       } finally {
         findOneSpy.mockRestore();
         await nativeSession.endSession();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('locates enable target via narrow pluginId IXSCAN, rejects corrupted key fields, and enforces expectedTarget binding', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [systemModerationPluginMongoCollection]
+    });
+
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (!db) return;
+
+      const repo = injectRepo(SystemModerationPluginRepoToken);
+      const rawCollection = db.collection(SystemModerationPluginCollectionName);
+      const model = harness.getModel(systemModerationPluginMongoCollection);
+
+      // 1. 写入 501 条无关插件与 1 条目标插件，验证 findEnableTargetByPluginId 走 pluginId_1_source_1 索引且不扫描全表
+      const now = new Date('2026-10-10T00:00:00.000Z');
+      await rawCollection.insertMany([
+        ...Array.from({ length: 501 }, (_, idx) => ({
+          _id: new Types.ObjectId(),
+          pluginId: `unrelated-mod-${idx}`,
+          source: 'system',
+          version: '1.0.0',
+          enabled: false,
+          deleted: false,
+          secretsVal: { secret: `cipher-${idx}` },
+          createTime: now,
+          updateTime: now
+        })),
+        {
+          _id: new Types.ObjectId(),
+          pluginId: 'target-mod',
+          source: 'team-custom',
+          version: '2.0.0',
+          enabled: false,
+          deleted: false,
+          deletedAt: '2026-10-09T00:00:00.000Z',
+          secretsVal: { secret: 'cipher-target' },
+          createTime: now,
+          updateTime: now
+        }
+      ]);
+
+      let narrowTarget: Awaited<ReturnType<NonNullable<typeof repo.findEnableTargetByPluginId>>> =
+        null;
+      const { explain: targetPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          narrowTarget = await repo.findEnableTargetByPluginId!({ pluginId: 'target-mod' });
+        }
+      });
+      expect(targetPlan.hasCollscan).toBe(false);
+      expect(targetPlan.hasSort).toBe(false);
+      expect(targetPlan.usesIndex('pluginId_1_source_1')).toBe(true);
+      expect(targetPlan.explain.executionStats.totalDocsExamined).toBe(1);
+      expect(targetPlan.explain.executionStats.totalKeysExamined).toBe(1);
+      expect(targetPlan.explain.executionStats.nReturned).toBe(1);
+      expect(narrowTarget).toMatchObject({
+        pluginId: 'target-mod',
+        source: 'team-custom',
+        version: '2.0.0',
+        enabled: false,
+        deleted: false
+      });
+      expect(narrowTarget).not.toHaveProperty('secretsVal');
+      expect(narrowTarget).not.toHaveProperty('deletedAt');
+
+      // 2. expectedTarget 绑定不匹配时拒绝写入且不改变库内状态
+      await expect(
+        repo.enableSingleIfMatchTarget!({
+          data: {
+            pluginId: 'target-mod',
+            expectedTarget: {
+              _id: narrowTarget!._id,
+              source: 'team-custom',
+              version: '1.0.0'
+            }
+          }
+        })
+      ).rejects.toThrow(ModerationEnableTargetChangedError);
+      expect(await repo.findEnabled()).toBeNull();
+
+      // 3. 关键选主字段损坏（数字 enabled: 0 或字符串 updateTime）时，预检与写入均 fail-fast 抛 DbRecordCorruptedError
+      await rawCollection.insertMany([
+        {
+          _id: new Types.ObjectId(),
+          pluginId: 'corrupted-enabled-mod',
+          source: 'system',
+          version: '1.0.0',
+          enabled: false,
+          deleted: false,
+          updateTime: new Date('2026-10-01T00:00:00.000Z')
+        },
+        {
+          _id: new Types.ObjectId(),
+          pluginId: 'corrupted-enabled-mod',
+          source: 'team-custom',
+          version: '2.0.0',
+          enabled: 0,
+          deleted: false,
+          updateTime: new Date('2026-10-02T00:00:00.000Z')
+        },
+        {
+          _id: new Types.ObjectId(),
+          pluginId: 'corrupted-time-mod',
+          source: 'system',
+          version: '1.0.0',
+          enabled: false,
+          deleted: false
+        },
+        {
+          _id: new Types.ObjectId(),
+          pluginId: 'corrupted-time-mod',
+          source: 'team-custom',
+          version: '2.0.0',
+          enabled: false,
+          deleted: false,
+          updateTime: '2026-10-02T00:00:00.000Z'
+        }
+      ]);
+
+      await expect(
+        repo.findEnableTargetByPluginId!({ pluginId: 'corrupted-enabled-mod' })
+      ).rejects.toThrow(DbRecordCorruptedError);
+      await expect(
+        repo.enableSingle({ data: { pluginId: 'corrupted-enabled-mod' } })
+      ).rejects.toThrow(DbRecordCorruptedError);
+      await expect(
+        repo.findEnableTargetByPluginId!({ pluginId: 'corrupted-time-mod' })
+      ).rejects.toThrow(DbRecordCorruptedError);
+      await expect(repo.enableSingle({ data: { pluginId: 'corrupted-time-mod' } })).rejects.toThrow(
+        DbRecordCorruptedError
+      );
+      expect(await repo.findEnabled()).toBeNull();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('validates the full updated row on enableSingle readback and rolls back corrupted non-selection fields', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [systemModerationPluginMongoCollection]
+    });
+
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (!db) return;
+
+      const repo = injectRepo(SystemModerationPluginRepoToken);
+      const rawCollection = db.collection(SystemModerationPluginCollectionName);
+      const now = new Date('2026-10-10T00:00:00.000Z');
+
+      await repo.upsertConfig({
+        data: {
+          pluginId: 'valid-active-mod',
+          source: 'system',
+          version: '1.0.0',
+          enabled: true,
+          secretsVal: { token: 'active-cipher' },
+          now
+        }
+      });
+
+      const corruptedCases = [
+        {
+          pluginId: 'corrupted-createtime-mod',
+          extra: { createTime: '2026-10-01T00:00:00.000Z' }
+        },
+        {
+          pluginId: 'corrupted-secrets-array-mod',
+          extra: { secretsVal: ['bad'] }
+        },
+        {
+          pluginId: 'corrupted-secrets-string-mod',
+          extra: { secretsVal: 'bad' }
+        }
+      ];
+
+      await rawCollection.insertMany(
+        corruptedCases.map(({ pluginId, extra }) => ({
+          _id: new Types.ObjectId(),
+          pluginId,
+          source: 'system',
+          version: '1.0.0',
+          enabled: false,
+          deleted: false,
+          createTime: now,
+          updateTime: now,
+          ...extra
+        }))
+      );
+
+      for (const { pluginId } of corruptedCases) {
+        const expectedTarget = await repo.findEnableTargetByPluginId!({ pluginId });
+        expect(expectedTarget).not.toBeNull();
+
+        await expect(
+          runInTransaction(
+            (tx) =>
+              repo.enableSingleIfMatchTarget!({
+                data: {
+                  pluginId,
+                  expectedTarget: {
+                    _id: expectedTarget!._id,
+                    source: expectedTarget!.source,
+                    ...(expectedTarget!.version !== undefined
+                      ? { version: expectedTarget!.version }
+                      : {})
+                  }
+                },
+                tx
+              }),
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow(DbRecordCorruptedError);
+
+        expect(await repo.findEnabled()).toMatchObject({
+          pluginId: 'valid-active-mod',
+          enabled: true
+        });
+        const targetDoc = await rawCollection.findOne({ pluginId });
+        expect(targetDoc?.enabled).toBe(false);
       }
     } finally {
       await harness.close();

@@ -57,13 +57,15 @@ import {
   MarketplaceCommunitySource,
   type MarketplaceSourceFilterType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import { hasMarketplaceToolUpdate } from '@fastgpt/global/core/plugin/utils';
 import {
   buildMarketplaceDisplayTools,
   getBatchUpdateFailures,
   getInstallErrorReason,
   getInstallFailureMessage,
-  hasMarketplaceToolUpdate,
   parseTeamInstallFailure,
+  resolveTeamInstallPackageMetadata,
+  shouldReinstallOfflineMarketplaceTool,
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
@@ -306,6 +308,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               status: tool.status,
               version: teamTool.installedVersion ?? tool.version,
               etag: teamTool.installedEtag ?? tool.etag,
+              compatible: tool.compatible,
               name: tool.name,
               description: tool.intro,
               icon: tool.avatar,
@@ -348,6 +351,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             status: tool.status,
             version: tool.version,
             etag: tool.etag,
+            compatible: tool.compatible,
             name: tool.name,
             description: tool.intro,
             icon: tool.avatar,
@@ -367,6 +371,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         status: item.deleted ? PluginStatusEnum.Offline : PluginStatusEnum.Normal,
         version: item.version || '',
         etag: item.etag || '',
+        compatible: item.compatible,
         name: { en: item.name, 'zh-CN': item.name },
         description: item.description ? { en: item.description, 'zh-CN': item.description } : '',
         icon: item.icon || '',
@@ -387,6 +392,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             : PluginStatusEnum.Normal,
         version: item.version || '',
         etag: item.etag || '',
+        // externalDataset admin list does not yet return server-version compatibility.
+        compatible: undefined as boolean | undefined,
         name: item.name,
         description: item.description ?? '',
         icon: item.avatar || '',
@@ -426,26 +433,26 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       tool,
       downloadUrl,
       version,
+      etag,
       fallbackError
     }: {
       tool: ToolCardItemType;
       downloadUrl: string;
       version?: string;
+      etag?: string;
       fallbackError: string;
     }) => {
       if (mode === 'team') {
         try {
+          const packageMetadata = resolveTeamInstallPackageMetadata({
+            tool,
+            version,
+            etag,
+            marketplaceVersions
+          });
           const installResult = await installTeamPluginWithUrl({
             downloadUrls: [downloadUrl],
-            plugins: [
-              {
-                pluginId: tool.id,
-                version: version || tool.version || '',
-                etag: tool.etag || '',
-                marketplaceToolId: tool.id,
-                marketplaceSource: tool.source
-              }
-            ]
+            plugins: [packageMetadata]
           });
           const failureMessage = getInstallFailureMessage({
             installResult,
@@ -482,12 +489,12 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         return Promise.reject(failureMessage);
       }
     },
-    [i18n.language, mode]
+    [i18n.language, marketplaceVersions, mode]
   );
 
   // Controler
   const { runAsync: handleInstallTool } = useRequest(
-    async (tool: ToolCardItemType, version?: string) => {
+    async (tool: ToolCardItemType, version?: string, etag?: string) => {
       const existingPromise = operatingPromisesRef.current.get(tool.id);
       if (existingPromise) {
         await existingPromise;
@@ -495,7 +502,13 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       }
 
       const offlineTool = systemInstalledPlugins?.allMap.get(tool.id);
-      const shouldReinstallOfflineTool = offlineTool?.status === PluginStatusEnum.Offline;
+      const targetVersion = version ?? tool.version;
+      const shouldReinstallOfflineTool = shouldReinstallOfflineMarketplaceTool({
+        isOffline: offlineTool?.status === PluginStatusEnum.Offline,
+        installedVersion: offlineTool?.version,
+        installedCompatible: offlineTool?.compatible,
+        targetVersion
+      });
       const updateSystemToolStatus = async (systemToolId: string, status: PluginStatusType) => {
         await putAdminUpdateSystemTool({
           id: systemToolId,
@@ -527,6 +540,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               tool,
               downloadUrl,
               version,
+              etag,
               fallbackError: t('common:Error')
             });
           } else if (activeTab === 'moderation' && shouldReinstallOfflineTool) {
@@ -547,6 +561,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                 tool,
                 downloadUrl,
                 version,
+                etag,
                 fallbackError: t('common:Error')
               });
             }
@@ -587,6 +602,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
               tool,
               downloadUrl,
               version,
+              etag,
               fallbackError: t('common:Error')
             });
           }
@@ -594,7 +610,22 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           if (selectedTool?.id === tool.id && shouldReinstallOfflineTool) {
             setSelectedTool(null);
           } else if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
+            setSelectedTool((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    installed: true,
+                    installedVersion: targetVersion ?? prev.installedVersion,
+                    update:
+                      targetVersion && prev.version && targetVersion !== prev.version
+                        ? hasMarketplaceToolUpdate({
+                            installedVersion: targetVersion,
+                            marketplaceVersion: prev.version
+                          })
+                        : false
+                  }
+                : null
+            );
           }
           if (
             mode === 'team' ||
@@ -623,7 +654,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   );
 
   const handleUpdateTool = useCallback(
-    async (tool: ToolCardItemType, version?: string) => {
+    async (tool: ToolCardItemType, version?: string, etag?: string) => {
       const existingPromise = operatingPromisesRef.current.get(tool.id);
       if (existingPromise) {
         await existingPromise;
@@ -649,12 +680,29 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
             tool,
             downloadUrl,
             version,
+            etag,
             fallbackError: t('app:toolkit_update_failed')
           });
 
           // If the currently selected tool is the tool to be updated, update its status
+          const nextInstalledVersion = version ?? tool.version;
           if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: true, update: false } : null));
+            setSelectedTool((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    installed: true,
+                    installedVersion: nextInstalledVersion ?? prev.installedVersion,
+                    update:
+                      nextInstalledVersion && prev.version && nextInstalledVersion !== prev.version
+                        ? hasMarketplaceToolUpdate({
+                            installedVersion: nextInstalledVersion,
+                            marketplaceVersion: prev.version
+                          })
+                        : false
+                  }
+                : null
+            );
           }
           await refreshInstalledPlugins();
         } finally {
@@ -670,7 +718,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   );
 
   const { runAsync: handleSingleUpdateTool } = useRequest(
-    (tool: ToolCardItemType, version?: string) => handleUpdateTool(tool, version),
+    (tool: ToolCardItemType, version?: string, etag?: string) =>
+      handleUpdateTool(tool, version, etag),
     {
       manual: true,
       successToast: t('common:update_success')
@@ -725,7 +774,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           }
 
           if (selectedTool?.id === tool.id) {
-            setSelectedTool((prev) => (prev ? { ...prev, installed: false, update: false } : null));
+            setSelectedTool((prev) =>
+              prev
+                ? { ...prev, installed: false, installedVersion: undefined, update: false }
+                : null
+            );
           }
           if (mode === 'team' || activeTab === 'moderation' || activeTab === 'externalDataset') {
             await refreshInstalledPlugins();
@@ -851,11 +904,13 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       .filter((installedPlugin) => {
         if ((installedPlugin.type ?? 'tool') !== activeTab) return false;
         const marketplaceTool = marketplaceVersionMap.get(installedPlugin.id);
+        if (!marketplaceTool || marketplaceTool.compatible === false) return false;
         return hasMarketplaceToolUpdate({
           installedVersion: installedPlugin.version,
           installedEtag: installedPlugin.etag,
-          marketplaceVersion: marketplaceTool?.version,
-          marketplaceEtag: marketplaceTool?.etag
+          installedCompatible: installedPlugin.compatible,
+          marketplaceVersion: marketplaceTool.version,
+          marketplaceEtag: marketplaceTool.etag
         });
       })
       .map((installedPlugin) => {
@@ -873,6 +928,8 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           update: true,
           version: marketplaceTool?.version,
           etag: marketplaceTool?.etag,
+          engines: marketplaceTool?.engines,
+          compatible: marketplaceTool?.compatible,
           downloadCount: 0,
           type: installedPlugin.type ?? marketplaceTool?.type
         };
@@ -1481,15 +1538,16 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           onClose={() => setSelectedTool(null)}
           selectedTool={selectedTool}
           showPoint={false}
-          onToggleInstall={(_, version) => handleInstallTool(selectedTool, version)}
+          onToggleInstall={(_, version, etag) => handleInstallTool(selectedTool, version, etag)}
           onDelete={() => {
             openMarketplaceUninstallConfirm(selectedTool);
             return Promise.resolve();
           }}
-          onUpdate={(version) => handleSingleUpdateTool(selectedTool, version)}
+          onUpdate={(version, etag) => handleSingleUpdateTool(selectedTool, version, etag)}
           isUpdating={updatingToolIds.has(selectedTool.id)}
           isLoading={installingOrDeletingToolIds.has(selectedTool.id)}
           mode="admin"
+          installedVersion={selectedTool.installedVersion}
           showActionButton={!selectedTool.installed}
           onFetchDetail={async (toolId: string, version?: string) =>
             await getMarketplaceToolDetail({ toolId, version, type: selectedTool.type })

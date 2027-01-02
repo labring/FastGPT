@@ -17,7 +17,12 @@ const fixtures = vi.hoisted(() => ({
 const s3Mocks = vi.hoisted(() => ({
   downloadBufferFromS3: vi.fn((objectKey: string) => {
     const [pluginId, version] = objectKey.split('/');
-    const type = pluginId === 'mod-a' ? 'moderation' : 'tool';
+    const type =
+      pluginId === 'mod-a'
+        ? 'moderation'
+        : pluginId === 'ext-a'
+          ? 'externalDataset'
+          : 'tool';
     const children =
       type === 'tool' && !(fixtures.removeLatestChild && version === '1.10.0')
         ? [
@@ -145,6 +150,8 @@ describe('/api/tool/detail', () => {
     s3Mocks.downloadBufferFromS3.mockClear();
     downloadMocks.getDownloadCounts.mockClear();
     Reflect.deleteProperty(globalThis, 'marketplacePluginManifestCache');
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsCache');
+    Reflect.deleteProperty(globalThis, 'marketplaceDownloadCountsInflight');
     modelMocks.find.mockImplementation(
       ({ type, pluginId, version }: { type: string; pluginId: string; version?: string }) => ({
         lean: vi
@@ -159,7 +166,8 @@ describe('/api/tool/detail', () => {
     downloadMocks.getDownloadCounts.mockResolvedValue(
       new Map([
         ['tool-a', { downloadCount: 7 }],
-        ['mod-a', { downloadCount: 3 }]
+        ['mod-a', { downloadCount: 3 }],
+        ['ext-a', { downloadCount: 5 }]
       ])
     );
   });
@@ -269,14 +277,40 @@ describe('/api/tool/detail', () => {
   });
 
   it.each([{ toolId: 'tool-a', version: '9.9.9' }, { toolId: '/child' }])(
-    'rejects missing version or empty parent id without loading manifests: %o',
+    'rejects missing version or empty parent id with 404 without loading manifests: %o',
     async (query) => {
       const response = await requestRoute(query);
-      expect(response.status).toBe(500);
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({
+        code: 404,
+        message: 'tool not found'
+      });
       expect(s3Mocks.downloadBufferFromS3).not.toHaveBeenCalled();
       expect(downloadMocks.getDownloadCounts).not.toHaveBeenCalled();
     }
   );
+
+  it('returns 404 in legacy mode when requested tool has only incompatible versions', async () => {
+    modelMocks.find.mockImplementation(({ type, pluginId }: { type: string; pluginId: string }) => ({
+      lean: vi.fn().mockResolvedValue([
+        {
+          type,
+          pluginId,
+          version: '2.0.0',
+          etag: '2.0.0',
+          engines: { pluginServer: '>=99.0.0' }
+        }
+      ])
+    }));
+
+    const response = await requestRoute({ toolId: 'tool-incompat' });
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      code: 404,
+      message: 'tool not found'
+    });
+    expect(s3Mocks.downloadBufferFromS3).not.toHaveBeenCalled();
+  });
 
   it('ends an OPTIONS request with CORS headers without querying plugins', async () => {
     const response = await requestRoute({ toolId: 'tool-a' }, 'OPTIONS');
@@ -286,19 +320,33 @@ describe('/api/tool/detail', () => {
     expect(modelMocks.find).not.toHaveBeenCalled();
   });
 
-  it('returns only the latest version within the moderation type', async () => {
-    const body = await requestDetail({ toolId: 'mod-a', type: 'moderation' });
-    expect(modelMocks.find).toHaveBeenCalledWith({ type: 'moderation', pluginId: 'mod-a' });
-    expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledTimes(1);
-    expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledWith('mod-a/1.10.0');
-    expect(body).toMatchObject({
-      data: {
-        downloadCount: 3,
-        downloadUrl: 'https://cdn.example.com/mod-a/1.10.0.pkg',
-        tools: [{ toolId: 'mod-a', type: 'moderation', version: '1.10.0', isLatestVersion: true }]
-      }
-    });
-  });
+  it.each([
+    { pluginId: 'tool-a', type: 'tool' as const, downloadCount: 7 },
+    { pluginId: 'mod-a', type: 'moderation' as const, downloadCount: 3 },
+    { pluginId: 'ext-a', type: 'externalDataset' as const, downloadCount: 5 }
+  ])(
+    'returns only the latest version within the %s type',
+    async ({ pluginId, type, downloadCount }) => {
+      const body = await requestDetail({ toolId: pluginId, type });
+      expect(modelMocks.find).toHaveBeenCalledWith({ type, pluginId });
+      expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledTimes(1);
+      expect(s3Mocks.downloadBufferFromS3).toHaveBeenCalledWith(`${pluginId}/1.10.0`);
+      expect(body).toMatchObject({
+        data: {
+          downloadCount,
+          downloadUrl: `https://cdn.example.com/${pluginId}/1.10.0.pkg`,
+          tools: expect.arrayContaining([
+            expect.objectContaining({
+              toolId: pluginId,
+              type,
+              version: '1.10.0',
+              isLatestVersion: true
+            })
+          ])
+        }
+      });
+    }
+  );
 
   it('rejects explicit invalid type with 400 instead of silently falling back to another type', async () => {
     const response = await requestRoute({ toolId: 'tool-a', type: 'invalid-type' });

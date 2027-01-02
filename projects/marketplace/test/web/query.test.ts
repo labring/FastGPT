@@ -55,4 +55,19 @@ describe('marketplace page query helpers', () => {
     expect(getSingleQueryValue('')).toBeUndefined();
     expect(getSingleQueryValue(undefined)).toBeUndefined();
   });
+
+  it('serializes pluginVersion only when filtering a specific server version', () => {
+    expect(
+      buildMarketplacePageUrl({
+        pathname: '/',
+        pluginVersion: '1.3.2'
+      })
+    ).toBe('/?pluginVersion=1.3.2');
+    expect(
+      buildMarketplacePageUrl({
+        pathname: '/',
+        pluginVersion: '*'
+      })
+    ).toBe('/');
+  });
 });

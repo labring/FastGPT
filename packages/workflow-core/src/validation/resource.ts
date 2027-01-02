@@ -9,7 +9,10 @@ import {
 } from '@fastgpt/global/core/dataset/search/utils';
 import { normalizeSelectedDatasets } from '@fastgpt/global/common/workflow/input';
 import { collectStaticAutoRerankDatasetInputs } from '@fastgpt/global/common/workflow/reference';
-import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
+import {
+  getAgentToolRuntimeStatus,
+  isToolInputValueConfigured
+} from '@fastgpt/global/core/app/formEdit/utils';
 import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
   getWorkflowPluginDataIssue,
@@ -103,8 +106,12 @@ export const checkAgentResourceIssues = ({
 }): (WorkflowRuleIssue & { tool?: SelectedToolItemType })[] => {
   const issues: (WorkflowRuleIssue & { tool?: SelectedToolItemType })[] = [];
   for (const tool of getAbnormalWorkflowAgentTools(selectedTools)) {
+    const status = getAgentToolRuntimeStatus(tool, { allowOptionalUnconfiguredSecret: true });
     issues.push({
-      code: WorkflowCheckIssueCodeEnum.agentToolAbnormal,
+      code:
+        status === 'incompatible'
+          ? WorkflowCheckIssueCodeEnum.toolIncompatible
+          : WorkflowCheckIssueCodeEnum.agentToolAbnormal,
       inputKey: NodeInputKeyEnum.selectedTools,
       tool
     });
@@ -176,7 +183,9 @@ export const checkWorkflowNodeResourceRules = ({
 }): WorkflowRuleIssue[] => {
   const issues: WorkflowRuleIssue[] = [];
   const inputs = new Map(data.inputs.map((input) => [input.key, input]));
-  if ((data.status ?? data.pluginData?.status) === PluginStatusEnum.Offline) {
+  if (data.pluginData?.compatible === false) {
+    issues.push({ code: WorkflowCheckIssueCodeEnum.toolIncompatible });
+  } else if ((data.status ?? data.pluginData?.status) === PluginStatusEnum.Offline) {
     issues.push({ code: WorkflowCheckIssueCodeEnum.toolOffline });
   } else if (data.pluginData?.error) {
     issues.push({ code: resolvePluginDataErrorIssueCode(data.pluginData.error) });

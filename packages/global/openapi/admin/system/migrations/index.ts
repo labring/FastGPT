@@ -5,7 +5,8 @@ import {
   RetrySystemMigrationBodySchema,
   StartSystemMigrationBodySchema,
   SystemMigrationFailedRecordsResponseSchema,
-  SystemMigrationListResponseSchema
+  SystemMigrationListResponseSchema,
+  SystemMigrationPluginAvailabilityResponseSchema
 } from '../../../../migration/schema';
 
 export const AdminSystemMigrationsPath: OpenAPIPath = {
@@ -20,6 +21,24 @@ export const AdminSystemMigrationsPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: SystemMigrationListResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/admin/migrations/pluginAvailability': {
+    get: {
+      summary: '获取已安装插件可用性汇总',
+      description:
+        '汇总系统工具、团队工具与内容审查插件的当前兼容状态、缺失/失败状态及 Marketplace 可更新数量',
+      tags: [DevApiTagsMap.adminSystemMigration],
+      responses: {
+        200: {
+          description: '成功获取插件可用性汇总',
+          content: {
+            'application/json': {
+              schema: SystemMigrationPluginAvailabilityResponseSchema
             }
           }
         }

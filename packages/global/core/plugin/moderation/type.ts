@@ -1,6 +1,7 @@
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../common/zod';
 import { fallbackEnum, strictEnum } from '../../../common/zod/enum';
+import { PluginEnginesSchema } from '../../../sdk/fastgpt-plugin';
 import { ChatIdSchema } from '../../chat/schema';
 import {
   DEFAULT_MODERATION_STREAM_INTERVAL,
@@ -77,7 +78,11 @@ export const AdminModerationPluginItemSchema = z.object({
   enabled: z.boolean().optional().meta({ description: '是否启用。全局同一时间只有一个插件启用' }),
   /** 是否允许在当前环境启用。插件缺失或加载失败时为 false */
   deleted: z.boolean().optional().meta({ description: '是否已卸载（保留配置可恢复）' }),
-  available: z.boolean().optional().meta({ description: '插件是否可用（服务侧解析成功）' })
+  available: z.boolean().optional().meta({ description: '插件是否可用（服务侧解析成功）' }),
+  engines: PluginEnginesSchema.optional().meta({ description: '插件声明的运行环境版本要求' }),
+  compatible: z.boolean().optional().meta({
+    description: '当前插件版本是否兼容当前 fastgpt-plugin 服务版本'
+  })
 });
 export type AdminModerationPluginItemType = z.infer<typeof AdminModerationPluginItemSchema>;
 

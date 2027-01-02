@@ -184,6 +184,8 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
         installedVersion: tool.installedVersion,
         source: tool.source,
         registrySource: tool.registrySource,
+        engines: tool.engines,
+        compatible: tool.compatible,
         isDebug: isDebugToolSource(tool.source),
         installed: tool.teamInstallStatus === 'installed',
         teamInstallStatus: tool.teamInstallStatus
@@ -515,6 +517,13 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
             );
           }}
           mode="team"
+          onGoToMarketplace={
+            canManageTeamPlugins &&
+            isTeamPluginSource(selectedTool.source) &&
+            !feConfigs?.disableMarketplace
+              ? () => router.push('/dashboard/tool/marketplace')
+              : undefined
+          }
         />
       )}
 

@@ -4,7 +4,10 @@ import {
   getRetainedToolDetail
 } from '../../../../thirdProvider/fastgptPlugin/lifecycle';
 import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { translateApiMessageWithParams } from '../../../../common/i18n/request';
 import {
   jsonSchema2SecretInput,
   nodeInputs2JsonSchema,
@@ -31,6 +34,10 @@ import {
   type ToolDetailType as SDKToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
+import {
+  getPluginServerVersion,
+  isInstalledPluginCompatible
+} from '../../../../thirdProvider/fastgptPlugin/version';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
@@ -96,6 +103,8 @@ type SystemToolDisplayInfoType = Pick<
   | 'systemSecretStatus'
   | 'hideTags'
   | 'promoteTags'
+  | 'engines'
+  | 'compatible'
 > & {
   children?: SystemToolDisplayChildType[];
 };
@@ -322,18 +331,21 @@ export class SystemToolRepo {
     const filteredTags = tags?.filter((tag): tag is PluginTagType =>
       pluginTagList.some((item) => item.id === tag)
     );
-    const tools = await withPluginClientLocale(lang, () =>
-      includeDisabled
-        ? listRetainedTools()
-        : pluginClient.listTools({
-            op,
-            sources,
-            tags: filteredTags
-          })
-    );
+    const [tools, DBPlugins, serverVersion] = await Promise.all([
+      withPluginClientLocale(lang, () =>
+        includeDisabled
+          ? listRetainedTools()
+          : pluginClient.listTools({
+              op,
+              sources,
+              tags: filteredTags
+            })
+      ),
+      this.getAllSystemToolRecords(),
+      getPluginServerVersion()
+    ]);
 
     // 2. 加载数据库中的插件配置，将所有插件 normalize
-    const DBPlugins = await this.getAllSystemToolRecords();
     const DBPluginsMap = new Map(DBPlugins.map((plugin) => [plugin.pluginId, plugin]));
 
     const formattedTools = tools.map((tool) => {
@@ -346,6 +358,10 @@ export class SystemToolRepo {
 
       return {
         ...item,
+        compatible: isInstalledPluginCompatible({
+          engines: item.engines,
+          serverVersion
+        }),
         status: getVisiblePluginStatus({
           status:
             'installationStatus' in tool && tool.installationStatus === 'disabled'
@@ -457,16 +473,19 @@ export class SystemToolRepo {
 
     // System tool
     const pluginSource = getPluginClientSource({ idSource, runtimeSource: toolSource });
-    const tool: SDKToolDetailType = await withPluginClientLocale(lang, () =>
-      includeDisabled
-        ? getRetainedToolDetail(parentPluginId, version)
-        : pluginClient.getTool({
-            pluginId: parentPluginId,
-            version,
-            source: pluginSource,
-            ...(fallbackLatestVersion ? { fallbackLatestVersion: true } : {})
-          })
-    );
+    const [tool, serverVersion]: [SDKToolDetailType, string | undefined] = await Promise.all([
+      withPluginClientLocale(lang, () =>
+        includeDisabled
+          ? getRetainedToolDetail(parentPluginId, version)
+          : pluginClient.getTool({
+              pluginId: parentPluginId,
+              version,
+              source: pluginSource,
+              ...(fallbackLatestVersion ? { fallbackLatestVersion: true } : {})
+            })
+      ),
+      getPluginServerVersion()
+    ]);
 
     const getToolParent = tool.isToolset && !getChildToolDetail;
 
@@ -579,6 +598,11 @@ export class SystemToolRepo {
       isLatestVersion: tool.isLatestVersion,
       ...(inputSchema !== undefined ? { inputSchema } : {}),
       ...(outputSchema !== undefined ? { outputSchema } : {}),
+      ...(tool.engines !== undefined ? { engines: tool.engines } : {}),
+      compatible: isInstalledPluginCompatible({
+        engines: tool.engines,
+        serverVersion
+      }),
       permissions: tool.permission
     };
 
@@ -636,11 +660,14 @@ export class SystemToolRepo {
     }
 
     const pluginSource = getPluginClientSource({ idSource, runtimeSource: source });
-    const tools = await withPluginClientLocale(lang, () =>
-      pluginClient.listTools({
-        sources: [pluginSource]
-      })
-    );
+    const [tools, serverVersion] = await Promise.all([
+      withPluginClientLocale(lang, () =>
+        pluginClient.listTools({
+          sources: [pluginSource]
+        })
+      ),
+      getPluginServerVersion()
+    ]);
     const tool = tools.find((item) => item.pluginId === parentPluginId);
     if (!tool) return Promise.reject(PluginErrEnum.unExist);
 
@@ -666,6 +693,10 @@ export class SystemToolRepo {
     parent.status = getVisiblePluginStatus({
       status: parent.status,
       source: isIsolatedSource ? source : undefined
+    });
+    parent.compatible = isInstalledPluginCompatible({
+      engines: parent.engines,
+      serverVersion
     });
     const listChildIconMap = getChildIconMap(tool.children);
 
@@ -824,12 +855,34 @@ export class SystemToolRepo {
     await assertSystemToolRunnable({ tool: parentDbTool, source: pluginSource });
 
     if (isIsolatedSource || !dbTool?.customConfig?.associatedPluginId) {
-      const tool = await pluginClient.getTool({
-        pluginId: parentPluginId,
-        version,
-        source: pluginSource,
-        fallbackLatestVersion: true
-      });
+      const [tool, serverVersion] = await Promise.all([
+        pluginClient.getTool({
+          pluginId: parentPluginId,
+          version,
+          source: pluginSource,
+          fallbackLatestVersion: true
+        }),
+        getPluginServerVersion()
+      ]);
+
+      if (!isInstalledPluginCompatible({ engines: tool.engines, serverVersion })) {
+        const requiredRange = tool.engines?.pluginServer?.trim() || '*';
+        const currentVersion = serverVersion ?? 'unknown';
+        const displayKey = i18nT('app:toolkit_plugin_version_too_low_detail');
+        const translated = translateApiMessageWithParams({
+          message: displayKey,
+          params: {
+            requiredRange,
+            currentVersion
+          }
+        });
+        return Promise.reject(
+          new UserError(
+            `Plugin version is too low, please upgrade (requires fastgpt-plugin ${requiredRange}, current ${currentVersion})`,
+            translated !== displayKey ? translated : undefined
+          )
+        );
+      }
 
       return {
         id: pluginId,

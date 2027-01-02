@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
@@ -8,6 +9,12 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
+import type {
+  FlowNodeTemplateType,
+  StoreNodeItemType
+} from '@fastgpt/global/core/workflow/type/node';
+import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { useToolNodeList } from '@fastgpt/service/core/workflow/dispatch/ai/toolcall/hooks/useToolNodeList';
 
 const createToolNode = (overrides: Record<string, any> = {}) =>
@@ -309,5 +316,93 @@ describe('useToolNodeList', () => {
     });
 
     expect(result[0].jsonSchema).toBe(jsonSchema);
+  });
+
+  it('filters runtime tool nodes carrying incompatible markers without type assertions', () => {
+    const createSelectedToolEdge = (target: string): RuntimeEdgeItemType => ({
+      source: 'toolcall',
+      sourceHandle: NodeOutputKeyEnum.selectedTools,
+      target,
+      targetHandle: NodeOutputKeyEnum.selectedTools,
+      status: 'waiting'
+    });
+    const createTypedToolNode = (
+      overrides: Partial<RuntimeNodeItemType> &
+        Partial<Pick<FlowNodeTemplateType, 'compatible' | 'pluginData'>> & {
+          nodeId: string;
+        }
+    ): RuntimeNodeItemType & Partial<Pick<FlowNodeTemplateType, 'compatible' | 'pluginData'>> => ({
+      name: 'Search',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      avatar: 'tool-avatar',
+      intro: 'Search intro',
+      inputs: [],
+      outputs: [],
+      ...overrides
+    });
+
+    const result = useToolNodeList({
+      nodeId: 'toolcall',
+      runtimeEdges: [
+        createSelectedToolEdge('incompatible_top'),
+        createSelectedToolEdge('incompatible_nested'),
+        createSelectedToolEdge('compatible_tool')
+      ],
+      runtimeNodes: [
+        createTypedToolNode({
+          nodeId: 'incompatible_top',
+          compatible: false
+        }),
+        createTypedToolNode({
+          nodeId: 'incompatible_nested',
+          pluginData: { compatible: false }
+        }),
+        createTypedToolNode({
+          nodeId: 'compatible_tool',
+          compatible: true
+        })
+      ]
+    });
+
+    expect(result.map((tool) => tool.nodeId)).toEqual(['compatible_tool']);
+  });
+
+  it('keeps projected store tool nodes because storeNodes2RuntimeNodes does not persist ephemeral compatibility state', () => {
+    const storeNodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'projected_tool',
+        name: 'Projected System Tool',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        avatar: 'tool-avatar',
+        intro: 'System tool projected from persisted workflow',
+        pluginId: 'systemTool-future',
+        toolConfig: {
+          systemTool: {
+            toolId: 'future'
+          }
+        },
+        inputs: [],
+        outputs: []
+      }
+    ];
+    const runtimeEdges: RuntimeEdgeItemType[] = [
+      {
+        source: 'toolcall',
+        sourceHandle: NodeOutputKeyEnum.selectedTools,
+        target: 'projected_tool',
+        targetHandle: NodeOutputKeyEnum.selectedTools,
+        status: 'waiting'
+      }
+    ];
+
+    const runtimeNodes = storeNodes2RuntimeNodes(storeNodes, []);
+    const result = useToolNodeList({
+      nodeId: 'toolcall',
+      runtimeEdges,
+      runtimeNodes
+    });
+
+    // 真实持久化节点投影不携带易过期的 compatible 字段，运行清单保留节点，由执行前 getSystemToolRuntime 负责版本拦截。
+    expect(result.map((tool) => tool.nodeId)).toEqual(['projected_tool']);
   });
 });

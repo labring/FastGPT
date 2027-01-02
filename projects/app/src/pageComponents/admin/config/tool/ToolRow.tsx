@@ -28,6 +28,7 @@ const ToolRow = ({
   const { t, i18n } = useSafeTranslation();
   const { draggableItemProps, dragHandleProps } = getDraggableItemProps(provided, snapshot);
   const secretStatusDisplay = getSystemToolSecretStatusDisplay(tool.systemSecretStatus);
+  const isIncompatible = tool.compatible === false;
 
   return (
     <Tr
@@ -112,22 +113,26 @@ const ToolRow = ({
         <Box
           as={'span'}
           color={
-            tool.status === PluginStatusEnum.Offline
-              ? 'red.600'
-              : tool.status === PluginStatusEnum.SoonOffline
-                ? 'yellow.500'
-                : tool.status === PluginStatusEnum.Hidden
-                  ? 'myGray.500'
-                  : 'myGray.600'
+            isIncompatible
+              ? 'yellow.600'
+              : tool.status === PluginStatusEnum.Offline
+                ? 'red.600'
+                : tool.status === PluginStatusEnum.SoonOffline
+                  ? 'yellow.500'
+                  : tool.status === PluginStatusEnum.Hidden
+                    ? 'myGray.500'
+                    : 'myGray.600'
           }
         >
-          {tool.status === PluginStatusEnum.Offline
-            ? t('common:error.tool_not_exist')
-            : tool.status === PluginStatusEnum.SoonOffline
-              ? t('app:toolkit_status_soon_offline')
-              : tool.status === PluginStatusEnum.Hidden
-                ? t('app:toolkit_status_hidden')
-                : t('app:toolkit_status_normal')}
+          {isIncompatible
+            ? t('app:toolkit_no_available_version')
+            : tool.status === PluginStatusEnum.Offline
+              ? t('common:error.tool_not_exist')
+              : tool.status === PluginStatusEnum.SoonOffline
+                ? t('app:toolkit_status_soon_offline')
+                : tool.status === PluginStatusEnum.Hidden
+                  ? t('app:toolkit_status_hidden')
+                  : t('app:toolkit_status_normal')}
         </Box>
       </Td>
       <Td px={0}>

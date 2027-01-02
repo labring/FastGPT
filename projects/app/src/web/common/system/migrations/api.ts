@@ -1,10 +1,13 @@
 import {
+  SystemMigrationPluginCategoryStatusSchema,
   SystemMigrationStatusSchema,
   type GetSystemMigrationFailedRecordsQuery,
   type RetrySystemMigrationBody,
   type StartSystemMigrationBody,
   type SystemMigrationFailedRecordsResponse,
-  type SystemMigrationListResponse
+  type SystemMigrationListResponse,
+  type SystemMigrationPluginAvailabilityResponse,
+  type SystemMigrationPluginCategorySummary
 } from '@fastgpt/global/migration/schema';
 import { GET, POST } from '@/web/common/api/request';
 import { assertResponseObject, normalizeArrayResponse } from '@/web/common/api/readBoundary';
@@ -57,3 +60,42 @@ export const getSystemMigrationFailedRecords = ({
 /** 首次手动执行：仅入队，进度和恢复由 runner 统一管理。 */
 export const startSystemMigration = (body: StartSystemMigrationBody) =>
   POST({ url: `${systemMigrationPath}/start`, data: body });
+
+const normalizePluginCategorySummary = (
+  rawCategory: SystemMigrationPluginCategorySummary,
+  label: string
+): SystemMigrationPluginCategorySummary => {
+  const category = assertResponseObject(rawCategory, label);
+  const status = SystemMigrationPluginCategoryStatusSchema.optional().parse(category.status);
+  return {
+    ...category,
+    ...(status !== undefined ? { status } : {})
+  };
+};
+
+/** 获取版本升级页的插件分类可用性与 Marketplace 连通汇总，并在读边界归一化跨版本分类状态枚举。 */
+export const getSystemMigrationPluginAvailability =
+  async (): Promise<SystemMigrationPluginAvailabilityResponse> => {
+    const response = assertResponseObject(
+      await GET<SystemMigrationPluginAvailabilityResponse>({
+        url: `${systemMigrationPath}/pluginAvailability`
+      }),
+      'system migration plugin availability'
+    );
+
+    return {
+      ...response,
+      systemTools: normalizePluginCategorySummary(
+        response.systemTools,
+        'systemTools plugin availability'
+      ),
+      teamTools: normalizePluginCategorySummary(
+        response.teamTools,
+        'teamTools plugin availability'
+      ),
+      moderation: normalizePluginCategorySummary(
+        response.moderation,
+        'moderation plugin availability'
+      )
+    };
+  };

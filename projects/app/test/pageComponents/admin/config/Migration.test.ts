@@ -13,11 +13,17 @@ import zhMigration from '@fastgpt/web/i18n/zh-CN/system_migration.json';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type {
   SystemMigrationListResponse,
+  SystemMigrationPluginAvailabilityResponse,
   SystemMigrationProgressListItem
 } from '@fastgpt/global/migration/schema';
 
 const mocks = vi.hoisted(() => ({
   data: undefined as SystemMigrationListResponse | undefined,
+  availability: undefined as SystemMigrationPluginAvailabilityResponse | undefined,
+  availabilityLoading: false,
+  availabilityError: false,
+  availabilityRefetch: vi.fn(),
+  routerPush: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   confirm: vi.fn(),
@@ -25,10 +31,25 @@ const mocks = vi.hoisted(() => ({
 }));
 const i18n = createInstance();
 
+vi.mock('next/router', () => ({
+  useRouter: () => ({
+    push: mocks.routerPush
+  })
+}));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (queryKey: unknown, queryFn?: () => Promise<SystemMigrationListResponse>) => {
-    if (Array.isArray(queryKey) && queryKey[0] === 'systemMigrationList' && queryFn) {
-      mocks.queryFn = queryFn;
+  useQuery: (queryKey: unknown, queryFn?: () => Promise<unknown>) => {
+    const key = Array.isArray(queryKey) ? queryKey[0] : undefined;
+    if (key === 'systemMigrationPluginAvailability') {
+      return {
+        data: mocks.availability,
+        isLoading: mocks.availabilityLoading,
+        isFetching: false,
+        isError: mocks.availabilityError,
+        refetch: mocks.availabilityRefetch
+      };
+    }
+    if (key === 'systemMigrationList' && queryFn) {
+      mocks.queryFn = queryFn as () => Promise<SystemMigrationListResponse>;
     }
     return { data: mocks.data, isFetching: false, isError: false, refetch: vi.fn() };
   }
@@ -87,6 +108,9 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.data = undefined;
+  mocks.availability = undefined;
+  mocks.availabilityLoading = false;
+  mocks.availabilityError = false;
   mocks.queryFn = undefined;
 });
 afterAll(() => vi.unstubAllGlobals());
@@ -507,6 +531,286 @@ describe('storage reconciliation confirmation', () => {
       root.unmount();
       dom.window.close();
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('plugin availability section', () => {
+  const renderInteractive = () => {
+    mocks.data = {
+      serverTime: new Date(),
+      migrations: []
+    };
+    const dom = new JSDOM('<!doctype html><html><body><main></main></body></html>', {
+      pretendToBeVisual: true,
+      url: 'http://localhost'
+    });
+    vi.stubGlobal('requestAnimationFrame', dom.window.requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('Element', dom.window.Element);
+    vi.stubGlobal('React', React);
+    const root = createRoot(dom.window.document.querySelector('main')!);
+    flushSync(() =>
+      root.render(
+        React.createElement(ChakraProvider, { theme }, React.createElement(SystemMigrationsPage))
+      )
+    );
+    return {
+      dom,
+      cleanup: () => {
+        root.unmount();
+        dom.window.close();
+        vi.unstubAllGlobals();
+      }
+    };
+  };
+
+  it('renders online availability summary and routes update buttons to each category marketplace', () => {
+    mocks.availability = {
+      serverVersion: '1.3.2',
+      marketplaceConnected: true,
+      systemTools: {
+        total: 2,
+        available: 1,
+        incompatible: 1,
+        updatable: 1,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: true
+      },
+      teamTools: {
+        total: 3,
+        available: 2,
+        incompatible: 1,
+        updatable: 1,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: true
+      },
+      moderation: {
+        total: 1,
+        available: 0,
+        incompatible: 1,
+        updatable: 1,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: true
+      }
+    };
+
+    const { dom, cleanup } = renderInteractive();
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      expect(text).toContain('fastgpt-plugin v1.3.2');
+      expect(text).toContain(zhMigration.plugin_marketplace_online);
+
+      const updateButtons = Array.from(dom.window.document.querySelectorAll('button')).filter(
+        (btn) => btn.textContent === zhMigration.plugin_go_update
+      );
+      expect(updateButtons).toHaveLength(3);
+      updateButtons.forEach((btn) => btn.click());
+      expect(mocks.routerPush.mock.calls.map((args) => args[0])).toEqual([
+        '/config/tool/marketplace',
+        '/dashboard/tool/marketplace',
+        '/config/tool/marketplace?type=moderation'
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('renders offline banner and routes to management pages when marketplace is disconnected', () => {
+    mocks.availability = {
+      serverVersion: '1.3.2',
+      marketplaceConnected: false,
+      systemTools: {
+        total: 1,
+        available: 0,
+        incompatible: 1,
+        updatable: 0,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: false
+      },
+      teamTools: {
+        total: 1,
+        available: 1,
+        incompatible: 0,
+        updatable: 0,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: false
+      },
+      moderation: {
+        total: 1,
+        available: 0,
+        incompatible: 1,
+        updatable: 0,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: false
+      }
+    };
+
+    const { dom, cleanup } = renderInteractive();
+    try {
+      const text = dom.window.document.body.textContent ?? '';
+      expect(text).toContain(zhMigration.plugin_offline_handle_tip);
+      const offlineButtons = Array.from(dom.window.document.querySelectorAll('button')).filter(
+        (btn) => btn.textContent === zhMigration.plugin_go_handle_offline
+      );
+      expect(offlineButtons).toHaveLength(3);
+      offlineButtons.forEach((btn) => btn.click());
+      expect(mocks.routerPush.mock.calls.map((args) => args[0])).toEqual([
+        '/admin/resources/tool',
+        '/dashboard/systemTool',
+        '/admin/moderation/policy'
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('keeps the availability section visible with retry on endpoint 500 or per-category failure/unknown states', () => {
+    mocks.availability = undefined;
+    mocks.availabilityError = true;
+    const errRender = renderInteractive();
+    try {
+      const text = errRender.dom.window.document.body.textContent ?? '';
+      expect(text).toContain(zhMigration.plugin_availability_title);
+      expect(text).toContain(zhMigration.plugin_availability_load_failed);
+      const retryBtn = Array.from(errRender.dom.window.document.querySelectorAll('button')).find(
+        (btn) => btn.textContent === zhMigration.plugin_retry_check
+      );
+      expect(retryBtn).toBeTruthy();
+      retryBtn!.click();
+      expect(mocks.availabilityRefetch).toHaveBeenCalledTimes(1);
+    } finally {
+      errRender.cleanup();
+    }
+
+    mocks.availabilityError = false;
+    mocks.availability = {
+      serverVersion: '1.3.2',
+      marketplaceConnected: false,
+      systemTools: {
+        total: 0,
+        available: 0,
+        incompatible: 0,
+        updatable: 0,
+        unknown: 0,
+        status: 'error',
+        marketplaceConnected: true
+      },
+      teamTools: {
+        total: 51,
+        available: 50,
+        incompatible: 0,
+        updatable: 0,
+        unknown: 1,
+        status: 'partial',
+        marketplaceConnected: true
+      },
+      moderation: {
+        total: 1,
+        available: 1,
+        incompatible: 0,
+        updatable: 0,
+        unknown: 0,
+        status: 'ok',
+        marketplaceConnected: false
+      }
+    };
+    const partialRender = renderInteractive();
+    try {
+      const text = partialRender.dom.window.document.body.textContent ?? '';
+      expect(text).toContain(zhMigration.plugin_status_unknown);
+      expect(text).toContain('1 个状态未知');
+      expect(text).toContain(zhMigration.plugin_category_load_failed_tip);
+      // 仅 moderation 正常，系统工具失败与团队工具部分未知均不得显示「全部可用」
+      expect(text).not.toContain('全部可用（50 / 51）');
+      expect(text).not.toContain('全部可用（0 / 0）');
+      expect(text).toContain('全部可用（1 / 1）');
+    } finally {
+      partialRender.cleanup();
+    }
+  });
+
+  it('replaces stale all-available summary with unknown/retry on refresh failure and recovers on next success', () => {
+    const allOkSummary = {
+      total: 3,
+      available: 3,
+      incompatible: 0,
+      updatable: 0,
+      unknown: 0,
+      status: 'ok' as const,
+      marketplaceConnected: true
+    };
+    const degradedSummary = {
+      total: 3,
+      available: 2,
+      incompatible: 1,
+      updatable: 1,
+      unknown: 0,
+      status: 'ok' as const,
+      marketplaceConnected: true
+    };
+
+    // 1. 首次成功：三类全部可用 3/3
+    mocks.availability = {
+      serverVersion: '1.3.2',
+      marketplaceConnected: true,
+      systemTools: allOkSummary,
+      teamTools: allOkSummary,
+      moderation: allOkSummary
+    };
+    mocks.availabilityError = false;
+    const initialRender = renderInteractive();
+    try {
+      const text = initialRender.dom.window.document.body.textContent ?? '';
+      expect(text).toContain('全部可用（3 / 3）');
+      expect(text).not.toContain(zhMigration.plugin_availability_load_failed);
+    } finally {
+      initialRender.cleanup();
+    }
+
+    // 2. 刷新失败（React Query 保留上次缓存 data 且 isError=true）：必须优先展示未知态与重新检查，绝不继续误报全绿 3/3
+    mocks.availabilityError = true;
+    const staleErrorRender = renderInteractive();
+    try {
+      const text = staleErrorRender.dom.window.document.body.textContent ?? '';
+      expect(text).toContain(zhMigration.plugin_status_unknown);
+      expect(text).toContain(zhMigration.plugin_availability_load_failed);
+      expect(text).not.toContain('全部可用（3 / 3）');
+      const retryBtn = Array.from(
+        staleErrorRender.dom.window.document.querySelectorAll('button')
+      ).find((btn) => btn.textContent === zhMigration.plugin_retry_check);
+      expect(retryBtn).toBeTruthy();
+      retryBtn!.click();
+      expect(mocks.availabilityRefetch).toHaveBeenCalled();
+    } finally {
+      staleErrorRender.cleanup();
+    }
+
+    // 3. 再次成功：恢复展示最新不可用统计
+    mocks.availabilityError = false;
+    mocks.availability = {
+      serverVersion: '1.3.2',
+      marketplaceConnected: true,
+      systemTools: degradedSummary,
+      teamTools: allOkSummary,
+      moderation: allOkSummary
+    };
+    const recoveredRender = renderInteractive();
+    try {
+      const text = recoveredRender.dom.window.document.body.textContent ?? '';
+      expect(text).toContain('1 个不可用');
+      expect(text).not.toContain(zhMigration.plugin_availability_load_failed);
+    } finally {
+      recoveredRender.cleanup();
     }
   });
 });

@@ -11,7 +11,11 @@ type ModerationOverrideRunner = (params: {
   args: readonly unknown[];
 }) => unknown;
 
-const activeModerationOverrides = new Map<PropertyKey, ModerationOverrideRunner>();
+const MISSING_MODERATION_METHOD = Symbol('MISSING_MODERATION_METHOD');
+
+type ModerationOverrideEntry = ModerationOverrideRunner | typeof MISSING_MODERATION_METHOD;
+
+const activeModerationOverrides = new Map<PropertyKey, ModerationOverrideEntry>();
 
 export type SystemModerationPluginStoredDoc = {
   _id?: Types.ObjectId | string;
@@ -106,11 +110,13 @@ export const createIsolatedSystemModerationPluginStubRepo =
     return {
       findByPluginAndSource: unmocked('findByPluginAndSource'),
       listAll: unmocked('listAll'),
+      findEnableTargetByPluginId: unmocked('findEnableTargetByPluginId'),
       findEnabled: unmocked('findEnabled'),
       upsertConfig: unmocked('upsertConfig'),
       disableOthers: unmocked('disableOthers'),
       disableAll: unmocked('disableAll'),
       enableSingle: unmocked('enableSingle'),
+      enableSingleIfMatchTarget: unmocked('enableSingleIfMatchTarget'),
       softDelete: unmocked('softDelete'),
       restoreDeleted: unmocked('restoreDeleted')
     };
@@ -124,6 +130,9 @@ export const wrapSystemModerationPluginRepoProxy = <TRepo extends object>(
   new Proxy(targetRepo, {
     get(target, prop, receiver) {
       const overrideRunner = activeModerationOverrides.get(prop);
+      if (overrideRunner === MISSING_MODERATION_METHOD) {
+        return undefined;
+      }
       if (overrideRunner !== undefined) {
         const rawMember = Reflect.get(target, prop, receiver);
         return (...args: unknown[]) => overrideRunner({ target, rawMember, args });
@@ -164,6 +173,41 @@ export const createSystemModerationPluginContainerMock = (
   };
 };
 
+type SystemModerationRepoMethod<K extends keyof SystemModerationPluginRepository> = NonNullable<
+  SystemModerationPluginRepository[K]
+>;
+
+type OptionalSystemModerationRepoMethodKey = {
+  [P in keyof SystemModerationPluginRepository]-?: undefined extends SystemModerationPluginRepository[P]
+    ? P
+    : never;
+}[keyof SystemModerationPluginRepository];
+
+/** 在单次作用域内隐藏 `SystemModerationPluginRepository` 某个可选方法（模拟未适配方言）并自动恢复。 */
+export const withSystemModerationPluginRepoMissingMethod = async <
+  K extends OptionalSystemModerationRepoMethodKey,
+  R
+>({
+  method,
+  run
+}: {
+  method: K;
+  run: () => Promise<R> | R;
+}): Promise<R> => {
+  const previous = activeModerationOverrides.get(method);
+  activeModerationOverrides.set(method, MISSING_MODERATION_METHOD);
+
+  try {
+    return await run();
+  } finally {
+    if (previous !== undefined) {
+      activeModerationOverrides.set(method, previous);
+    } else {
+      activeModerationOverrides.delete(method);
+    }
+  }
+};
+
 /** 在单次作用域内覆写 `SystemModerationPluginRepository` 指定方法并自动恢复。 */
 export const withSystemModerationPluginRepoOverride = async <
   K extends keyof SystemModerationPluginRepository,
@@ -175,18 +219,18 @@ export const withSystemModerationPluginRepoOverride = async <
 }: {
   method: K;
   override: (
-    params: Parameters<SystemModerationPluginRepository[K]>[0],
+    params: Parameters<SystemModerationRepoMethod<K>>[0],
     original: (
-      params: Parameters<SystemModerationPluginRepository[K]>[0]
-    ) => ReturnType<SystemModerationPluginRepository[K]>
-  ) => ReturnType<SystemModerationPluginRepository[K]>;
+      params: Parameters<SystemModerationRepoMethod<K>>[0]
+    ) => ReturnType<SystemModerationRepoMethod<K>>
+  ) => ReturnType<SystemModerationRepoMethod<K>>;
   run: () => Promise<R> | R;
 }): Promise<R> => {
   const previous = activeModerationOverrides.get(method);
   activeModerationOverrides.set(method, ({ target, rawMember, args }) => {
     const original = (
-      callParams?: Parameters<SystemModerationPluginRepository[K]>[0]
-    ): ReturnType<SystemModerationPluginRepository[K]> => {
+      callParams?: Parameters<SystemModerationRepoMethod<K>>[0]
+    ): ReturnType<SystemModerationRepoMethod<K>> => {
       if (typeof rawMember !== 'function') {
         throw new TypeError(`SystemModerationPluginRepository.${String(method)} is not a function`);
       }

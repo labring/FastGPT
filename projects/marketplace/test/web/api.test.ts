@@ -28,10 +28,18 @@ const tool = {
 };
 const detail = { tools: [], downloadCount: 1, downloadUrl: tool.downloadUrl };
 
-const mockJsonResponse = (data: unknown) => ({
-  ok: true,
-  status: 200,
-  json: vi.fn().mockResolvedValue({ code: 200, data })
+const mockJsonResponse = (
+  data: unknown,
+  {
+    ok = true,
+    status = 200,
+    code = 200,
+    message
+  }: { ok?: boolean; status?: number; code?: number; message?: string } = {}
+) => ({
+  ok,
+  status,
+  json: vi.fn().mockResolvedValue(message ? { code, message } : { code, data })
 });
 
 describe('marketplace web api', () => {
@@ -60,7 +68,10 @@ describe('marketplace web api', () => {
         searchKey: 'weather',
         tags: ['tools']
       }),
-      headers: { 'Content-Type': 'application/json' }
+      headers: {
+        'Content-Type': 'application/json',
+        'x-fastgpt-plugin-version': '*'
+      }
     });
   });
 
@@ -142,7 +153,7 @@ describe('marketplace web api', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       'api/tool/detail?toolId=tool%2Fset+child&version=1.2.3-beta',
-      { method: 'GET' }
+      { method: 'GET', headers: { 'x-fastgpt-plugin-version': '*' } }
     );
   });
 
@@ -151,16 +162,22 @@ describe('marketplace web api', () => {
 
     await getMarketplaceToolDetail({ toolId: 'tool-a' });
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/detail?toolId=tool-a', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/detail?toolId=tool-a', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches versions with optional toolId', async () => {
-    const versions = [{ toolId: 'tool-a', version: '2.0.0', etag: 'etag-2' }];
+    const versions = [{ toolId: 'tool-a', version: '2.0.0', etag: 'etag-2', type: 'tool' as const }];
     fetchMock.mockResolvedValueOnce(mockJsonResponse(versions));
 
-    await expect(getMarketplaceToolVersions('tool-a')).resolves.toEqual(versions);
+    await expect(getMarketplaceToolVersions({ toolId: 'tool-a' })).resolves.toEqual(versions);
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions?toolId=tool-a', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions?toolId=tool-a', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches all versions when toolId is not provided', async () => {
@@ -168,7 +185,10 @@ describe('marketplace web api', () => {
 
     await getMarketplaceToolVersions();
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/versions', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
   });
 
   it('fetches download URL for the selected version', async () => {
@@ -179,8 +199,64 @@ describe('marketplace web api', () => {
     );
 
     expect(fetchMock).toHaveBeenCalledWith('api/tool/getDownloadUrl?toolId=tool-a&version=1.0.1', {
-      method: 'GET'
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
     });
+  });
+
+  it('forwards custom x-fastgpt-plugin-version header when offline server version is selected', async () => {
+    fetchMock
+      .mockResolvedValueOnce(mockJsonResponse({ list: [], total: 0 }))
+      .mockResolvedValueOnce(mockJsonResponse(detail))
+      .mockResolvedValueOnce(mockJsonResponse([]))
+      .mockResolvedValueOnce(mockJsonResponse('https://cdn.example.com/pkg-1.1.0.pkg'));
+
+    await getMarketplaceTools({ pageNum: 1, pageSize: 20 }, { pluginVersion: '1.3.2' });
+    await getMarketplaceToolDetail({
+      toolId: 'dify',
+      type: 'externalDataset',
+      pluginVersion: '1.3.2'
+    });
+    await getMarketplaceToolVersions({
+      toolId: 'dify',
+      type: 'externalDataset',
+      pluginVersion: '1.3.2'
+    });
+    await getDownloadURL({
+      toolId: 'dify',
+      version: '1.1.0',
+      type: 'externalDataset',
+      pluginVersion: '1.3.2'
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'api/tool/list', {
+      method: 'POST',
+      body: JSON.stringify({ pageNum: 1, pageSize: 20 }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-fastgpt-plugin-version': '1.3.2'
+      }
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'api/tool/detail?toolId=dify&type=externalDataset', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '1.3.2' }
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'api/tool/versions?toolId=dify&type=externalDataset',
+      {
+        method: 'GET',
+        headers: { 'x-fastgpt-plugin-version': '1.3.2' }
+      }
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      'api/tool/getDownloadUrl?toolId=dify&version=1.1.0&type=externalDataset',
+      {
+        method: 'GET',
+        headers: { 'x-fastgpt-plugin-version': '1.3.2' }
+      }
+    );
   });
 
   it('fetches system tags', async () => {
@@ -189,6 +265,29 @@ describe('marketplace web api', () => {
 
     await expect(getToolTags()).resolves.toEqual(tags);
 
-    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', { method: 'GET' });
+    expect(fetchMock).toHaveBeenCalledWith('api/tool/tags', {
+      method: 'GET',
+      headers: { 'x-fastgpt-plugin-version': '*' }
+    });
+  });
+
+  it('rejects error responses and malformed payloads instead of returning undefined', async () => {
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse(undefined, { ok: false, status: 400, code: 400, message: 'Bad request' })
+    );
+    await expect(getMarketplaceTools({ pageNum: 1, pageSize: 10 })).rejects.toThrow(
+      'Marketplace request failed (400)'
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse(undefined, { ok: true, status: 200, code: 500, message: 'Server error' })
+    );
+    await expect(getMarketplaceToolVersions({ toolId: 'tool-a' })).rejects.toThrow();
+
+    fetchMock.mockResolvedValueOnce(mockJsonResponse({ list: 'not-an-array' }));
+    await expect(getMarketplaceTools({ pageNum: 1, pageSize: 10 })).rejects.toThrow();
+
+    fetchMock.mockResolvedValueOnce(mockJsonResponse(undefined));
+    await expect(getMarketplaceTools({ pageNum: 1, pageSize: 10 })).rejects.toThrow();
   });
 });

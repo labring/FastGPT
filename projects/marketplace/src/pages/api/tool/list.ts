@@ -1,3 +1,4 @@
+import { resolveMarketplaceClientCompatibility } from '@/service/plugin/compatibility';
 import { getToolList } from '@/service/tool/data';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -36,8 +37,9 @@ async function handler(
   });
   const { pageSize, offset } = normalizePagination(body);
   const { searchKey, tags, source, type = 'tool' } = body;
+  const client = resolveMarketplaceClientCompatibility(req);
 
-  const data = await getToolList({ type });
+  const data = await getToolList({ type, client });
   const filteredData = data.filter((item) => {
     if (item.parentId) {
       return false;

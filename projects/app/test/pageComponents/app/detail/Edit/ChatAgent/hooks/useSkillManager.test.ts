@@ -7,12 +7,13 @@ import { AGENT_SANDBOX_TOOLSET_ID } from '@fastgpt/global/core/ai/sandbox/tools'
 import { SubAppIds } from '@fastgpt/global/core/workflow/node/agent/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
+import type { NodeTemplateListItemType } from '@fastgpt/global/core/workflow/type/node';
 
 const mocks = vi.hoisted(() => ({
   feConfigs: { show_agent_sandbox: false } as Record<string, any>,
   teamPlanStatus: undefined as Record<string, any> | undefined,
   systemToolsData: [] as any[],
-  getAppToolTemplates: vi.fn(async () => []),
+  getAppToolTemplates: vi.fn<() => Promise<NodeTemplateListItemType[]>>(async () => []),
   getNewToolPreviewNode: vi.fn(),
   getTeamAppTemplatesV2: vi.fn(async () => ({ list: [] as unknown[], total: 0 })),
   getSkillListV2: vi.fn(async () => ({
@@ -528,6 +529,91 @@ describe('useSkillManager sandbox & skill visibility', () => {
 
     expect(await myToolsMenu?.onClick?.('unknown-app-1')).toBeUndefined();
     expect(mocks.getNewToolPreviewNode).not.toHaveBeenCalled();
+    expect(onUpdateOrAddTool).not.toHaveBeenCalled();
+  });
+
+  it('disables incompatible tools and toolsets in the @ picker and blocks adding them via onClick', async () => {
+    mocks.getAppToolTemplates.mockResolvedValue([
+      {
+        id: 'systemTool-compatible',
+        name: 'Compatible Tool',
+        intro: 'ok',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        isFolder: false,
+        compatible: true
+      },
+      {
+        id: 'systemTool-incompatible',
+        name: 'Incompatible Tool',
+        intro: 'needs newer server',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        isFolder: false,
+        compatible: false
+      },
+      {
+        id: 'systemTool-incompatible-set',
+        name: 'Incompatible Toolset',
+        intro: 'needs newer server',
+        avatar: '',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        isFolder: true,
+        compatible: false
+      }
+    ]);
+    mocks.getNewToolPreviewNode.mockResolvedValueOnce({
+      id: 'systemTool-incompatible',
+      pluginId: 'systemTool-incompatible',
+      name: 'Incompatible Tool',
+      intro: 'needs newer server',
+      avatar: '',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      inputs: [],
+      outputs: [],
+      compatible: false
+    });
+
+    const onUpdateOrAddTool = vi.fn();
+    const manager = useSkillManager({
+      selectedTools: [],
+      selectedAgentSkills: [],
+      onUpdateOrAddTool,
+      onAddAgentSkill: vi.fn(() => true),
+      onEnableSandbox: vi.fn(),
+      canUploadFile: true,
+      hasSelectedDataset: true,
+      useAgentSandbox: true
+    });
+
+    const systemToolMenu = await manager.skillOption.onSelect?.('systemTool');
+    const folderPage = await systemToolMenu?.onFolderLoad?.('root-folder', undefined, {
+      offset: 0,
+      pageSize: 20
+    });
+    expect(folderPage?.list).toEqual([
+      expect.objectContaining({
+        id: 'systemTool-compatible',
+        isFolder: false,
+        canClick: true
+      }),
+      expect.objectContaining({
+        id: 'systemTool-incompatible',
+        isFolder: false,
+        canClick: false
+      }),
+      expect.objectContaining({
+        id: 'systemTool-incompatible-set',
+        isFolder: false,
+        canClick: false
+      })
+    ]);
+
+    expect(await systemToolMenu?.onClick?.('systemTool-incompatible')).toBeUndefined();
+    expect(mocks.toast).toHaveBeenCalledWith({
+      title: 'app:toolkit_plugin_version_too_low',
+      status: 'warning'
+    });
     expect(onUpdateOrAddTool).not.toHaveBeenCalled();
   });
 });

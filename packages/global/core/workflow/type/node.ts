@@ -15,6 +15,7 @@ import { BoolSchema, NumSchema } from '../../../common/zod';
 import { strictEnum } from '../../../common/zod/enum';
 import { WorkflowIssueCodeSchema } from '../editor/issueCode';
 import { LanguageSchema } from '../../../common/i18n/type';
+import { PluginEnginesSchema } from '../../../sdk/fastgpt-plugin';
 
 /** 工作流节点类型写契约（历史非法或已废弃节点类型由上游 migration/legacy/structure 降级为 emptyNode 后进入）。 */
 export const FlowNodeTypeWriteSchema = strictEnum(FlowNodeTypeEnum, {
@@ -294,6 +295,12 @@ export const ToolDataSchema = z.object({
   }),
   status: PluginStatusSchema.optional().meta({
     description: '工具当前状态'
+  }),
+  engines: PluginEnginesSchema.optional().meta({
+    description: '插件声明的运行环境版本要求'
+  }),
+  compatible: z.boolean().optional().meta({
+    description: '当前插件版本是否兼容当前 fastgpt-plugin 服务版本'
   })
 });
 
@@ -349,6 +356,8 @@ export const FlowNodeTemplateTypeSchema = FlowNodeCommonTypeSchema.extend({
   id: z.string(),
   outputs: z.array(FlowNodeTemplateOutputItemTypeSchema),
   status: PluginStatusSchema.optional(),
+  engines: PluginEnginesSchema.optional(),
+  compatible: z.boolean().optional(),
 
   showSourceHandle: BoolSchema.optional(),
   showTargetHandle: BoolSchema.optional(),
@@ -427,6 +436,8 @@ export const NodeTemplateListItemTypeSchema = z.object({
   systemKeyCost: NumSchema.optional(), // 系统密钥费用，统一为数字
   hasTokenFee: BoolSchema.optional(),
   status: PluginStatusSchema.optional(),
+  engines: PluginEnginesSchema.optional(),
+  compatible: z.boolean().optional(),
   instructions: z.string().optional(), // 使用说明
   courseUrl: z.string().optional(),
   readmeUrl: z.string().optional(),

@@ -36,12 +36,10 @@ import {
   getToolRawId,
   isDebugToolSource,
   isTeamPluginSource,
-  mergeToolSetChildDescriptions,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type {
-  DeepReadonly,
   WorkflowNodeData,
   WorkflowNodeSnapshot
 } from '@fastgpt/global/core/workflow/editor/types';
@@ -74,7 +72,6 @@ import MyTag from '@fastgpt/web/components/common/Tag/index';
 import DebugToolTag from '@fastgpt/web/components/core/plugin/tool/DebugToolTag';
 import {
   getBorderColorByColorSchema,
-  getColorSchemaByFlowNodeType,
   getGradientByColorSchema
 } from '@fastgpt/web/core/workflow/utils';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
@@ -85,8 +82,6 @@ import { useBoolean, useCreation } from 'ahooks';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
-import { omit } from 'lodash-es';
-import { migrateToolInputConfig } from '@fastgpt/global/core/app/formEdit/utils';
 import { useField, useFieldActions } from '@/web/core/workflow/editor/react/useField';
 import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
@@ -108,6 +103,10 @@ import InlineEdit from './InlineEdit';
 import { useNodeHandleLayout } from './Handle/useNodeHandleLayout';
 import NodeDebugResponse from './RenderDebug/NodeDebugResponse';
 import { ReferSelector, useReference } from './RenderInput/templates/Reference';
+import {
+  buildVersionUpdateNodePatch,
+  mergeNodeTemplateWithSystemTool
+} from './nodeVersionPatch';
 
 /**
  * 节点卡片入参：只保留 renderer 交互状态与画布视图数据。
@@ -357,6 +356,7 @@ const NodeCard = (props: Props) => {
       isAppNode,
       node?.pluginData?.error,
       node?.pluginData?.status,
+      node?.pluginData?.compatible,
       node?.pluginId,
       node?.source,
       node?.metadataLocale,
@@ -370,22 +370,7 @@ const NodeCard = (props: Props) => {
       if (isAppNode) {
         const currentSystemToolTemplate = await getCurrentSystemToolTemplate(node);
 
-        return {
-          ...node,
-          ...node.pluginData,
-          ...(currentSystemToolTemplate
-            ? {
-                status: currentSystemToolTemplate.status,
-                courseUrl: currentSystemToolTemplate.courseUrl,
-                readmeUrl:
-                  node.readmeUrl ??
-                  node.pluginData?.readmeUrl ??
-                  currentSystemToolTemplate.readmeUrl,
-                userGuide: currentSystemToolTemplate.userGuide,
-                diagram: currentSystemToolTemplate.diagram
-              }
-            : {})
-        };
+        return mergeNodeTemplateWithSystemTool(node, currentSystemToolTemplate);
       } else {
         const template = moduleTemplatesFlat.find(
           (item) => item.flowNodeType === node?.flowNodeType
@@ -415,8 +400,15 @@ const NodeCard = (props: Props) => {
   }, [nodeId, nodeTemplate, patchViewData]);
 
   const toolStatus = nodeTemplate?.status ?? node?.pluginData?.status;
+  const toolCompatible =
+    nodeTemplate?.compatible === false || node?.pluginData?.compatible === false ? false : undefined;
   const showVersion = useMemo(() => {
-    if (toolStatus === PluginStatusEnum.Offline || node?.pluginData?.error) return false;
+    if (
+      toolCompatible === false ||
+      toolStatus === PluginStatusEnum.Offline ||
+      node?.pluginData?.error
+    )
+      return false;
 
     const source = node?.pluginId ? splitCombineToolId(node.pluginId).source : undefined;
     if (isDebugToolSource(node?.source)) return false;
@@ -438,7 +430,7 @@ const NodeCard = (props: Props) => {
     if (isAppNode && node?.toolConfig?.systemTool) return true;
 
     return false;
-  }, [isAppNode, node, toolStatus]);
+  }, [isAppNode, node, toolCompatible, toolStatus]);
 
   /* Node header - 重构后的版本,依赖项大幅减少 */
   const showHeader = node?.flowNodeType !== FlowNodeTypeEnum.comment;
@@ -541,7 +533,11 @@ const NodeCard = (props: Props) => {
                       rtDoms={rtDoms}
                     />
 
-                    <NodeStatusBadge status={toolStatus} error={node?.pluginData?.error} />
+                    <NodeStatusBadge
+                      status={toolStatus}
+                      compatible={toolCompatible}
+                      error={node?.pluginData?.error}
+                    />
                   </Flex>
 
                   {showIntro && (
@@ -911,42 +907,14 @@ const NodeVersion = React.memo(function NodeVersion({ node }: { node: WorkflowNo
         });
 
         if (!!template) {
-          const { metadataLocale: templateMetadataLocale, ...templateRest } = template;
-          const versionTemplate = {
-            ...templateRest,
-            ...(node.metadataLocale !== undefined ? { metadataLocale: node.metadataLocale } : {}),
-            colorSchema:
-              template.colorSchema ?? getColorSchemaByFlowNodeType(template.flowNodeType),
-            name: node.name,
-            intro: node.intro,
-            avatar: node.avatar,
-            toolConfig: mergeToolSetChildDescriptions({
-              savedToolConfig: node.toolConfig,
-              templateToolConfig: template.toolConfig,
-              savedMetadataLocale: node.metadataLocale,
-              templateMetadataLocale
-            })
-          };
-          // 切换版本 = 用新版本模板整体覆盖节点数据，保留位置、折叠与已配置的工具输入。
-          // adapter 没有整节点替换句柄，这里拼出完整 patch 走 updateNode：Runtime 会用当前
-          // Node View 覆盖 patch 里的 position/isFolded，教程地址等视图字段也不进文档。
           // 覆盖基线取派发瞬间的记录：拉模板是异步的，用渲染期快照会把期间的其他写入冲掉。
-          nodeActions?.updateNode((current) => {
-            const sourceInputMap = new Map(current.inputs.map((input) => [input.key, input]));
-            return omit(
-              {
-                ...current,
-                ...versionTemplate,
-                inputs: versionTemplate.inputs.map((input) =>
-                  migrateToolInputConfig({
-                    input,
-                    sourceInput: sourceInputMap.get(input.key) as FlowNodeInputItemType | undefined
-                  })
-                )
-              },
-              ['debugResult', 'searchedText', 'courseUrl', 'readmeUrl', 'userGuide']
-            ) as Partial<DeepReadonly<WorkflowNodeData>>;
-          });
+          nodeActions?.updateNode((current) =>
+            buildVersionUpdateNodePatch({
+              current,
+              template,
+              savedNode: node
+            })
+          );
         }
       }
     },
@@ -1252,10 +1220,22 @@ const NodeActionButtons = React.memo<{
 NodeActionButtons.displayName = 'NodeActionButtons';
 
 // 节点错误徽章组件
-const NodeStatusBadge = React.memo<{ status?: PluginStatusType; error?: string | null }>(
-  ({ status, error }) => {
-    const { t } = useSafeTranslation();
-    const errorText = getToolErrorMessage({ status, error, t });
+const NodeStatusBadge = React.memo<{
+  status?: PluginStatusType;
+  compatible?: boolean;
+  error?: string | null;
+}>(({ status, compatible, error }) => {
+  const { t } = useSafeTranslation();
+  if (compatible === false) {
+    return (
+      <MyTooltip label={t('app:toolkit_plugin_version_too_low')}>
+        <MyTag mr={2} colorSchema="yellow" type="borderFill">
+          {t('app:toolkit_no_available_version')}
+        </MyTag>
+      </MyTooltip>
+    );
+  }
+  const errorText = getToolErrorMessage({ status, compatible, error, t });
 
     if (errorText) {
       return (
