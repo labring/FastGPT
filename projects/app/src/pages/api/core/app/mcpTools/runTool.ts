@@ -1,4 +1,5 @@
 import { NextAPI } from '@/service/middleware/entry';
+import { createProxyClientAbortGuard } from '@/service/common/proxy';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { assertMCPUrlNotInternal, MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getSecretValue } from '@fastgpt/service/common/secret/utils';
@@ -30,32 +31,25 @@ async function handler(
     return undefined;
   }
 
-  const abortController = new AbortController();
-  const onResponseClose = () => {
-    if (!res.writableEnded) {
-      abortController.abort();
-    }
-  };
-  res.once('close', onResponseClose);
-
-  const mcpClient = new MCPClient({
-    url,
-    headers: getSecretValue({
-      storeSecret: headerSecret
-    })
-  });
+  const abortGuard = createProxyClientAbortGuard(res);
 
   try {
+    const mcpClient = new MCPClient({
+      url,
+      headers: getSecretValue({
+        storeSecret: headerSecret
+      })
+    });
     return RunMcpToolResponseSchema.parse(
-      await mcpClient.toolCall({ toolName, params, signal: abortController.signal })
+      await mcpClient.toolCall({ toolName, params, signal: abortGuard.signal })
     );
   } catch (error) {
-    if (abortController.signal.aborted) {
+    if (abortGuard.isClientAbortError(error)) {
       return undefined;
     }
     throw error;
   } finally {
-    res.off('close', onResponseClose);
+    abortGuard.cleanup();
   }
 }
 
