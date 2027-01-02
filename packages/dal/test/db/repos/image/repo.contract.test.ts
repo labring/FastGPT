@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { Mongoose, Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -20,6 +21,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { CreateImageWriteSchema } from '@fastgpt/dal/db/repos/image/repo.type';
 import {
   ImageCollectionName,
   imageMongoCollection,
@@ -1061,6 +1063,147 @@ describe('ImageRepository dual-engine live contract (MongoDB + optional OceanBas
           DbRecordCorruptedError
         );
       });
+
+      it('enforces required valid teamId on CreateImageWriteSchema and repo.create', async () => {
+        const missingTeamId = CreateImageWriteSchema.safeParse({
+          binary: Buffer.from('x')
+        });
+        expect(missingTeamId.success).toBe(false);
+        if (!missingTeamId.success) {
+          expect(missingTeamId.error.issues[0]?.path).toEqual(['teamId']);
+          expect(missingTeamId.error.issues[0]?.code).toBe('invalid_type');
+        }
+
+        const nullTeamId = CreateImageWriteSchema.safeParse({
+          teamId: null,
+          binary: Buffer.from('x')
+        });
+        expect(nullTeamId.success).toBe(false);
+        if (!nullTeamId.success) {
+          expect(nullTeamId.error.issues[0]?.path).toEqual(['teamId']);
+          expect(nullTeamId.error.issues[0]?.code).toBe('invalid_type');
+        }
+
+        let createErr: unknown;
+        try {
+          await repo.create({
+            data: {
+              teamId: 'not-a-valid-team-id',
+              binary: Buffer.from('x')
+            }
+          });
+        } catch (error) {
+          createErr = error;
+        }
+        expect(createErr).toBeInstanceOf(ZodError);
+        if (createErr instanceof ZodError) {
+          expect(createErr.issues[0]?.path).toEqual(['teamId']);
+          expect(createErr.issues[0]?.code).toBe('invalid_format');
+        }
+      });
+
+      if (backend.dialect === 'mongo') {
+        it('reads legacy Mongo docs with missing or null teamId while preserving tenant isolation and failing fast on malformed teamId', async () => {
+          const teamId = createEntityId();
+          const serverNow = await getBackendServerNow(ctx);
+          const missingTeamImgId = createEntityId();
+          const nullTeamImgId = createEntityId();
+          const expiredMissingTeamImgId = createEntityId();
+          const pngPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+          const jpegPayload = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+
+          await ctx.insertRawRow({
+            table: ImageCollectionName,
+            row: {
+              _id: new Types.ObjectId(missingTeamImgId),
+              userId: new Types.ObjectId(),
+              binary: pngPayload,
+              createTime: serverNow,
+              metadata: { mime: 'image/png', relatedId: 'legacy-rel' }
+            }
+          });
+          await ctx.insertRawRow({
+            table: ImageCollectionName,
+            row: {
+              _id: new Types.ObjectId(nullTeamImgId),
+              teamId: null,
+              binary: jpegPayload,
+              createTime: serverNow,
+              metadata: { mime: 'image/jpeg' }
+            }
+          });
+          await ctx.insertRawRow({
+            table: ImageCollectionName,
+            row: {
+              _id: new Types.ObjectId(expiredMissingTeamImgId),
+              binary: Buffer.from('expired-legacy'),
+              createTime: new Date(serverNow.getTime() - 10_000),
+              expiredTime: new Date(serverNow.getTime() - 1_500)
+            }
+          });
+
+          // 1. 无 teamId 条件读取（含只读副本偏好）正常返回，teamId 归一为 undefined
+          const missingTeamRow = await repo.findById({
+            id: missingTeamImgId,
+            useReadReplica: true
+          });
+          expect(missingTeamRow).not.toBeNull();
+          expect(missingTeamRow?._id).toBe(missingTeamImgId);
+          expect(missingTeamRow?.teamId).toBeUndefined();
+          expect(missingTeamRow?.binary.equals(pngPayload)).toBe(true);
+          expect(missingTeamRow?.metadata).toEqual({ mime: 'image/png', relatedId: 'legacy-rel' });
+
+          const nullTeamRow = await repo.findById({ id: nullTeamImgId, useReadReplica: true });
+          expect(nullTeamRow).not.toBeNull();
+          expect(nullTeamRow?._id).toBe(nullTeamImgId);
+          expect(nullTeamRow?.teamId).toBeUndefined();
+          expect(nullTeamRow?.binary.equals(jpegPayload)).toBe(true);
+
+          // 2. 已过期的无 teamId 历史文档仍被 $$NOW 过滤
+          expect(await repo.findById({ id: expiredMissingTeamImgId })).toBeNull();
+
+          // 3. 租户维度读写删仍严格隔离，不会命中或误删无 teamId 历史记录
+          expect(await repo.findById({ id: missingTeamImgId, teamId })).toBeNull();
+          expect(await repo.findById({ id: nullTeamImgId, teamId })).toBeNull();
+          expect(await repo.deleteByRelatedIds({ teamId, relatedIds: ['legacy-rel'] })).toBe(0);
+          expect(await repo.deleteByTeam({ teamId })).toBe(0);
+          expect((await repo.findById({ id: missingTeamImgId }))?._id).toBe(missingTeamImgId);
+
+          // 4. 非空非法 teamId 仍 fail-fast 抛出 DbRecordCorruptedError 并指向 teamId
+          for (const malformedTeamId of ['not-an-object-id', '', 12345]) {
+            const badTeamImgId = createEntityId();
+            await ctx.insertRawRow({
+              table: ImageCollectionName,
+              row: {
+                _id: new Types.ObjectId(badTeamImgId),
+                teamId: malformedTeamId,
+                binary: Buffer.from('bad-team'),
+                createTime: serverNow
+              }
+            });
+
+            let corruptedErr: unknown;
+            try {
+              await repo.findById({ id: badTeamImgId });
+            } catch (error) {
+              corruptedErr = error;
+            }
+            expect(corruptedErr).toBeInstanceOf(DbRecordCorruptedError);
+            if (corruptedErr instanceof DbRecordCorruptedError) {
+              expect(corruptedErr.cause).toBeInstanceOf(ZodError);
+              if (corruptedErr.cause instanceof ZodError) {
+                expect(
+                  corruptedErr.cause.issues.some((issue) => issue.path.join('.') === 'teamId')
+                ).toBe(true);
+              }
+            }
+          }
+
+          // 5. 按 _id 删除仍可清理无 teamId 历史文档
+          expect(await repo.deleteById({ id: missingTeamImgId })).toBe(1);
+          expect(await repo.findById({ id: missingTeamImgId })).toBeNull();
+        });
+      }
 
       it('deletes by id, relatedIds (tenant-scoped & deduplicated), and teamId', async () => {
         const teamA = createEntityId();

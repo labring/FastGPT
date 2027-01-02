@@ -66,11 +66,11 @@ describe('ImageService (DI unit tests)', () => {
       useReadReplica: true
     });
 
-    // metadata.mime 缺失时调用注入的 MIME 推导器
+    // metadata.mime 缺失且历史记录缺少 teamId 时仍正常返回二进制并调用 MIME 推导器
     const jpegBinary = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
     mocks.findById.mockResolvedValueOnce({
       _id: id,
-      teamId: createEntityId(),
+      teamId: undefined,
       binary: jpegBinary
     });
     const inferred = await service.readImage({ id });
