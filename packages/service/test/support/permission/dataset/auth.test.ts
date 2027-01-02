@@ -10,6 +10,7 @@ import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import {
+  AuthUserTypeEnum,
   ManagePermissionVal,
   ManageRoleVal,
   OwnerPermissionVal,
@@ -95,7 +96,8 @@ import {
   authDatasetByTmbId,
   authDatasetCollection,
   authDatasetCollectionCreate,
-  authDatasetData
+  authDatasetData,
+  type ParsedHeaderCert
 } from '@fastgpt/service/support/permission/dataset/auth';
 import { authCollectionFile } from '@fastgpt/service/support/permission/auth/file';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
@@ -796,6 +798,115 @@ describe('authDatasetCollectionCreate', () => {
       })
     ).rejects.toBe(DatasetErrEnum.unAuthDatasetCollection);
   });
+
+  const preParsedCert: ParsedHeaderCert = {
+    userId: 'user-a',
+    teamId: 'team-a',
+    tmbId: 'tmb-a',
+    appId: '',
+    authType: AuthUserTypeEnum.apikey,
+    sourceName: undefined,
+    legacyAppId: '',
+    parsedAppId: '',
+    apiKeyAuthProxy: false,
+    apiKeyId: undefined,
+    apiKeyType: undefined,
+    boundAppId: undefined,
+    apikey: 'fastgpt-key',
+    isRoot: false,
+    sessionId: undefined,
+    session: undefined
+  };
+
+  it.each([
+    {
+      scope: 'root dataset',
+      parentId: undefined,
+      withCert: true,
+      permission: WritePermissionVal,
+      expectedError: undefined
+    },
+    {
+      scope: 'root dataset',
+      parentId: undefined,
+      withCert: true,
+      permission: ReadPermissionVal,
+      expectedError: DatasetErrEnum.unAuthDataset
+    },
+    {
+      scope: 'root dataset',
+      parentId: undefined,
+      withCert: false,
+      permission: WritePermissionVal,
+      expectedError: undefined
+    },
+    {
+      scope: 'root dataset',
+      parentId: undefined,
+      withCert: false,
+      permission: ReadPermissionVal,
+      expectedError: DatasetErrEnum.unAuthDataset
+    },
+    {
+      scope: 'nested folder',
+      parentId: collectionId,
+      withCert: true,
+      permission: WritePermissionVal,
+      expectedError: undefined
+    },
+    {
+      scope: 'nested folder',
+      parentId: collectionId,
+      withCert: true,
+      permission: ReadPermissionVal,
+      expectedError: DatasetErrEnum.unAuthDatasetCollection
+    },
+    {
+      scope: 'nested folder',
+      parentId: collectionId,
+      withCert: false,
+      permission: WritePermissionVal,
+      expectedError: undefined
+    },
+    {
+      scope: 'nested folder',
+      parentId: collectionId,
+      withCert: false,
+      permission: ReadPermissionVal,
+      expectedError: DatasetErrEnum.unAuthDatasetCollection
+    }
+  ])(
+    'reuses pre-parsed cert ($withCert) and enforces write permission ($permission) on $scope',
+    async ({ parentId, withCert, permission, expectedError }) => {
+      mockGetTmbPermission.mockResolvedValue(permission);
+      if (parentId) {
+        mockGetCollectionWithDataset.mockResolvedValue({
+          _id: parentId,
+          type: DatasetCollectionTypeEnum.folder,
+          teamId: 'team-a',
+          datasetId,
+          tmbId: 'tmb-owner'
+        });
+      }
+
+      const call = authDatasetCollectionCreate({
+        req: mockReq,
+        authToken: true,
+        authApiKey: true,
+        datasetId,
+        ...(parentId ? { parentId } : {}),
+        ...(withCert ? { cert: preParsedCert } : {})
+      });
+
+      if (expectedError) {
+        await expect(call).rejects.toBe(expectedError);
+      } else {
+        await expect(call).resolves.toMatchObject({ dataset: { _id: datasetId } });
+      }
+
+      expect(mockParseHeaderCert).toHaveBeenCalledTimes(withCert ? 0 : 1);
+    }
+  );
 });
 
 describe('authCollectionFile', () => {

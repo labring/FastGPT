@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import * as submission from '@fastgpt/service/support/wallet/usage/submit';
@@ -9,6 +10,7 @@ import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/htt
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 const mocks = vi.hoisted(() => ({
   resolveFormData: vi.fn(),
@@ -49,14 +51,14 @@ import handler from '@/pages/api/v1/audio/transcriptions';
 describe('audio transcription API', () => {
   const createUsageHandler = vi.fn<typeof submission.submitNewUsage>();
   const temporaryFile = '/tmp/transcriptions-test.mp3';
-  const invoke = async (data: Record<string, unknown>) => {
+  const invoke = async (data: Record<string, unknown>, options?: { method?: string }) => {
     mocks.resolveFormData.mockResolvedValue({
       data,
       fileMetadata: { path: temporaryFile, originalname: 'test.mp3' },
       getReadStream: () => Readable.from('test audio')
     });
     const req: NodeApiRequest = Object.assign(new IncomingMessage(new Socket()), {
-      method: 'POST',
+      method: options?.method ?? 'POST',
       url: '/api/v1/audio/transcriptions',
       query: {},
       body: {}
@@ -304,5 +306,37 @@ describe('audio transcription API', () => {
     expect(createUsageHandler).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: 500, body: { code: 500 } });
     expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([temporaryFile]);
+  });
+
+  it('returns 405 before parsing multipart for non-POST requests', async () => {
+    const result = await invoke({}, { method: 'GET' });
+
+    expect(result).toMatchObject({
+      status: 405,
+      body: { code: 405, message: 'Method not allowed' }
+    });
+    expect(mocks.resolveFormData).not.toHaveBeenCalled();
+    expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when multipart upload has no file', async () => {
+    mocks.resolveFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/v1/audio/transcriptions',
+      body: {}
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 400,
+        message: 'File not found'
+      })
+    );
+    expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
+    expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([]);
   });
 });

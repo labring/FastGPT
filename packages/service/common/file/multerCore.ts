@@ -7,6 +7,7 @@ import path from 'path';
 import fs from 'node:fs';
 import { normalizeAllowedExtensions, normalizeFileExtension } from '../s3/utils/extension';
 import { decodeMultipartFilename } from '../s3/filename';
+import { ApiHttpError } from '../http/apiError';
 
 export type MulterFileFilterOptions = {
   allowedExtensions?: string[];
@@ -86,7 +87,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
   _storage: m.diskStorage({
     filename: (_, file, cb) => {
       if (!file?.originalname) {
-        cb(new Error('File not found'), '');
+        cb(new ApiHttpError(400, 'File not found'), '');
       } else {
         const ext = path.extname(decodeMultipartFilename(file.originalname));
         cb(null, `${getNanoid()}${ext}`);
@@ -161,7 +162,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
         const file = request.file;
 
         if (!file) {
-          return reject(new Error('File not found'));
+          return reject(new ApiHttpError(400, 'File not found'));
         }
 
         const data = parseMultipartFormData(request.body) as T;
@@ -199,7 +200,7 @@ export const createMulter = ({ getMaxFileAmount }: CreateMulterOptions = {}) => 
         const files = request.files;
 
         if (!files || files.length === 0) {
-          return reject(new Error('File not found'));
+          return reject(new ApiHttpError(400, 'File not found'));
         }
 
         const data = parseMultipartFormData(request.body);

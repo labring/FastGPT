@@ -16,6 +16,7 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AudioTranscriptionsDataSchema } from '@fastgpt/global/openapi/core/chat/record/api';
 
 import { multer } from '@fastgpt/service/common/file/multer';
+import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   ApiRequestInputParseError,
   parseApiInput
@@ -23,6 +24,10 @@ import {
 
 /** 解析音频表单并记录有效成员用量；入参错误交由统一入口返回 400，临时文件始终清理。 */
 async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+
   const filepaths: string[] = [];
 
   try {
@@ -32,10 +37,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       req: { body: result.data },
       bodySchema: AudioTranscriptionsDataSchema
     }).body;
-
-    if (!result.fileMetadata) {
-      throw new Error('file not found');
-    }
 
     const {
       teamId,
@@ -83,7 +84,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       data: transcriptionsResult.text
     });
   } catch (err) {
-    if (err instanceof ApiRequestInputParseError || err === ERROR_ENUM.tooManyRequest) {
+    if (
+      err instanceof ApiRequestInputParseError ||
+      isApiHttpError(err) ||
+      err === ERROR_ENUM.tooManyRequest
+    ) {
       throw err;
     }
     jsonRes(res, {

@@ -3,6 +3,7 @@ import {
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -11,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 const {
+  mockParseHeaderCert,
   mockResolveMultipleFormData,
   mockClearDiskTempFiles,
   mockAuthDatasetCollectionCreate,
@@ -26,6 +28,7 @@ const {
   mockGetDatasetVlmModel,
   mockGetAuthorizedModelIds
 } = vi.hoisted(() => ({
+  mockParseHeaderCert: vi.fn(),
   mockResolveMultipleFormData: vi.fn(),
   mockClearDiskTempFiles: vi.fn(),
   mockAuthDatasetCollectionCreate: vi.fn(),
@@ -53,6 +56,10 @@ vi.mock('@fastgpt/service/common/file/multer', () => ({
     resolveMultipleFormData: mockResolveMultipleFormData,
     clearDiskTempFiles: mockClearDiskTempFiles
   }
+}));
+
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  parseHeaderCert: mockParseHeaderCert
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -136,8 +143,16 @@ const datasetId = '68ad85a7463006c963799a07';
 const parentId = '68ad85a7463006c963799a08';
 
 describe('POST /api/core/dataset/collection/create/images', () => {
+  const defaultAuth = {
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    userId: 'user-id',
+    isRoot: false
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mockParseHeaderCert.mockResolvedValue(defaultAuth);
     mockGetAuthorizedModelIds.mockResolvedValue(authorizedIds);
     mockResolveMultipleFormData.mockResolvedValue({
       data: {
@@ -191,7 +206,27 @@ describe('POST /api/core/dataset/collection/create/images', () => {
     });
   });
 
-  const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+  const invokeHandler = async (
+    req: Record<string, unknown> = { method: 'POST' }
+  ): Promise<unknown> => Reflect.apply(handler, undefined, [req]);
+
+  it('rejects non-POST requests with 405 before parsing multipart form data', async () => {
+    await expect(invokeHandler({ method: 'GET' })).rejects.toMatchObject({
+      name: ApiHttpError.name,
+      statusCode: 405,
+      message: 'Method not allowed'
+    });
+    expect(mockResolveMultipleFormData).not.toHaveBeenCalled();
+    expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated POST requests before parsing multipart form data', async () => {
+    mockParseHeaderCert.mockRejectedValueOnce(new Error('unAuthorization'));
+
+    await expect(invokeHandler({ method: 'POST' })).rejects.toThrow('unAuthorization');
+    expect(mockResolveMultipleFormData).not.toHaveBeenCalled();
+    expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+  });
 
   it('should create an image collection with chunk training when only native image embedding is available', async () => {
     const result = await invokeHandler();

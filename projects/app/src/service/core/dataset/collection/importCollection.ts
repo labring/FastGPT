@@ -34,11 +34,37 @@ import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
 import {
+  getRegisteredErrorResponseEntry,
+  isServerConfigError,
+  isUserConfigError
+} from '@fastgpt/global/common/error/utils';
+import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
+import {
   getZodParseErrorInputSource,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+
+/** 仅跳过最终映射为 HTTP 4xx 的客户端错误，保留 5xx（含未登记普通 UserError）告警日志。 */
+const shouldSkipCreateErrorLog = (error: unknown) => {
+  if (isServerConfigError(error)) {
+    return false;
+  }
+  if (Boolean(getZodParseErrorInputSource(error)) || isUserConfigError(error)) {
+    return true;
+  }
+  if (isApiHttpError(error)) {
+    return error.statusCode >= 400 && error.statusCode < 500;
+  }
+  const registeredEntry = getRegisteredErrorResponseEntry(error);
+  return (
+    registeredEntry !== undefined &&
+    registeredEntry.httpStatus >= 400 &&
+    registeredEntry.httpStatus < 500
+  );
+};
 
 export type StructuredImportKind = 'template' | 'backup';
 
@@ -64,6 +90,15 @@ const prepareStructuredImportRequest = async (
   kind: StructuredImportKind,
   filepaths: string[]
 ): Promise<PreparedImportRequest> => {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+  const cert = await parseHeaderCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
+
   const isTemplate = kind === 'template';
   const result = await multer.resolveFormData({
     request: req,
@@ -94,6 +129,7 @@ const prepareStructuredImportRequest = async (
     req,
     authToken: true,
     authApiKey: true,
+    cert,
     datasetId,
     parentId
   });
@@ -213,7 +249,7 @@ export const handleLegacySyncDatasetImport = async (
 
     return CreateCollectionWithResultResponseSchema.parse(collectionResult);
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
+    if (!shouldSkipCreateErrorLog(error)) {
       logger.error(`${isTemplate ? 'Template' : 'Backup'} dataset collection create error`, {
         error
       });
@@ -294,7 +330,7 @@ export const handleAsyncDatasetImportV2 = async (
       collectionId: collectionResult.collectionId
     });
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
+    if (!shouldSkipCreateErrorLog(error)) {
       logger.error(`${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`, {
         error
       });

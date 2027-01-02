@@ -24,7 +24,9 @@ import {
   type InsertImagesResponse
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
@@ -41,6 +43,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+  const cert = await parseHeaderCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
+
   const filepaths: string[] = [];
 
   try {
@@ -60,7 +71,8 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       per: WritePermissionVal,
       req,
       authToken: true,
-      authApiKey: true
+      authApiKey: true,
+      cert
     });
     // 音视频集合分块严格来自多模态时间轴解析，不支持追加无时间轴图片分块。
     if (isMediaCollectionType(collection.type)) {
