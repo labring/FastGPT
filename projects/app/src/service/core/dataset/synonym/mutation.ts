@@ -23,7 +23,10 @@ import {
   datasetSynonymService,
   invalidateDatasetSynonymMatcherCache
 } from '@fastgpt/service/core/dataset/synonym/service';
-import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import {
+  authDataset,
+  type ParsedHeaderCert
+} from '@fastgpt/service/support/permission/dataset/auth';
 import { assertWritableDataset } from '@fastgpt/service/core/dataset/externalDataset/service';
 import path from 'node:path';
 import { registerRebuild, runRebuild } from '@fastgpt/service/core/dataset/training/rebuild';
@@ -38,6 +41,8 @@ type DatasetSynonymMutationProps = {
   size: number;
   /** 调用方（如 delete 路由）已完成写权限鉴权与配置读取时透传，避免重复鉴权与查库。 */
   auth?: { teamId: string; tmbId: string };
+  /** 调用方在解析 multipart 前已完成基础凭证鉴权时透传，避免重复解析请求头凭证。 */
+  cert?: ParsedHeaderCert;
   current?: DatasetSynonymDomainDTO | null;
 } & (
   | {
@@ -71,6 +76,7 @@ export const createDatasetSynonymMutation = async ({
   expectedFileVersion,
   type,
   auth: preAuthed,
+  cert,
   current: preloadedCurrent
 }: DatasetSynonymMutationProps) => {
   assertDatasetSynonymEnabled();
@@ -83,7 +89,8 @@ export const createDatasetSynonymMutation = async ({
           authToken: true,
           authApiKey: true,
           datasetId,
-          per: WritePermissionVal
+          per: WritePermissionVal,
+          cert
         });
         assertWritableDataset(authed.dataset);
         return authed;

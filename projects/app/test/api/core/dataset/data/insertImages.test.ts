@@ -1,6 +1,7 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -8,6 +9,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
+  mockParseHeaderCert,
   mockResolveMultipleFormData,
   mockClearDiskTempFiles,
   mockAuthDatasetCollection,
@@ -24,6 +26,7 @@ const {
   mockGetDatasetVlmModel,
   mockGetAuthorizedModelIds
 } = vi.hoisted(() => ({
+  mockParseHeaderCert: vi.fn(),
   mockResolveMultipleFormData: vi.fn(),
   mockClearDiskTempFiles: vi.fn(),
   mockAuthDatasetCollection: vi.fn(),
@@ -52,6 +55,10 @@ vi.mock('@fastgpt/service/common/file/multer', () => ({
     resolveMultipleFormData: mockResolveMultipleFormData,
     clearDiskTempFiles: mockClearDiskTempFiles
   }
+}));
+
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  parseHeaderCert: mockParseHeaderCert
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -149,6 +156,12 @@ const agentModelData = {
 describe('POST /api/core/dataset/data/insertImages', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockParseHeaderCert.mockImplementation(async ({ req }: { req: Record<string, unknown> }) => {
+      if (!req?.auth) {
+        return Promise.reject(new Error('unAuthorization'));
+      }
+      return req.auth;
+    });
     mockGetAuthorizedModelIds.mockResolvedValue(new Set<string>());
     mockResolveMultipleFormData.mockResolvedValue({
       data: { collectionId },
@@ -196,7 +209,32 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     mockAppendDatasetIndexTraining.mockResolvedValue({ insertLen: 1 });
   });
 
-  const invokeHandler = async (): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+  const defaultAuth = {
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    userId: 'user-id',
+    isRoot: false
+  };
+
+  const invokeHandler = async (
+    req: Record<string, unknown> = { method: 'POST', auth: defaultAuth }
+  ): Promise<unknown> => Reflect.apply(handler, undefined, [req]);
+
+  it('rejects non-POST requests with 405 before parsing multipart form data', async () => {
+    await expect(invokeHandler({ method: 'GET', auth: defaultAuth })).rejects.toMatchObject({
+      name: ApiHttpError.name,
+      statusCode: 405,
+      message: 'Method not allowed'
+    });
+    expect(mockResolveMultipleFormData).not.toHaveBeenCalled();
+    expect(mockAuthDatasetCollection).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated POST requests before parsing multipart form data', async () => {
+    await expect(invokeHandler({ method: 'POST' })).rejects.toThrow('unAuthorization');
+    expect(mockResolveMultipleFormData).not.toHaveBeenCalled();
+    expect(mockAuthDatasetCollection).not.toHaveBeenCalled();
+  });
 
   it('should upload images with index mode when only native image embedding is available', async () => {
     const result = await invokeHandler();

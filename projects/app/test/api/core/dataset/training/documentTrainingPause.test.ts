@@ -478,7 +478,7 @@ it.skipIf(!redisUrl).each([
           .mockImplementationOnce(async (_bucket, { uploadKey }) => uploadKey);
         try {
           await writeFile(path, buffer);
-          return await Call(insertImagesHandler, { auth: root });
+          return await Call(insertImagesHandler, { auth: root, method: 'POST' });
         } finally {
           parse.mockRestore();
           upload.mockRestore();
@@ -676,7 +676,9 @@ it.skipIf(!redisUrl).each(['index', 'qa', 'image'] as const)(
           });
         try {
           await writeFile(path, buffer);
-          expect(await Call(insertImagesHandler, { auth: root })).toMatchObject({ code: 200 });
+          expect(await Call(insertImagesHandler, { auth: root, method: 'POST' })).toMatchObject({
+            code: 200
+          });
         } finally {
           commercial.subPlans = previousSubPlans;
           parse.mockRestore();

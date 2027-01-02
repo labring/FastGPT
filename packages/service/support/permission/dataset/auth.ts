@@ -134,13 +134,17 @@ export const authDatasetByTmbId = async ({
   return { dataset };
 };
 
+export type ParsedHeaderCert = Awaited<ReturnType<typeof parseHeaderCert>>;
+
 export const authDataset = async ({
   datasetId,
   per,
+  cert,
   ...props
 }: AuthModeType & {
   datasetId: ParentIdType;
   per: PermissionValueType;
+  cert?: ParsedHeaderCert;
 }): Promise<
   AuthResponseType & {
     dataset: DatasetEntityType & {
@@ -148,7 +152,7 @@ export const authDataset = async ({
     };
   }
 > => {
-  const result = await parseHeaderCert(props);
+  const result = cert ?? (await parseHeaderCert(props));
   const { tmbId } = result;
 
   if (!datasetId) {
@@ -179,14 +183,17 @@ export const authDataset = async ({
 export const authDatasetCollectionCreate = async ({
   datasetId,
   parentId,
+  cert,
   ...props
 }: AuthModeType & {
   datasetId: string;
   parentId?: ParentIdType;
+  cert?: ParsedHeaderCert;
 }) => {
   if (!parentId) {
     const auth = await authDataset({
       ...props,
+      cert,
       datasetId,
       per: WritePermissionVal
     });
@@ -198,6 +205,7 @@ export const authDatasetCollectionCreate = async ({
 
   const result = await authDatasetCollection({
     ...props,
+    cert,
     collectionId: parentId,
     per: WritePermissionVal
   });
@@ -221,8 +229,6 @@ export const authDatasetCollectionCreate = async ({
     dataset
   };
 };
-
-type ParsedHeaderCert = Awaited<ReturnType<typeof parseHeaderCert>>;
 
 async function authDatasetCollectionWithCert({
   cert,
@@ -356,16 +362,18 @@ async function authDatasetCollectionWithCert({
 export async function authDatasetCollection({
   collectionId,
   per = NullPermissionVal,
+  cert: preParsedCert,
   ...props
 }: AuthModeType & {
   collectionId: string;
   isRoot?: boolean;
+  cert?: ParsedHeaderCert;
 }): Promise<
   AuthResponseType<CollectionPermission> & {
     collection: CollectionWithDatasetEntityType;
   }
 > {
-  const cert = await parseHeaderCert(props);
+  const cert = preParsedCert ?? (await parseHeaderCert(props));
   return authDatasetCollectionWithCert({
     cert,
     collectionId,

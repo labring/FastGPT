@@ -11,14 +11,24 @@ import {
   DatasetSynonymLimits
 } from '@fastgpt/global/core/dataset/synonym';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { parseSynonymFile } from '@fastgpt/service/core/dataset/synonym/utils';
 import { createDatasetSynonymMutation } from '@/service/core/dataset/synonym/mutation';
 import { assertDatasetSynonymEnabled } from '@fastgpt/service/core/dataset/synonym/service';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 
 async function handler(req: ApiRequestProps): Promise<DatasetSynonymMutationResponse> {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
   assertDatasetSynonymEnabled();
+  const cert = await parseHeaderCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
 
   const filepaths: string[] = [];
   try {
@@ -48,6 +58,7 @@ async function handler(req: ApiRequestProps): Promise<DatasetSynonymMutationResp
         size: result.fileMetadata.size,
         expectedSynonymId: oldSynonymId,
         expectedFileVersion: oldFileVersion,
+        cert,
         type: DatasetSynonymMutationTypeEnum.update
       })
     );

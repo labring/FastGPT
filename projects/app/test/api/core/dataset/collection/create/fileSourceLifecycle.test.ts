@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -79,17 +80,16 @@ vi.mock('@fastgpt/global/common/i18n/utils', () => ({
   i18nT: (key: string) => key
 }));
 
-vi.mock('@fastgpt/service/common/logger', () => ({
-  LogCategories: {
-    MODULE: { DATASET: { COLLECTION: 'dataset-collection' } },
-    // 审计模块顶层会取 INFRA.MONGO 建 logger；漏掉会在模块初始化阶段直接抛错
-    INFRA: { MONGO: 'mongo' }
-  },
-  getLogger: () => ({
-    warn: vi.fn(),
-    error: mockLoggerError
-  })
-}));
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => ({
+      warn: vi.fn(),
+      error: mockLoggerError
+    })
+  };
+});
 
 import backupHandler from '@/pages/api/core/dataset/collection/create/backup';
 import backupV2Handler from '@/pages/api/core/dataset/collection/create/backupV2';
@@ -141,14 +141,82 @@ describe('dataset multipart file source lifecycle', () => {
     });
   });
 
+  const defaultAuth = {
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    userId: 'user-id',
+    isRoot: false
+  };
+
   const invokeHandler = async (
     handler:
       | typeof templateHandler
       | typeof templateV2Handler
       | typeof backupHandler
       | typeof backupV2Handler
-      | typeof localFileHandler
-  ): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+      | typeof localFileHandler,
+    req: Record<string, unknown> = { method: 'POST', auth: defaultAuth }
+  ): Promise<unknown> => Reflect.apply(handler, undefined, [req]);
+
+  it.each([
+    ['local file', localFileHandler],
+    ['backup', backupHandler],
+    ['backupV2', backupV2Handler],
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
+  ])(
+    'rejects non-POST requests with 405 on %s upload without error logging',
+    async (_, handler) => {
+      await expect(
+        invokeHandler(handler, { method: 'GET', auth: defaultAuth })
+      ).rejects.toMatchObject({
+        name: ApiHttpError.name,
+        statusCode: 405,
+        message: 'Method not allowed'
+      });
+      expect(mockResolveFormData).not.toHaveBeenCalled();
+      expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+      expect(mockLoggerError).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['local file', localFileHandler],
+    ['backup', backupHandler],
+    ['backupV2', backupV2Handler],
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
+  ])(
+    'rejects unauthenticated POST requests before parsing multipart on %s upload without error logging',
+    async (_, handler) => {
+      await expect(invokeHandler(handler, { method: 'POST' })).rejects.toThrow('unAuthorization');
+      expect(mockResolveFormData).not.toHaveBeenCalled();
+      expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+      expect(mockLoggerError).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['local file', localFileHandler],
+    ['backup', backupHandler],
+    ['backupV2', backupV2Handler],
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
+  ])(
+    'propagates 400 missing-file ApiHttpError on %s upload without logging error',
+    async (_, handler) => {
+      mockResolveFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
+
+      await expect(invokeHandler(handler)).rejects.toMatchObject({
+        name: ApiHttpError.name,
+        statusCode: 400,
+        message: 'File not found'
+      });
+      expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(mockLoggerError).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     ['file name.csv', 'file name.csv'],

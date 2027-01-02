@@ -2,6 +2,7 @@ import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemIn
 import { NextAPI } from '@/service/middleware/entry';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { jsonRes } from '@fastgpt/service/common/response';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { multer } from '@fastgpt/service/common/file/multer';
 import { pluginClient } from '@fastgpt/service/thirdProvider/fastgptPlugin';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
@@ -91,6 +92,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
     }
   } catch (error: unknown) {
+    if (isApiHttpError(error)) {
+      return jsonRes(res, {
+        code: error.statusCode,
+        message: error.message
+      });
+    }
     return jsonRes(res, {
       code: 500,
       error: error instanceof Error ? error.message : error

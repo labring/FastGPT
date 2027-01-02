@@ -33,12 +33,21 @@ import {
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
+import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import {
   getZodParseErrorInputSource,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+
+/** 跳过预期内的 4xx 客户端错误日志，避免无文件或未鉴权探测刷出 ERROR 级告警。 */
+const shouldSkipCreateErrorLog = (error: unknown) =>
+  Boolean(getZodParseErrorInputSource(error)) ||
+  (isApiHttpError(error) && error.statusCode < 500) ||
+  isExpectedBusinessError(error);
 
 export type StructuredImportKind = 'template' | 'backup';
 
@@ -64,6 +73,15 @@ const prepareStructuredImportRequest = async (
   kind: StructuredImportKind,
   filepaths: string[]
 ): Promise<PreparedImportRequest> => {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+  const cert = await parseHeaderCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
+
   const isTemplate = kind === 'template';
   const result = await multer.resolveFormData({
     request: req,
@@ -94,6 +112,7 @@ const prepareStructuredImportRequest = async (
     req,
     authToken: true,
     authApiKey: true,
+    cert,
     datasetId,
     parentId
   });
@@ -213,7 +232,7 @@ export const handleLegacySyncDatasetImport = async (
 
     return CreateCollectionWithResultResponseSchema.parse(collectionResult);
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
+    if (!shouldSkipCreateErrorLog(error)) {
       logger.error(`${isTemplate ? 'Template' : 'Backup'} dataset collection create error`, {
         error
       });
@@ -294,7 +313,7 @@ export const handleAsyncDatasetImportV2 = async (
       collectionId: collectionResult.collectionId
     });
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
+    if (!shouldSkipCreateErrorLog(error)) {
       logger.error(`${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`, {
         error
       });

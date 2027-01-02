@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { jsonRes } from '@fastgpt/service/common/response';
 
 const mocks = vi.hoisted(() => ({
@@ -185,5 +186,21 @@ describe('POST /api/core/plugin/admin/pkg/upload', () => {
       }
     });
     expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([pkgPath, zipPath]);
+  });
+
+  it('returns 400 when multipart upload is missing files instead of falling back to 500', async () => {
+    mocks.resolveMultipleFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
+
+    const req = { method: 'POST', headers: {} } as any;
+    const res = {} as any;
+
+    await handler(req, res);
+
+    expect(mockJsonRes).toHaveBeenCalledWith(res, {
+      code: 400,
+      message: 'File not found'
+    });
+    expect(mocks.uploadPlugin).not.toHaveBeenCalled();
+    expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([]);
   });
 });

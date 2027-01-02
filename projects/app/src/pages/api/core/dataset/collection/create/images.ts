@@ -17,7 +17,9 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { multer } from '@fastgpt/service/common/file/multer';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { getFileS3Key, uploadImage2S3Bucket } from '@fastgpt/service/common/s3/utils';
 import { parseAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadConstraints';
@@ -39,6 +41,15 @@ import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
+  if (req.method !== 'POST') {
+    throw new ApiHttpError(405, 'Method not allowed');
+  }
+  const cert = await parseHeaderCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
+
   const filepaths: string[] = [];
 
   try {
@@ -58,7 +69,8 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       parentId,
       req,
       authToken: true,
-      authApiKey: true
+      authApiKey: true,
+      cert
     });
 
     // Check dataset limit

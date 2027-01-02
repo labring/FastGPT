@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 const uploadMocks = vi.hoisted(() => ({
   uploadMarketplacePkg: vi.fn()
@@ -178,6 +179,27 @@ describe('/api/admin/pkg/upload', () => {
     expect(res.body).toEqual({
       code: 401,
       message: 'Unauthorized'
+    });
+  });
+
+  it('returns 400 when multipart upload is missing a file instead of 500', async () => {
+    multerMocks.resolveFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' }
+      } as any,
+      res as any
+    );
+
+    expect(uploadMocks.uploadMarketplacePkg).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({
+      code: 400,
+      message: 'File not found'
     });
   });
 });

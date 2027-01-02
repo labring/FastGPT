@@ -8,6 +8,7 @@ import multerLibrary from 'multer';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 
 import { multer } from '@fastgpt/service/common/file/multer';
+import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 
 describe('_storage filename callback', () => {
@@ -59,21 +60,27 @@ describe('_storage filename callback', () => {
     expect(cb).toHaveBeenCalledWith(null, expect.stringMatching(/^.+\.txt$/));
   });
 
-  it('should return error when file has no originalname', () => {
+  it('should return 400 ApiHttpError when file has no originalname', () => {
     const cb = vi.fn();
     const file = {} as Express.Multer.File;
 
     (multer._storage as any).getFilename(null, file, cb);
 
-    expect(cb).toHaveBeenCalledWith(expect.any(Error), '');
+    expect(cb).toHaveBeenCalledWith(expect.any(ApiHttpError), '');
+    const [err] = cb.mock.calls[0];
+    expect(isApiHttpError(err)).toBe(true);
+    expect(err).toMatchObject({ statusCode: 400, message: 'File not found' });
   });
 
-  it('should return error when file is undefined', () => {
+  it('should return 400 ApiHttpError when file is undefined', () => {
     const cb = vi.fn();
 
     (multer._storage as any).getFilename(null, undefined, cb);
 
-    expect(cb).toHaveBeenCalledWith(expect.any(Error), '');
+    expect(cb).toHaveBeenCalledWith(expect.any(ApiHttpError), '');
+    const [err] = cb.mock.calls[0];
+    expect(isApiHttpError(err)).toBe(true);
+    expect(err).toMatchObject({ statusCode: 400, message: 'File not found' });
   });
 });
 
@@ -148,6 +155,53 @@ describe('singleStore', () => {
   it('should use default max file size of 500MB', () => {
     const middleware = multer.singleStore();
     expect(typeof middleware).toBe('function');
+  });
+
+  it.each([
+    {
+      label: 'non-multipart JSON request',
+      init: (): RequestInit => ({
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ data: '{}' })
+      })
+    },
+    {
+      label: 'multipart request without file field',
+      init: (): RequestInit => {
+        const form = new FormData();
+        form.append('data', JSON.stringify({ datasetId: 'ds-1' }));
+        return { method: 'POST', body: form };
+      }
+    }
+  ])('rejects resolveFormData with 400 ApiHttpError for $label', async ({ init }) => {
+    let capturedError: unknown;
+    const server = http.createServer(async (request, response) => {
+      try {
+        await multer.resolveFormData({
+          request: request as Parameters<typeof multer.resolveFormData>[0]['request']
+        });
+        response.statusCode = 200;
+        response.end('ok');
+      } catch (error) {
+        capturedError = error;
+        response.statusCode = isApiHttpError(error) ? error.statusCode : 500;
+        response.end(error instanceof Error ? error.message : String(error));
+      }
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(url, init());
+
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe('File not found');
+      expect(isApiHttpError(capturedError)).toBe(true);
+      expect(capturedError).toMatchObject({ statusCode: 400, message: 'File not found' });
+    } finally {
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
@@ -303,6 +357,51 @@ describe('resolveMultipleFormData', () => {
       });
     }
   );
+
+  it.each([
+    {
+      label: 'non-multipart JSON request',
+      init: (): RequestInit => ({
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ data: '{}' })
+      })
+    },
+    {
+      label: 'multipart request without file field',
+      init: (): RequestInit => {
+        const form = new FormData();
+        form.append('datasetId', 'ds-1');
+        return { method: 'POST', body: form };
+      }
+    }
+  ])('rejects resolveMultipleFormData with 400 ApiHttpError for $label', async ({ init }) => {
+    let capturedError: unknown;
+    const server = http.createServer(async (request, response) => {
+      try {
+        await multer.resolveMultipleFormData({ request });
+        response.statusCode = 200;
+        response.end('ok');
+      } catch (error) {
+        capturedError = error;
+        response.statusCode = isApiHttpError(error) ? error.statusCode : 500;
+        response.end(error instanceof Error ? error.message : String(error));
+      }
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(url, init());
+
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe('File not found');
+      expect(isApiHttpError(capturedError)).toBe(true);
+      expect(capturedError).toMatchObject({ statusCode: 400, message: 'File not found' });
+    } finally {
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe('clearDiskTempFiles', () => {

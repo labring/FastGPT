@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { createMulter } from '@fastgpt/service/common/file/multerCore';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { authenticateSubmitToken } from '@/service/auth';
 import { MarketplaceVersionLockError } from '@/service/plugin/versionLock';
 import { uploadMarketplacePkg } from '@/service/tool/upload';
@@ -79,6 +80,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   } catch (error) {
     if (error instanceof MarketplaceVersionLockError) {
       return sendJson(res, error.status, null, error.message);
+    }
+    if (isApiHttpError(error)) {
+      return sendJson(res, error.statusCode, null, error.message);
     }
     return sendJson(
       res,
