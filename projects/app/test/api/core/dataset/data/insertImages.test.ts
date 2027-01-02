@@ -154,14 +154,16 @@ const agentModelData = {
 };
 
 describe('POST /api/core/dataset/data/insertImages', () => {
+  const defaultAuth = {
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    userId: 'user-id',
+    isRoot: false
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
-    mockParseHeaderCert.mockImplementation(async ({ req }: { req: Record<string, unknown> }) => {
-      if (!req?.auth) {
-        return Promise.reject(new Error('unAuthorization'));
-      }
-      return req.auth;
-    });
+    mockParseHeaderCert.mockResolvedValue(defaultAuth);
     mockGetAuthorizedModelIds.mockResolvedValue(new Set<string>());
     mockResolveMultipleFormData.mockResolvedValue({
       data: { collectionId },
@@ -209,19 +211,12 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     mockAppendDatasetIndexTraining.mockResolvedValue({ insertLen: 1 });
   });
 
-  const defaultAuth = {
-    teamId: 'team-id',
-    tmbId: 'tmb-id',
-    userId: 'user-id',
-    isRoot: false
-  };
-
   const invokeHandler = async (
-    req: Record<string, unknown> = { method: 'POST', auth: defaultAuth }
+    req: Record<string, unknown> = { method: 'POST' }
   ): Promise<unknown> => Reflect.apply(handler, undefined, [req]);
 
   it('rejects non-POST requests with 405 before parsing multipart form data', async () => {
-    await expect(invokeHandler({ method: 'GET', auth: defaultAuth })).rejects.toMatchObject({
+    await expect(invokeHandler({ method: 'GET' })).rejects.toMatchObject({
       name: ApiHttpError.name,
       statusCode: 405,
       message: 'Method not allowed'
@@ -231,6 +226,8 @@ describe('POST /api/core/dataset/data/insertImages', () => {
   });
 
   it('rejects unauthenticated POST requests before parsing multipart form data', async () => {
+    mockParseHeaderCert.mockRejectedValueOnce(new Error('unAuthorization'));
+
     await expect(invokeHandler({ method: 'POST' })).rejects.toThrow('unAuthorization');
     expect(mockResolveMultipleFormData).not.toHaveBeenCalled();
     expect(mockAuthDatasetCollection).not.toHaveBeenCalled();

@@ -94,12 +94,7 @@ describe('dataset synonym multipart mutation API', () => {
   beforeEach(() => {
     Reflect.set(serviceEnv, 'DATASET_SYNONYM_ENABLED', true);
     vi.clearAllMocks();
-    mockParseHeaderCert.mockImplementation(async ({ req }: { req: Record<string, unknown> }) => {
-      if (!req?.auth) {
-        return Promise.reject(new Error('unAuthorization'));
-      }
-      return req.auth;
-    });
+    mockParseHeaderCert.mockResolvedValue(defaultAuth);
     mockResolveFormData.mockResolvedValue({
       data: { datasetId },
       fileMetadata: {
@@ -118,7 +113,7 @@ describe('dataset synonym multipart mutation API', () => {
     ['update', updateFileHandler]
   ])('rejects non-POST requests with 405 before parsing multipart on %s', async (_, handler) => {
     await expect(
-      Reflect.apply(handler, undefined, [{ method: 'GET', body: {}, auth: defaultAuth }])
+      Reflect.apply(handler, undefined, [{ method: 'GET', body: {} }])
     ).rejects.toMatchObject({
       name: ApiHttpError.name,
       statusCode: 405,
@@ -132,6 +127,8 @@ describe('dataset synonym multipart mutation API', () => {
     ['upload', uploadFileHandler],
     ['update', updateFileHandler]
   ])('rejects unauthenticated POST requests before parsing multipart on %s', async (_, handler) => {
+    mockParseHeaderCert.mockRejectedValueOnce(new Error('unAuthorization'));
+
     await expect(Reflect.apply(handler, undefined, [{ method: 'POST', body: {} }])).rejects.toThrow(
       'unAuthorization'
     );
@@ -143,14 +140,14 @@ describe('dataset synonym multipart mutation API', () => {
     Reflect.set(serviceEnv, 'DATASET_SYNONYM_ENABLED', false);
 
     await expect(
-      Reflect.apply(uploadFileHandler, undefined, [{ method: 'POST', body: {}, auth: defaultAuth }])
+      Reflect.apply(uploadFileHandler, undefined, [{ method: 'POST', body: {} }])
     ).rejects.toThrow('知识库同义词功能未启用');
     expect(mockResolveFormData).not.toHaveBeenCalled();
     expect(mockParseSynonymFile).not.toHaveBeenCalled();
   });
 
   it('parses a request-local file and always removes its temp file', async () => {
-    const req = { method: 'POST', body: {}, auth: defaultAuth };
+    const req = { method: 'POST', body: {} };
     await expect(Reflect.apply(uploadFileHandler, undefined, [req])).resolves.toEqual(response);
 
     expect(mockParseSynonymFile).toHaveBeenCalledWith({
@@ -185,7 +182,7 @@ describe('dataset synonym multipart mutation API', () => {
       getBuffer: () => Buffer.from('standard,synonym\nRefund,refund request')
     });
 
-    const req = { method: 'POST', body: {}, auth: defaultAuth };
+    const req = { method: 'POST', body: {} };
     await expect(Reflect.apply(updateFileHandler, undefined, [req])).resolves.toEqual(response);
 
     expect(mockCreateDatasetSynonymMutation).toHaveBeenCalledWith(

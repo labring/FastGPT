@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
@@ -186,18 +187,16 @@ describe('/api/admin/pkg/upload', () => {
     multerMocks.resolveFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
 
     const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/upload');
-    const res = createResponse();
-    await handler(
-      {
-        method: 'POST',
-        headers: { authorization: 'Bearer marketplace-token' }
-      } as any,
-      res as any
-    );
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/admin/pkg/upload',
+      headers: { authorization: 'Bearer marketplace-token' }
+    });
+    await handler(req, res);
 
     expect(uploadMocks.uploadMarketplacePkg).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(400);
-    expect(res.body).toEqual({
+    expect(res.json).toHaveBeenCalledWith({
       code: 400,
       message: 'File not found'
     });

@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { sumUsageTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { SubmitUsageSchema } from '@fastgpt/global/support/wallet/usage/task';
 import * as submission from '@fastgpt/service/support/wallet/usage/submit';
@@ -320,31 +321,21 @@ describe('audio transcription API', () => {
 
   it('returns 400 when multipart upload has no file', async () => {
     mocks.resolveFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
-    const req: NodeApiRequest = Object.assign(new IncomingMessage(new Socket()), {
+    const { req, res } = createNextHttpContext({
       method: 'POST',
       url: '/api/v1/audio/transcriptions',
-      query: {},
       body: {}
     });
-    const res: NodeApiResponse = Object.assign(new ServerResponse(req), {
-      status(code: number) {
-        res.statusCode = code;
-        return res;
-      },
-      json: vi.fn((body: unknown) => res.end(JSON.stringify(body)))
-    });
-    onTestFinished(() => {
-      res.destroy();
-      req.socket.destroy();
-    });
 
-    await handler(req as any, res as any);
+    await handler(req, res);
 
     expect(res.statusCode).toBe(400);
-    expect(vi.mocked(res.json).mock.calls[0][0]).toMatchObject({
-      code: 400,
-      message: 'File not found'
-    });
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 400,
+        message: 'File not found'
+      })
+    );
     expect(mocks.authChatTargetCrud).not.toHaveBeenCalled();
     expect(mocks.clearDiskTempFiles).toHaveBeenCalledWith([]);
   });

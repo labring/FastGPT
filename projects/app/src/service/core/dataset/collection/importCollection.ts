@@ -33,7 +33,11 @@ import {
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
-import { isExpectedBusinessError } from '@fastgpt/global/common/error/utils';
+import {
+  getRegisteredErrorResponseEntry,
+  isServerConfigError,
+  isUserConfigError
+} from '@fastgpt/global/common/error/utils';
 import { ApiHttpError, isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import {
@@ -43,11 +47,24 @@ import {
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
-/** 跳过预期内的 4xx 客户端错误日志，避免无文件或未鉴权探测刷出 ERROR 级告警。 */
-const shouldSkipCreateErrorLog = (error: unknown) =>
-  Boolean(getZodParseErrorInputSource(error)) ||
-  (isApiHttpError(error) && error.statusCode < 500) ||
-  isExpectedBusinessError(error);
+/** 仅跳过最终映射为 HTTP 4xx 的客户端错误，保留 5xx（含未登记普通 UserError）告警日志。 */
+const shouldSkipCreateErrorLog = (error: unknown) => {
+  if (isServerConfigError(error)) {
+    return false;
+  }
+  if (Boolean(getZodParseErrorInputSource(error)) || isUserConfigError(error)) {
+    return true;
+  }
+  if (isApiHttpError(error)) {
+    return error.statusCode >= 400 && error.statusCode < 500;
+  }
+  const registeredEntry = getRegisteredErrorResponseEntry(error);
+  return (
+    registeredEntry !== undefined &&
+    registeredEntry.httpStatus >= 400 &&
+    registeredEntry.httpStatus < 500
+  );
+};
 
 export type StructuredImportKind = 'template' | 'backup';
 

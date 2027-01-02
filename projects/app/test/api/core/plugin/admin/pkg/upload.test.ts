@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { jsonRes } from '@fastgpt/service/common/response';
@@ -191,8 +192,10 @@ describe('POST /api/core/plugin/admin/pkg/upload', () => {
   it('returns 400 when multipart upload is missing files instead of falling back to 500', async () => {
     mocks.resolveMultipleFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
 
-    const req = { method: 'POST', headers: {} } as any;
-    const res = {} as any;
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/core/plugin/admin/pkg/upload'
+    });
 
     await handler(req, res);
 

@@ -1,3 +1,4 @@
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -70,8 +71,10 @@ describe('upload team plugin package handler', () => {
     mocks.authUserPer.mockResolvedValueOnce({ teamId: 'team-1' });
     mocks.resolveMultipleFormData.mockRejectedValueOnce(new ApiHttpError(400, 'File not found'));
 
-    const req = { method: 'POST', headers: {} } as any;
-    const res = {} as any;
+    const { req, res } = createNextHttpContext({
+      method: 'POST',
+      url: '/api/core/plugin/team/pkg/upload'
+    });
 
     await handler(req, res);
 

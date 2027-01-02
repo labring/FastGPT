@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import {
   ApiRequestInputParseError,
   getZodParseErrorInputSource
@@ -215,6 +218,29 @@ describe('dataset multipart file source lifecycle', () => {
       expect(mockAuthDatasetCollectionCreate).not.toHaveBeenCalled();
       expect(mockUpload).not.toHaveBeenCalled();
       expect(mockLoggerError).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['backup', backupHandler],
+    ['backupV2', backupV2Handler],
+    ['template', templateHandler],
+    ['templateV2', templateV2Handler]
+  ])(
+    'skips error log for registered 401 API key errors but preserves error log for unregistered UserError 500 on %s upload',
+    async (_, handler) => {
+      const mockedParseHeaderCert = vi.mocked(parseHeaderCert);
+
+      mockedParseHeaderCert.mockRejectedValueOnce(ERROR_ENUM.unAuthApiKey);
+      await expect(invokeHandler(handler)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+      expect(mockResolveFormData).not.toHaveBeenCalled();
+      expect(mockLoggerError).not.toHaveBeenCalled();
+
+      const overUsageError = new UserError('API Key is over usage');
+      mockedParseHeaderCert.mockRejectedValueOnce(overUsageError);
+      await expect(invokeHandler(handler)).rejects.toBe(overUsageError);
+      expect(mockResolveFormData).not.toHaveBeenCalled();
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
     }
   );
 
