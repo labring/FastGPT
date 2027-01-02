@@ -263,7 +263,7 @@ describe('getFileDetail', () => {
     expect(mocks.request).toHaveBeenCalledTimes(2);
   });
 
-  it.each<[unknown, string, number | undefined]>([
+  it.for<[unknown, string, number | undefined]>([
     [failed(970003), 'UNAUTHORIZED', 403],
     [failed(970002), 'UNKNOWN_ERROR', undefined],
     [failed(999999), 'UNKNOWN_ERROR', undefined],
@@ -280,7 +280,7 @@ describe('getFileDetail', () => {
     [{ data: { code: 1069704, msg: 'not found' } }, 'SERVER_ERROR', 503],
     [{ data: { code: 1234, msg: 'not found' } }, 'UNKNOWN_ERROR', undefined],
     [{ data: { code: 1234 } }, 'UNKNOWN_ERROR', undefined]
-  ])('任一阶段的权限、未知业务错误或不完整结果 %# 都阻止删除', async (response, code, status) => {
+  ])('任一阶段的权限、未知业务错误或不完整结果 %# 都阻止删除', async ([response, code, status]) => {
     for (const stage of [0, 1]) {
       mocks.request.mockReset();
       if (stage) mocks.request.mockResolvedValueOnce(failed(970005));
