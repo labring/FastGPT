@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import JSZip from 'jszip';
 import { createFastZipBuffer } from '@test/utils/fastZip';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { isExpectedBusinessError, UserError } from '@fastgpt/global/common/error/utils';
 
 const { mockConvertToHtml } = vi.hoisted(() => ({
   mockConvertToHtml: vi.fn()
@@ -285,14 +285,103 @@ describe('readDocsFile', () => {
     expect(mockConvertToHtml).not.toHaveBeenCalled();
   });
 
-  it('损坏的非 ZIP 文件在 readDocsFile 中保持通用不可读报错', async () => {
+  it('损坏的非 ZIP 文件在 readDocsFile 中返回 invalidParseFile 预期业务错误', async () => {
+    const error = await readDocsFile({
+      buffer: Buffer.from('not-a-zip'),
+      encoding: 'utf-8',
+      extension: 'docx'
+    }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(UserError);
+    expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+    expect(isExpectedBusinessError(error)).toBe(true);
+    expect(mockConvertToHtml).not.toHaveBeenCalled();
+  });
+
+  it('兼容含 Windows 反斜杠目录条目（word\\theme/）的合法 DOCX 并由真实 mammoth 正常解析', async () => {
+    const actualMammoth = await vi.importActual<typeof import('mammoth')>('mammoth');
+    mockConvertToHtml.mockImplementationOnce(actualMammoth.convertToHtml);
+
+    const docxWithBackslashDir = createFastZipBuffer([
+      { path: 'word\\theme/', content: Buffer.alloc(0), compression: 'STORE' },
+      { path: 'word\\custom\\', content: Buffer.alloc(0), compression: 'DEFLATE' },
+      {
+        path: '[Content_Types].xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>'
+      },
+      {
+        path: 'word/document.xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello Windows Backslash DOCX</w:t></w:r></w:p></w:body></w:document>'
+      }
+    ]);
+
+    const result = await readDocsFile({
+      buffer: docxWithBackslashDir,
+      encoding: 'utf-8',
+      extension: 'docx'
+    });
+
+    expect(result.rawText).toContain('Hello Windows Backslash DOCX');
+  });
+
+  it.each([
+    '..\\evil.xml',
+    '\\etc\\passwd',
+    'C:\\foo',
+    'word//theme/',
+    'word/theme//',
+    'word/a\0b.xml',
+    'word/a\nb.xml'
+  ])('拒绝含非法路径条目 %j 的 DOCX 并映射为 invalidParseFile', async (badPath) => {
+    const badZip = createFastZipBuffer([
+      { path: badPath, content: '' },
+      { path: 'word/document.xml', content: '<w:document/>' }
+    ]);
+
     await expect(
       readDocsFile({
-        buffer: Buffer.from('not-a-zip'),
+        buffer: badZip,
         encoding: 'utf-8',
         extension: 'docx'
       })
-    ).rejects.toBe('Can not read doc file, please convert to PDF');
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
+    expect(mockConvertToHtml).not.toHaveBeenCalled();
+  });
+
+  it('无普通文件条目或损坏 .rels 的 DOCX 映射为 invalidParseFile', async () => {
+    const emptyDirOnlyZip = createFastZipBuffer([
+      { path: 'word\\theme/', content: Buffer.alloc(0), compression: 'STORE' }
+    ]);
+    await expect(
+      readDocsFile({
+        buffer: emptyDirOnlyZip,
+        encoding: 'utf-8',
+        extension: 'docx'
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
+
+    const malformedRelsZip = createFastZipBuffer([
+      { path: '_rels/.rels', content: '<Relationships><unclosed>' },
+      { path: 'word/document.xml', content: '<w:document/>' }
+    ]);
+    await expect(
+      readDocsFile({
+        buffer: malformedRelsZip,
+        encoding: 'utf-8',
+        extension: 'docx'
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
     expect(mockConvertToHtml).not.toHaveBeenCalled();
   });
 

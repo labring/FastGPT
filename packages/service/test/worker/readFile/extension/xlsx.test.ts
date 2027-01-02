@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import Papa from 'papaparse';
 import XLSX from 'xlsx';
+import { createFastZipBuffer } from '@test/utils/fastZip';
 import { writeXlsxFixture } from '@test/utils/xlsx';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { isExpectedBusinessError, UserError } from '@fastgpt/global/common/error/utils';
 import {
   getXlsxParseLimits,
   readXlsxRawText,
@@ -520,6 +523,139 @@ describe('readXlsxRawText', () => {
     await expect(readXlsxRawText({ extension: 'xlsx', buffer, encoding: 'utf-8' })).rejects.toThrow(
       'merge range outside worksheet bounds'
     );
+  });
+
+  it('should parse a valid XLSX workbook containing Windows backslash xl\\theme/ entry', async () => {
+    const baseBuffer = writeXlsxFixture([
+      {
+        name: 'Dataset',
+        rows: [
+          ['q', 'a'],
+          ['Question 1', 'Answer 1']
+        ]
+      }
+    ]);
+    const loaded = await JSZip.loadAsync(baseBuffer);
+    const entries: Array<{ path: string; content: Buffer; compression?: 'STORE' | 'DEFLATE' }> = [
+      { path: 'xl\\theme/', content: Buffer.alloc(0), compression: 'STORE' }
+    ];
+    for (const [entryPath, file] of Object.entries(loaded.files)) {
+      if (!file.dir) {
+        entries.push({ path: entryPath, content: await file.async('nodebuffer') });
+      }
+    }
+    const buffer = createFastZipBuffer(entries);
+
+    const parsed = await readXlsxRawText({ extension: 'xlsx', buffer, encoding: 'utf-8' });
+    expect(parsed.rawText).toContain('Question 1,Answer 1');
+
+    const sparse = await readXlsxRawText(
+      { extension: 'xlsx', buffer, encoding: '' },
+      { sparseRows: true }
+    );
+    expect(sparse.xlsxRows).toEqual([
+      new Map([
+        [0, 'q'],
+        [1, 'a']
+      ]),
+      new Map([
+        [0, 'Question 1'],
+        [1, 'Answer 1']
+      ])
+    ]);
+  });
+
+  it('should parse mixed-separator worksheet paths consistently in normal and sparse modes without mutating input', async () => {
+    const baseBuffer = writeXlsxFixture([
+      {
+        name: 'Sheet1',
+        rows: [
+          ['q', 'a'],
+          ['Question 1', 'Answer 1']
+        ]
+      }
+    ]);
+    const expectedNormal = await readXlsxRawText({
+      extension: 'xlsx',
+      buffer: baseBuffer,
+      encoding: 'utf-8'
+    });
+    const expectedSparse = await readXlsxRawText(
+      { extension: 'xlsx', buffer: baseBuffer, encoding: '' },
+      { sparseRows: true }
+    );
+
+    const loaded = await JSZip.loadAsync(baseBuffer);
+    const entries: Array<{ path: string; content: Buffer; compression?: 'STORE' | 'DEFLATE' }> = [];
+    for (const [entryPath, file] of Object.entries(loaded.files)) {
+      if (!file.dir) {
+        entries.push({
+          path: entryPath === 'xl/worksheets/sheet1.xml' ? 'xl\\worksheets/sheet1.xml' : entryPath,
+          content: await file.async('nodebuffer')
+        });
+      }
+    }
+    const mixedBuffer = createFastZipBuffer(entries);
+    const originalSnapshot = Buffer.from(mixedBuffer);
+
+    const actualNormal = await readXlsxRawText({
+      extension: 'xlsx',
+      buffer: mixedBuffer,
+      encoding: 'utf-8'
+    });
+    const actualSparse = await readXlsxRawText(
+      { extension: 'xlsx', buffer: mixedBuffer, encoding: '' },
+      { sparseRows: true }
+    );
+
+    expect(actualNormal).toEqual(expectedNormal);
+    expect(actualSparse).toEqual(expectedSparse);
+    expect(Buffer.compare(mixedBuffer, originalSnapshot)).toBe(0);
+
+    // 混合分隔符工作表仍受结构预算校验约束，超限时在进入 SheetJS 前拒绝。
+    const previousMaxRows = XLSX_PARSE_LIMITS.maxRows;
+    Object.assign(XLSX_PARSE_LIMITS, { maxRows: 1 });
+    try {
+      await expect(
+        readXlsxRawText({ extension: 'xlsx', buffer: mixedBuffer, encoding: 'utf-8' })
+      ).rejects.toThrow('maximum row limit of 1');
+    } finally {
+      Object.assign(XLSX_PARSE_LIMITS, { maxRows: previousMaxRows });
+    }
+  });
+
+  it('should reject a workbook whose declared worksheet is missing instead of treating it as empty', async () => {
+    const baseBuffer = writeXlsxFixture([
+      {
+        name: 'Sheet1',
+        rows: [
+          ['q', 'a'],
+          ['Question 1', 'Answer 1']
+        ]
+      }
+    ]);
+    const loaded = await JSZip.loadAsync(baseBuffer);
+    const entries: Array<{ path: string; content: Buffer }> = [];
+    for (const [entryPath, file] of Object.entries(loaded.files)) {
+      if (!file.dir) {
+        entries.push({
+          // 保留一个合法 worksheet XML 以通过预检，但让 workbook.xml 声明的 sheet1.xml 缺失。
+          path: entryPath === 'xl/worksheets/sheet1.xml' ? 'xl/worksheets/orphan.xml' : entryPath,
+          content: await file.async('nodebuffer')
+        });
+      }
+    }
+    const missingSheetBuffer = createFastZipBuffer(entries);
+
+    for (const options of [{}, { sparseRows: true }]) {
+      const error = await readXlsxRawText(
+        { extension: 'xlsx', buffer: missingSheetBuffer, encoding: 'utf-8' },
+        options
+      ).catch((err) => err);
+      expect(error).toBeInstanceOf(UserError);
+      expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+      expect(isExpectedBusinessError(error)).toBe(true);
+    }
   });
 
   it('should reject overlapping merges that exceed the global fill limit', async () => {

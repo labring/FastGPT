@@ -27,6 +27,7 @@ type XlsxPreflightResult = {
   workbookCellElementCount: number;
   workbookMergedCellCount: number;
   uncompressedBytes: number;
+  normalizedBuffer?: Buffer;
 };
 
 const getLocalName = (name: string) => name.split(':').at(-1)?.toLowerCase() ?? '';
@@ -460,6 +461,7 @@ export const preflightXlsx = async ({
     signal,
     maxEntries: maxXlsxEntries,
     maxUncompressedBytes: limits.maxUncompressedBytes,
+    normalizeLocalHeaderSeparators: Buffer.isBuffer(buffer),
     createEntryError: (kind, limit) =>
       kind === 'entries'
         ? new Error(`XLSX exceeds the maximum ZIP entry limit of ${limit}`)
@@ -506,6 +508,7 @@ export const preflightXlsx = async ({
     workbookCellCount,
     workbookCellElementCount,
     workbookMergedCellCount,
-    uncompressedBytes: summary.uncompressedBytes
+    uncompressedBytes: summary.uncompressedBytes,
+    normalizedBuffer: summary.normalizedBuffer
   };
 };

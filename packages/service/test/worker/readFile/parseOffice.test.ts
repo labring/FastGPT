@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { createFastZipBuffer, precompressZipPayload } from '@test/utils/fastZip';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { isExpectedBusinessError, UserError } from '@fastgpt/global/common/error/utils';
 import { detectFileEncoding } from '@fastgpt/global/common/file/tools';
 import { parseOffice } from '@fastgpt/service/worker/readFile/parseOffice';
 
@@ -449,6 +451,39 @@ describe('parseOffice', () => {
     await expect(parsePptx(buffer)).rejects.toBe('解析 PPT 失败');
   });
 
+  it('兼容含 Windows 反斜杠目录与部件路径的合法 PPTX 归档', async () => {
+    const buffer = createFastZipBuffer([
+      { path: 'ppt\\theme/', content: Buffer.alloc(0), compression: 'STORE' },
+      {
+        path: 'ppt\\slides\\slide1.xml',
+        content: `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>Hello Backslash PPTX</a:t></a:p></fixture>`
+      }
+    ]);
+
+    await expect(parsePptx(buffer)).resolves.toBe('Hello Backslash PPTX');
+  });
+
+  it.each([
+    '..\\ppt\\slides\\slide1.xml',
+    '\\etc\\passwd',
+    'C:\\foo',
+    'ppt//slides/slide1.xml',
+    'ppt/slides/slide1\0.xml'
+  ])('拒绝含非法路径条目 %j 的 PPTX 归档', async (badPath) => {
+    const buffer = createFastZipBuffer([
+      { path: badPath, content: '' },
+      {
+        path: 'ppt/slides/slide1.xml',
+        content: `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>Slide 1</a:t></a:p></fixture>`
+      }
+    ]);
+
+    await expect(parsePptx(buffer)).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.invalidParseFile
+    });
+  });
+
   it('拒绝经 JSZip 规范化后伪装成 slide XML 的 traversal entry', async () => {
     const buffer = await createPptx({
       path: '../ppt/slides/slide1.xml',
@@ -477,10 +512,58 @@ describe('parseOffice', () => {
       const centralDirectoryOffset = findZipRecord(forgedBuffer, 0x02014b50, true);
       forgedBuffer.writeUInt32LE(1, centralDirectoryOffset + 24);
 
-      await expect(parsePptx(forgedBuffer)).rejects.toThrow();
+      await expect(parsePptx(forgedBuffer)).rejects.toMatchObject({
+        name: 'UserError',
+        message: CommonErrEnum.invalidParseFile
+      });
     },
     15000
   );
+
+  it.each(['ppt/slides/slide1.xml', 'ppt\\slides\\slide1.xml'])(
+    '条目正文 DEFLATE 数据损坏时映射为 invalidParseFile（%s）',
+    async (slidePath) => {
+      const xml = `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>${'Hello Corrupted PPTX '.repeat(20)}</a:t></a:p></fixture>`;
+      const validPayload = precompressZipPayload(xml, { compression: 'DEFLATE', level: 6 });
+      const corruptedCompressed = Buffer.from(validPayload.compressed);
+      // 保留合法 ZIP 目录结构，仅破坏压缩流载荷字节，触发流式解压 zlib 报错。
+      corruptedCompressed.fill(0xff, Math.min(2, corruptedCompressed.length));
+
+      const buffer = createFastZipBuffer([
+        {
+          path: slidePath,
+          content: '',
+          precompressed: {
+            ...validPayload,
+            compressed: corruptedCompressed
+          }
+        }
+      ]);
+
+      const error = await parsePptx(buffer).catch((err) => err);
+      expect(error).toBeInstanceOf(UserError);
+      expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+      expect(isExpectedBusinessError(error)).toBe(true);
+    }
+  );
+
+  it('条目 openReadStream 打开失败时映射为 invalidParseFile', async () => {
+    const buffer = createFastZipBuffer([
+      {
+        path: 'ppt/slides/slide1.xml',
+        content: `<fixture xmlns:a="${drawingNamespace}"><a:p><a:t>Hello</a:t></a:p></fixture>`
+      }
+    ]);
+    const unsupportedMethodBuf = Buffer.from(buffer);
+    const cdOffset = findZipRecord(unsupportedMethodBuf, 0x02014b50, true);
+    // 将压缩方法篡改为不支持的 99，触发 yauzl.openReadStream 回调错误。
+    unsupportedMethodBuf.writeUInt16LE(99, cdOffset + 10);
+
+    const error = await parsePptx(unsupportedMethodBuf).catch((err) => err);
+    expect(error).toBeInstanceOf(UserError);
+    expect(error.message).toBe(CommonErrEnum.invalidParseFile);
+    expect(isExpectedBusinessError(error)).toBe(true);
+  });
 
   it.each([0, 1])('单个 XML 的 10 MiB 限额边界（超出 %i 字节）', async (overflow) => {
     const content = padXmlToBytes(

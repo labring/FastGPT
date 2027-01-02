@@ -184,13 +184,21 @@ export const preflightDocx = async ({
     },
     onComplete: ({ regularFileCount }) => {
       if (regularFileCount === 0) {
-        throw new Error('DOCX archive does not contain any files');
+        throw new UserError(CommonErrEnum.invalidParseFile, undefined, {
+          cause: new Error('DOCX archive does not contain any files')
+        });
       }
 
       const countedDynamicXmlPaths = new Set<string>();
       for (const [relsPath, relsBuf] of relsBuffers) {
         const ownerDir = getRelsOwnerDir(relsPath);
-        const targets = extractXmlPartRelationshipTargets(decodeXmlBuffer(relsBuf));
+        const targets = (() => {
+          try {
+            return extractXmlPartRelationshipTargets(decodeXmlBuffer(relsBuf));
+          } catch (error) {
+            throw new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error });
+          }
+        })();
 
         for (const target of targets) {
           const partPath = stripLeadingSlash(joinZipPath([ownerDir, target]));
@@ -225,7 +233,7 @@ export const readDocsFile = async (
     });
   } catch (error) {
     if (error instanceof UserError) {
-      logger.warn('DOCX preflight rejected oversized archive', { error });
+      logger.warn('DOCX preflight rejected archive', { error });
       throw error;
     }
     logger.error('Failed to parse docx file', { error });

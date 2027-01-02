@@ -1,5 +1,8 @@
 import { crc32 } from 'node:zlib';
 import { type Entry, open, fromBuffer, type ZipFile } from 'yauzl';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeZipEntryFileName } from '../../../common/file/zipEntryPath';
 
 export type ZipPreflightEntryInspector = {
   write: (chunk: Buffer) => void;
@@ -10,6 +13,8 @@ export type ZipPreflightSummary = {
   entryCount: number;
   regularFileCount: number;
   uncompressedBytes: number;
+  /** 当启用本地头分隔符归一化且原始 Buffer 含反斜杠时，返回不修改原输入的新 Buffer。 */
+  normalizedBuffer?: Buffer;
 };
 
 export type ZipPreflightLimitKind = 'entries' | 'uncompressedBytes' | 'nonRegularEntry';
@@ -20,9 +25,72 @@ export type PreflightZipArchiveProps = {
   maxEntries: number;
   maxUncompressedBytes: number;
   nonRegularEntryPolicy?: 'skip' | 'reject';
+  normalizeLocalHeaderSeparators?: boolean;
   createEntryError?: (kind: ZipPreflightLimitKind, limit: number) => Error;
   createEntryInspector?: (entry: Entry) => ZipPreflightEntryInspector | undefined;
   onComplete?: (summary: ZipPreflightSummary) => void;
+};
+
+const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+const BACKSLASH_BYTE = 0x5c;
+const SLASH_BYTE = 0x2f;
+
+const isNodeFsError = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'syscall' in error &&
+  typeof error.syscall === 'string';
+
+/**
+ * 将 yauzl / zlib 抛出的归档损坏、非法路径或加密错误映射为 422 预期业务错误；
+ * 保留本地文件系统 syscall 异常（如 ENOENT/EMFILE）及调用方已构造的 UserError。
+ */
+export const mapZipArchiveError = (error: unknown): unknown =>
+  error instanceof UserError || isNodeFsError(error)
+    ? error
+    : new UserError(CommonErrEnum.invalidParseFile, undefined, { cause: error });
+
+/** 构造非法 ZIP 条目路径的 422 业务错误，供 Worker 侧 ZIP 预检、PPTX 与 OFD 共享。 */
+export const createInvalidZipEntryPathError = (fileName: string) =>
+  new UserError(CommonErrEnum.invalidParseFile, undefined, {
+    cause: new Error(`Invalid ZIP entry path: ${fileName}`)
+  });
+
+/**
+ * 在不修改原始 Buffer 的前提下，将 ZIP Local File Header 文件名中的 `\` 字节归一为 `/`，
+ * 使直接按本地头路径索引部件的下游解析器（如 SheetJS）与预检看到一致的条目名。
+ * 仅在命中反斜杠字节时延迟拷贝整份 Buffer。
+ */
+const normalizeLocalHeaderEntrySeparators = ({
+  source,
+  target,
+  entry
+}: {
+  source: Buffer;
+  target?: Buffer;
+  entry: Entry;
+}): Buffer | undefined => {
+  const offset = entry.relativeOffsetOfLocalHeader;
+  if (
+    offset < 0 ||
+    offset + 30 > source.length ||
+    source.readUInt32LE(offset) !== ZIP_LOCAL_FILE_HEADER_SIGNATURE
+  ) {
+    return target;
+  }
+  const nameLength = source.readUInt16LE(offset + 26);
+  const nameStart = offset + 30;
+  const nameEnd = nameStart + nameLength;
+  if (nameEnd > source.length) return target;
+
+  let next = target;
+  for (let i = nameStart; i < nameEnd; i++) {
+    if (source[i] === BACKSLASH_BYTE) {
+      next ??= Buffer.from(source);
+      next[i] = SLASH_BYTE;
+    }
+  }
+  return next;
 };
 
 const openZip = (source: Buffer | string) =>
@@ -31,9 +99,12 @@ const openZip = (source: Buffer | string) =>
       lazyEntries: true,
       decodeStrings: true,
       validateEntrySizes: true,
-      strictFileNames: true
+      // 关闭 strictFileNames，允许 yauzl 先把 Windows 反斜杠 `\` 归一为 `/` 再执行路径安全校验；
+      // 随后在 entry 阶段复用 normalizeZipEntryFileName 补齐空段与控制字符拦截。
+      strictFileNames: false
     };
-    const done = (error: Error | null, zip: ZipFile) => (error ? reject(error) : resolve(zip));
+    const done = (error: Error | null, zip: ZipFile) =>
+      error ? reject(mapZipArchiveError(error)) : resolve(zip);
     if (typeof source === 'string') open(source, options, done);
     else fromBuffer(source, options, done);
   });
@@ -71,6 +142,7 @@ export const preflightZipArchive = async ({
   maxEntries,
   maxUncompressedBytes,
   nonRegularEntryPolicy = 'skip',
+  normalizeLocalHeaderSeparators = false,
   createEntryError = defaultEntryError,
   createEntryInspector,
   onComplete
@@ -82,6 +154,7 @@ export const preflightZipArchive = async ({
     let entriesRead = 0;
     let regularFileCount = 0;
     let uncompressedBytes = 0;
+    let normalizedBuffer: Buffer | undefined;
     let settled = false;
 
     let active: import('node:stream').Readable | undefined;
@@ -109,7 +182,7 @@ export const preflightZipArchive = async ({
 
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
-          fail(error);
+          fail(mapZipArchiveError(error));
           return;
         }
 
@@ -122,7 +195,7 @@ export const preflightZipArchive = async ({
           if (settled) return;
 
           if (chunk.length > maxUncompressedBytes - uncompressedBytes) {
-            stream.destroy(createEntryError('uncompressedBytes', maxUncompressedBytes));
+            fail(createEntryError('uncompressedBytes', maxUncompressedBytes));
             return;
           }
           uncompressedBytes += chunk.length;
@@ -130,12 +203,10 @@ export const preflightZipArchive = async ({
             if (typeof buffer === 'string') checksum = crc32(chunk, checksum);
             inspector?.write(chunk);
           } catch (writeError) {
-            stream.destroy(
-              writeError instanceof Error ? writeError : new Error(String(writeError))
-            );
+            fail(writeError instanceof Error ? writeError : new Error(String(writeError)));
           }
         });
-        stream.once('error', fail);
+        stream.on('error', (streamError) => fail(mapZipArchiveError(streamError)));
         stream.once('end', () => {
           if (settled) return;
           try {
@@ -159,7 +230,7 @@ export const preflightZipArchive = async ({
       // 空目录使用 DEFLATE 编码时 compressedSize 可为 2 字节；必须按真实解压流验证是否为空。
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
-          fail(error);
+          fail(mapZipArchiveError(error));
           return;
         }
 
@@ -171,10 +242,10 @@ export const preflightZipArchive = async ({
         stream.on('data', (chunk: Buffer) => {
           if (settled) return;
           if (chunk.length > 0) {
-            stream.destroy(createEntryError('nonRegularEntry', 0));
+            fail(createEntryError('nonRegularEntry', 0));
           }
         });
-        stream.once('error', fail);
+        stream.on('error', (streamError) => fail(mapZipArchiveError(streamError)));
         stream.once('end', () => {
           if (settled) return;
           zip.readEntry();
@@ -182,7 +253,7 @@ export const preflightZipArchive = async ({
       });
     };
 
-    zip.once('error', fail);
+    zip.on('error', (zipError) => fail(mapZipArchiveError(zipError)));
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
 
@@ -192,8 +263,22 @@ export const preflightZipArchive = async ({
         return;
       }
 
+      const normalizedFileName = normalizeZipEntryFileName(entry.fileName);
+      if (!normalizedFileName) {
+        fail(createInvalidZipEntryPathError(entry.fileName));
+        return;
+      }
+
+      if (normalizeLocalHeaderSeparators && Buffer.isBuffer(buffer)) {
+        normalizedBuffer = normalizeLocalHeaderEntrySeparators({
+          source: buffer,
+          target: normalizedBuffer,
+          entry
+        });
+      }
+
       if (nonRegularEntryPolicy === 'reject') {
-        if (entry.fileName.endsWith('/')) {
+        if (normalizedFileName.endsWith('/')) {
           verifyEmptyDirectoryEntry(entry);
           return;
         }
@@ -222,7 +307,8 @@ export const preflightZipArchive = async ({
       const summary: ZipPreflightSummary = {
         entryCount: entriesRead,
         regularFileCount,
-        uncompressedBytes
+        uncompressedBytes,
+        normalizedBuffer
       };
       try {
         onComplete?.(summary);
