@@ -145,3 +145,39 @@ export const UnlockSystemTaskResponseSchema = z.undefined().meta({
   description: '唤醒请求已处理'
 });
 export type UnlockSystemTaskResponse = z.infer<typeof UnlockSystemTaskResponseSchema>;
+
+/* ============================================================================
+ * API: 获取插件 Logo 重定向链接
+ * Route: GET /api/system/plugin/{path}
+ * Method: GET
+ * Description: 校验插件 Logo 动态路径段并重定向至公开对象存储 URL
+ * Tags: ['系统接口', 'Read']
+ * ============================================================================ */
+
+export const GetSystemPluginLogoPathSchema = z.object({
+  path: z.string().min(1).meta({
+    example: 'openai.svg',
+    description:
+      '插件 Logo 单个路径段示例（默认示例可直接发起请求）；多级路径请以原始 `/` 逐段拼接到 URL（如 `/api/system/plugin/models/openai.svg`），切勿将 `/` 编码为 `%2F`'
+  })
+});
+export type GetSystemPluginLogoPath = z.infer<typeof GetSystemPluginLogoPathSchema>;
+
+const PluginLogoPathSegmentSchema = z.string().min(1).meta({
+  example: 'openai.svg',
+  description: '单个非空插件 Logo 路径段'
+});
+
+// Next.js Pages Router 会把 catch-all 动态路径 `[...path]` 写入 `req.query.path`（数组或单字符串）。
+export const GetSystemPluginLogoQuerySchema = z.object({
+  path: z
+    .union([
+      PluginLogoPathSegmentSchema.transform((segment) => [segment]),
+      z.array(PluginLogoPathSegmentSchema).min(1)
+    ])
+    .meta({
+      example: ['models', 'openai.svg'],
+      description: '插件 Logo 动态路径段（兼容单段字符串与非空路径段数组）'
+    })
+});
+export type GetSystemPluginLogoQuery = z.infer<typeof GetSystemPluginLogoQuerySchema>;

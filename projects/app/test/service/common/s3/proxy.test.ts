@@ -1,10 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createVitestStorageMock } from '@fastgpt-sdk/storage';
-import { createStreamingNextHttpContext } from '@test/utils/httpFixture';
+import {
+  InvalidStorageObjectKeyError,
+  assertStorageObjectKey,
+  createVitestStorageMock
+} from '@fastgpt-sdk/storage';
+import { createNextHttpContext, createStreamingNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { jsonRes, processError } from '@fastgpt/service/common/response';
 import {
   handleS3ProxyDownload,
   handleS3RedirectDownload,
@@ -593,6 +598,58 @@ describe('handleS3ProxyUploadPart', () => {
     expect(resolveS3ProxyErrorResponse(error)).toEqual({
       httpStatus: 409,
       publicError: error
+    });
+  });
+
+  it('maps InvalidStorageObjectKeyError (real and cross-bundle) to HTTP 400 invalidParams without error log', () => {
+    let sdkError: unknown;
+    try {
+      assertStorageObjectKey('avatar//foo');
+    } catch (error) {
+      sdkError = error;
+    }
+
+    expect(sdkError).toBeInstanceOf(InvalidStorageObjectKeyError);
+    expect(resolveS3ProxyErrorResponse(sdkError)).toEqual({
+      httpStatus: 400,
+      publicError: CommonErrEnum.invalidParams
+    });
+
+    class MinifiedCrossBundleKeyError extends Error {
+      readonly field = 'key';
+      readonly reason = 'dot_path_segment';
+
+      constructor() {
+        super('Invalid storage object key');
+        this.name = 'InvalidStorageObjectKeyError';
+      }
+    }
+    const crossBundleError = new MinifiedCrossBundleKeyError();
+    expect(crossBundleError).not.toBeInstanceOf(InvalidStorageObjectKeyError);
+    expect(resolveS3ProxyErrorResponse(crossBundleError)).toEqual({
+      httpStatus: 400,
+      publicError: CommonErrEnum.invalidParams
+    });
+
+    const { res } = createNextHttpContext();
+
+    handleS3ProxyRouteError({
+      res,
+      error: sdkError
+    });
+
+    expect(jsonRes).toHaveBeenCalledWith(res, {
+      code: 400,
+      error: CommonErrEnum.invalidParams
+    });
+    expect(
+      processError({
+        error: CommonErrEnum.invalidParams,
+        defaultCode: 400
+      })
+    ).toMatchObject({
+      httpStatus: 400,
+      statusText: CommonErrEnum.invalidParams
     });
   });
 

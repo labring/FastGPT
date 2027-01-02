@@ -6,6 +6,7 @@ import {
   MyLLMModelItemSchema
 } from '../../../openapi/core/ai/model/api';
 import { GetSystemInitDataResponseSchema } from '../../../openapi/common/system/api';
+import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { StandardSubLevelEnum } from '../../../support/wallet/sub/constants';
 import { SubPlanInputSchema } from '../../../support/wallet/sub/type';
 
@@ -235,5 +236,23 @@ describe('system initialization OpenAPI contract', () => {
         }
       })
     ).not.toHaveProperty('config.functionCall');
+  });
+
+  it('uses an executable single-segment default example for /system/plugin/{path} in Dev API', () => {
+    const operation = openAPIDocument.paths?.['/system/plugin/{path}']?.get;
+    expect(operation).toBeDefined();
+    expect(operation?.description).toContain('/api/system/plugin/models/openai.svg');
+
+    const pathParam = operation?.parameters?.find(
+      (param) => 'in' in param && param.in === 'path' && param.name === 'path'
+    );
+    expect(pathParam).toBeDefined();
+    const defaultExample =
+      pathParam && 'examples' in pathParam ? pathParam.examples?.default : undefined;
+    const exampleValue =
+      defaultExample && 'value' in defaultExample ? defaultExample.value : undefined;
+
+    expect(exampleValue).toBe('openai.svg');
+    expect(String(exampleValue)).not.toContain('/');
   });
 });

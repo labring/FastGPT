@@ -26,7 +26,10 @@ import {
   resolveS3DownloadPreviewHints,
   type S3DownloadPreviewHints
 } from '@fastgpt/service/common/s3/download';
-import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
+import {
+  isFileNotFoundError,
+  isInvalidStorageObjectKeyError
+} from '@fastgpt/service/common/s3/utils/assert';
 import {
   canUseStorageDownloadRedirect,
   replaceS3UrlWithCdnEndpoint,
@@ -891,6 +894,13 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
     return {
       httpStatus: 403,
       publicError: CommonErrEnum.unAuthFile
+    };
+  }
+
+  if (isInvalidStorageObjectKeyError(error)) {
+    return {
+      httpStatus: 400,
+      publicError: CommonErrEnum.invalidParams
     };
   }
 

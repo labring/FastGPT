@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InvalidStorageObjectKeyError } from '@fastgpt-sdk/storage';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { readMongoImg } from '@fastgpt/service/common/file/image/controller';
@@ -171,5 +173,31 @@ describe('system image download', () => {
     expect(String(fileDomainCtx.res.getHeader('Content-Security-Policy'))).toContain(
       'sandbox allow-scripts'
     );
+  });
+
+  it.each([
+    { label: 'consecutive slashes', id: ['avatar', '', 'foo'] },
+    { label: 'leading empty segment', id: ['', 'foo'] },
+    { label: 'dot path segment', id: ['avatar', '..'] }
+  ])('delegates InvalidStorageObjectKeyError to proxy error handler for $label', async ({ id }) => {
+    const { resolveS3ProxyErrorResponse } = await vi.importActual<
+      typeof import('@/service/common/s3/proxy')
+    >('@/service/common/s3/proxy');
+    const { req, res } = createNextHttpContext({
+      method: 'GET',
+      query: { id }
+    });
+
+    await handler(req, res);
+
+    expect(mocks.handleS3ProxyDownload).not.toHaveBeenCalled();
+    expect(mocks.resolveExistingObjectKey).not.toHaveBeenCalled();
+    expect(mocks.handleS3ProxyRouteError).toHaveBeenCalledOnce();
+    const [{ error }] = mocks.handleS3ProxyRouteError.mock.calls[0];
+    expect(error).toBeInstanceOf(InvalidStorageObjectKeyError);
+    expect(resolveS3ProxyErrorResponse(error)).toEqual({
+      httpStatus: 400,
+      publicError: CommonErrEnum.invalidParams
+    });
   });
 });
