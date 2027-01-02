@@ -485,6 +485,7 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'pro/admin/test/core/ai/workflowBuilder/handler.test.ts',
   'pro/admin/test/core/ai/workflowBuilder/plan.test.ts',
   'pro/admin/test/core/ai/workflowBuilder/task/storage.test.ts',
+  'projects/app/test/api/core/dataset/synonym/fileMutation.multipart.unit.test.ts',
   'projects/app/test/api/core/plugin/admin/pkg/upload.test.ts',
   'projects/app/test/integration/resourceHierarchy.local.integration.test.ts',
   'packages/service/test/common/system/systemInstanceConfig/defaultConfig.test.ts',
