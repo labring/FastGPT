@@ -867,6 +867,75 @@ describe('SystemToolRepo.getSystemToolDetail', () => {
     expect(tool.children?.[0]).not.toHaveProperty('inputSchema');
     expect(tool.children?.[0]).not.toHaveProperty('outputSchema');
   });
+
+  it.each([
+    {
+      name: 'new plugin_not_found error code',
+      error: Object.assign(new Error('Failed to get tool detail'), {
+        status: 404,
+        code: 'plugin.runtime.plugin_not_found'
+      }),
+      includeDisabled: false
+    },
+    {
+      name: 'legacy HTTP 404 without structured error code',
+      error: Object.assign(new Error('Failed to get tool detail'), {
+        status: 404
+      }),
+      includeDisabled: false
+    },
+    {
+      name: 'includeDisabled retained detail HTTP 404',
+      error: Object.assign(new Error('Failed to get tool detail'), {
+        status: 404,
+        code: 'plugin.runtime.plugin_not_found'
+      }),
+      includeDisabled: true
+    }
+  ])(
+    'maps plugin client 404 ($name) to PluginErrEnum.unExist',
+    async ({ error, includeDisabled }) => {
+      mocks.findByPluginId.mockResolvedValue(null);
+      mocks.getTool.mockRejectedValueOnce(error);
+
+      await expect(
+        SystemToolRepo.getInstance().getSystemToolDetail({
+          pluginId: 'commercial-missing-tool',
+          lang: 'en',
+          includeDisabled
+        })
+      ).rejects.toBe(PluginErrEnum.unExist);
+    }
+  );
+
+  it.each([
+    {
+      name: 'HTTP 500 server error',
+      error: Object.assign(new Error('Failed to get tool detail'), { status: 500 })
+    },
+    {
+      name: 'HTTP 401 unauthorized error',
+      error: Object.assign(new Error('Unauthorized'), { status: 401 })
+    },
+    {
+      name: 'network timeout error',
+      error: Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' })
+    },
+    {
+      name: 'plain error without status or error code',
+      error: new Error('Failed to get tool detail')
+    }
+  ])('propagates non-404 errors ($name) unchanged', async ({ error }) => {
+    mocks.findByPluginId.mockResolvedValue(null);
+    mocks.getTool.mockRejectedValueOnce(error);
+
+    await expect(
+      SystemToolRepo.getInstance().getSystemToolDetail({
+        pluginId: 'commercial-missing-tool',
+        lang: 'en'
+      })
+    ).rejects.toBe(error);
+  });
 });
 
 describe('SystemToolRepo.getSystemToolWorkflowRuntime', () => {
@@ -1599,6 +1668,55 @@ describe('SystemToolRepo.getSystemToolRuntime', () => {
     });
 
     expect(tool.secretsVal).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: 'new plugin_not_found error code',
+      error: Object.assign(new Error('Failed to get tool detail'), {
+        status: 404,
+        code: 'plugin.runtime.plugin_not_found'
+      })
+    },
+    {
+      name: 'legacy HTTP 404 without structured error code',
+      error: Object.assign(new Error('Failed to get tool detail'), {
+        status: 404
+      })
+    }
+  ])('maps plugin client 404 ($name) to PluginErrEnum.unExist', async ({ error }) => {
+    mocks.findByPluginId.mockResolvedValue(null);
+    mocks.getTool.mockRejectedValueOnce(error);
+
+    await expect(
+      SystemToolRepo.getInstance().getSystemToolRuntime({
+        pluginId: 'commercial-missing-tool'
+      })
+    ).rejects.toBe(PluginErrEnum.unExist);
+  });
+
+  it.each([
+    {
+      name: 'HTTP 500 server error',
+      error: Object.assign(new Error('Failed to get tool detail'), { status: 500 })
+    },
+    {
+      name: 'HTTP 401 unauthorized error',
+      error: Object.assign(new Error('Unauthorized'), { status: 401 })
+    },
+    {
+      name: 'network timeout error',
+      error: Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' })
+    }
+  ])('propagates non-404 runtime errors ($name) unchanged', async ({ error }) => {
+    mocks.findByPluginId.mockResolvedValue(null);
+    mocks.getTool.mockRejectedValueOnce(error);
+
+    await expect(
+      SystemToolRepo.getInstance().getSystemToolRuntime({
+        pluginId: 'commercial-missing-tool'
+      })
+    ).rejects.toBe(error);
   });
 });
 
