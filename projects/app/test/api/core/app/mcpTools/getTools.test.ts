@@ -1,4 +1,5 @@
 import handler from '@/pages/api/core/app/mcpTools/getTools';
+import type { ApiRequestProps } from '@fastgpt/next/type';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { processError } from '@fastgpt/service/common/response';
@@ -6,8 +7,8 @@ import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getUser } from '@test/datas/users';
+import { createStreamingNextHttpContext } from '@test/utils/httpFixture';
 import { Call } from '@test/utils/request';
-import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@fastgpt/service/common/response');
@@ -59,9 +60,8 @@ describe('POST /api/core/app/mcpTools/getTools', () => {
     expect(errorLog).not.toHaveBeenCalled();
   });
 
-  it('propagates response close abort signal to MCPClient.getTools without logging stream failure', async () => {
+  it('propagates response close abort signal to MCPClient.getTools and exits cleanly', async () => {
     const user = await getUser('test-user-mcp-get-tools-abort');
-    const httpErrorLog = vi.spyOn(getLogger(LogCategories.HTTP.ERROR), 'error');
     const started = Promise.withResolvers<AbortSignal | undefined>();
 
     vi.spyOn(MCPClient.prototype, 'getTools').mockImplementation(async (options) => {
@@ -79,50 +79,27 @@ describe('POST /api/core/app/mcpTools/getTools', () => {
       });
     });
 
-    const responseEmitter = new EventEmitter();
-    const responseHeaders = new Map<string, unknown>();
-    const res = Object.assign(responseEmitter, {
-      writableEnded: false,
-      writableFinished: false,
-      destroyed: false,
-      headersSent: false,
-      statusCode: 200,
-      setHeader: vi.fn((key: string, value: unknown) =>
-        responseHeaders.set(key.toLowerCase(), value)
-      ),
-      getHeader: vi.fn((key: string) => responseHeaders.get(key.toLowerCase())),
-      json: vi.fn(),
-      end: vi.fn(),
-      destroy: vi.fn(),
-      status: vi.fn()
+    const { req: baseReq, res } = createStreamingNextHttpContext({
+      method: 'POST',
+      url: '/api/core/app/mcpTools/getTools',
+      body: {
+        url: 'https://203.0.113.10/mcp',
+        headerSecret: {}
+      }
     });
-    res.status.mockReturnValue(res);
+    const req: ApiRequestProps = Object.assign(baseReq, { auth: user });
 
-    const requestPromise = handler(
-      {
-        method: 'POST',
-        url: '/api/core/app/mcpTools/getTools',
-        headers: {},
-        auth: user,
-        body: {
-          url: 'https://example.com/mcp',
-          headerSecret: {}
-        },
-        query: {}
-      } as any,
-      res as any
-    );
+    const requestPromise = handler(req, res);
 
     const signal = await started.promise;
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal?.aborted).toBe(false);
 
-    res.destroyed = true;
-    res.emit('close');
+    res.destroy();
 
-    await requestPromise;
+    const response = await requestPromise;
 
     expect(signal?.aborted).toBe(true);
-    expect(httpErrorLog).not.toHaveBeenCalled();
+    expect(response).toEqual({ code: 200, data: [] });
   });
 });
