@@ -10,7 +10,8 @@ import {
   type TeamMemberDisplayDTO,
   type TeamMemberSessionInfoDTO
 } from '@fastgpt/dal/db/repos/teamMember/repo.type';
-import OpenAI from '@fastgpt/global/core/ai';
+import { validateHeaderValue } from 'node:http';
+import OpenAI from 'openai';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -21,6 +22,7 @@ import {
   UserConfigError
 } from '@fastgpt/global/common/error/utils';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
+import { PRIVATE_URL_TEXT } from '@fastgpt/global/common/system/network';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
@@ -55,7 +57,44 @@ import { getUserFallbackTeam } from './fallback';
 import { buildTeamMemberNameSortKey } from './sortKey';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
-const SYSTEM_RESOURCE_ERROR_CODES = new Set(['EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM']);
+const EXTERNAL_TRANSPORT_ERROR_CODES = new Set([
+  // 超时
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'ERR_TIMED_OUT',
+  // 连接 / DNS / 路由
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ERR_NETWORK',
+  // Undici 远端连接与响应协议错误
+  'UND_ERR_SOCKET',
+  'UND_ERR_CLOSED',
+  'UND_ERR_PRX_TLS',
+  'UND_ERR_RESPONSE_STATUS_CODE',
+  'UND_ERR_INVALID_RETURN_VALUE',
+  'UND_ERR_RES_EXCEEDED_MAX_SIZE',
+  // TLS / 证书校验错误
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_NOT_YET_VALID',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+]);
+
+const isExternalTransportErrorCode = (code: string): boolean =>
+  EXTERNAL_TRANSPORT_ERROR_CODES.has(code) ||
+  code.startsWith('ERR_SSL_') ||
+  code.startsWith('HPE_');
 
 /** 根据登录用户名生成与多团队默认团队一致的团队名称。 */
 export const getUserDefaultTeamName = (username: string) => `${username.slice(0, 10)} Team`;
@@ -300,17 +339,55 @@ export async function updateTeam({
   if (openaiAccount?.key) {
     const baseUrl = openaiAccount.baseUrl || defaultUserOpenAIBaseUrl;
     await checkUrlSafety(baseUrl, 'openaiAccount.baseUrl');
+
+    // 在进入 SDK 构造请求头与发网前校验 Authorization 请求头合法性，
+    // 防止含非 ByteString/换行/控制字符的 Key 触发未捕获 TypeError 并将原 Key 回显到响应或日志。
+    const validateOpenAIKeyHeader = (apiKey: string) => {
+      const authorization = `Bearer ${apiKey}`;
+      try {
+        validateHeaderValue('Authorization', authorization);
+        new Headers({ Authorization: authorization });
+      } catch {
+        throw new UserConfigError(ModelErrEnum.invalidModelConfig);
+      }
+    };
+    validateOpenAIKeyHeader(openaiAccount.key);
+
     openaiAccount = { ...openaiAccount, baseUrl };
 
     const { ai } = getAIApi({
       userKey: openaiAccount
     });
 
+    /**
+     * 探测异常归一化判定表（按来源优先级）：
+     * 1. 带合法 HTTP status 的 OpenAI.APIError：已收到上游 HTTP 响应，响应体中的 error.code
+     *    属于上游业务码（可能与 EMFILE 等本机码同名），统一交由上游分类器映射为不含原文的 UserConfigError。
+     * 2. 非 HTTP 响应异常：沿 cause 链优先保留 ServerConfigError（500）与既有 UserConfigError（400），
+     *    仅当最底层错误码或信号明确归属外部网络/超时/SSRF 拦截或上游损坏 JSON 时才映射为 400；
+     *    本机资源故障（如 EMFILE、ENOBUFS）及其他未知本地异常保持原样抛出（HTTP 500）。
+     */
     const normalizeOpenAIKeyCheckError = (error: unknown): unknown => {
-      // 1. 沿 cause 链优先保留系统级代理配置/本机资源异常与既有用户配置错误，避免误降级为 400。
+      if (
+        error instanceof OpenAI.APIError &&
+        typeof error.status === 'number' &&
+        Number.isInteger(error.status) &&
+        error.status >= 100 &&
+        error.status <= 599
+      ) {
+        const classification = classifyModelUpstreamError(error);
+        return new UserConfigError(classification.errorCode ?? ModelErrEnum.invalidModelConfig);
+      }
+
       const visited = new WeakSet<object>();
       let current: unknown = error;
       let depth = 0;
+      let deepestCode: string | undefined;
+      let deepestAggregateErrors: unknown[] | undefined;
+      let hasTimeoutErrorName = false;
+      let hasPrivateUrlText = false;
+      let hasExternalTransportMessage = false;
+
       while (
         typeof current === 'object' &&
         current !== null &&
@@ -321,27 +398,72 @@ export async function updateTeam({
         if (isServerConfigError(current)) {
           return current;
         }
-        if (
-          'code' in current &&
-          typeof current.code === 'string' &&
-          SYSTEM_RESOURCE_ERROR_CODES.has(current.code)
-        ) {
-          return error;
-        }
         if (isUserConfigError(current)) {
           return current;
+        }
+        if ('code' in current && typeof current.code === 'string' && current.code) {
+          deepestCode = current.code;
+          deepestAggregateErrors = undefined;
+        } else if (
+          'errors' in current &&
+          Array.isArray(current.errors) &&
+          current.errors.length > 0
+        ) {
+          deepestCode = undefined;
+          deepestAggregateErrors = current.errors;
+        }
+        if ('name' in current && current.name === 'TimeoutError') {
+          hasTimeoutErrorName = true;
+        }
+        if ('message' in current && typeof current.message === 'string') {
+          if (current.message.includes(PRIVATE_URL_TEXT)) {
+            hasPrivateUrlText = true;
+          }
+          if (
+            /^Proxy response \(\d{3}\) !== 200 when HTTP Tunneling$/.test(current.message) ||
+            /socket hang up/i.test(current.message)
+          ) {
+            hasExternalTransportMessage = true;
+          }
         }
         current = 'cause' in current ? current.cause : undefined;
         depth++;
       }
 
-      // 2. 复用统一模型上游错误分类器映射为不含上游密钥片段的 UserConfigError(ModelErrEnum.*)。
-      const classification = classifyModelUpstreamError(error);
-      if (classification.errorCode) {
-        return new UserConfigError(classification.errorCode);
+      const isConfirmedExternalTransportError = (() => {
+        if (
+          hasPrivateUrlText ||
+          error instanceof OpenAI.APIConnectionTimeoutError ||
+          hasTimeoutErrorName
+        ) {
+          return true;
+        }
+        if (deepestCode !== undefined) {
+          return isExternalTransportErrorCode(deepestCode);
+        }
+        if (deepestAggregateErrors !== undefined) {
+          return deepestAggregateErrors.every(
+            (item) =>
+              typeof item === 'object' &&
+              item !== null &&
+              'code' in item &&
+              typeof item.code === 'string' &&
+              isExternalTransportErrorCode(item.code)
+          );
+        }
+        return hasExternalTransportMessage;
+      })();
+
+      if (isConfirmedExternalTransportError) {
+        const classification = classifyModelUpstreamError(error);
+        return new UserConfigError(classification.errorCode ?? ModelErrEnum.networkError);
       }
-      if (error instanceof OpenAI.APIError) {
-        return new UserConfigError(ModelErrEnum.invalidModelConfig);
+
+      if (error instanceof SyntaxError) {
+        const classification = classifyModelUpstreamError(error);
+        if (classification.errorCode) {
+          return new UserConfigError(classification.errorCode);
+        }
       }
 
       return error;
