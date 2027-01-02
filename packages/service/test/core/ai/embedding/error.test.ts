@@ -16,7 +16,8 @@ import {
   classifyModelUpstreamError,
   getModelRetryDirective,
   isFixedUpstreamModelError,
-  isModelRequestError
+  isModelRequestError,
+  isModelUpstreamTransportErrorCode
 } from '@fastgpt/service/core/ai/error';
 
 vi.unmock('@fastgpt/service/common/response');
@@ -1009,6 +1010,23 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
           upstreamStatus: '400'
         })
       ).toBe(false);
+    });
+
+    it('exposes registered model upstream transport error codes without matching local resource faults', () => {
+      for (const code of [
+        'ETIMEDOUT',
+        'UND_ERR_CONNECT_TIMEOUT',
+        'ECONNREFUSED',
+        'ENETUNREACH',
+        'UND_ERR_SOCKET',
+        'CERT_HAS_EXPIRED'
+      ]) {
+        expect(isModelUpstreamTransportErrorCode(code)).toBe(true);
+      }
+
+      for (const code of ['EMFILE', 'ENOBUFS', 'ENOSPC', 'invalid_api_key', '']) {
+        expect(isModelUpstreamTransportErrorCode(code)).toBe(false);
+      }
     });
   });
 });

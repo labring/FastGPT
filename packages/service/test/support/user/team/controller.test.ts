@@ -634,6 +634,66 @@ describe('updateTeam', () => {
     }
   );
 
+  const expectTransportConnectorResult = async ({
+    connectError,
+    expectedHttpStatus,
+    expectedCode
+  }: {
+    connectError: Error;
+    expectedHttpStatus: number;
+    expectedCode: ModelErrEnum | undefined;
+  }) => {
+    const dispatcher = new Agent({
+      connect: (_options, callback) => callback(connectError, null)
+    });
+    try {
+      await mockOpenAISdkWithFetch(async (input, init) => {
+        const url = typeof input === 'string' || input instanceof URL ? input : input.url;
+        const response = await undiciFetch(url, {
+          method: init?.method,
+          headers: init?.headers ? new Headers(init.headers) : undefined,
+          body: typeof init?.body === 'string' ? init.body : undefined,
+          dispatcher
+        });
+        return new Response(await response.arrayBuffer(), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: new Headers(Array.from(response.headers.entries()))
+        });
+      });
+      const update = vi.fn();
+      teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+      const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+      vi.spyOn(httpErrorLogger, 'info').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
+
+      const caughtError = await updateTeam({
+        teamId: '507f1f77bcf86cd799439011',
+        openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
+      }).catch((err: unknown) => err);
+
+      expect(update).not.toHaveBeenCalled();
+      const processed = processError({
+        error: caughtError,
+        url: '/api/support/user/team/update',
+        defaultCode: 500
+      });
+      expect(processed.httpStatus).toBe(expectedHttpStatus);
+      if (expectedCode) {
+        expect(caughtError).toBeInstanceOf(UserConfigError);
+        expect(caughtError).toMatchObject({ message: expectedCode });
+        expect(processed.statusText).toBe(expectedCode);
+        expect(errorSpy).not.toHaveBeenCalled();
+      } else {
+        expect(caughtError).toBeInstanceOf(OpenAI.APIConnectionError);
+        expect(errorSpy).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await dispatcher.close();
+    }
+  };
+
   it.each([
     { code: 'EMFILE', expectedHttpStatus: 500, expectedCode: undefined },
     { code: 'ENOBUFS', expectedHttpStatus: 500, expectedCode: undefined },
@@ -641,56 +701,106 @@ describe('updateTeam', () => {
   ])(
     'classifies real transport connector failure $code as HTTP $expectedHttpStatus',
     async ({ code, expectedHttpStatus, expectedCode }) => {
-      const dispatcher = new Agent({
-        connect: (_options, callback) =>
-          callback(Object.assign(new Error(`connect ${code}`), { code }), null)
+      await expectTransportConnectorResult({
+        connectError: Object.assign(new Error(`connect ${code}`), { code }),
+        expectedHttpStatus,
+        expectedCode
       });
-      try {
-        await mockOpenAISdkWithFetch(async (input, init) => {
-          const url = typeof input === 'string' || input instanceof URL ? input : input.url;
-          const response = await undiciFetch(url, {
-            method: init?.method,
-            headers: init?.headers ? new Headers(init.headers) : undefined,
-            body: typeof init?.body === 'string' ? init.body : undefined,
-            dispatcher
-          });
-          return new Response(await response.arrayBuffer(), {
-            status: response.status,
-            statusText: response.statusText,
-            headers: new Headers(Array.from(response.headers.entries()))
-          });
-        });
-        const update = vi.fn();
-        teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+    }
+  );
 
-        const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
-        vi.spyOn(httpErrorLogger, 'info').mockImplementation(() => {});
-        const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
-
-        const caughtError = await updateTeam({
-          teamId: '507f1f77bcf86cd799439011',
-          openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
-        }).catch((err: unknown) => err);
-
-        expect(update).not.toHaveBeenCalled();
-        const processed = processError({
-          error: caughtError,
-          url: '/api/support/user/team/update',
-          defaultCode: 500
-        });
-        expect(processed.httpStatus).toBe(expectedHttpStatus);
-        if (expectedCode) {
-          expect(caughtError).toBeInstanceOf(UserConfigError);
-          expect(caughtError).toMatchObject({ message: expectedCode });
-          expect(processed.statusText).toBe(expectedCode);
-          expect(errorSpy).not.toHaveBeenCalled();
-        } else {
-          expect(caughtError).toBeInstanceOf(OpenAI.APIConnectionError);
-          expect(errorSpy).toHaveBeenCalledOnce();
-        }
-      } finally {
-        await dispatcher.close();
-      }
+  it.each([
+    {
+      label: 'mixed ECONNREFUSED then ENOBUFS with top-level ECONNREFUSED',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+            Object.assign(new Error('connect ENOBUFS'), { code: 'ENOBUFS' })
+          ]),
+          { code: 'ECONNREFUSED' }
+        ),
+      expectedHttpStatus: 500,
+      expectedCode: undefined
+    },
+    {
+      label: 'mixed ENOBUFS then ECONNREFUSED with top-level ENOBUFS',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ENOBUFS'), { code: 'ENOBUFS' }),
+            Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+          ]),
+          { code: 'ENOBUFS' }
+        ),
+      expectedHttpStatus: 500,
+      expectedCode: undefined
+    },
+    {
+      label: 'mixed ENETUNREACH then EMFILE with top-level ENETUNREACH',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' }),
+            Object.assign(new Error('connect EMFILE'), { code: 'EMFILE' })
+          ]),
+          { code: 'ENETUNREACH' }
+        ),
+      expectedHttpStatus: 500,
+      expectedCode: undefined
+    },
+    {
+      label: 'mixed ECONNREFUSED then wrapped UND_ERR_SOCKET->EMFILE with top-level ECONNREFUSED',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+            Object.assign(
+              new Error('socket closed', {
+                cause: Object.assign(new Error('too many open files'), { code: 'EMFILE' })
+              }),
+              { code: 'UND_ERR_SOCKET' }
+            )
+          ]),
+          { code: 'ECONNREFUSED' }
+        ),
+      expectedHttpStatus: 500,
+      expectedCode: undefined
+    },
+    {
+      label: 'pure external network ECONNREFUSED then ENETUNREACH with top-level ECONNREFUSED',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+            Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' })
+          ]),
+          { code: 'ECONNREFUSED' }
+        ),
+      expectedHttpStatus: 400,
+      expectedCode: ModelErrEnum.networkError
+    },
+    {
+      label: 'pure external timeout/network ETIMEDOUT then ECONNREFUSED with top-level ETIMEDOUT',
+      buildError: () =>
+        Object.assign(
+          new AggregateError([
+            Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+            Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+          ]),
+          { code: 'ETIMEDOUT' }
+        ),
+      expectedHttpStatus: 400,
+      expectedCode: ModelErrEnum.requestTimeout
+    }
+  ])(
+    'classifies multi-address AggregateError ($label) as HTTP $expectedHttpStatus',
+    async ({ buildError, expectedHttpStatus, expectedCode }) => {
+      await expectTransportConnectorResult({
+        connectError: buildError(),
+        expectedHttpStatus,
+        expectedCode
+      });
     }
   );
 
