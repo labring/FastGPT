@@ -1,5 +1,7 @@
 import { serviceEnv } from '@fastgpt/service/env';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { classifyApiDatasetError } from '@fastgpt/global/core/dataset/apiDataset/utils';
+import { getSafeHttpErrorLog } from '@fastgpt/service/common/api/httpError';
 import { useFeishuDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset/feishuDataset/api';
 import { createProxyAxios } from '@fastgpt/service/common/api/axios';
 
@@ -46,19 +48,33 @@ describe('useFeishuDatasetRequest', () => {
 
 describe('飞书租户 Token 错误', () => {
   it.each([
-    { code: 10003, msg: 'app secret invalid' },
-    { code: 1069701, msg: 'tenant token invalid' },
-    { code: 1069704, msg: 'service unavailable' }
-  ])('HTTP 200 业务失败保留原因：$msg', async (data) => {
-    provider();
-    mocks.post.mockResolvedValueOnce({ data });
-    const config = { headers: {} };
-    await expect(mocks.use.mock.calls[0][0](config)).rejects.toMatchObject({
-      code: data.code,
-      message: data.msg
-    });
-    expect(config.headers).toEqual({});
-  });
+    { code: 10003, msg: 'app secret invalid', status: undefined, classifiedCode: 'UNKNOWN_ERROR' },
+    { code: 10014, msg: 'app unauthorized', status: 401, classifiedCode: 'UNAUTHORIZED' },
+    { code: 10217, msg: 'app has been deleted', status: 401, classifiedCode: 'UNAUTHORIZED' },
+    { code: 1069701, msg: 'tenant token invalid', status: 401, classifiedCode: 'UNAUTHORIZED' },
+    { code: 1069704, msg: 'service unavailable', status: 503, classifiedCode: 'SERVER_ERROR' }
+  ])(
+    'HTTP 200 业务失败保留原因并映射状态：$code ($msg)',
+    async ({ code, msg, status, classifiedCode }) => {
+      provider();
+      mocks.post.mockResolvedValueOnce({ data: { code, msg } });
+      const config = { headers: {} };
+      const error = await mocks.use.mock.calls[0][0](config).catch((err: unknown) => err);
+      expect(error).toEqual({ code, message: msg, status });
+      expect(classifyApiDatasetError(error)).toEqual({
+        success: false,
+        code: classifiedCode,
+        message: msg,
+        status
+      });
+      expect(getSafeHttpErrorLog(error)).toEqual({
+        name: 'HttpRequestError',
+        message: 'HTTP request failed',
+        ...(status !== undefined ? { status } : {})
+      });
+      expect(config.headers).toEqual({});
+    }
+  );
 
   it.each([undefined, null])('缺失 Token 响应 %j 返回可读错误', async (data) => {
     provider();
@@ -92,6 +108,25 @@ describe('飞书租户 Token 错误', () => {
     });
     expect(mocks.request).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { code: 10014, msg: 'app unauthorized' },
+    { code: 10217, msg: 'app has been deleted' },
+    { code: 10217, msg: 'app not found' }
+  ])(
+    'Token 端点返回业务码 $code ($msg) 时穿透拦截器保留 UNAUTHORIZED 且不继续探测 folder',
+    async ({ code, msg }) => {
+      mocks.post.mockResolvedValueOnce({ data: { code, msg } });
+      mocks.request.mockImplementation(async () => mocks.use.mock.calls[0][0]({ headers: {} }));
+      expect(await provider().getFileDetail({ apiFileId: 'token' })).toEqual({
+        success: false,
+        code: 'UNAUTHORIZED',
+        message: msg,
+        status: 401
+      });
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    }
+  );
 });
 
 describe('listFiles', () => {
@@ -103,10 +138,25 @@ describe('listFiles', () => {
     }
   );
 
-  it('飞书 HTTP 200 业务失败的 msg 不被 HTTP 通用文案覆盖', async () => {
-    mocks.request.mockResolvedValueOnce({ data: { code: 1069701, msg: 'tenant token expired' } });
-    await expect(provider().listFiles({})).rejects.toMatchObject({
-      message: 'tenant token expired',
+  it.each([
+    { code: 1069701, msg: 'tenant token expired' },
+    { code: 10014, msg: 'app unauthorized' },
+    { code: 10217, msg: 'app has been deleted' }
+  ])('飞书 HTTP 200 业务失败 $code 保留 msg 并映射 status=401', async ({ code, msg }) => {
+    mocks.request.mockResolvedValueOnce({ data: { code, msg } });
+    const error = await provider()
+      .listFiles({})
+      .catch((err: unknown) => err);
+    expect(error).toEqual({ code, message: msg, status: 401 });
+    expect(classifyApiDatasetError(error)).toEqual({
+      success: false,
+      code: 'UNAUTHORIZED',
+      message: msg,
+      status: 401
+    });
+    expect(getSafeHttpErrorLog(error)).toEqual({
+      name: 'HttpRequestError',
+      message: 'HTTP request failed',
       status: 401
     });
   });
@@ -213,28 +263,32 @@ describe('getFileDetail', () => {
     expect(mocks.request).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    [failed(970003), 'UNAUTHORIZED'],
-    [failed(970002), 'UNKNOWN_ERROR'],
-    [failed(999999), 'UNKNOWN_ERROR'],
-    [failed(970005, 'another-token'), 'UNKNOWN_ERROR'],
-    [ok({ metas: [] }), 'UNKNOWN_ERROR'],
-    [ok({}), 'UNKNOWN_ERROR'],
-    [ok(undefined), 'UNKNOWN_ERROR'],
-    [ok({ metas: [{ title: 'wrong-type', doc_type: 'image' }] }), 'UNKNOWN_ERROR'],
-    [ok({ metas: [{ doc_type: 'folder' }] }), 'UNKNOWN_ERROR'],
-    [{ data: { code: 1069701, msg: 'not found' } }, 'UNAUTHORIZED'],
-    [{ data: { code: 1069704, msg: 'not found' } }, 'SERVER_ERROR'],
-    [{ data: { code: 1234, msg: 'not found' } }, 'UNKNOWN_ERROR'],
-    [{ data: { code: 1234 } }, 'UNKNOWN_ERROR']
-  ])('任一阶段的权限、未知业务错误或不完整结果 %# 都阻止删除', async (response, code) => {
+  it.for<[unknown, string, number | undefined]>([
+    [failed(970003), 'UNAUTHORIZED', 403],
+    [failed(970002), 'UNKNOWN_ERROR', undefined],
+    [failed(999999), 'UNKNOWN_ERROR', undefined],
+    [failed(970005, 'another-token'), 'UNKNOWN_ERROR', undefined],
+    [ok({ metas: [] }), 'UNKNOWN_ERROR', undefined],
+    [ok({}), 'UNKNOWN_ERROR', undefined],
+    [ok(undefined), 'UNKNOWN_ERROR', undefined],
+    [ok({ metas: [{ title: 'wrong-type', doc_type: 'image' }] }), 'UNKNOWN_ERROR', undefined],
+    [ok({ metas: [{ doc_type: 'folder' }] }), 'UNKNOWN_ERROR', undefined],
+    [{ data: { code: 10014, msg: 'app unauthorized' } }, 'UNAUTHORIZED', 401],
+    [{ data: { code: 10217, msg: 'app has been deleted' } }, 'UNAUTHORIZED', 401],
+    [{ data: { code: 10217, msg: 'not found' } }, 'UNAUTHORIZED', 401],
+    [{ data: { code: 1069701, msg: 'not found' } }, 'UNAUTHORIZED', 401],
+    [{ data: { code: 1069704, msg: 'not found' } }, 'SERVER_ERROR', 503],
+    [{ data: { code: 1234, msg: 'not found' } }, 'UNKNOWN_ERROR', undefined],
+    [{ data: { code: 1234 } }, 'UNKNOWN_ERROR', undefined]
+  ])('任一阶段的权限、未知业务错误或不完整结果 %# 都阻止删除', async ([response, code, status]) => {
     for (const stage of [0, 1]) {
       mocks.request.mockReset();
       if (stage) mocks.request.mockResolvedValueOnce(failed(970005));
       mocks.request.mockResolvedValueOnce(response);
       expect(await provider().getFileDetail({ apiFileId: 'token' })).toMatchObject({
         success: false,
-        code
+        code,
+        status
       });
       expect(mocks.request).toHaveBeenCalledTimes(stage + 1);
     }

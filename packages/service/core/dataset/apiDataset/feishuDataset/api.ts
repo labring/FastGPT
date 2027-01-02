@@ -40,6 +40,19 @@ type FeishuFileListResponse = {
 
 const logger = getLogger(LogCategories.MODULE.DATASET.API_DATASET);
 
+/**
+ * 飞书 HTTP 200 业务码到 HTTP 状态的显式映射：
+ * - 10014（应用未授权）、10217（应用已删除）、1069701（租户令牌无效/过期）统一映射为 401，
+ *   交由 classifyApiDatasetError 归类为 UNAUTHORIZED，避免 10217 映射为 404 时在 Token 拦截器被降级或误触发文件删除语义；
+ * - 1069704（上游服务暂不可用）映射为 503。
+ */
+const FEISHU_BUSINESS_CODE_STATUS = new Map<number, number>([
+  [10014, 401],
+  [10217, 401],
+  [1069701, 401],
+  [1069704, 503]
+]);
+
 export const useFeishuDatasetRequest = ({ feishuServer }: { feishuServer: FeishuServerType }) => {
   const feishuBaseUrl = getFeishuBaseUrl();
   // FEISHU_BASE_URL / 飞书文档接口由部署方配置，可能指向内网代理，不使用 SSRF 拦截器。
@@ -61,7 +74,7 @@ export const useFeishuDatasetRequest = ({ feishuServer }: { feishuServer: Feishu
       throw {
         code: data.code ?? 'UNKNOWN_ERROR',
         message: data.msg || '飞书接口异常',
-        status: data.code === 1069701 ? 401 : data.code === 1069704 ? 503 : undefined
+        status: FEISHU_BUSINESS_CODE_STATUS.get(data.code)
       };
     }
   };
