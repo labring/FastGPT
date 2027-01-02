@@ -208,6 +208,13 @@ const NETWORK_CODES = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
 ]);
 
+/**
+ * 判断底层传输错误码是否属于模型上游调用已登记的超时或外部网络错误码。
+ * 只读复用 `TIMEOUT_CODES` 与 `NETWORK_CODES`，保持模型层与探测入口的单一事实源。
+ */
+export const isModelUpstreamTransportErrorCode = (code: string): boolean =>
+  TIMEOUT_CODES.has(code) || NETWORK_CODES.has(code);
+
 const QUOTA_CODES = new Set([
   'insufficient_quota',
   'insufficient_balance',
