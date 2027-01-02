@@ -20,7 +20,8 @@ export const systemInstanceConfigSectionList = [
   'storage',
   'vector',
   'providers',
-  'subservice'
+  'subservice',
+  'tracing'
 ] as const;
 export type SystemInstanceConfigSection = (typeof systemInstanceConfigSectionList)[number];
 
@@ -503,6 +504,16 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
     section: 'providers',
     keys: ['documentParse.sangfor.key'],
     options: { edition: 'all', secret: true, applyMode: 'reload', isSangforOnly: true }
+  }),
+  ...createEntries({
+    section: 'tracing',
+    keys: ['langfuse.publicKey', 'langfuse.baseUrl'],
+    options: { edition: 'all', secret: false, applyMode: 'reload' }
+  }),
+  ...createEntries({
+    section: 'tracing',
+    keys: ['langfuse.secretKey'],
+    options: { edition: 'all', secret: true, applyMode: 'reload' }
   })
 ];
 
