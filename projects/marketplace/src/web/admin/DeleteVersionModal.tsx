@@ -107,7 +107,9 @@ const DeleteVersionModal = ({
                         ? 'purple'
                         : target.type === 'externalDataset'
                           ? 'green'
-                          : 'blue'
+                          : target.type === 'model'
+                            ? 'cyan'
+                            : 'blue'
                     }
                     type={'borderFill'}
                   >
@@ -115,7 +117,9 @@ const DeleteVersionModal = ({
                       ? t('marketplace:admin_type_moderation_full')
                       : target.type === 'externalDataset'
                         ? t('marketplace:admin_type_external_dataset_full')
-                        : t('marketplace:admin_type_tool_full')}
+                        : target.type === 'model'
+                          ? t('marketplace:admin_type_model_full')
+                          : t('marketplace:admin_type_tool_full')}
                   </MyTag>
                   <MyTag
                     colorSchema={target.source === MarketplaceCommunitySource ? 'green' : 'gray'}

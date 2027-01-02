@@ -26,6 +26,13 @@ import ToolTagFilterBox, {
 } from '@fastgpt/web/components/core/plugin/tool/TagFilterBox';
 import ToolDetailDrawer from '@fastgpt/web/components/core/plugin/tool/ToolDetailDrawer';
 import BatchUpdateDrawer from '@fastgpt/web/components/core/plugin/tool/BatchUpdateDrawer';
+import ModelPresetCard, {
+  buildMarketplaceModelPresets,
+  getMarketplaceModelPresetTotalCount,
+  type ModelPresetCardItem
+} from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetCard';
+import ModelPresetDrawer from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetDrawer';
+import { ModelPresetSyncAction, useModelPresetSync } from '@/pageComponents/model/ModelPresetMenu';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { intallPluginWithUrl } from '@/web/core/plugin/admin/api';
@@ -64,9 +71,11 @@ import {
   getInstallFailureMessage,
   hasMarketplaceToolUpdate,
   parseTeamInstallFailure,
+  resolveEmbeddedMarketplaceTab,
   summarizeBatchUpdateResult,
   updateMarketplaceInstalledPluginStatus
 } from '@/web/core/plugin/marketplace/utils';
+import type { MarketplacePluginType } from '@fastgpt/global/core/plugin/marketplace/type';
 import { getAdminSystemTools, putAdminUpdateSystemTool } from '@/web/core/plugin/admin/tool/api';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
@@ -83,7 +92,7 @@ import { ToastHandledError } from '@fastgpt/global/common/error/utils';
 
 type QueryValue = string | string[] | undefined;
 type QueryRecord = Record<string, QueryValue>;
-export type MarketplaceTab = 'tool' | 'moderation' | 'externalDataset';
+export type MarketplaceTab = MarketplacePluginType;
 const TOOL_GRID_TEMPLATE_COLUMNS =
   'repeat(auto-fill, minmax(min(max(300px, calc((100% - 6.25rem) / 6)), 100%), 1fr))';
 
@@ -99,16 +108,11 @@ const isSameQuery = (currentQuery: QueryRecord, nextQuery: QueryRecord) => {
 };
 
 // Custom hook for managing URL search params
-const useSearchParams = () => {
+const useSearchParams = (mode: 'admin' | 'team') => {
   const router = useRouter();
   const { search, tags, source, type, tab } = router.query;
 
-  const activeTab: MarketplaceTab =
-    type === 'moderation' || tab === 'moderation'
-      ? 'moderation'
-      : type === 'externalDataset' || tab === 'externalDataset'
-        ? 'externalDataset'
-        : 'tool';
+  const activeTab: MarketplaceTab = resolveEmbeddedMarketplaceTab({ type, tab, mode });
   const searchText = typeof search === 'string' ? search : '';
   const tagIds = useMemoEnhance(() => {
     return typeof tags === 'string' ? tags.split(',').filter(Boolean) : [];
@@ -130,9 +134,12 @@ const useSearchParams = () => {
       const nextQuery = { ...router.query };
 
       if (newTab !== undefined) {
-        if (newTab === 'moderation' || newTab === 'externalDataset') {
+        if (newTab === 'moderation' || newTab === 'externalDataset' || newTab === 'model') {
           nextQuery.type = newTab;
           delete nextQuery.tags;
+          if (newTab === 'model') {
+            delete nextQuery.source;
+          }
         } else {
           delete nextQuery.type;
           delete nextQuery.tab;
@@ -194,9 +201,18 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   const { toast } = useToast();
 
   // Use custom hook for URL params management
-  const { activeTab, searchText, tagIds, sourceFilter, updateParams } = useSearchParams();
+  const { activeTab, searchText, tagIds, sourceFilter, updateParams } = useSearchParams(mode);
 
   const [selectedTool, setSelectedTool] = useState<ToolCardItemType | null>(null);
+  const [selectedModelPresetId, setSelectedModelPresetId] = useState<string | null>(null);
+  const handleTabChange = useCallback(
+    (nextTab: MarketplaceTab) => {
+      setSelectedTool(null);
+      setSelectedModelPresetId(null);
+      updateParams({ newTab: nextTab });
+    },
+    [updateParams]
+  );
   const [installingOrDeletingToolIds, installingOrDeletingToolIdsDispatch] = useSet<string>();
   const [updatingToolIds, updatingToolIdsDispatch] = useSet<string>();
   const operatingPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -264,6 +280,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
 
   const {
     data: tools,
+    total: toolsTotal,
     isLoading: loadingTools,
     error: toolsError,
     scrollProps
@@ -272,7 +289,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
       type: activeTab,
       searchKey: searchText || undefined,
       tags: activeTab === 'tool' && tagIds.length > 0 ? tagIds : undefined,
-      source: sourceFilter
+      source: activeTab === 'model' ? undefined : sourceFilter
     }
   });
 
@@ -414,7 +431,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
   });
 
   const { data: marketplaceVersions } = useRequest(
-    () => getMarketplaceToolVersions(undefined, activeTab),
+    () =>
+      activeTab === 'model'
+        ? Promise.resolve([])
+        : getMarketplaceToolVersions(undefined, activeTab),
     {
       manual: false,
       refreshDeps: [activeTab]
@@ -822,22 +842,50 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
     };
   }, []);
 
+  const displayModelPresets: ModelPresetCardItem[] = useMemo(
+    () => (activeTab === 'model' ? buildMarketplaceModelPresets(tools, i18n.language) : []),
+    [activeTab, tools, i18n.language]
+  );
+
+  const displayModelPresetTotal = useMemo(
+    () =>
+      activeTab === 'model'
+        ? getMarketplaceModelPresetTotalCount({
+            rawCount: tools?.length ?? 0,
+            filteredCount: displayModelPresets.length,
+            total: toolsTotal
+          })
+        : 0,
+    [activeTab, displayModelPresets.length, tools?.length, toolsTotal]
+  );
+
+  const modelPresetSync = useModelPresetSync({
+    enabled: mode === 'admin' && activeTab === 'model'
+  });
+
+  const selectedModelPreset = useMemo(() => {
+    if (activeTab !== 'model' || !selectedModelPresetId) return null;
+    return displayModelPresets.find((item) => item.id === selectedModelPresetId) ?? null;
+  }, [activeTab, displayModelPresets, selectedModelPresetId]);
+
   const displayTools: ToolCardItemType[] = useMemo(
     () =>
-      buildMarketplaceDisplayTools({
-        tools,
-        allTags,
-        language: i18n.language,
-        activeTab,
-        installedFilter,
-        systemInstalledPlugins
-      }),
+      activeTab === 'model'
+        ? []
+        : buildMarketplaceDisplayTools({
+            tools,
+            allTags,
+            language: i18n.language,
+            activeTab,
+            installedFilter,
+            systemInstalledPlugins
+          }),
     [tools, i18n.language, allTags, activeTab, installedFilter, systemInstalledPlugins]
   );
 
   // Calculate updatable tools based on full version data from marketplace
   const updatableTools = useMemo(() => {
-    if (!systemInstalledPlugins || !marketplaceVersions) return [];
+    if (activeTab === 'model' || !systemInstalledPlugins || !marketplaceVersions) return [];
 
     // 仅匹配当前 Tab 类型的市场版本，防止切 Tab 刷新间隙用旧 Tab 的同名插件版本误判可更新。
     const marketplaceVersionMap = new Map(
@@ -1031,7 +1079,10 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         position={'relative'}
         display={'flex'}
         flexDirection={'column'}
-        isLoading={loadingTools && displayTools.length === 0}
+        isLoading={
+          loadingTools &&
+          (activeTab === 'model' ? displayModelPresets.length === 0 : displayTools.length === 0)
+        }
       >
         <Box px={8} flexShrink={0} position={'relative'} zIndex={'999'}>
           <MyIconButton
@@ -1108,7 +1159,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       color={activeTab === 'tool' ? 'myGray.900' : 'myGray.600'}
                       boxShadow={activeTab === 'tool' ? 'sm' : 'none'}
                       _hover={{ color: 'myGray.900' }}
-                      onClick={() => updateParams({ newTab: 'tool' })}
+                      onClick={() => handleTabChange('tool')}
                     >
                       {t('marketplace:tab_system_tool')}
                     </Button>
@@ -1123,7 +1174,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       color={activeTab === 'moderation' ? 'myGray.900' : 'myGray.600'}
                       boxShadow={activeTab === 'moderation' ? 'sm' : 'none'}
                       _hover={{ color: 'myGray.900' }}
-                      onClick={() => updateParams({ newTab: 'moderation' })}
+                      onClick={() => handleTabChange('moderation')}
                     >
                       {t('marketplace:tab_moderation')}
                     </Button>
@@ -1138,9 +1189,24 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
                       boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
                       _hover={{ color: 'myGray.900' }}
-                      onClick={() => updateParams({ newTab: 'externalDataset' })}
+                      onClick={() => handleTabChange('externalDataset')}
                     >
                       {t('marketplace:tab_external_dataset')}
+                    </Button>
+                    <Button
+                      size={'xs'}
+                      h={'26px'}
+                      px={3}
+                      borderRadius={'4px'}
+                      fontSize={'12px'}
+                      fontWeight={activeTab === 'model' ? 'semibold' : 'normal'}
+                      bg={activeTab === 'model' ? 'white' : 'transparent'}
+                      color={activeTab === 'model' ? 'myGray.900' : 'myGray.600'}
+                      boxShadow={activeTab === 'model' ? 'sm' : 'none'}
+                      _hover={{ color: 'myGray.900' }}
+                      onClick={() => handleTabChange('model')}
+                    >
+                      {t('marketplace:tab_model_preset')}
                     </Button>
                   </Flex>
                 )}
@@ -1167,7 +1233,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                         px={8}
                         h={8}
                         borderRadius={'sm'}
-                        placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
+                        placeholder={
+                          activeTab === 'model'
+                            ? t('marketplace:model_preset_search_placeholder')
+                            : t('marketplace:toolkit_marketplace_search_placeholder')
+                        }
                         value={inputValue}
                         onChange={handleSearchChange}
                         onFocus={handleSearchFocus}
@@ -1208,7 +1278,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     </Flex>
                   )}
                 </Flex>
-                <Box overflow={'auto'} mr={6} mb={-1}>
+                <Box flex={1} overflow={'auto'} mr={6} mb={-1}>
                   {activeTab === 'tool' ? (
                     <ToolTagFilterBox
                       tags={allTags}
@@ -1218,6 +1288,15 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                       onSourceSelect={(source) => updateParams({ newSource: source })}
                       variant="marketplace"
                     />
+                  ) : activeTab === 'model' ? (
+                    <Flex justifyContent={'flex-end'} py={0.5}>
+                      <ModelPresetSyncAction
+                        statusText={modelPresetSync.statusText}
+                        isUnreachable={modelPresetSync.isUnreachable}
+                        syncing={modelPresetSync.syncing}
+                        onSync={modelPresetSync.handleSync}
+                      />
+                    </Flex>
                   ) : (
                     <Flex alignItems={'center'} gap={2} fontSize={'xs'} color={'myGray.600'}>
                       <Text whiteSpace={'nowrap'} fontSize={'12px'} fontWeight={'medium'}>
@@ -1311,7 +1390,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   color={activeTab === 'tool' ? 'myGray.900' : 'myGray.600'}
                   boxShadow={activeTab === 'tool' ? 'sm' : 'none'}
                   _hover={{ color: 'myGray.900' }}
-                  onClick={() => updateParams({ newTab: 'tool' })}
+                  onClick={() => handleTabChange('tool')}
                 >
                   {t('marketplace:tab_system_tool')}
                 </Button>
@@ -1326,7 +1405,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   color={activeTab === 'moderation' ? 'myGray.900' : 'myGray.600'}
                   boxShadow={activeTab === 'moderation' ? 'sm' : 'none'}
                   _hover={{ color: 'myGray.900' }}
-                  onClick={() => updateParams({ newTab: 'moderation' })}
+                  onClick={() => handleTabChange('moderation')}
                 >
                   {t('marketplace:tab_moderation')}
                 </Button>
@@ -1341,9 +1420,24 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   color={activeTab === 'externalDataset' ? 'myGray.900' : 'myGray.600'}
                   boxShadow={activeTab === 'externalDataset' ? 'sm' : 'none'}
                   _hover={{ color: 'myGray.900' }}
-                  onClick={() => updateParams({ newTab: 'externalDataset' })}
+                  onClick={() => handleTabChange('externalDataset')}
                 >
                   {t('marketplace:tab_external_dataset')}
+                </Button>
+                <Button
+                  size={'sm'}
+                  h={'28px'}
+                  px={4}
+                  borderRadius={'6px'}
+                  fontSize={'13px'}
+                  fontWeight={activeTab === 'model' ? 'semibold' : 'normal'}
+                  bg={activeTab === 'model' ? 'white' : 'transparent'}
+                  color={activeTab === 'model' ? 'myGray.900' : 'myGray.600'}
+                  boxShadow={activeTab === 'model' ? 'sm' : 'none'}
+                  _hover={{ color: 'myGray.900' }}
+                  onClick={() => handleTabChange('model')}
+                >
+                  {t('marketplace:tab_model_preset')}
                 </Button>
               </Flex>
             )}
@@ -1368,7 +1462,11 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   maxW={'560px'}
                   h={12}
                   borderRadius={'10px'}
-                  placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
+                  placeholder={
+                    activeTab === 'model'
+                      ? t('marketplace:model_preset_search_placeholder')
+                      : t('marketplace:toolkit_marketplace_search_placeholder')
+                  }
                   value={inputValue}
                   onChange={handleSearchChange}
                   onFocus={handleSearchFocus}
@@ -1398,6 +1496,20 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                     onSourceSelect={(source) => updateParams({ newSource: source })}
                     variant="marketplace"
                   />
+                ) : activeTab === 'model' ? (
+                  <Flex alignItems={'center'} justifyContent={'space-between'} gap={4} py={0.5}>
+                    <Text fontSize={'13px'} color={'myGray.500'}>
+                      {t('marketplace:model_preset_provider_count', {
+                        count: displayModelPresetTotal
+                      })}
+                    </Text>
+                    <ModelPresetSyncAction
+                      statusText={modelPresetSync.statusText}
+                      isUnreachable={modelPresetSync.isUnreachable}
+                      syncing={modelPresetSync.syncing}
+                      onSync={modelPresetSync.handleSync}
+                    />
+                  </Flex>
                 ) : (
                   <Flex alignItems={'center'} gap={2} fontSize={'xs'} color={'myGray.600'}>
                     <Text whiteSpace={'nowrap'} fontSize={'12px'} fontWeight={'medium'}>
@@ -1429,20 +1541,40 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
                   </Flex>
                 )}
               </Box>
-              <Checkbox
-                size={'sm'}
-                isChecked={installedFilter}
-                onChange={(event) => setInstalledFilter(event.target.checked)}
-                whiteSpace={'nowrap'}
-                fontSize={'12px'}
-                lineHeight={'16px'}
-                fontWeight={'medium'}
-                letterSpacing={'0.5px'}
-              >
-                {t('marketplace:toolkit_uninstalled_only')}
-              </Checkbox>
+              {activeTab !== 'model' && (
+                <Checkbox
+                  size={'sm'}
+                  isChecked={installedFilter}
+                  onChange={(event) => setInstalledFilter(event.target.checked)}
+                  whiteSpace={'nowrap'}
+                  fontSize={'12px'}
+                  lineHeight={'16px'}
+                  fontWeight={'medium'}
+                  letterSpacing={'0.5px'}
+                >
+                  {t('marketplace:toolkit_uninstalled_only')}
+                </Checkbox>
+              )}
             </Flex>
-            {displayTools.length > 0 ? (
+            {activeTab === 'model' ? (
+              displayModelPresets.length > 0 ? (
+                <Grid
+                  gridTemplateColumns={TOOL_GRID_TEMPLATE_COLUMNS}
+                  gridGap={5}
+                  alignItems={'stretch'}
+                >
+                  {displayModelPresets.map((preset) => (
+                    <ModelPresetCard
+                      key={preset.id}
+                      item={preset}
+                      onClick={() => setSelectedModelPresetId(preset.id)}
+                    />
+                  ))}
+                </Grid>
+              ) : (
+                <EmptyTip />
+              )
+            ) : displayTools.length > 0 ? (
               <Grid
                 gridTemplateColumns={TOOL_GRID_TEMPLATE_COLUMNS}
                 gridGap={5}
@@ -1476,7 +1608,7 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
         </ScrollList>
       </MyBox>
 
-      {!!selectedTool && (
+      {activeTab !== 'model' && !!selectedTool && (
         <ToolDetailDrawer
           onClose={() => setSelectedTool(null)}
           selectedTool={selectedTool}
@@ -1497,6 +1629,13 @@ export const ToolkitMarketplace = ({ mode = 'admin' }: { mode?: 'admin' | 'team'
           onFetchVersions={(toolId?: string) =>
             getMarketplaceToolVersions(toolId, selectedTool.type)
           }
+        />
+      )}
+
+      {activeTab === 'model' && (
+        <ModelPresetDrawer
+          item={selectedModelPreset}
+          onClose={() => setSelectedModelPresetId(null)}
         />
       )}
 

@@ -788,6 +788,51 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_PRESETS: {
+      const lines: string[] = [];
+      if (data.source === 'marketplace' || data.source === 'upload') {
+        lines.push(
+          t('account_team:audit_detail_model_preset_source', {
+            source:
+              data.source === 'marketplace'
+                ? t('account_team:audit_model_preset_source_marketplace')
+                : t('account_team:audit_model_preset_source_upload')
+          })
+        );
+      }
+      if (Array.isArray(data.updatedProviders)) {
+        const providers = data.updatedProviders
+          .map((item) => asNonEmptyString(item))
+          .filter((item): item is string => Boolean(item));
+        if (providers.length > 0) {
+          const preview =
+            providers.length > 5
+              ? `${providers.slice(0, 5).join(', ')} (+${providers.length - 5})`
+              : providers.join(', ');
+          lines.push(
+            t('account_team:audit_detail_model_preset_providers', {
+              count: providers.length,
+              providers: preview
+            })
+          );
+        }
+      }
+      if (
+        typeof data.providerCount === 'number' &&
+        Number.isFinite(data.providerCount) &&
+        typeof data.modelCount === 'number' &&
+        Number.isFinite(data.modelCount)
+      ) {
+        lines.push(
+          t('account_team:audit_detail_model_preset_totals', {
+            providerCount: data.providerCount,
+            modelCount: data.modelCount
+          })
+        );
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
     default:
       return (
         formatSharedModelAuditSummary({

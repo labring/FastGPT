@@ -37,6 +37,12 @@ import {
   ModelCollaboratorUpdateBodySchema
 } from '../../../../support/permission/model/controller.schema';
 import { GetModelSummariesBodySchema, GetModelSummariesResponseSchema } from './summary';
+import {
+  GetModelPresetStatusResponseSchema,
+  SyncModelPresetsResponseSchema,
+  UploadModelPresetsBodySchema,
+  UploadModelPresetsResponseSchema
+} from './preset';
 import { ChannelPath } from './channel';
 import {
   GetModelIssuesQuerySchema,
@@ -204,6 +210,51 @@ export const AIModelPath: OpenAPIPath = {
         200: {
           description: '模型模板列表',
           content: { 'application/json': { schema: GetModelTemplatesResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/preset/status': {
+    get: {
+      summary: '获取模型预设状态',
+      description:
+        '仅系统管理员（root）可调用，返回当前模型预设更新时间、模型与提供商数量及插件市场可达状态',
+      tags: [DevApiTagsMap.model],
+      responses: {
+        200: {
+          description: '当前模型预设状态',
+          content: { 'application/json': { schema: GetModelPresetStatusResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/preset/sync': {
+    post: {
+      summary: '从插件市场增量同步模型预设',
+      description:
+        '仅系统管理员（root）可调用，按提供商 ETag 增量拉取变更的官方模型预设包并热更新',
+      tags: [DevApiTagsMap.model],
+      responses: {
+        200: {
+          description: '同步结果',
+          content: { 'application/json': { schema: SyncModelPresetsResponseSchema } }
+        }
+      }
+    }
+  },
+  '/core/ai/model/preset/upload': {
+    post: {
+      summary: '离线上传模型预设包',
+      description:
+        '仅系统管理员（root）可调用，支持上传 .zip 聚合预设包或单个/多个 .pkg 提供商预设包',
+      tags: [DevApiTagsMap.model],
+      requestBody: {
+        content: { 'multipart/form-data': { schema: UploadModelPresetsBodySchema } }
+      },
+      responses: {
+        200: {
+          description: '导入结果',
+          content: { 'application/json': { schema: UploadModelPresetsResponseSchema } }
         }
       }
     }

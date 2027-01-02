@@ -14,6 +14,11 @@ import { getScheduleTriggerApp } from '@/service/core/app/utils';
 import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/application/cron';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
+import {
+  isMarketplaceEnabledForPresets,
+  syncModelPresetsFromMarketplace
+} from '@fastgpt/service/core/ai/model/preset/service';
+import { appEnv } from '@/env';
 import { recoverModelIssueScans } from '@fastgpt/service/core/ai/model/issueScan';
 import { startMqRecovery } from '@fastgpt/service/common/system/mqRecovery';
 import { recoverTeamDeleteJobs } from '@fastgpt/service/support/user/team/delete';
@@ -134,6 +139,44 @@ const modelStatusProbeCron = () => {
   });
 };
 
+/** 每小时检查一次插件市场模型预设增量更新；禁用市场或网络不可达时静默跳过。 */
+const syncModelPresetCron = () => {
+  setCron({
+    time: '15 */1 * * *',
+    cb: async () => {
+      const marketplaceEnabled = isMarketplaceEnabledForPresets({
+        disableMarketplace: appEnv.DISABLE_MARKETPLACE
+      });
+      if (!marketplaceEnabled) return;
+
+      const lease = await timerLockService.acquireLease({
+        timerId: TimerIdEnum.syncModelPreset,
+        lockMinuted: 10
+      });
+      if (!lease) return;
+
+      try {
+        await syncModelPresetsFromMarketplace({
+          trigger: 'cron',
+          marketplaceEnabled
+        });
+      } finally {
+        await timerLockService
+          .releaseLock({
+            timerId: lease.timerId,
+            ownerToken: lease.ownerToken
+          })
+          .catch((error) => {
+            logger.warn('Failed to release model preset sync timer lock', {
+              timerId: lease.timerId,
+              error
+            });
+          });
+      }
+    }
+  });
+};
+
 export const startCron = () => {
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
@@ -143,6 +186,7 @@ export const startCron = () => {
   activeOceanBaseTtlCron = startCoreOceanBaseTtlCron();
   sandboxCronJob();
   modelStatusProbeCron();
+  syncModelPresetCron();
   startMqRecovery({
     scope: 'app',
     tasks: {

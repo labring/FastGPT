@@ -15,10 +15,12 @@ import {
   groupChannelSummariesByModel
 } from './channel/summary';
 import { getModelProviderMetadata } from './provider/controller';
+import { ensureFreshModelProviders } from './provider/version';
 import { desensitizeModel } from './transform';
 
 /** 聚合管理员视角系统模型、渠道、Provider 与默认模型配置。 */
 export const getSystemModelConfigService = async (): Promise<GetSystemModelConfigResponse> => {
+  await ensureFreshModelProviders();
   const channelItems = await getSystemChannelSummaryItems();
   const channelsByModel = groupChannelSummariesByModel(channelItems);
   const modelHandle = await getSystemModelHandle();
@@ -43,6 +45,7 @@ export const getTeamModelListService = async ({
   tmbId: string;
   teamId: string;
 }): Promise<GetTeamModelsResponse> => {
+  await ensureFreshModelProviders();
   const channelItems = await getMemberChannelSummaryItems(tmbId);
   const channelsByModel = groupChannelSummariesByModel(channelItems);
   const metadata = getModelProviderMetadata();

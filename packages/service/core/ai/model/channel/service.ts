@@ -24,6 +24,7 @@ import { withChannelWriteLock, withMemberChannelCreateLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { assertChannelCollectionCapacity } from './binding';
 import { getModelProviderMetadata } from '../provider/controller';
+import { ensureFreshModelProviders } from '../provider/version';
 import { diffChannelUpdateAudit, writeScopedModelAudit, type ModelAuditActor } from '../audit';
 
 const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.getTypeMetas());
@@ -33,7 +34,11 @@ const getCachedChannelTypeMetas = () => getCachedTypeMetas(() => aiProxyClient.g
  * 展示元数据和顺序每次读取最新缓存；仅两边均存在的类型可创建，历史类型仍可展示。
  */
 export const getChannelTypeMetas = async (): Promise<ProviderMetasResponse> => {
-  const typeMetas = await getCachedChannelTypeMetas();
+  // 尽力同步其他副本的模型预设渠道展示元数据；插件服务不可达时降级使用本地缓存，不阻断上游 AIProxy 协议元数据读取。
+  const [typeMetas] = await Promise.all([
+    getCachedChannelTypeMetas(),
+    ensureFreshModelProviders().catch(() => undefined)
+  ]);
   const result: ProviderMetasResponse = Object.fromEntries(
     Object.entries(typeMetas).map(([id, meta]) => [
       id,

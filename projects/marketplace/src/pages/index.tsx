@@ -21,12 +21,19 @@ import {
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
+  MODEL_PRESET_ZIP_DOWNLOAD_PATH,
   getDownloadURL,
   getMarketplaceToolDetail,
   getMarketplaceToolVersions,
   getMarketplaceTools,
   getToolTags
 } from '@/web/api';
+import ModelPresetCard, {
+  buildMarketplaceModelPresets,
+  getMarketplaceModelPresetTotalCount,
+  type ModelPresetCardItem
+} from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetCard';
+import ModelPresetDrawer from '@fastgpt/web/components/core/plugin/modelPreset/ModelPresetDrawer';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import I18nLngSelector from '@/web/common/Select/I18nLngSelector';
@@ -52,7 +59,7 @@ const createQuerySelectedTool = ({
   type
 }: Required<Pick<MarketplaceDetailQuery, 'pluginId'>> &
   Pick<MarketplaceDetailQuery, 'version'> & {
-    type?: MarketplaceTab;
+    type?: Exclude<MarketplaceTab, 'model'>;
   }): ToolCardItemType => ({
   id: pluginId,
   name: pluginId,
@@ -68,7 +75,7 @@ const getTabFilterValue = (
   const type = getSingleQueryValue(typeValue);
   const tab = getSingleQueryValue(tabValue);
   const candidate = type ?? tab;
-  if (candidate === 'moderation' || candidate === 'externalDataset') {
+  if (candidate === 'moderation' || candidate === 'externalDataset' || candidate === 'model') {
     return candidate;
   }
   return 'tool';
@@ -123,13 +130,16 @@ const ToolkitMarketplaceContent = ({
   );
   const [isSearchExpanded, setIsSearchExpanded] = useState(Boolean(querySearch));
   const [rawSelectedTool, setRawSelectedTool] = useState<ToolCardItemType | null>(() =>
-    queryPluginId
+    queryPluginId && queryTab !== 'model'
       ? createQuerySelectedTool({
           pluginId: queryPluginId,
           version: queryVersion,
           type: queryTab
         })
       : null
+  );
+  const [selectedModelPresetId, setSelectedModelPresetId] = useState<string | null>(() =>
+    queryPluginId && queryTab === 'model' ? queryPluginId : null
   );
   const [showCompactSearch, setShowCompactSearch] = useState(false);
   const heroSectionRef = useRef<HTMLDivElement>(null);
@@ -174,10 +184,10 @@ const ToolkitMarketplaceContent = ({
           pathname,
           search: newSearch,
           tags: newTab === 'tool' ? newTags : [],
-          source: newSource,
+          source: newTab === 'model' ? undefined : newSource,
           type: newTab,
           pluginId: detailQuery?.pluginId,
-          version: detailQuery?.version
+          version: newTab === 'model' ? undefined : detailQuery?.version
         });
 
         // 使用原生 History API 替代 Next.js router（更安全）
@@ -229,15 +239,19 @@ const ToolkitMarketplaceContent = ({
       if (nextTab === activeTab) return;
       detailQueryRef.current = null;
       setRawSelectedTool(null);
+      setSelectedModelPresetId(null);
       setActiveTab(nextTab);
       if (nextTab !== 'tool') {
         setSelectedTagIds([]);
+      }
+      if (nextTab === 'model') {
+        setSelectedSource(undefined);
       }
       updateUrlParams({
         search: searchText,
         tags: nextTab === 'tool' ? selectedTagIds : [],
         detailQuery: null,
-        source: selectedSource,
+        source: nextTab === 'model' ? undefined : selectedSource,
         tab: nextTab
       });
     },
@@ -246,6 +260,7 @@ const ToolkitMarketplaceContent = ({
 
   const {
     data: tools,
+    total: toolsTotal,
     isLoading: loadingTools,
     scrollProps
   } = useScrollPagination(getMarketplaceTools, {
@@ -253,13 +268,61 @@ const ToolkitMarketplaceContent = ({
       type: activeTab,
       searchKey: searchText || undefined,
       tags: activeTab === 'tool' && selectedTagIds.length > 0 ? selectedTagIds : undefined,
-      source: selectedSource
+      source: activeTab === 'model' ? undefined : selectedSource
     },
     throttleWait: 500
   });
 
+  const displayModelPresets: ModelPresetCardItem[] = useMemo(() => {
+    if (activeTab !== 'model') return [];
+    return buildMarketplaceModelPresets(tools, i18n.language);
+  }, [activeTab, tools, i18n.language]);
+
+  const displayModelPresetTotal = useMemo(
+    () =>
+      activeTab === 'model'
+        ? getMarketplaceModelPresetTotalCount({
+            rawCount: tools?.length ?? 0,
+            filteredCount: displayModelPresets.length,
+            total: toolsTotal
+          })
+        : 0,
+    [activeTab, displayModelPresets.length, tools?.length, toolsTotal]
+  );
+
+  const selectedModelPreset = useMemo(() => {
+    if (activeTab !== 'model' || !selectedModelPresetId) return null;
+    return displayModelPresets.find((item) => item.id === selectedModelPresetId) ?? null;
+  }, [activeTab, displayModelPresets, selectedModelPresetId]);
+
+  const handleSelectModelPreset = useCallback(
+    (preset: ModelPresetCardItem) => {
+      const detailQuery = { pluginId: preset.id };
+      detailQueryRef.current = detailQuery;
+      setSelectedModelPresetId(preset.id);
+      updateUrlParams({ search: searchText, tags: [], detailQuery, tab: 'model' });
+    },
+    [searchText, updateUrlParams]
+  );
+
+  const handleCloseModelPreset = useCallback(() => {
+    detailQueryRef.current = null;
+    setSelectedModelPresetId(null);
+    updateUrlParams({ search: searchText, tags: [], detailQuery: null, tab: 'model' });
+  }, [searchText, updateUrlParams]);
+
+  const handleDownloadModelPresetZip = useCallback(() => {
+    const link = document.createElement('a');
+    link.href = MODEL_PRESET_ZIP_DOWNLOAD_PATH;
+    link.download = 'fastgpt-model-presets.zip';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }, []);
+
   const displayTools: ToolCardItemType[] = useMemo(() => {
-    if (!tools || !Array.isArray(tools) || !toolTags) return [];
+    if (activeTab === 'model' || !tools || !Array.isArray(tools) || !toolTags) return [];
 
     return tools.flatMap((tool) => {
       const { type } = tool;
@@ -280,7 +343,7 @@ const ToolkitMarketplaceContent = ({
         type
       };
     });
-  }, [tools, i18n.language, toolTags]);
+  }, [activeTab, tools, i18n.language, toolTags]);
 
   const selectedTagKey = selectedTagIds.join(',');
   const selectedSourceKey = selectedSource ?? 'all';
@@ -429,7 +492,10 @@ const ToolkitMarketplaceContent = ({
         position={'relative'}
         display={'flex'}
         flexDirection={'column'}
-        isLoading={loadingTools && displayTools.length === 0}
+        isLoading={
+          loadingTools &&
+          (activeTab === 'model' ? displayModelPresets.length === 0 : displayTools.length === 0)
+        }
       >
         <Box px={8} flexShrink={0} position={'relative'}>
           <Flex gap={3} position={'absolute'} right={8} top={6} alignItems={'center'}>
@@ -524,6 +590,21 @@ const ToolkitMarketplaceContent = ({
                   >
                     {t('marketplace:tab_external_dataset')}
                   </Button>
+                  <Button
+                    size={'xs'}
+                    h={'26px'}
+                    px={3}
+                    borderRadius={'4px'}
+                    fontSize={'12px'}
+                    fontWeight={activeTab === 'model' ? 'semibold' : 'normal'}
+                    bg={activeTab === 'model' ? 'white' : 'transparent'}
+                    color={activeTab === 'model' ? 'myGray.900' : 'myGray.600'}
+                    boxShadow={activeTab === 'model' ? 'sm' : 'none'}
+                    _hover={{ color: 'myGray.900' }}
+                    onClick={() => handleTabChange('model')}
+                  >
+                    {t('marketplace:tab_model_preset')}
+                  </Button>
                 </Flex>
                 <Flex
                   alignItems={'center'}
@@ -548,7 +629,11 @@ const ToolkitMarketplaceContent = ({
                         px={8}
                         h={8}
                         borderRadius={'sm'}
-                        placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
+                        placeholder={
+                          activeTab === 'model'
+                            ? t('marketplace:model_preset_search_placeholder')
+                            : t('marketplace:toolkit_marketplace_search_placeholder')
+                        }
                         value={inputValue}
                         onChange={(e) => {
                           setInputValue(e.target.value);
@@ -605,7 +690,7 @@ const ToolkitMarketplaceContent = ({
                     </Flex>
                   )}
                 </Flex>
-                <Box overflow={'auto'} mr={6}>
+                <Box flex={1} overflow={'auto'} mr={6}>
                   {activeTab === 'tool' ? (
                     <ToolTagFilterBox
                       tags={toolTags}
@@ -615,6 +700,19 @@ const ToolkitMarketplaceContent = ({
                       onSourceSelect={handleSourceSelect}
                       variant="marketplace"
                     />
+                  ) : activeTab === 'model' ? (
+                    <Flex justifyContent={'flex-end'}>
+                      <Button
+                        size={'sm'}
+                        variant={'whiteBase'}
+                        leftIcon={
+                          <MyIcon name={'common/downloadLine'} w={4} color={'myGray.600'} />
+                        }
+                        onClick={handleDownloadModelPresetZip}
+                      >
+                        {t('marketplace:model_preset_download_pack')}
+                      </Button>
+                    </Flex>
                   ) : (
                     <Flex alignItems={'center'} gap={2} fontSize={'xs'} color={'myGray.600'}>
                       <Text whiteSpace={'nowrap'} fontSize={'12px'} fontWeight={'medium'}>
@@ -746,6 +844,21 @@ const ToolkitMarketplaceContent = ({
               >
                 {t('marketplace:tab_external_dataset')}
               </Button>
+              <Button
+                size={'sm'}
+                h={'28px'}
+                px={4}
+                borderRadius={'6px'}
+                fontSize={'13px'}
+                fontWeight={activeTab === 'model' ? 'semibold' : 'normal'}
+                bg={activeTab === 'model' ? 'white' : 'transparent'}
+                color={activeTab === 'model' ? 'myGray.900' : 'myGray.600'}
+                boxShadow={activeTab === 'model' ? 'sm' : 'none'}
+                _hover={{ color: 'myGray.900' }}
+                onClick={() => handleTabChange('model')}
+              >
+                {t('marketplace:tab_model_preset')}
+              </Button>
             </Flex>
             <Box>
               <InputGroup position={'relative'}>
@@ -767,7 +880,11 @@ const ToolkitMarketplaceContent = ({
                   maxW={'560px'}
                   h={12}
                   borderRadius={'10px'}
-                  placeholder={t('marketplace:toolkit_marketplace_search_placeholder')}
+                  placeholder={
+                    activeTab === 'model'
+                      ? t('marketplace:model_preset_search_placeholder')
+                      : t('marketplace:toolkit_marketplace_search_placeholder')
+                  }
                   value={inputValue}
                   onChange={(e) => {
                     setInputValue(e.target.value);
@@ -796,6 +913,22 @@ const ToolkitMarketplaceContent = ({
                     onSourceSelect={handleSourceSelect}
                     variant="marketplace"
                   />
+                ) : activeTab === 'model' ? (
+                  <Flex alignItems={'center'} justifyContent={'space-between'} gap={4}>
+                    <Text fontSize={'13px'} color={'myGray.500'}>
+                      {t('marketplace:model_preset_provider_count', {
+                        count: displayModelPresetTotal
+                      })}
+                    </Text>
+                    <Button
+                      size={'sm'}
+                      variant={'whiteBase'}
+                      leftIcon={<MyIcon name={'common/downloadLine'} w={4} color={'myGray.600'} />}
+                      onClick={handleDownloadModelPresetZip}
+                    >
+                      {t('marketplace:model_preset_download_pack')}
+                    </Button>
+                  </Flex>
                 ) : (
                   <Flex alignItems={'center'} gap={2} fontSize={'xs'} color={'myGray.600'}>
                     <Text whiteSpace={'nowrap'} fontSize={'12px'} fontWeight={'medium'}>
@@ -827,7 +960,25 @@ const ToolkitMarketplaceContent = ({
                 )}
               </Box>
             </Flex>
-            {displayTools.length > 0 ? (
+            {activeTab === 'model' ? (
+              displayModelPresets.length > 0 ? (
+                <Grid
+                  gridTemplateColumns={TOOL_GRID_TEMPLATE_COLUMNS}
+                  gridGap={5}
+                  alignItems={'stretch'}
+                >
+                  {displayModelPresets.map((preset) => (
+                    <ModelPresetCard
+                      key={preset.id}
+                      item={preset}
+                      onClick={() => handleSelectModelPreset(preset)}
+                    />
+                  ))}
+                </Grid>
+              ) : (
+                <EmptyTip />
+              )
+            ) : displayTools.length > 0 ? (
               <Grid
                 ref={gridRef}
                 gridTemplateColumns={TOOL_GRID_TEMPLATE_COLUMNS}
@@ -843,7 +994,7 @@ const ToolkitMarketplaceContent = ({
         </ScrollList>
       </MyBox>
 
-      {!!selectedTool && (
+      {activeTab !== 'model' && !!selectedTool && (
         <ToolDetailDrawer
           onClose={handleCloseToolDetail}
           showPoint={false}
@@ -868,6 +1019,10 @@ const ToolkitMarketplaceContent = ({
           }
           onVersionChange={handleVersionChange}
         />
+      )}
+
+      {activeTab === 'model' && (
+        <ModelPresetDrawer item={selectedModelPreset} onClose={handleCloseModelPreset} />
       )}
     </>
   );

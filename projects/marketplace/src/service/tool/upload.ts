@@ -78,6 +78,15 @@ const formatPkgParseError = (error: unknown) => {
   return error instanceof Error ? error.message : String(error);
 };
 
+export class MarketplaceUploadForbiddenError extends Error {
+  readonly status = 403;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'MarketplaceUploadForbiddenError';
+  }
+}
+
 export const uploadMarketplacePkg = async ({
   buffer,
   source: rawSource = MarketplaceOfficialSource
@@ -113,6 +122,12 @@ export const uploadMarketplacePkg = async ({
     throw new Error(`Unsupported plugin type: ${pluginType}`);
   }
 
+  if (pluginType === 'model' && source !== MarketplaceOfficialSource) {
+    throw new MarketplaceUploadForbiddenError(
+      'Model preset packages can only be uploaded with official token'
+    );
+  }
+
   const tool = parsedPkg.info as ToolDetailType;
   const pkgFilename = getPkgFilename({
     pluginId: tool.pluginId,
@@ -129,7 +144,7 @@ export const uploadMarketplacePkg = async ({
   const downloadUrl = getPkgDownloadURLByKey(pkgObjectKey);
   const now = new Date();
   const parsedRecord = MarketplaceToolManifestZodSchema.parse({
-    type: parsedPkg.info.type,
+    type: pluginType,
     pluginId: tool.pluginId,
     version: tool.version,
     etag: tool.etag,

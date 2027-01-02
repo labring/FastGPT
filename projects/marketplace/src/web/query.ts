@@ -42,13 +42,13 @@ export const buildMarketplaceQueryString = ({
   if ((!type || type === 'tool') && tags && tags.length > 0) {
     params.push(['tags', tags.join(',')]);
   }
-  if (source) {
+  if (type !== 'model' && source) {
     params.push(['source', source]);
   }
   if (pluginId) {
     params.push(['pluginId', pluginId]);
   }
-  if (pluginId && version) {
+  if (pluginId && version && type !== 'model') {
     params.push(['version', version]);
   }
 

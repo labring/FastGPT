@@ -1,3 +1,4 @@
+import z from 'zod';
 import { type OpenAPIPath } from '../../../type';
 import {
   GetMarketplaceDownloadUrlQuerySchema,
@@ -136,6 +137,30 @@ export const MarketplacePath: OpenAPIPath = {
               schema: GetMarketplaceToolVersionsResponseSchema
             }
           }
+        }
+      }
+    }
+  },
+  '/marketplace/api/modelPreset/downloadZip': {
+    get: {
+      summary: '下载全部模型预设包',
+      description:
+        '将插件市场全部最新模型预设 .pkg 聚合打包为单个 .zip 文件下载，支持 ETag / If-None-Match 304 缓存校验',
+      tags: [DevApiTagsMap.pluginMarketplace],
+      responses: {
+        200: {
+          description: '返回聚合后的模型预设 .zip 文件',
+          content: {
+            'application/zip': {
+              schema: z.string().meta({
+                format: 'binary',
+                description: '聚合后的模型预设 .zip 文件流'
+              })
+            }
+          }
+        },
+        304: {
+          description: '聚合 ETag 未变化，无需重新下载'
         }
       }
     }

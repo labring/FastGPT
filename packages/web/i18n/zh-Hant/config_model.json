@@ -422,5 +422,21 @@
   "replace_target_requires_audio": "請選擇支援音訊識別的語言模型，替換知識庫的音訊理解模型。",
   "replace_target_requires_video": "請選擇支援影片識別的語言模型，替換知識庫的影片理解模型。",
   "team_model_limit_exceeded": "團隊模型數量已達到上限，請刪除閒置模型或聯繫管理員調整配額",
-  "team_channel_limit_exceeded": "團隊渠道數量已達到上限，請刪除閒置渠道或聯繫管理員調整配額"
+  "team_channel_limit_exceeded": "團隊渠道數量已達到上限，請刪除閒置渠道或聯繫管理員調整配額",
+  "model_preset_entry": "模型預設",
+  "model_preset_updated_at": "更新於 {{time}} · {{count}} 個模型",
+  "model_preset_builtin_status": "內建預設 · {{count}} 個模型",
+  "model_preset_sync_from_marketplace": "從外掛市場同步",
+  "model_preset_sync_action": "同步模型預設",
+  "model_preset_retry_sync": "重試同步",
+  "model_preset_upload_package": "上傳預設包",
+  "model_preset_upload_short": "上傳預設包",
+  "model_preset_marketplace_unreachable": "暫無法連線外掛市場",
+  "model_preset_sync_updated": "已更新 {{providerCount}} 個提供商預設（目前共 {{modelCount}} 個模型）",
+  "model_preset_sync_not_modified": "已是最新模型預設",
+  "model_preset_upload_success": "已匯入 {{providerCount}} 個提供商預設（目前共 {{modelCount}} 個模型）",
+  "model_preset_sync_failed": "同步模型預設失敗",
+  "model_preset_upload_failed": "上傳模型預設包失敗",
+  "model_preset_syncing": "正在同步...",
+  "model_preset_uploading": "正在上傳..."
 }

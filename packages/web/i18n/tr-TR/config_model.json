@@ -422,5 +422,21 @@
   "replace_target_requires_audio": "Bilgi bankasının ses modelini değiştirmek için ses destekli bir dil modeli seçin.",
   "replace_target_requires_video": "Bilgi bankasının video modelini değiştirmek için video destekli bir dil modeli seçin.",
   "team_model_limit_exceeded": "Ekip modeli sınırına ulaşıldı. Kullanılmayan modelleri silin veya kota ayarı için yöneticiyle iletişime geçin.",
-  "team_channel_limit_exceeded": "Ekip kanalı sınırına ulaşıldı. Kullanılmayan kanalları silin veya kota ayarı için yöneticiyle iletişime geçin."
+  "team_channel_limit_exceeded": "Ekip kanalı sınırına ulaşıldı. Kullanılmayan kanalları silin veya kota ayarı için yöneticiyle iletişime geçin.",
+  "model_preset_entry": "Model Ön Ayarları",
+  "model_preset_updated_at": "{{time}} güncellendi · {{count}} model",
+  "model_preset_builtin_status": "Yerleşik · {{count}} model",
+  "model_preset_sync_from_marketplace": "Pazar Yerinden Senkronize Et",
+  "model_preset_sync_action": "Model Ön Ayarlarını Senkronize Et",
+  "model_preset_retry_sync": "Senkronizasyonu yeniden dene",
+  "model_preset_upload_package": "Ön ayar paketi yükle",
+  "model_preset_upload_short": "Ön ayarları yükle",
+  "model_preset_marketplace_unreachable": "Pazar yerine şu an bağlanılamıyor",
+  "model_preset_sync_updated": "{{providerCount}} sağlayıcı ön ayarı güncellendi (toplam {{modelCount}} model)",
+  "model_preset_sync_not_modified": "Model ön ayarları zaten güncel",
+  "model_preset_upload_success": "{{providerCount}} sağlayıcı ön ayarı içe aktarıldı (toplam {{modelCount}} model)",
+  "model_preset_sync_failed": "Model ön ayarları senkronize edilemedi",
+  "model_preset_upload_failed": "Model ön ayar paketi yüklenemedi",
+  "model_preset_syncing": "Senkronize ediliyor...",
+  "model_preset_uploading": "Yükleniyor..."
 }

@@ -340,7 +340,7 @@ export const buildMarketplaceDisplayTools = ({
 
   return tools
     .flatMap((tool): ToolCardItemType[] => {
-      if (tool.type === UNKNOWN_ENUM_VALUE) {
+      if (tool.type === UNKNOWN_ENUM_VALUE || tool.type === 'model') {
         return [];
       }
       // 兼容旧版未实现 type 筛选的远端市场：防止在外部知识库/内容审核 Tab 下错展示系统工具
@@ -386,6 +386,29 @@ export const buildMarketplaceDisplayTools = ({
       ];
     })
     .filter((tool) => (!installedFilter ? true : !tool.installed));
+};
+
+/** 解析内嵌插件市场当前生效的 Tab：非管理员模式固定回退为系统工具，避免团队成员通过 URL 进入管理员专属视图。 */
+export const resolveEmbeddedMarketplaceTab = ({
+  type,
+  tab,
+  mode
+}: {
+  type?: string | string[];
+  tab?: string | string[];
+  mode: 'admin' | 'team';
+}): MarketplacePluginType => {
+  if (mode !== 'admin') {
+    return 'tool';
+  }
+  const rawType = Array.isArray(type) ? type[0] : type;
+  const rawTab = Array.isArray(tab) ? tab[0] : tab;
+  const candidate = rawType?.trim() || rawTab?.trim();
+
+  if (candidate === 'moderation' || candidate === 'externalDataset' || candidate === 'model') {
+    return candidate;
+  }
+  return 'tool';
 };
 
 /** 汇总批量更新结果，区分全成功、部分成功和全部失败以决定后续 Toast 与抽屉状态。 */

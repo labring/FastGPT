@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import {
+  MARKETPLACE_PLUGIN_TYPES,
+  type MarketplacePluginType
+} from '@fastgpt/global/core/plugin/marketplace/type';
 import { parsePkg, type ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
   MarketplacePendingCleanupRevisionZodSchema,
@@ -28,10 +32,6 @@ import {
   uploadJsonToS3
 } from '../s3';
 import { getLogger, LogCategories } from '../logger';
-import {
-  MARKETPLACE_PLUGIN_TYPES,
-  type MarketplacePluginType
-} from '@fastgpt/global/core/plugin/marketplace/type';
 import { MarketplaceOfficialSource } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { withMarketplaceVersionLock } from './versionLock';
 
@@ -617,17 +617,19 @@ export class PluginRepo {
       }
     });
 
+    const parsedType = (parsedPkg?.info as { type?: string } | undefined)?.type;
     if (
       parseError ||
       !parsedPkg ||
-      !MARKETPLACE_PLUGIN_TYPES.includes(parsedPkg.info.type as MarketplacePluginType)
+      !parsedType ||
+      !MARKETPLACE_PLUGIN_TYPES.includes(parsedType as MarketplacePluginType)
     ) {
       throw new Error(`Parse marketplace pkg failed: ${index.pluginId}@${index.version}`);
     }
 
     const tool = parsedPkg.info as ToolDetailType;
     return MarketplaceToolManifestZodSchema.parse({
-      type: parsedPkg.info.type,
+      type: parsedType,
       pluginId: index.pluginId,
       version: index.version,
       etag: index.etag,

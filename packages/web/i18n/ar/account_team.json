@@ -704,5 +704,11 @@
   "audit_detail_deprecation_terminate_result": "الجولات المنتهية: {{terminatedCount}}، الجولات المتخطاة: {{skippedCount}}",
   "audit_deprecation_channel_sms": "رسالة نصية",
   "dataset_config_item_audioModel": "نموذج فهم الصوت",
-  "dataset_config_item_videoModel": "نموذج فهم الفيديو"
+  "dataset_config_item_videoModel": "نموذج فهم الفيديو",
+  "admin_update_model_presets": "تحديث إعدادات النماذج المسبقة",
+  "audit_model_preset_source_marketplace": "مزامنة السوق",
+  "audit_model_preset_source_upload": "رفع غير متصل",
+  "audit_detail_model_preset_source": "المصدر: {{source}}",
+  "audit_detail_model_preset_providers": "المزودون المحدثون ({{count}}): {{providers}}",
+  "audit_detail_model_preset_totals": "الإجمالي الحالي: {{providerCount}} مزود، {{modelCount}} نموذج"
 }

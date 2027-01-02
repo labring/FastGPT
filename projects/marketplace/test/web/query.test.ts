@@ -50,6 +50,20 @@ describe('marketplace page query helpers', () => {
     ).toBe('/?type=moderation&search=keyword&source=official');
   });
 
+  it('includes type=model and omits tags, source, and version when model tab is active', () => {
+    expect(
+      buildMarketplacePageUrl({
+        pathname: '/',
+        type: 'model',
+        search: 'gpt-6',
+        tags: ['search'],
+        source: 'official',
+        pluginId: 'model-provider-openai',
+        version: '1.0.0'
+      })
+    ).toBe('/?type=model&search=gpt-6&pluginId=model-provider-openai');
+  });
+
   it('normalizes next query values', () => {
     expect(getSingleQueryValue([' tool-a ', 'tool-b'])).toBe('tool-a');
     expect(getSingleQueryValue('')).toBeUndefined();

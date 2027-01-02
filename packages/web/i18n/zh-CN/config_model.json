@@ -422,5 +422,21 @@
   "audio_model": "音频理解模型",
   "video_model": "视频理解模型",
   "team_model_limit_exceeded": "团队模型数量已达到上限，请删除闲置模型或联系管理员调整配额",
-  "team_channel_limit_exceeded": "团队渠道数量已达到上限，请删除闲置渠道或联系管理员调整配额"
+  "team_channel_limit_exceeded": "团队渠道数量已达到上限，请删除闲置渠道或联系管理员调整配额",
+  "model_preset_entry": "模型预设",
+  "model_preset_updated_at": "更新于 {{time}} · {{count}} 个模型",
+  "model_preset_builtin_status": "内置默认 · {{count}} 个模型",
+  "model_preset_sync_from_marketplace": "从插件市场同步",
+  "model_preset_sync_action": "同步模型预设",
+  "model_preset_retry_sync": "重试同步",
+  "model_preset_upload_package": "上传预设包",
+  "model_preset_upload_short": "上传预设包",
+  "model_preset_marketplace_unreachable": "暂无法连接插件市场",
+  "model_preset_sync_updated": "已更新 {{providerCount}} 个提供商预设（当前共 {{modelCount}} 个模型）",
+  "model_preset_sync_not_modified": "已是最新模型预设",
+  "model_preset_upload_success": "已导入 {{providerCount}} 个提供商预设（当前共 {{modelCount}} 个模型）",
+  "model_preset_sync_failed": "同步模型预设失败",
+  "model_preset_upload_failed": "上传模型预设包失败",
+  "model_preset_syncing": "正在同步...",
+  "model_preset_uploading": "正在上传..."
 }

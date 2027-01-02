@@ -42,6 +42,10 @@ vi.mock('@fastgpt/service/core/ai/model/channel/association', () => ({
   getChannelsAffectedModels: mocks.getChannelsAffectedModels
 }));
 
+vi.mock('@fastgpt/service/core/ai/model/provider/version', () => ({
+  ensureFreshModelProviders: vi.fn().mockResolvedValue(undefined)
+}));
+
 import {
   createChannel,
   updateChannel,

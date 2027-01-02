@@ -12,6 +12,7 @@ import {
   Tr
 } from '@chakra-ui/react';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
@@ -55,6 +56,7 @@ import {
   getBlankChannelImportDraft
 } from '../channelImport';
 import { useModelChannelTest } from '../useModelChannelTest';
+import ModelPresetMenu from '../ModelPresetMenu';
 import StepContent, { ChannelImportToolbar } from './StepContent';
 import type { ImportPreviewRow } from './types';
 
@@ -65,6 +67,7 @@ type PreviewState = {
   loading: boolean;
   loadError: unknown;
   templates: AIModelDocumentDataType[];
+  providersOverride?: ModelProviderItemType[];
   templateLoading: boolean;
   templateError: unknown;
   rowSelections: Map<string, RowSelection>;
@@ -453,6 +456,7 @@ const ModelPreviewStep = ({
   installedModels,
   providers,
   createModelData,
+  onPresetsUpdated,
   onSubmit,
   onPrevious
 }: {
@@ -462,16 +466,18 @@ const ModelPreviewStep = ({
   installedModels: Pick<AIModelDataType, 'model'>[];
   providers: ModelProviderItemType[];
   createModelData: (type: ModelTypeEnum) => AIModelDocumentDataType;
+  onPresetsUpdated?: () => Promise<void>;
   onSubmit: (models: CreateModelData[]) => void;
   onPrevious: () => void;
 }) => {
-  const { t } = useSafeTranslation();
+  const { t, i18n } = useSafeTranslation();
   const { toast } = useToast();
   const [state, setState] = useState<PreviewState>(() => ({
     items: undefined,
     loading: false,
     loadError: undefined,
     templates: [],
+    providersOverride: undefined,
     templateLoading: false,
     templateError: undefined,
     rowSelections: new Map(),
@@ -552,13 +558,62 @@ const ModelPreviewStep = ({
     };
   }, [loadPreview]);
 
+  /** 预设更新后刷新模板与匹配结果，同时保留用户已勾选和手动调整过的行配置。 */
+  const refreshAfterPresetUpdate = useCallback(async () => {
+    const requestId = ++previewRequestId.current;
+    const isCurrentRequest = () => requestId === previewRequestId.current;
+
+    updateState((draft) => {
+      draft.templateLoading = true;
+      draft.templateError = undefined;
+    });
+
+    try {
+      const [preview, templateResponse] = await Promise.all([
+        getImportPreviewFromChannel({ channelId, channelType }),
+        getModelTemplates({ channelType })
+      ]);
+      if (!isCurrentRequest()) return;
+
+      const refreshedProviders = templateResponse.providers?.map((provider, index) => ({
+        id: provider.provider,
+        name: parseI18nString(provider.value, i18n?.language),
+        avatar: provider.avatar,
+        order: index
+      }));
+
+      updateState((draft) => {
+        draft.items = preview.items;
+        draft.loadError = undefined;
+        draft.templates = templateResponse.models;
+        if (refreshedProviders && refreshedProviders.length > 0) {
+          draft.providersOverride = refreshedProviders;
+        }
+      });
+      void onPresetsUpdated?.();
+    } catch (error) {
+      if (isCurrentRequest()) {
+        updateState((draft) => {
+          draft.templateError = error;
+        });
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        updateState((draft) => {
+          draft.templateLoading = false;
+        });
+      }
+    }
+  }, [channelId, channelType, i18n?.language, onPresetsUpdated, updateState]);
+
   const installedModelNames = useMemo(
     () => new Set(installedModels.map((model) => model.model)),
     [installedModels]
   );
+  const effectiveProviders = state.providersOverride ?? providers;
   const providerById = useMemo(
-    () => new Map(providers.map((provider) => [provider.id, provider] as const)),
-    [providers]
+    () => new Map(effectiveProviders.map((provider) => [provider.id, provider] as const)),
+    [effectiveProviders]
   );
   const availableTemplates = state.templates;
   const templateMap = useMemo(
@@ -818,6 +873,11 @@ const ModelPreviewStep = ({
               })
             }
           />
+          {channelType === 'system' && (
+            <Box ml="auto" flexShrink={0}>
+              <ModelPresetMenu onUpdated={refreshAfterPresetUpdate} />
+            </Box>
+          )}
         </ChannelImportToolbar>
 
         {state.loading ? (

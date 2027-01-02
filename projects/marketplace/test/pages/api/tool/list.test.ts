@@ -170,4 +170,51 @@ describe('/api/tool/list', () => {
       }
     });
   });
+
+  it('matches model presets by nested model ID when type is model', async () => {
+    toolDataMocks.getToolList.mockResolvedValue([
+      createTool({
+        type: 'model',
+        toolId: 'model-provider-openai',
+        id: 'model-provider-openai',
+        pluginId: 'model-provider-openai',
+        name: { en: 'OpenAI', 'zh-CN': 'OpenAI' },
+        description: { en: 'OpenAI presets', 'zh-CN': 'OpenAI 模型预设' },
+        meta: {
+          provider: 'OpenAI',
+          order: 1,
+          modelCount: 1,
+          models: [{ model: 'gpt-6.3-astra', type: 'llm' }]
+        }
+      }),
+      createTool({
+        type: 'model',
+        toolId: 'model-provider-claude',
+        id: 'model-provider-claude',
+        pluginId: 'model-provider-claude',
+        name: { en: 'Claude', 'zh-CN': 'Claude' },
+        description: { en: 'Claude presets', 'zh-CN': 'Claude 模型预设' },
+        meta: {
+          provider: 'Claude',
+          order: 2,
+          modelCount: 1,
+          models: [{ model: 'claude-5.6-opus', type: 'llm' }]
+        }
+      })
+    ]);
+
+    const res = await requestList({
+      type: 'model',
+      searchKey: 'GPT-6.3'
+    });
+
+    expect(toolDataMocks.getToolList).toHaveBeenCalledWith({ type: 'model' });
+    expect(res.body).toMatchObject({
+      code: 200,
+      data: {
+        total: 1,
+        list: [{ toolId: 'model-provider-openai' }]
+      }
+    });
+  });
 });

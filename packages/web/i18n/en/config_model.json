@@ -422,5 +422,21 @@
   "replace_target_requires_audio": "Please select an audio-capable LLM to replace the dataset audio model.",
   "replace_target_requires_video": "Please select a video-capable LLM to replace the dataset video model.",
   "team_model_limit_exceeded": "Team model limit reached. Delete unused models or ask an administrator to adjust the quota.",
-  "team_channel_limit_exceeded": "Team channel limit reached. Delete unused channels or ask an administrator to adjust the quota."
+  "team_channel_limit_exceeded": "Team channel limit reached. Delete unused channels or ask an administrator to adjust the quota.",
+  "model_preset_entry": "Model Presets",
+  "model_preset_updated_at": "Updated {{time}} · {{count}} models",
+  "model_preset_builtin_status": "Built-in · {{count}} models",
+  "model_preset_sync_from_marketplace": "Sync from Marketplace",
+  "model_preset_sync_action": "Sync Model Presets",
+  "model_preset_retry_sync": "Retry sync",
+  "model_preset_upload_package": "Upload preset package",
+  "model_preset_upload_short": "Upload presets",
+  "model_preset_marketplace_unreachable": "Cannot reach Marketplace",
+  "model_preset_sync_updated": "Updated {{providerCount}} provider presets ({{modelCount}} models total)",
+  "model_preset_sync_not_modified": "Model presets are already up to date",
+  "model_preset_upload_success": "Imported {{providerCount}} provider presets ({{modelCount}} models total)",
+  "model_preset_sync_failed": "Failed to sync model presets",
+  "model_preset_upload_failed": "Failed to upload model preset package",
+  "model_preset_syncing": "Syncing...",
+  "model_preset_uploading": "Uploading..."
 }
