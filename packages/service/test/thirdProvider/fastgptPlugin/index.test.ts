@@ -54,25 +54,63 @@ import {
 import {
   attachPluginErrorMeta,
   extractPluginErrorCode,
-  extractPluginErrorReason,
-  isPluginNotFoundError
+  isPluginNotFoundError,
+  localizePluginErrorPayload
 } from '@fastgpt/service/thirdProvider/fastgptPlugin/error';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { processError } from '@fastgpt/service/common/response';
 
-const jsonResponse = (body: unknown, status: number, statusText = '') =>
-  new Response(JSON.stringify(body), {
-    status,
-    statusText,
-    headers: { 'Content-Type': 'application/json' }
+const createChunkedLargeJsonResponse = (params: {
+  status: number;
+  message: string;
+  chunkCount: number;
+  includeContentLength?: boolean;
+}) => {
+  const prefix = new TextEncoder().encode(
+    JSON.stringify({ error: { message: params.message, padding: '' } }).slice(0, -3)
+  );
+  const chunk = new Uint8Array(16 * 1024).fill(97);
+  const suffix = new TextEncoder().encode('"}}');
+  let pulledChunks = 0;
+
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (pulledChunks === 0) {
+          controller.enqueue(prefix);
+          pulledChunks++;
+          return;
+        }
+        if (pulledChunks <= params.chunkCount) {
+          controller.enqueue(chunk);
+          pulledChunks++;
+          return;
+        }
+        controller.enqueue(suffix);
+        pulledChunks++;
+        controller.close();
+      }
+    },
+    { highWaterMark: 0 }
+  );
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.includeContentLength) {
+    headers['Content-Length'] = String(
+      prefix.byteLength + chunk.byteLength * params.chunkCount + suffix.byteLength
+    );
+  }
+
+  const response = new Response(stream, {
+    status: params.status,
+    headers
   });
 
-const createDeferred = <T>() => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
+  return {
+    response,
+    getPulledChunks: () => pulledChunks,
+    totalChunks: params.chunkCount + 2
+  };
 };
 
 describe('fastgptPlugin structured error preservation', () => {
@@ -92,7 +130,7 @@ describe('fastgptPlugin structured error preservation', () => {
   it('preserves status and structured error code for 404 responses with and without locale context', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        jsonResponse(
+        Response.json(
           {
             error: {
               code: 'plugin.runtime.plugin_not_found',
@@ -100,12 +138,11 @@ describe('fastgptPlugin structured error preservation', () => {
               reason: { en: 'Plugin not found', 'zh-CN': '插件不存在' }
             }
           },
-          404,
-          'Not Found'
+          { status: 404, statusText: 'Not Found' }
         )
       )
       .mockResolvedValueOnce(
-        jsonResponse(
+        Response.json(
           {
             error: {
               message: 'Failed to get tool detail',
@@ -114,8 +151,7 @@ describe('fastgptPlugin structured error preservation', () => {
               }
             }
           },
-          404,
-          'Not Found'
+          { status: 404, statusText: 'Not Found' }
         )
       );
 
@@ -147,14 +183,14 @@ describe('fastgptPlugin structured error preservation', () => {
   it('supports string error.cause.reason localization and non-JSON 404 responses', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        jsonResponse(
+        Response.json(
           {
             error: {
               message: 'Failed to get tool detail',
               cause: { reason: 'Plugin not found' }
             }
           },
-          404
+          { status: 404 }
         )
       )
       .mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
@@ -177,10 +213,144 @@ describe('fastgptPlugin structured error preservation', () => {
     expect(isPluginNotFoundError(plainTextError)).toBe(true);
   });
 
+  it('preserves original error message when nested reason contains non-string locale values and falls back on empty locale strings', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              message: 'Service failure',
+              cause: {
+                reason: {
+                  en: 'English failure',
+                  'zh-CN': { unexpected: 1 }
+                }
+              }
+            }
+          },
+          { status: 500, statusText: 'Internal Server Error' }
+        )
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              message: 'Service failure',
+              cause: {
+                reason: {
+                  en: 'English failure',
+                  'zh-CN': ''
+                }
+              }
+            }
+          },
+          { status: 500, statusText: 'Internal Server Error' }
+        )
+      );
+
+    // 1. 非字符串译文不得覆盖原始 500 错误消息。
+    const malformedTranslationError = await withPluginClientLocale('zh-CN', () =>
+      pluginClient.getTool({ pluginId: 'bad-i18n', source: 'commercial' })
+    ).catch((error: unknown) => error);
+
+    expect(malformedTranslationError).toBeInstanceOf(Error);
+    expect(malformedTranslationError).toMatchObject({
+      message: 'Service failure',
+      status: 500
+    });
+    expect(isPluginNotFoundError(malformedTranslationError)).toBe(false);
+
+    // 2. 目标语言译文为空字符串时回退到有效英文，不覆盖为空消息。
+    const emptyLocaleError = await withPluginClientLocale('zh-CN', () =>
+      pluginClient.getTool({ pluginId: 'empty-i18n', source: 'commercial' })
+    ).catch((error: unknown) => error);
+
+    expect(emptyLocaleError).toBeInstanceOf(Error);
+    expect(emptyLocaleError).toMatchObject({
+      message: 'English failure',
+      status: 500
+    });
+  });
+
+  it('bounds error body buffering for large chunked and Content-Length responses while preserving HTTP status', async () => {
+    const chunked500 = createChunkedLargeJsonResponse({
+      status: 500,
+      message: 'Service failure',
+      chunkCount: 256
+    });
+    const chunked404 = createChunkedLargeJsonResponse({
+      status: 404,
+      message: 'Plugin not found',
+      chunkCount: 256
+    });
+    const contentLength404 = createChunkedLargeJsonResponse({
+      status: 404,
+      message: 'Plugin not found',
+      chunkCount: 256,
+      includeContentLength: true
+    });
+
+    let pulled500BeforeSdk = -1;
+    const orig500Text = chunked500.response.text.bind(chunked500.response);
+    vi.spyOn(chunked500.response, 'text').mockImplementation(() => {
+      pulled500BeforeSdk = chunked500.getPulledChunks();
+      return orig500Text();
+    });
+
+    let pulledContentLength404BeforeSdk = -1;
+    const origCl404Text = contentLength404.response.text.bind(contentLength404.response);
+    vi.spyOn(contentLength404.response, 'text').mockImplementation(() => {
+      pulledContentLength404BeforeSdk = contentLength404.getPulledChunks();
+      return origCl404Text();
+    });
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(chunked500.response)
+      .mockResolvedValueOnce(chunked404.response)
+      .mockResolvedValueOnce(contentLength404.response);
+
+    // 1. 无 Content-Length 的 4 MiB 500 JSON 流：超限即停止拉取并释放克隆分支，原流仍可由 SDK 完整读取。
+    const large500Error = await pluginClient
+      .getTool({ pluginId: 'large-500', source: 'commercial' })
+      .catch((error: unknown) => error);
+
+    expect(pulled500BeforeSdk).toBeGreaterThan(0);
+    expect(pulled500BeforeSdk).toBeLessThan(16);
+    expect(chunked500.getPulledChunks()).toBe(chunked500.totalChunks);
+    expect(large500Error).toMatchObject({
+      status: 500,
+      message: 'Service failure'
+    });
+    expect(isPluginNotFoundError(large500Error)).toBe(false);
+
+    // 2. 无 Content-Length 的 4 MiB 404 JSON 流：跳过解析后仍保留 HTTP 404 分类。
+    const large404Error = await pluginClient
+      .getTool({ pluginId: 'large-404', source: 'commercial' })
+      .catch((error: unknown) => error);
+
+    expect(large404Error).toMatchObject({
+      status: 404,
+      message: 'Plugin not found'
+    });
+    expect(isPluginNotFoundError(large404Error)).toBe(true);
+
+    // 3. 带超大 Content-Length 的 404 JSON 流：交给 SDK 前完全不拉取数据，同时保留 HTTP 404。
+    const cl404Error = await pluginClient
+      .getTool({ pluginId: 'large-cl-404', source: 'commercial' })
+      .catch((error: unknown) => error);
+
+    expect(pulledContentLength404BeforeSdk).toBe(0);
+    expect(cl404Error).toMatchObject({
+      status: 404,
+      message: 'Plugin not found'
+    });
+    expect(isPluginNotFoundError(cl404Error)).toBe(true);
+  });
+
   it('isolates per-call error metadata across concurrent interleaved requests', async () => {
-    const missingDeferred = createDeferred<Response>();
-    const brokenDeferred = createDeferred<Response>();
-    const healthyDeferred = createDeferred<Response>();
+    const missingDeferred = Promise.withResolvers<Response>();
+    const brokenDeferred = Promise.withResolvers<Response>();
+    const healthyDeferred = Promise.withResolvers<Response>();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -199,23 +369,25 @@ describe('fastgptPlugin structured error preservation', () => {
 
     // 故意让 500 先返回、404 后返回，验证并发调用间不会互相覆盖错误元信息。
     brokenDeferred.resolve(
-      jsonResponse({ error: { message: 'Failed to get tool detail' } }, 500, 'Internal Error')
+      Response.json(
+        { error: { message: 'Failed to get tool detail' } },
+        { status: 500, statusText: 'Internal Error' }
+      )
     );
     await Promise.resolve();
     missingDeferred.resolve(
-      jsonResponse(
+      Response.json(
         {
           error: {
             code: 'plugin.runtime.plugin_not_found',
             message: 'Failed to get tool detail'
           }
         },
-        404,
-        'Not Found'
+        { status: 404, statusText: 'Not Found' }
       )
     );
     healthyDeferred.resolve(
-      jsonResponse(
+      Response.json(
         {
           data: {
             pluginId: 'healthy',
@@ -226,7 +398,7 @@ describe('fastgptPlugin structured error preservation', () => {
             description: { en: 'Healthy tool' }
           }
         },
-        200
+        { status: 200 }
       )
     );
 
@@ -253,8 +425,10 @@ describe('fastgptPlugin structured error preservation', () => {
   it('does not misclassify 500, 401, network errors or plain message-only errors as not found', async () => {
     const networkFailure = new TypeError('fetch failed');
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResponse({ error: { message: 'Failed to get tool detail' } }, 500))
-      .mockResolvedValueOnce(jsonResponse({ error: { message: 'Unauthorized' } }, 401))
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: 'Failed to get tool detail' } }, { status: 500 })
+      )
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Unauthorized' } }, { status: 401 }))
       .mockRejectedValueOnce(networkFailure);
 
     const serverErr = await pluginClient
@@ -282,7 +456,16 @@ describe('fastgptPlugin structured error preservation', () => {
     ).toBe(false);
   });
 
-  it('remains forward-compatible with native SDK errors carrying status and code', () => {
+  it('recognizes plugin_not_found error code independently without HTTP status and stays forward-compatible with native SDK errors', () => {
+    const codeOnlyNotFound = Object.assign(new Error('Plugin not found'), {
+      code: 'plugin.runtime.plugin_not_found'
+    });
+    const codeOnlyOther = Object.assign(new Error('Bad gateway'), {
+      code: 'plugin.runtime.bad_gateway'
+    });
+    const causeCodeOnlyNotFound = Object.assign(new Error('Wrapped plugin error'), {
+      cause: { code: 'plugin.runtime.plugin_not_found' }
+    });
     const nativeNotFound = Object.assign(new Error('Plugin not found'), {
       status: 404,
       code: 'plugin.runtime.plugin_not_found'
@@ -292,6 +475,9 @@ describe('fastgptPlugin structured error preservation', () => {
       code: 'plugin.runtime.bad_gateway'
     });
 
+    expect(isPluginNotFoundError(codeOnlyNotFound)).toBe(true);
+    expect(isPluginNotFoundError(codeOnlyOther)).toBe(false);
+    expect(isPluginNotFoundError(causeCodeOnlyNotFound)).toBe(true);
     expect(attachPluginErrorMeta(nativeNotFound, { status: 404 })).toBe(nativeNotFound);
     expect(isPluginNotFoundError(nativeNotFound)).toBe(true);
     expect(isPluginNotFoundError(nativeServerErr)).toBe(false);
@@ -299,15 +485,34 @@ describe('fastgptPlugin structured error preservation', () => {
       extractPluginErrorCode({ error: { cause: { code: 'plugin.runtime.plugin_not_found' } } })
     ).toBe('plugin.runtime.plugin_not_found');
     expect(
-      extractPluginErrorReason({
-        error: { cause: { reason: { en: 'Plugin not found', 'zh-CN': '插件不存在' } } }
-      })
-    ).toEqual({ en: 'Plugin not found', 'zh-CN': '插件不存在' });
+      localizePluginErrorPayload(
+        {
+          error: {
+            message: 'Failed to get tool detail',
+            cause: { reason: { en: 'Plugin not found', 'zh-CN': '插件不存在' } }
+          }
+        },
+        'zh-CN'
+      )
+    ).toMatchObject({
+      error: { message: '插件不存在' }
+    });
+    expect(
+      localizePluginErrorPayload(
+        {
+          error: {
+            message: 'Service failure',
+            cause: { reason: { en: 'English failure', 'zh-CN': { unexpected: 1 } } }
+          }
+        },
+        'zh-CN'
+      )
+    ).toBeUndefined();
   });
 
   it('maps real fetch 404 through SystemToolRepo and processError to HTTP 404 pluginUnExist without error logs', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      jsonResponse(
+      Response.json(
         {
           error: {
             code: 'plugin.runtime.plugin_not_found',
@@ -315,8 +520,7 @@ describe('fastgptPlugin structured error preservation', () => {
             cause: { reason: { en: 'Plugin not found', 'zh-CN': '插件不存在' } }
           }
         },
-        404,
-        'Not Found'
+        { status: 404, statusText: 'Not Found' }
       )
     );
 

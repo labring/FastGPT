@@ -870,9 +870,8 @@ describe('SystemToolRepo.getSystemToolDetail', () => {
 
   it.each([
     {
-      name: 'new plugin_not_found error code',
+      name: 'plugin_not_found error code without HTTP status',
       error: Object.assign(new Error('Failed to get tool detail'), {
-        status: 404,
         code: 'plugin.runtime.plugin_not_found'
       }),
       includeDisabled: false
@@ -916,6 +915,12 @@ describe('SystemToolRepo.getSystemToolDetail', () => {
     {
       name: 'HTTP 401 unauthorized error',
       error: Object.assign(new Error('Unauthorized'), { status: 401 })
+    },
+    {
+      name: 'other plugin error code without HTTP status',
+      error: Object.assign(new Error('Plugin runtime error'), {
+        code: 'plugin.runtime.bad_gateway'
+      })
     },
     {
       name: 'network timeout error',
@@ -1672,9 +1677,8 @@ describe('SystemToolRepo.getSystemToolRuntime', () => {
 
   it.each([
     {
-      name: 'new plugin_not_found error code',
+      name: 'plugin_not_found error code without HTTP status',
       error: Object.assign(new Error('Failed to get tool detail'), {
-        status: 404,
         code: 'plugin.runtime.plugin_not_found'
       })
     },

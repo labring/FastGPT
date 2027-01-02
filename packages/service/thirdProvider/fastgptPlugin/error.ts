@@ -1,10 +1,14 @@
+import z from 'zod';
+import { I18nStringSchema, type localeType } from '@fastgpt/global/common/i18n/type';
+import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
+
 const PLUGIN_NOT_FOUND_ERROR_CODE = 'plugin.runtime.plugin_not_found';
 
-type PluginI18nReason = {
-  en: string;
-  'zh-CN'?: string;
-  'zh-Hant'?: string;
-};
+/** 从共享 I18nStringSchema 派生，要求提供英文基线并校验所有可读语言字段均为字符串。 */
+const PluginI18nReasonSchema = I18nStringSchema.partial().extend({
+  en: z.string()
+});
+type PluginI18nReason = z.infer<typeof PluginI18nReasonSchema>;
 
 export type PluginClientErrorMeta = {
   status: number;
@@ -26,12 +30,26 @@ const getFiniteNumber = (record: Record<string, unknown>, key: string): number |
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 };
 
-const isPluginI18nReason = (value: unknown): value is PluginI18nReason =>
-  isRecord(value) && typeof value.en === 'string';
-
 const getLocalizedReasonCandidate = (value: unknown): PluginI18nReason | string | undefined => {
-  if (isPluginI18nReason(value)) return value;
-  if (typeof value === 'string' && value.trim().length > 0) return value;
+  if (typeof value === 'string') {
+    return value.trim().length > 0 ? value : undefined;
+  }
+  const parsed = PluginI18nReasonSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+const extractPluginErrorReason = (
+  payload: Record<string, unknown>
+): PluginI18nReason | string | undefined => {
+  if (!isRecord(payload.error)) return undefined;
+
+  const topReason = getLocalizedReasonCandidate(payload.error.reason);
+  if (topReason !== undefined) return topReason;
+
+  if (isRecord(payload.error.cause)) {
+    return getLocalizedReasonCandidate(payload.error.cause.reason);
+  }
+
   return undefined;
 };
 
@@ -71,20 +89,36 @@ export const extractPluginErrorCode = (payload: unknown): string | undefined => 
   return getNonEmptyString(payload, 'code');
 };
 
-/** 从插件服务非 2xx JSON 载荷提取用于本地化的原因字段（兼容顶层 error.reason 与嵌套 error.cause.reason）。 */
-export const extractPluginErrorReason = (
-  payload: unknown
-): PluginI18nReason | string | undefined => {
+/**
+ * 校验并按请求语言生成本地化后的插件错误载荷（兼容顶层 error.reason 与嵌套 error.cause.reason）；
+ * 任一语言字段非法或本地化结果为空时返回 undefined，保留原始错误消息。
+ */
+export const localizePluginErrorPayload = (
+  payload: unknown,
+  lang: localeType
+): Record<string, unknown> | undefined => {
   if (!isRecord(payload) || !isRecord(payload.error)) return undefined;
 
-  const topReason = getLocalizedReasonCandidate(payload.error.reason);
-  if (topReason !== undefined) return topReason;
+  const reason = extractPluginErrorReason(payload);
+  if (reason === undefined) return undefined;
 
-  if (isRecord(payload.error.cause)) {
-    return getLocalizedReasonCandidate(payload.error.cause.reason);
-  }
+  const localized = parseI18nString(reason, lang);
+  const message =
+    localized.trim().length > 0
+      ? localized
+      : typeof reason !== 'string' && reason.en.trim().length > 0
+        ? reason.en
+        : undefined;
 
-  return undefined;
+  if (message === undefined) return undefined;
+
+  return {
+    ...payload,
+    error: {
+      ...payload.error,
+      message
+    }
+  };
 };
 
 /** 为插件客户端抛出的异常补充 HTTP 状态码与结构化错误码；若上游 SDK 已自带字段则不覆盖。 */
