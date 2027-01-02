@@ -189,6 +189,10 @@ describe('POST /api/invoke/dataset/search', () => {
     {
       scope: { datasetIds: [DATASET_ID] },
       query: { text: '   ' }
+    },
+    {
+      scope: { datasetIds: [DATASET_ID] },
+      query: { text: 'hello\0world' }
     }
   ])('rejects invalid request body: %j', async (body) => {
     const token = createToken();

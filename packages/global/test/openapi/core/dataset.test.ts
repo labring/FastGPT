@@ -29,6 +29,7 @@ import {
 import { GetPreviewChunksBodySchema } from '../../../openapi/core/dataset/file/api';
 import {
   SearchDatasetBodySchema,
+  SearchDatasetRequestBodySchema,
   type SearchDatasetBody
 } from '../../../openapi/core/dataset/search/api';
 import {
@@ -38,6 +39,7 @@ import {
   CreateDatasetCollectionTagBodySchema
 } from '../../../openapi/core/dataset/collection/tagApi';
 import { DatasetSearchResultSchema } from '../../../core/dataset/search/type';
+import { SQL_FULL_TEXT_MAX_BYTES } from '../../../core/dataset/fullText/constants';
 import {
   ChangeCollectionOwnerBodySchema,
   ChangeCollectionOwnerResponseSchema,
@@ -196,6 +198,18 @@ describe('structured dataset search OpenAPI', () => {
         result: { topk: 20, maxTokens: 5000 }
       }).success
     ).toBe(false);
+    expect(
+      SearchDatasetBodySchema.safeParse({
+        scope: { datasetIds: [objectId] },
+        query: { text: 'question\0invalid' }
+      }).success
+    ).toBe(false);
+    expect(
+      SearchDatasetBodySchema.safeParse({
+        scope: { datasetIds: [objectId] },
+        query: { text: 'question\0invalid', imageKeys: ['temp/teamId/search-image.png'] }
+      }).success
+    ).toBe(false);
   });
 
   it.each([undefined, {}, { similarity: 0.3 }])(
@@ -265,6 +279,46 @@ describe('structured dataset search OpenAPI', () => {
     });
     expect(enabledParsed.rerank).toEqual({ enabled: true, weight: 0.5 });
     expect(enabledParsed.rerank).not.toHaveProperty('extraField');
+  });
+
+  it('strips unknown extension fields on both query union branches while still rejecting invalid known fields', () => {
+    const imageKeys = ['temp/teamId/search-image.png'];
+    for (const [query, expectedQuery] of [
+      [
+        { text: 'question', newField: true },
+        { text: 'question', imageKeys: [] }
+      ],
+      [
+        { imageKeys, newField: true },
+        { text: '', imageKeys }
+      ],
+      [
+        { text: 'question', imageKeys, newField: true },
+        { text: 'question', imageKeys }
+      ]
+    ] as const) {
+      const parsed = SearchDatasetRequestBodySchema.parse({
+        scope: { datasetIds: [objectId] },
+        query
+      });
+      expect(parsed.query).toEqual(expectedQuery);
+      expect(parsed.query).not.toHaveProperty('newField');
+    }
+
+    for (const invalidQuery of [
+      { text: 'question\0invalid', newField: true },
+      { text: 'question\0invalid', imageKeys, newField: true },
+      { text: 'q'.repeat(10001), imageKeys, newField: true },
+      { imageKeys: [''], newField: true },
+      { newField: true }
+    ]) {
+      expect(
+        SearchDatasetRequestBodySchema.safeParse({
+          scope: { datasetIds: [objectId] },
+          query: invalidQuery
+        }).success
+      ).toBe(false);
+    }
   });
 
   it('rejects unknown search/tag write enums, preserves defaults, and degrades searchMode on read', () => {
@@ -550,15 +604,28 @@ describe('SearchDatasetTestBodySchema', () => {
   it.each([
     {},
     { text: ' \n ', queryImageUrls: [] },
+    { text: 'a\0b' },
+    { text: '\0' },
+    { text: 'a\0b', queryImageUrls: imageKeys },
+    { text: 'a'.repeat(SQL_FULL_TEXT_MAX_BYTES + 1) },
+    { text: '中'.repeat(Math.ceil(SQL_FULL_TEXT_MAX_BYTES / 3)) },
+    { text: '中'.repeat(Math.ceil(SQL_FULL_TEXT_MAX_BYTES / 3)), queryImageUrls: imageKeys },
     { queryImageUrls: [] },
     { text: 'question', queryImageUrls: [''] },
     { text: 'question', queryImageUrls: Array(11).fill(imageKeys[0]) },
     { text: null, queryImageUrls: imageKeys },
     { queryImageUrls: imageKeys[0] }
-  ])('rejects empty input or malformed image lists: %j', (input) => {
+  ])('rejects empty input, null chars, oversized text or malformed image lists: %j', (input) => {
     expect(SearchDatasetTestBodySchema.safeParse({ datasetId: objectId, ...input }).success).toBe(
       false
     );
+  });
+
+  it('keeps legacy long searchTest queries within 1 MiB UTF-8 valid', () => {
+    const legacyLongText = 'a'.repeat(SQL_FULL_TEXT_MAX_BYTES);
+    expect(
+      SearchDatasetTestBodySchema.safeParse({ datasetId: objectId, text: legacyLongText }).success
+    ).toBe(true);
   });
 
   it('documents the legacy searchTest contract in DevAPI', () => {

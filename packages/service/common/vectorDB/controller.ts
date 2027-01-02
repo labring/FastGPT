@@ -21,6 +21,8 @@ import { getVectorType, type VectorType } from './constants';
 import { MilvusCtrl } from './milvus';
 import { MongoVectorCtrl } from './mongo';
 import { getFullTextAdapter } from './fullText/controller';
+import { isSqlFullTextDataError } from './fullText/utils';
+import { isUserConfigError } from '@fastgpt/global/common/error/utils';
 import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '../logger';
@@ -136,7 +138,10 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
 /** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，重试由控制层统一包装。 */
 export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) => {
   const normalizedProps = normalizeRecallScope(props);
-  return retryFn(() => getVectorController().fullTextRecall(normalizedProps));
+  return retryFn(() => getVectorController().fullTextRecall(normalizedProps), {
+    // 非法查询或数据契约异常重放必败，立即上抛避免 3 × 500ms 无效等待。
+    shouldRetry: (error) => !isUserConfigError(error) && !isSqlFullTextDataError(error)
+  });
 };
 
 type DatasetVectorInput = string | GetVectorsProps['inputs'][number];

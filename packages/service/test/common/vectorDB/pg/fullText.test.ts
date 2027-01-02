@@ -1,7 +1,10 @@
 import { insertDatasetDataVector } from '@fastgpt/service/common/vectorDB/controller';
 import { getModelTestDefaults } from '@test/modelCache';
 import { EventEmitter } from 'node:events';
-import { SQL_FULL_TEXT_ANALYZER_VERSION } from '@fastgpt/global/core/dataset/fullText/constants';
+import {
+  SQL_FULL_TEXT_ANALYZER_VERSION,
+  SQL_FULL_TEXT_MAX_BYTES
+} from '@fastgpt/global/core/dataset/fullText/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import {
@@ -14,8 +17,7 @@ import {
 } from '@fastgpt/service/common/vectorDB/pg/fullText';
 import {
   assertSqlFullText,
-  splitSqlFullTextRows,
-  SQL_FULL_TEXT_MAX_BYTES
+  splitSqlFullTextRows
 } from '@fastgpt/service/common/vectorDB/fullText/utils';
 import { PgClient } from '@fastgpt/service/common/vectorDB/pg/controller';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';

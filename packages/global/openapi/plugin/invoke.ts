@@ -11,7 +11,10 @@ import {
 import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
 import { ChatFileTypeReadSchema } from '../../core/chat/schema';
-import { DatasetSearchParamsSchema } from '../../core/dataset/search/type';
+import {
+  DatasetSearchParamsSchema,
+  DatasetSearchQueryTextSchema
+} from '../../core/dataset/search/type';
 import { getTokenCount } from '../../support/wallet/usage/tools';
 
 /* ============================================================================
@@ -523,12 +526,10 @@ export const InvokeDatasetSearchBodySchema = z.object({
   scope: DatasetSearchParamsSchema.shape.scope,
   query: z
     .object({
-      text: z
-        .string()
-        .trim()
-        .min(1)
-        .max(10000)
-        .meta({ description: '检索文本', example: '如何创建知识库？' }),
+      text: DatasetSearchQueryTextSchema.min(1).meta({
+        description: '检索文本',
+        example: '如何创建知识库？'
+      }),
       imageKeys: z.never().optional()
     })
     .meta({

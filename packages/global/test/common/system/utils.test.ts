@@ -100,6 +100,38 @@ describe('system utils', () => {
 
       expect(result).toEqual(objectResult);
     });
+
+    it('should stop immediately without delay when shouldRetry returns false', async () => {
+      vi.useFakeTimers();
+      const nonRetryableError = new Error('invalid query');
+      const fn = vi.fn().mockRejectedValue(nonRetryableError);
+
+      await expect(
+        retryFn(fn, {
+          attempts: 3,
+          shouldRetry: (error) => error !== nonRetryableError
+        })
+      ).rejects.toBe(nonRetryableError);
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('should retry up to configured attempts when shouldRetry returns true', async () => {
+      vi.useFakeTimers();
+      const fn = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('transient'))
+        .mockResolvedValueOnce('recovered');
+
+      const promise = retryFn(fn, {
+        attempts: 2,
+        shouldRetry: () => true
+      });
+      await vi.advanceTimersByTimeAsync(500);
+
+      await expect(promise).resolves.toBe('recovered');
+      expect(fn).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('withTimeout', () => {
@@ -141,7 +173,7 @@ describe('system utils', () => {
   describe('batchRun', () => {
     it('should process all items', async () => {
       const arr = [1, 2, 3, 4, 5];
-      const fn = vi.fn((x: number) => x * 2);
+      const fn = vi.fn(async (x: number) => x * 2);
 
       const result = await batchRun({ arr, fn, batchSize: 2 });
 
@@ -151,7 +183,7 @@ describe('system utils', () => {
 
     it('should use default batch size of 10', async () => {
       const arr = Array.from({ length: 15 }, (_, i) => i + 1);
-      const fn = vi.fn((x: number) => x);
+      const fn = vi.fn(async (x: number) => x);
 
       const result = await batchRun({ arr, fn });
 
@@ -194,7 +226,7 @@ describe('system utils', () => {
 
     it('should work with batch size larger than array', async () => {
       const arr = [1, 2, 3];
-      const fn = vi.fn((x: number) => x + 1);
+      const fn = vi.fn(async (x: number) => x + 1);
 
       const result = await batchRun({ arr, fn, batchSize: 10 });
 
@@ -204,7 +236,7 @@ describe('system utils', () => {
 
     it('should work with batch size of 1', async () => {
       const arr = [10, 20, 30];
-      const fn = vi.fn((x: number) => x / 10);
+      const fn = vi.fn(async (x: number) => x / 10);
 
       const result = await batchRun({ arr, fn, batchSize: 1 });
 
@@ -218,7 +250,7 @@ describe('system utils', () => {
         { id: 2, name: 'Bob' },
         { id: 3, name: 'Charlie' }
       ];
-      const fn = (item: { id: number; name: string }) => ({
+      const fn = async (item: { id: number; name: string }) => ({
         ...item,
         processed: true
       });

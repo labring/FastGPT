@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { SQL_FULL_TEXT_MAX_BYTES } from '../../../core/dataset/fullText/constants';
+import { utf8ByteLength } from '../../../core/dataset/utils';
 import { isValidWebsiteSaveUrl } from '../../../core/dataset/website';
 import { DatasetSearchModeEnum, DatasetTypeEnum } from '../../../core/dataset/constants';
 import {
@@ -679,10 +681,24 @@ export type CreateDatasetFolderBody = WithOptionalInheritPermission<
  * Tags: ['Dataset', 'Read']
  * ============================================================================ */
 
-const SearchDatasetTestTextSchema = z.string().meta({
-  example: 'FastGPT 是什么',
-  description: '检索文本，可与 queryImageUrls 一起进行图文检索'
-});
+const SearchDatasetTestTextSchema = z
+  .string()
+  .refine((text) => !text.includes('\0'), {
+    message: 'Query text cannot contain null characters'
+  })
+  .refine(
+    (text) =>
+      text.length <= SQL_FULL_TEXT_MAX_BYTES &&
+      (text.length * 3 <= SQL_FULL_TEXT_MAX_BYTES ||
+        utf8ByteLength(text) <= SQL_FULL_TEXT_MAX_BYTES),
+    {
+      message: 'Query text exceeds 1 MiB limit'
+    }
+  )
+  .meta({
+    example: 'FastGPT 是什么',
+    description: '检索文本，可与 queryImageUrls 一起进行图文检索'
+  });
 
 const SearchDatasetTestImagesSchema = z
   .array(z.string().min(1))

@@ -52,6 +52,8 @@ vi.mock('@fastgpt/dal/redis/caches/lease', async (importOriginal) => {
 });
 
 // Import controller functions after mocks are set up
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
 import {
   initVectorStore,
   recallFromVectorStore,
@@ -232,6 +234,27 @@ describe('VectorDB Controller', () => {
       mockVectorFullTextRecall.mockReset().mockRejectedValue(new Error('offline'));
       await expect(recallFullTextFromVectorStore(props)).rejects.toThrow('offline');
       expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(4);
+    });
+
+    it('skips retries for deterministic UserConfigError and SqlFullTextDataError', async () => {
+      vi.useFakeTimers();
+
+      const queryError = new UserConfigError(
+        'Full-text query exceeds 1 MiB or contains a null character'
+      );
+      mockVectorFullTextRecall.mockRejectedValueOnce(queryError);
+      await expect(recallFullTextFromVectorStore(props)).rejects.toBe(queryError);
+      expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      mockVectorFullTextRecall.mockReset();
+      const contractError = new SqlFullTextDataError(
+        'Full-text input exceeds 1 MiB or contains a null character'
+      );
+      mockVectorFullTextRecall.mockRejectedValueOnce(contractError);
+      await expect(recallFullTextFromVectorStore(props)).rejects.toBe(contractError);
+      expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('normalizes uppercase 24-hex scope IDs before calling vector store recall and count', async () => {

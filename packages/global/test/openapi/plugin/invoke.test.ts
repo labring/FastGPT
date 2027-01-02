@@ -100,11 +100,17 @@ describe('reverse invoke OpenAPI contracts', () => {
       }).success
     ).toBe(false);
 
-    // Phase 1 aligns query.text max length (10000) with DatasetSearchParamsSchema
+    // Phase 1 aligns query.text max length (10000) and null-character rejection with DatasetSearchParamsSchema
     expect(
       InvokeDatasetSearchBodySchema.safeParse({
         scope: { datasetIds: ['507f1f77bcf86cd799439011'] },
         query: { text: 'a'.repeat(10001) }
+      }).success
+    ).toBe(false);
+    expect(
+      InvokeDatasetSearchBodySchema.safeParse({
+        scope: { datasetIds: ['507f1f77bcf86cd799439011'] },
+        query: { text: 'FastGPT\0plugin' }
       }).success
     ).toBe(false);
 

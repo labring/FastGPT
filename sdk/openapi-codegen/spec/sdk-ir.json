@@ -34600,8 +34600,7 @@
                           "required": false,
                           "description": "本团队上传的临时图片对象 key，最多 10 张"
                         }
-                      ],
-                      "additionalProperties": false
+                      ]
                     },
                     {
                       "kind": "object",
@@ -34629,8 +34628,7 @@
                           "required": false,
                           "description": "查询文本，trim 后最多 10000 字符；与图片至少提供一项"
                         }
-                      ],
-                      "additionalProperties": false
+                      ]
                     }
                   ],
                   "description": "搜索内容"
@@ -83778,8 +83776,7 @@
                       "required": false,
                       "description": "本团队上传的临时图片对象 key，最多 10 张"
                     }
-                  ],
-                  "additionalProperties": false
+                  ]
                 },
                 {
                   "kind": "object",
@@ -83807,8 +83804,7 @@
                       "required": false,
                       "description": "查询文本，trim 后最多 10000 字符；与图片至少提供一项"
                     }
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               ],
               "description": "搜索内容"

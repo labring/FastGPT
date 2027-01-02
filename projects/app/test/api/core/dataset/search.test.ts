@@ -129,6 +129,10 @@ describe('structured knowledge search HTTP boundary', () => {
     { scope: { datasetIds: [id] }, query: { text: ' ' } },
     ...[undefined, ['temp/team/search-image.png']].map((imageKeys) => ({
       scope: { datasetIds: [id] },
+      query: { text: 'q\0a', imageKeys }
+    })),
+    ...[undefined, ['temp/team/search-image.png']].map((imageKeys) => ({
+      scope: { datasetIds: [id] },
       query: { text: 'q'.repeat(10001), imageKeys }
     })),
     { scope: { datasetIds: [id] }, query: { text: 'q' }, usageScene: 'custom-name' },
@@ -166,29 +170,47 @@ describe('structured knowledge search HTTP boundary', () => {
     expect(mocks.search).not.toHaveBeenCalled();
   });
 
-  it('strips unknown top-level, retrieval, and tag condition fields for forward-compatible rolling upgrades', async () => {
-    await handler(
-      request({
-        scope: {
-          datasetIds: [id],
-          filter: {
-            tags: {
-              and: [{ tag: 'department', op: '$eq', value: 'support', futureMeta: 'x' }]
+  it('strips unknown top-level, query, retrieval, and tag condition fields for forward-compatible rolling upgrades', async () => {
+    for (const [query, expectedQuery] of [
+      [
+        { text: 'q', newField: true },
+        { text: 'q', imageKeys: [] }
+      ],
+      [
+        { imageKeys: ['temp/team/search-image.png'], newField: true },
+        { text: '', imageKeys: ['temp/team/search-image.png'] }
+      ],
+      [
+        { text: 'q', imageKeys: ['temp/team/search-image.png'], newField: true },
+        { text: 'q', imageKeys: ['temp/team/search-image.png'] }
+      ]
+    ] as const) {
+      mocks.search.mockClear();
+      await handler(
+        request({
+          scope: {
+            datasetIds: [id],
+            filter: {
+              tags: {
+                and: [{ tag: 'department', op: '$eq', value: 'support', futureMeta: 'x' }]
+              }
             }
-          }
-        },
-        query: { text: 'q' },
-        retrieval: { mode: 'embedding', futureOption: true },
-        actor: { isRoot: true }
-      })
-    );
-    expect(mocks.search).toHaveBeenCalledTimes(1);
-    const passedParams = mocks.search.mock.calls[0][0].params;
-    expect(passedParams).not.toHaveProperty('actor');
-    expect(passedParams.retrieval).toEqual({ mode: 'embedding', embeddingWeight: 0.5 });
-    expect(passedParams.scope.filter?.tags?.and).toEqual([
-      { tag: 'department', op: '$eq', value: 'support' }
-    ]);
+          },
+          query,
+          retrieval: { mode: 'embedding', futureOption: true },
+          actor: { isRoot: true }
+        })
+      );
+      expect(mocks.search).toHaveBeenCalledTimes(1);
+      const passedParams = mocks.search.mock.calls[0][0].params;
+      expect(passedParams).not.toHaveProperty('actor');
+      expect(passedParams.query).toEqual(expectedQuery);
+      expect(passedParams.query).not.toHaveProperty('newField');
+      expect(passedParams.retrieval).toEqual({ mode: 'embedding', embeddingWeight: 0.5 });
+      expect(passedParams.scope.filter?.tags?.and).toEqual([
+        { tag: 'department', op: '$eq', value: 'support' }
+      ]);
+    }
   });
 
   it('does not search when API Key authentication fails', async () => {
