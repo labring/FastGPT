@@ -13,6 +13,8 @@ import { connectionMongo } from '@fastgpt/service/common/mongo';
 
 import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { PRIVATE_URL_TEXT } from '@fastgpt/global/common/system/network';
 import {
@@ -67,7 +69,11 @@ const [
     updateTeam
   },
   { checkTeamMemberLimit },
-  walletSubUtils
+  walletSubUtils,
+  { processError },
+  { getLogger, LogCategories },
+  { default: OpenAI },
+  { ServerConfigError, UserConfigError }
 ] = await Promise.all([
   import('@fastgpt/service/env'),
   import('@fastgpt/dal/db/container'),
@@ -80,7 +86,11 @@ const [
   import('@fastgpt/service/support/permission/resourcePermissionService'),
   import('@fastgpt/service/support/user/team/controller'),
   import('@fastgpt/service/support/permission/teamLimit'),
-  import('@fastgpt/service/support/wallet/sub/utils')
+  import('@fastgpt/service/support/wallet/sub/utils'),
+  import('@fastgpt/service/common/response'),
+  import('@fastgpt/service/common/logger'),
+  import('@fastgpt/global/core/ai'),
+  import('@fastgpt/global/common/error/utils')
 ]);
 
 const originalDefaultPermissionsEnabled = serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED;
@@ -285,6 +295,274 @@ describe('updateTeam', () => {
     });
     expect(getAIApi).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
+  });
+
+  const mockOpenAICompletionCreate = async (
+    baseUrl: string,
+    implementation: (spy: ReturnType<typeof vi.spyOn>) => void
+  ) => {
+    const config = await import('@fastgpt/service/core/ai/config');
+    const ai = new OpenAI({ apiKey: 'mock-key', baseURL: baseUrl, maxRetries: 0 });
+    const createSpy = vi.spyOn(ai.chat.completions, 'create');
+    implementation(createSpy);
+    vi.spyOn(config, 'getAIApi').mockReturnValue({
+      ai,
+      requestMeta: { usedUserOpenAIKey: true, baseUrl }
+    });
+    return createSpy;
+  };
+
+  it('normalizes 401 AuthenticationError to UserConfigError without leaking key snippets or logging System unexpected error', async () => {
+    const leakedSnippet = 'sk-proj-****9472';
+    const rawKey = 'sk-proj-secret-test-9472';
+    const authError = new OpenAI.AuthenticationError(
+      401,
+      {
+        error: {
+          code: 'invalid_api_key',
+          type: 'invalid_request_error',
+          message: `Incorrect API key provided: ${leakedSnippet}.`
+        }
+      },
+      `401 Incorrect API key provided: ${leakedSnippet}.`,
+      new Headers()
+    );
+    await mockOpenAICompletionCreate('https://api.openai.com/v1', (spy) => {
+      spy.mockRejectedValue(authError);
+    });
+    const update = vi.fn();
+    teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+    const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+    const infoSpy = vi.spyOn(httpErrorLogger, 'info').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
+
+    const caughtError = await updateTeam({
+      teamId: '507f1f77bcf86cd799439011',
+      openaiAccount: { key: rawKey, baseUrl: 'https://api.openai.com/v1' }
+    }).catch((err: unknown) => err);
+
+    expect(caughtError).toBeInstanceOf(UserConfigError);
+    expect(caughtError).toMatchObject({
+      name: 'UserConfigError',
+      message: ModelErrEnum.authFailed
+    });
+    expect(caughtError instanceof Error ? caughtError.cause : undefined).toBeUndefined();
+    expect(update).not.toHaveBeenCalled();
+
+    const processed = processError({
+      error: caughtError,
+      url: '/api/support/user/team/update',
+      defaultCode: 500
+    });
+    expect(processed).toMatchObject({
+      code: ERROR_RESPONSE[ModelErrEnum.authFailed].code,
+      statusText: ModelErrEnum.authFailed,
+      message: ERROR_RESPONSE[ModelErrEnum.authFailed].message,
+      httpStatus: 400
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(infoSpy).toHaveBeenCalledWith(
+      'API response error',
+      expect.objectContaining({
+        url: '/api/support/user/team/update',
+        statusText: ModelErrEnum.authFailed
+      })
+    );
+
+    const serializedResponseAndLogs = JSON.stringify({
+      processed,
+      infoCalls: infoSpy.mock.calls,
+      errorCalls: errorSpy.mock.calls
+    });
+    expect(serializedResponseAndLogs).not.toContain(leakedSnippet);
+    expect(serializedResponseAndLogs).not.toContain(rawKey);
+  });
+
+  it.each([
+    {
+      label: '403 PermissionDeniedError',
+      upstreamError: () =>
+        new OpenAI.PermissionDeniedError(
+          403,
+          { error: { code: 'permission_denied', message: 'Permission denied' } },
+          '403 Permission denied',
+          new Headers()
+        ),
+      expectedCode: ModelErrEnum.permissionDenied
+    },
+    {
+      label: '404 NotFoundError',
+      upstreamError: () =>
+        new OpenAI.NotFoundError(
+          404,
+          { error: { code: 'model_not_found', message: 'The model gpt-4o-mini does not exist' } },
+          '404 The model gpt-4o-mini does not exist',
+          new Headers()
+        ),
+      expectedCode: ModelErrEnum.modelNotFound
+    },
+    {
+      label: '429 RateLimitError',
+      upstreamError: () =>
+        new OpenAI.RateLimitError(
+          429,
+          { error: { code: 'rate_limit_exceeded', message: 'Rate limit reached' } },
+          '429 Rate limit reached',
+          new Headers()
+        ),
+      expectedCode: ModelErrEnum.rateLimited
+    },
+    {
+      label: 'APIConnectionError (network failure)',
+      upstreamError: () =>
+        new OpenAI.APIConnectionError({
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+        }),
+      expectedCode: ModelErrEnum.networkError
+    },
+    {
+      label: 'redirect SSRF blocked inside APIConnectionError',
+      upstreamError: () =>
+        new OpenAI.APIConnectionError({
+          cause: new Error(PRIVATE_URL_TEXT)
+        }),
+      expectedCode: ModelErrEnum.privateEndpointBlocked
+    }
+  ])(
+    'normalizes $label to UserConfigError($expectedCode) with HTTP 400',
+    async ({ upstreamError, expectedCode }) => {
+      await mockOpenAICompletionCreate('https://api.example.com/v1', (spy) => {
+        spy.mockRejectedValue(upstreamError());
+      });
+      const update = vi.fn();
+      teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+      const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+      vi.spyOn(httpErrorLogger, 'info').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
+
+      const caughtError = await updateTeam({
+        teamId: '507f1f77bcf86cd799439011',
+        openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
+      }).catch((err: unknown) => err);
+
+      expect(caughtError).toBeInstanceOf(UserConfigError);
+      expect(caughtError).toMatchObject({ message: expectedCode });
+      expect(update).not.toHaveBeenCalled();
+
+      const processed = processError({
+        error: caughtError,
+        url: '/api/support/user/team/update',
+        defaultCode: 500
+      });
+      expect(processed).toMatchObject({
+        code: ERROR_RESPONSE[expectedCode].code,
+        statusText: expectedCode,
+        httpStatus: 400
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it('normalizes empty completion response to UserConfigError(invalidResponse) with HTTP 400', async () => {
+    await mockOpenAICompletionCreate('https://api.example.com/v1', (spy) => {
+      spy.mockResolvedValue({ choices: [{ message: {} }] });
+    });
+    const update = vi.fn();
+    teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+    const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+    vi.spyOn(httpErrorLogger, 'info').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
+
+    const caughtError = await updateTeam({
+      teamId: '507f1f77bcf86cd799439011',
+      openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
+    }).catch((err: unknown) => err);
+
+    expect(caughtError).toBeInstanceOf(UserConfigError);
+    expect(caughtError).toMatchObject({ message: ModelErrEnum.invalidResponse });
+    expect(update).not.toHaveBeenCalled();
+
+    const processed = processError({
+      error: caughtError,
+      url: '/api/support/user/team/update',
+      defaultCode: 500
+    });
+    expect(processed).toMatchObject({
+      code: ERROR_RESPONSE[ModelErrEnum.invalidResponse].code,
+      statusText: ModelErrEnum.invalidResponse,
+      httpStatus: 400
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves ServerConfigError and local resource exhaustion errors as HTTP 500 system errors', async () => {
+    const proxyConfigError = new ServerConfigError('Invalid outbound proxy URL configuration');
+    const emfileError = new OpenAI.APIConnectionError({
+      cause: Object.assign(new Error('too many open files'), { code: 'EMFILE' })
+    });
+    await mockOpenAICompletionCreate('https://api.example.com/v1', (spy) => {
+      spy
+        .mockRejectedValueOnce(new OpenAI.APIConnectionError({ cause: proxyConfigError }))
+        .mockRejectedValueOnce(emfileError);
+    });
+    const update = vi.fn();
+    teamRepoOverrides.updateSettingsAndReturnPreviousAvatarById = update;
+
+    const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+    const errorSpy = vi.spyOn(httpErrorLogger, 'error').mockImplementation(() => {});
+
+    const caughtProxyError = await updateTeam({
+      teamId: '507f1f77bcf86cd799439011',
+      openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
+    }).catch((err: unknown) => err);
+    expect(caughtProxyError).toBe(proxyConfigError);
+    expect(
+      processError({
+        error: caughtProxyError,
+        url: '/api/support/user/team/update',
+        defaultCode: 500
+      }).httpStatus
+    ).toBe(500);
+
+    const caughtEmfileError = await updateTeam({
+      teamId: '507f1f77bcf86cd799439011',
+      openaiAccount: { key: 'sk-test-key', baseUrl: 'https://api.example.com/v1' }
+    }).catch((err: unknown) => err);
+    expect(caughtEmfileError).toBe(emfileError);
+    expect(
+      processError({
+        error: caughtEmfileError,
+        url: '/api/support/user/team/update',
+        defaultCode: 500
+      }).httpStatus
+    ).toBe(500);
+
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('saves normalized openaiAccount when upstream returns a valid completion', async () => {
+    const teamRepo = injectRepo(TeamRepoToken);
+    const team = await teamRepo.create({ data: { name: 'Valid OpenAI key team' } });
+    const createSpy = await mockOpenAICompletionCreate('https://api.openai.com/v1', (spy) => {
+      spy.mockResolvedValue({
+        choices: [{ message: { content: 'hi' } }]
+      });
+    });
+
+    await updateTeam({
+      teamId: team._id,
+      openaiAccount: { key: 'sk-valid-key', baseUrl: '' }
+    });
+
+    expect(createSpy).toHaveBeenCalledOnce();
+    expect((await teamRepo.findById({ id: team._id }))?.openaiAccount).toEqual({
+      key: 'sk-valid-key',
+      baseUrl: 'https://api.openai.com/v1'
+    });
   });
 
   it('clears the AI account without an empty $set', async () => {

@@ -10,9 +10,16 @@ import {
   type TeamMemberDisplayDTO,
   type TeamMemberSessionInfoDTO
 } from '@fastgpt/dal/db/repos/teamMember/repo.type';
+import OpenAI from '@fastgpt/global/core/ai';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import {
+  isServerConfigError,
+  isUserConfigError,
+  UserConfigError
+} from '@fastgpt/global/common/error/utils';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
@@ -34,6 +41,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { checkUrlSafety } from '../../../common/system/utils';
 import { defaultUserOpenAIBaseUrl, getAIApi } from '../../../core/ai/config';
+import { classifyModelUpstreamError } from '../../../core/ai/error';
 import { createTeamDefaultGroup } from '../../permission/memberGroup/teamDefaultGroup';
 import { getTmbPermission } from '../../permission/controller';
 import { createRootOrg } from '../../permission/org/controllers';
@@ -47,6 +55,7 @@ import { getUserFallbackTeam } from './fallback';
 import { buildTeamMemberNameSortKey } from './sortKey';
 
 const logger = getLogger(LogCategories.MODULE.USER.TEAM);
+const SYSTEM_RESOURCE_ERROR_CODES = new Set(['EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM']);
 
 /** 根据登录用户名生成与多团队默认团队一致的团队名称。 */
 export const getUserDefaultTeamName = (username: string) => `${username.slice(0, 10)} Team`;
@@ -297,12 +306,60 @@ export async function updateTeam({
       userKey: openaiAccount
     });
 
-    const response = await ai.chat.completions.create({
-      model: 'gpt-4o-mini',
-      messages: [{ role: 'user', content: 'hi' }]
-    });
+    const normalizeOpenAIKeyCheckError = (error: unknown): unknown => {
+      // 1. 沿 cause 链优先保留系统级代理配置/本机资源异常与既有用户配置错误，避免误降级为 400。
+      const visited = new WeakSet<object>();
+      let current: unknown = error;
+      let depth = 0;
+      while (
+        typeof current === 'object' &&
+        current !== null &&
+        depth < 5 &&
+        !visited.has(current)
+      ) {
+        visited.add(current);
+        if (isServerConfigError(current)) {
+          return current;
+        }
+        if (
+          'code' in current &&
+          typeof current.code === 'string' &&
+          SYSTEM_RESOURCE_ERROR_CODES.has(current.code)
+        ) {
+          return error;
+        }
+        if (isUserConfigError(current)) {
+          return current;
+        }
+        current = 'cause' in current ? current.cause : undefined;
+        depth++;
+      }
+
+      // 2. 复用统一模型上游错误分类器映射为不含上游密钥片段的 UserConfigError(ModelErrEnum.*)。
+      const classification = classifyModelUpstreamError(error);
+      if (classification.errorCode) {
+        return new UserConfigError(classification.errorCode);
+      }
+      if (error instanceof OpenAI.APIError) {
+        return new UserConfigError(ModelErrEnum.invalidModelConfig);
+      }
+
+      return error;
+    };
+
+    const response = await (async () => {
+      try {
+        return await ai.chat.completions.create({
+          model: 'gpt-4o-mini',
+          messages: [{ role: 'user', content: 'hi' }]
+        });
+      } catch (error) {
+        throw normalizeOpenAIKeyCheckError(error);
+      }
+    })();
+
     if (response?.choices?.[0]?.message?.content === undefined) {
-      return Promise.reject('Key response is empty');
+      throw new UserConfigError(ModelErrEnum.invalidResponse);
     }
   }
 
