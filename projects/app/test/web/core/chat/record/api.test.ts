@@ -6,7 +6,8 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   delChatRecordById,
   getChatRecords,
-  getChatResData,
+  getChatResDataNode,
+  getChatResDataSkeleton,
   getCollectionQuote,
   getCollectionQuotePage,
   getQuoteDataList
@@ -16,7 +17,8 @@ import {
   GetCollectionQuoteBodySchema,
   GetQuoteBodySchema,
   GetRecordsV2BodySchema,
-  GetResDataQuerySchema
+  GetResDataNodeQuerySchema,
+  GetResDataSkeletonQuerySchema
 } from '@fastgpt/global/openapi/core/chat/record/api';
 
 vi.mock('@/web/common/api/request', () => ({
@@ -50,54 +52,54 @@ describe('delChatRecordById', () => {
   });
 });
 
-describe('getChatResData', () => {
-  it('serializes outlink auth only for Query, normalizes unknown response enums, and rejects malformed payloads', async () => {
-    vi.mocked(GET).mockResolvedValueOnce([
-      {
-        id: 'res-1',
-        nodeId: 'node-1',
-        moduleName: 'Search',
-        moduleType: 'futureNodeType',
-        agentPlanStatus: 'future_plan_status',
-        searchMode: 'futureSearchMode',
-        historyPreview: [
-          { obj: ChatRoleEnum.Human, value: 'hi' },
-          { obj: 'Tool', value: 'tool output' }
-        ]
-      }
+describe('getChatResDataSkeleton & getChatResDataNode', () => {
+  it('serializes outlink auth, normalizes unknown response enums, preserves offloaded, and rejects malformed payloads', async () => {
+    const getMock = vi.mocked(GET);
+    const baseItem = { id: 'res-1', nodeId: 'node-1', moduleName: 'Search', offloaded: true };
+    const humanMsg = { obj: ChatRoleEnum.Human, value: 'hi' };
+    const rawMeta = { moduleType: 'futureNodeType', agentPlanStatus: 'future_plan_status' };
+    const rawHist = [humanMsg, { obj: 'Tool', value: 'tool output' }];
+    getMock.mockResolvedValueOnce([
+      { ...baseItem, ...rawMeta, searchMode: 'futureSearchMode', historyPreview: rawHist }
     ]);
-
-    const res = await getChatResData({ chatId, dataId: 'answer', outLinkAuthData });
-
+    const skelQ = { chatId, dataId: 'answer', outLinkAuthData, hydratePluginOutput: true };
+    const skel = await getChatResDataSkeleton(skelQ);
+    const skelParams = { ...skelQ, outLinkAuthData: JSON.stringify(outLinkAuthData) };
     expect(GET).toHaveBeenCalledWith({
-      url: '/core/chat/record/getResData',
-      params: {
-        chatId,
-        dataId: 'answer',
-        outLinkAuthData: JSON.stringify(outLinkAuthData)
-      }
+      url: '/core/chat/record/getResDataSkeleton',
+      params: skelParams
     });
-    const sentQuery = vi.mocked(GET).mock.calls[0][0].params;
-    expect(GetResDataQuerySchema.parse(sentQuery).outLinkAuthData).toEqual(outLinkAuthData);
-    expect(res).toEqual([
-      {
-        id: 'res-1',
-        nodeId: 'node-1',
-        moduleName: 'Search',
-        moduleType: FlowNodeTypeEnum.emptyNode,
-        searchMode: UNKNOWN_ENUM_VALUE,
-        historyPreview: [
-          { obj: ChatRoleEnum.Human, value: 'hi' },
-          { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }
-        ]
-      }
-    ]);
-    expect(Object.hasOwn(res[0]!, 'agentPlanStatus')).toBe(false);
+    const sentSkel = GetResDataSkeletonQuerySchema.parse(getMock.mock.calls[0][0].params);
+    const sentPair = [sentSkel.outLinkAuthData, sentSkel.hydratePluginOutput];
+    expect(sentPair).toEqual([outLinkAuthData, true]);
+    expect(Object.hasOwn(skel[0]!, 'agentPlanStatus')).toBe(false);
+    const expHist = [humanMsg, { obj: UNKNOWN_ENUM_VALUE, value: 'tool output' }];
+    expect(skel[0]).toEqual({
+      ...baseItem,
+      moduleType: FlowNodeTypeEnum.emptyNode,
+      searchMode: UNKNOWN_ENUM_VALUE,
+      historyPreview: expHist
+    });
+    getMock.mockResolvedValueOnce(null);
+    await expect(getChatResDataSkeleton(skelQ)).rejects.toThrow(TypeError);
 
-    vi.mocked(GET).mockResolvedValueOnce(null);
-    await expect(getChatResData({ chatId, dataId: 'answer', outLinkAuthData })).rejects.toThrow(
-      TypeError
-    );
+    const c1Raw = { id: 'c1', nodeId: 'c1', parentId: 'n1', moduleName: 'C' };
+    getMock.mockResolvedValueOnce([{ ...c1Raw, moduleType: 'futureNodeType' }]);
+    const nodeQ = { appId, chatId, dataId: 'answer', nodeResponseId: 'c1', parentId: 'n1' };
+    const [node] = await getChatResDataNode(nodeQ);
+    expect(GET).toHaveBeenLastCalledWith({
+      url: '/core/chat/record/getResDataNode',
+      params: nodeQ
+    });
+    const parsedNodeQ = GetResDataNodeQuerySchema.parse(getMock.mock.calls[2][0].params);
+    expect(parsedNodeQ.nodeResponseId).toBe('c1');
+    expect(node).toMatchObject({
+      id: 'c1',
+      parentId: 'n1',
+      moduleType: FlowNodeTypeEnum.emptyNode
+    });
+    getMock.mockResolvedValueOnce(null);
+    await expect(getChatResDataNode(nodeQ)).rejects.toThrow(TypeError);
   });
 });
 

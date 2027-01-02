@@ -14,7 +14,8 @@ import type {
   GetCollectionMediaTimelineResType,
   GetRecordsV2BodyType,
   GetRecordsV2ResponseType,
-  GetResDataQueryType,
+  GetResDataNodeQueryType,
+  GetResDataSkeletonQueryType,
   GetSubAgentItemsQueryType,
   GetSubAgentItemsResponseType
 } from '@fastgpt/global/openapi/core/chat/record/api';
@@ -24,29 +25,43 @@ import {
   normalizeArrayResponse,
   normalizeListResponse
 } from '@/web/common/api/readBoundary';
-import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatHistoryItemResSkeletonType,
+  ChatHistoryItemResType
+} from '@fastgpt/global/core/chat/type';
 import {
   normalizeChatHistoryItemRes,
   normalizeChatRecordFileTypes,
   toChatAuthQueryInput
 } from '@/web/core/chat/utils';
 
-/**
- * get detail responseData by dataId, chat target and chatId
- */
-export const getChatResData = async (
-  data: GetResDataQueryType,
-  config?: { cancelToken?: AbortController }
-): Promise<ChatHistoryItemResType[]> => {
-  const response = await GET<ChatHistoryItemResType[]>({
-    url: `/core/chat/record/getResData`,
-    params: toChatAuthQueryInput(data),
-    ...(config ? { config } : {})
-  });
-  return normalizeArrayResponse(response, (item) =>
-    normalizeChatHistoryItemRes(assertResponseObject(item, 'chat response'))
+type CancelConfig = { cancelToken?: AbortController };
+const fetchNormalizedNodeResponses = async <T extends ChatHistoryItemResSkeletonType>(
+  req: { url: string; data: GetResDataSkeletonQueryType | GetResDataNodeQueryType; label: string },
+  config?: CancelConfig
+): Promise<T[]> =>
+  normalizeArrayResponse(
+    await GET<T[]>({
+      url: req.url,
+      params: toChatAuthQueryInput(req.data),
+      ...(config ? { config } : {})
+    }),
+    (item) => normalizeChatHistoryItemRes(assertResponseObject(item, req.label))
   );
-};
+
+/** 0-S3 拉取对话响应轻量骨架树（可选同程仅水合顶层 pluginOutput 节点）。 */
+export const getChatResDataSkeleton = (data: GetResDataSkeletonQueryType, config?: CancelConfig) =>
+  fetchNormalizedNodeResponses<ChatHistoryItemResSkeletonType>(
+    { url: '/core/chat/record/getResDataSkeleton', data, label: 'chat response skeleton' },
+    config
+  );
+
+/** 按逻辑节点身份 `(nodeResponseId, parentId?)` 定向水合单节点（或外置内联宿主子树）。 */
+export const getChatResDataNode = (data: GetResDataNodeQueryType, config?: CancelConfig) =>
+  fetchNormalizedNodeResponses<ChatHistoryItemResType>(
+    { url: '/core/chat/record/getResDataNode', data, label: 'chat response node' },
+    config
+  );
 
 /** 分页读取对话记录，并在读边界把跨版本未知用户附件类型降级为 unknown 通用附件。 */
 export const getChatRecords = async (

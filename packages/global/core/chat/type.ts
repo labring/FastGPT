@@ -14,7 +14,9 @@ import {
   SearchDataResponseItemSchema,
   SearchDataResponseQuoteItemSchema,
   SearchDataResponseQuoteListItemSchema,
-  SearchDataResponseQuoteScoreSchema
+  SearchDataResponseQuoteScoreSchema,
+  SearchScoreTypeReadSchema,
+  type SearchDataResponseQuoteListItemType
 } from '../dataset/type';
 import {
   type ChatFileTypeEnum,
@@ -43,7 +45,8 @@ import {
   AgentPlanReadSchema,
   AgentPlanStatusSchema
 } from '../ai/agent/type';
-import { EntityIdStringSchema } from '../../common/string/entityId';
+import { EntityIdSchema, EntityIdStringSchema } from '../../common/string/entityId';
+import { isPlainRecord } from '../../common/system/utils';
 import { ObjectIdSchema } from '../../common/type/mongo';
 import { BoolSchema, IntSchema, NumSchema, optionalNullToUndefined } from '../../common/zod';
 import { fallbackEnum, requiredFallbackEnum } from '../../common/zod/enum';
@@ -68,6 +71,11 @@ export const ChatHistoryItemResSchema = DispatchNodeResponseSchema.extend({
   childResponseCount: z.number().optional()
 });
 export type ChatHistoryItemResType = z.infer<typeof ChatHistoryItemResSchema>;
+
+export type ChatHistoryItemResSkeletonType = ChatHistoryItemResType & {
+  offloaded?: boolean;
+  nodeLocator?: string;
+};
 
 export const SubAgentToolRefSchema = z.object({
   subSessionId: EntityIdStringSchema.meta({
@@ -636,39 +644,45 @@ const nodeResponseReadBaseShape = {
   retrievalResults: optNull(z.array(ChatNodeResponseQuoteReadItemSchema))
 };
 
-const createNodeResponseReadChildrenShape = <T extends z.ZodTypeAny>(schema: T) => {
-  const childList = optNull(z.array(z.lazy(() => schema)));
-  return {
-    childrenResponses: childList,
-    pluginDetail: childList,
-    toolDetail: childList,
-    loopDetail: childList,
-    parallelDetail: childList,
-    loopRunDetail: childList
-  };
+const childrenFieldsOf = <T extends z.ZodTypeAny>(list: T) => ({
+  childrenResponses: list,
+  pluginDetail: list,
+  toolDetail: list,
+  loopDetail: list,
+  parallelDetail: list,
+  loopRunDetail: list
+});
+const createNodeResponseReadChildrenShape = <T extends z.ZodTypeAny>(schema: T) =>
+  childrenFieldsOf(optNull(z.array(z.lazy(() => schema))));
+const outLinkPluginNodeShape = {
+  ...nodeResponseReadBaseShape,
+  toolRes: optNull(z.object({ citeLinks: z.array(ToolCiteLinksSchema) }))
 };
-
-/**
- * 外链工作流工具（workflowTool）响应详情读侧契约（读宽写严）：
- * 复用 `ChatHistoryItemResSchema` 字段规则并递归校验全部 6 个子响应容器，
- * 容忍历史稀疏/可空字段与 `showCite=true` 空引用 ID，拒绝对象/数组伪装标量及畸形 `pluginOutput`。
- */
 const OutLinkPluginNodeResponseReadSchema: z.ZodType<ChatHistoryItemResType> = z.lazy(() =>
   z
     .object({
-      ...nodeResponseReadBaseShape,
-      toolRes: optNull(z.object({ citeLinks: z.array(ToolCiteLinksSchema) })),
+      ...outLinkPluginNodeShape,
       ...createNodeResponseReadChildrenShape(OutLinkPluginNodeResponseReadSchema)
     })
     .transform(omitUndefinedEntries)
 );
-
+const OutLinkPluginNodeResponseSkeletonReadSchema: z.ZodType<ChatHistoryItemResSkeletonType> =
+  z.lazy(() =>
+    z
+      .object({
+        ...outLinkPluginNodeShape,
+        offloaded: optNull(z.boolean()),
+        nodeLocator: optNull(z.string()),
+        ...createNodeResponseReadChildrenShape(OutLinkPluginNodeResponseSkeletonReadSchema)
+      })
+      .transform(omitUndefinedEntries)
+  );
+/** 外链工作流工具（workflowTool）响应详情/骨架读侧契约（读宽写严），骨架额外放行 `offloaded`/`nodeLocator`。 */
 export const OutLinkPluginResDataReadResponseSchema = z.array(OutLinkPluginNodeResponseReadSchema);
-
-/**
- * S3 外置节点响应回读契约：与外链读侧契约共用字段校验与 6 容器递归规则，
- * 同时以 `.loose()` 保留完整详情排障字段，在回读入口拦截损坏载荷并 fail-closed 抛 HTTP 503。
- */
+export const OutLinkPluginResDataSkeletonReadResponseSchema = z.array(
+  OutLinkPluginNodeResponseSkeletonReadSchema
+);
+/** S3 外置节点响应回读契约：复用读侧字段与 6 容器递归规则并保留完整排障字段，损坏时 fail-closed 抛 503。 */
 export const HydratedNodeResponseReadSchema: z.ZodType<Record<string, unknown>> = z.lazy(() =>
   z
     .looseObject({
@@ -677,6 +691,123 @@ export const HydratedNodeResponseReadSchema: z.ZodType<Record<string, unknown>> 
     })
     .transform(omitUndefinedEntries)
 );
+
+const NodeResponseReadQuoteItemSchema: z.ZodType<SearchDataResponseQuoteListItemType> =
+  SearchDataResponseQuoteItemSchema.omit({ externalSource: true, q: true, metadata: true })
+    .extend({ id: z.string(), datasetId: z.string(), collectionId: z.string() })
+    .loose();
+const readQuoteList = z.array(NodeResponseReadQuoteItemSchema).optional();
+type ChildrenFieldName = keyof ReturnType<typeof childrenFieldsOf>;
+const optChildren = <T extends z.ZodTypeAny>(schema: T) =>
+  childrenFieldsOf(z.array(z.lazy(() => schema)).optional());
+type PublicNodeKey =
+  | 'moduleType'
+  | 'pluginOutput'
+  | 'runningTime'
+  | 'toolId'
+  | 'errorText'
+  | 'quoteList'
+  | 'retrievalResults';
+export type PublicNodeResponseReadType = Pick<ChatHistoryItemResType, PublicNodeKey> &
+  Partial<Record<ChildrenFieldName, PublicNodeResponseReadType[]>>;
+/** 外链非插件公开投影节点读契约：与 `filterPublicNodeResponseData` 白名单 1:1 对齐。 */
+export const PublicNodeResponseReadSchema: z.ZodType<PublicNodeResponseReadType> = z
+  .lazy(() =>
+    z
+      .object({
+        moduleType: FlowNodeTypeReadSchema,
+        pluginOutput: resShape.pluginOutput.catch(undefined),
+        runningTime: resShape.runningTime.catch(undefined),
+        toolId: resShape.toolId.catch(undefined),
+        errorText: resShape.errorText.catch(undefined),
+        quoteList: readQuoteList,
+        retrievalResults: readQuoteList,
+        ...optChildren(PublicNodeResponseReadSchema)
+      })
+      .overwrite(omitUndefinedEntries)
+  )
+  .meta({ id: 'PublicNodeResponseRead', description: '外链非插件公开投影节点响应' });
+
+const nodeResReadBaseShape = {
+  id: z.string(),
+  nodeId: z.string(),
+  moduleName: z.string(),
+  moduleType: FlowNodeTypeReadSchema,
+  parentId: z.string().optional(),
+  quoteList: readQuoteList,
+  retrievalResults: readQuoteList
+};
+/** 站内单节点与骨架出参读契约（读宽写严）：校验核心身份、引用与 6 容器递归结构。 */
+export const ChatHistoryItemResReadSchema: z.ZodType<ChatHistoryItemResType> = z
+  .lazy(() =>
+    z.looseObject({ ...nodeResReadBaseShape, ...optChildren(ChatHistoryItemResReadSchema) })
+  )
+  .meta({ id: 'ChatHistoryItemResRead', description: '工作流节点响应详情（读侧契约）' });
+export const ChatHistoryItemResSkeletonReadSchema: z.ZodType<ChatHistoryItemResSkeletonType> = z
+  .lazy(() =>
+    z.looseObject({
+      ...nodeResReadBaseShape,
+      offloaded: z.boolean().optional(),
+      nodeLocator: z.string().optional(),
+      ...optChildren(ChatHistoryItemResSkeletonReadSchema)
+    })
+  )
+  .meta({ id: 'ChatHistoryItemResSkeletonRead', description: '工作流节点轻量骨架响应' });
+
+const legacyList = <T>(schema: z.ZodType<T>) =>
+  z.array(z.unknown()).transform((items) =>
+    items.flatMap((item) => {
+      const r = schema.safeParse(item);
+      return r.success ? [r.data] : [];
+    })
+  );
+const legacyQuoteId = EntityIdSchema.or(z.string()).catch('');
+const legacyScoreItem = z.object({
+  type: SearchScoreTypeReadSchema,
+  value: z.number(),
+  index: z.number().catch(0)
+});
+const LegacyInlineQuoteItemSchema: z.ZodType<SearchDataResponseQuoteListItemType> = z
+  .looseObject({
+    id: legacyQuoteId,
+    datasetId: legacyQuoteId,
+    collectionId: legacyQuoteId,
+    collectionType: SearchDataResponseQuoteItemSchema.shape.collectionType.catch(undefined),
+    sourceName: z.string().catch(''),
+    sourceId: z.string().optional().catch(undefined),
+    chunkIndex: z.number().catch(0),
+    retrievalRank: z.number().optional().catch(undefined),
+    score: z.union([z.array(legacyScoreItem), z.number()]).catch([])
+  })
+  .transform((raw) => {
+    const next = omitUndefinedEntries(raw);
+    if ('metadata' in next && !isPlainRecord(next.metadata)) delete next.metadata;
+    return next;
+  });
+const legacyQuoteList = legacyList(LegacyInlineQuoteItemSchema).optional().catch(undefined);
+const legacyBaseFields = Object.fromEntries(
+  Object.entries(nodeResponseReadBaseShape).map(([k, s]: [string, z.ZodType]) => [
+    k,
+    s.catch(undefined)
+  ])
+);
+const LegacyInlineNodeSchema: z.ZodType<ChatHistoryItemResType> = z.lazy(() =>
+  z
+    .looseObject({
+      ...legacyBaseFields,
+      id: z.string().catch(''),
+      nodeId: z.string().catch(''),
+      moduleName: z.string().catch(''),
+      moduleType: z.string().pipe(FlowNodeTypeReadSchema).catch(FlowNodeTypeEnum.emptyNode),
+      quoteList: legacyQuoteList,
+      retrievalResults: legacyQuoteList,
+      ...childrenFieldsOf(legacyList(LegacyInlineNodeSchema).optional().catch(undefined))
+    })
+    .transform((node) => omitUndefinedEntries({ ...node, id: node.id || node.nodeId }))
+);
+/** 历史内联 `chatitems.responseData` 读侧归一化列表契约：按字段宽容清洗，缺 `id` 时回填 `nodeId`。 */
+export const LegacyInlineNodeResponseReadListSchema: z.ZodType<ChatHistoryItemResType[]> =
+  legacyList(LegacyInlineNodeSchema);
 
 export const ResponseTagItemSchema = z.object({
   useAgentSandbox: z.boolean().optional(),

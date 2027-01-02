@@ -5,7 +5,7 @@ import type {
 } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceTarget } from '@/web/core/chat/utils';
 import type {
-  ChatHistoryItemResType,
+  ChatHistoryItemResSkeletonType,
   ChatItemObjItemType,
   ResponseTagItemType
 } from '@fastgpt/global/core/chat/type';
@@ -85,8 +85,10 @@ export type ComponentRef = {
   focusInput: () => void;
 };
 
+type OmitResponseData<T> = T extends unknown ? Omit<T, 'responseData'> : never;
+
 // Frontend type
-export type ChatSiteItemType = ChatItemObjItemType & {
+export type ChatSiteItemType = OmitResponseData<ChatItemObjItemType> & {
   _id?: string;
   /** @deprecated 聊天业务统一使用 dataId，仅兼容旧消息对象。 */
   id?: string;
@@ -94,7 +96,7 @@ export type ChatSiteItemType = ChatItemObjItemType & {
   status: `${ChatStatusEnum}`;
   moduleName?: string;
   ttsBuffer?: Uint8Array;
-  responseData?: ChatHistoryItemResType[];
+  responseData?: ChatHistoryItemResSkeletonType[];
   time?: Date;
   durationSeconds?: number;
   errorMsg?: string;

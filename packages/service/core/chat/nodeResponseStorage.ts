@@ -11,8 +11,10 @@ import {
   CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
   ChatItemResponseReadQuoteListSchema,
   ChatItemResponseWriteDataSchema,
+  type ChatItemResponseItemDTO,
   type ChatItemResponsePreviewData,
   type ChatItemResponsePreviewQuoteItem,
+  type ChatItemResponseQuoteAuthItemDTO,
   type ChatItemResponseQuoteAuthData,
   type ChatItemResponseQuoteAuthQuoteItem,
   type ChatItemResponseReadData,
@@ -25,6 +27,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSkipSaveChatId } from '@fastgpt/global/core/chat/constants';
 import {
   ChatHistoryItemResSchema,
+  LegacyInlineNodeResponseReadListSchema,
   type ChatHistoryItemResType
 } from '@fastgpt/global/core/chat/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -557,6 +560,12 @@ export const composeNodeResponseDetail = (
 export const composeChatItemResponseData = ({ rows = [] }: { rows?: ChatItemResponseRowLike[] }) =>
   composeNodeResponseDetail(rows);
 
+/** 仅在独立表无行时按需归一化历史 `chatitems.responseData`（三路由与全量读共用）。 */
+export const normalizeLegacyInlineResponseData = (
+  raw?: readonly unknown[]
+): ChatHistoryItemResType[] =>
+  Array.isArray(raw) ? LegacyInlineNodeResponseReadListSchema.parse(raw) : [];
+
 export const getChatItemResponseData = async ({
   sourceType,
   sourceId,
@@ -568,7 +577,7 @@ export const getChatItemResponseData = async ({
   sourceId: string;
   chatId: string;
   chatItemDataId: string;
-  fallbackResponseData?: ChatHistoryItemResType[];
+  fallbackResponseData?: readonly unknown[];
 }) => {
   const rows = await getChatItemResponseRows({
     sourceType,
@@ -591,40 +600,25 @@ export const getChatItemResponseData = async ({
    * 新数据优先来自 chat_item_responses 平铺表；如果调用方传入旧链路的内存/内联详情，
    * 只有在独立表没有 rows 时才回退，避免新数据被空旧字段或空 flowResponses 覆盖。
    */
-  return fallbackResponseData || [];
+  return normalizeLegacyInlineResponseData(fallbackResponseData);
 };
 
-export const getChatItemResponseRows = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  chatItemDataId,
-  mode = 'full'
-}: {
-  sourceType: ChatSourceParams['sourceType'];
-  sourceId: string;
-  chatId: string;
-  chatItemDataId: string;
-  mode?: 'full' | 'quoteAuth';
-}) => {
+type RowsScope = ChatSourceParams & { chatId: string; chatItemDataId: string };
+export function getChatItemResponseRows(
+  params: RowsScope & { mode: 'quoteAuth' }
+): Promise<ChatItemResponseQuoteAuthItemDTO[]>;
+export function getChatItemResponseRows(
+  params: RowsScope & { mode?: 'full' }
+): Promise<ChatItemResponseItemDTO[]>;
+export async function getChatItemResponseRows(params: RowsScope & { mode?: 'full' | 'quoteAuth' }) {
+  const { sourceType, sourceId, chatId, chatItemDataId, mode = 'full' } = params;
   // _id 顺序就是 writer 写入顺序；详情拼树后，同级 children 也按运行时写入顺序展示。
-  if (mode === 'quoteAuth') {
-    return injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
-      sourceType,
-      sourceId,
-      chatId,
-      chatItemDataIds: [chatItemDataId],
-      mode: 'quoteAuth'
-    });
-  }
-  return injectRepo(ChatItemResponseRepoToken).listByChatItemDataIds({
-    sourceType,
-    sourceId,
-    chatId,
-    chatItemDataIds: [chatItemDataId],
-    mode: 'full'
-  });
-};
+  const query = { sourceType, sourceId, chatId, chatItemDataIds: [chatItemDataId] };
+  const repo = injectRepo(ChatItemResponseRepoToken);
+  return repo.listByChatItemDataIds(
+    mode === 'quoteAuth' ? { ...query, mode } : { ...query, mode: 'full' }
+  );
+}
 
 /**
  * 请求级 nodeResponse 写入器。

@@ -9,6 +9,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { ChatBoxContext } from '../../ChatContainer/ChatBox/Provider';
 import { ResponseBox } from './ResponseBox';
+import { ResponseLoadError } from './WholeResponseContent';
 
 export { ResponseBox } from './ResponseBox';
 export { WholeResponseContent } from './WholeResponseContent';
@@ -19,12 +20,16 @@ const WholeResponseModal = ({ onClose, dataId }: { onClose: () => void; dataId: 
   const [isOpen, setIsOpen] = useState(true);
   const prefersReducedMotion = usePrefersReducedMotion();
   const { getHistoryResponseData } = useContextSelector(ChatBoxContext, (v) => v);
-  const { loading: isLoading, data: response } = useRequest(
-    () => getHistoryResponseData({ dataId }),
-    {
-      manual: false
-    }
-  );
+  const {
+    loading: isLoading,
+    data: response,
+    error: loadError,
+    run: reloadResponse
+  } = useRequest(() => getHistoryResponseData({ dataId }), {
+    manual: false,
+    errorToast: '',
+    refreshDeps: [dataId]
+  });
 
   return (
     <MyModal
@@ -83,7 +88,9 @@ const WholeResponseModal = ({ onClose, dataId }: { onClose: () => void; dataId: 
       }
     >
       {!isLoading &&
-        (!!response?.length ? (
+        (loadError ? (
+          <ResponseLoadError onRetry={reloadResponse} />
+        ) : !!response?.length ? (
           <ResponseBox response={response} dataId={dataId} isFullscreen={isFullscreen} />
         ) : (
           <EmptyTip text={t('chat:response.no_workflow_response')} />

@@ -1,5 +1,9 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import type { ChatHistoryItemResType, ToolCiteLinksType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatHistoryItemResSkeletonType,
+  ChatHistoryItemResType,
+  ToolCiteLinksType
+} from '@fastgpt/global/core/chat/type';
 import {
   extractAiResponseTextFromValue,
   extractCitationIdsFromText,
@@ -290,20 +294,22 @@ export const filterOutLinkPluginNodeResponseData = ({
   showFullText,
   canDownloadSource,
   citedQuoteIds,
-  aiResponseValue
+  aiResponseValue,
+  keepOffloaded = false
 }: {
-  nodeResponses?: ChatHistoryItemResType[];
+  nodeResponses?: ChatHistoryItemResSkeletonType[];
   responseDetail?: boolean;
   showFullText?: boolean;
   canDownloadSource?: boolean;
   citedQuoteIds?: Iterable<string>;
   aiResponseValue?: readonly unknown[];
-}): ChatHistoryItemResType[] => {
+  keepOffloaded?: boolean;
+}): ChatHistoryItemResSkeletonType[] => {
   const citedQuoteIdSet = resolveCitedQuoteIdSet({ showFullText, citedQuoteIds, aiResponseValue });
 
-  const walk = (items: ChatHistoryItemResType[]): ChatHistoryItemResType[] =>
+  const walk = (items: ChatHistoryItemResSkeletonType[]): ChatHistoryItemResSkeletonType[] =>
     items.map((item) => {
-      const filtered: ChatHistoryItemResType = {
+      const filtered: ChatHistoryItemResSkeletonType = {
         id: item.id,
         nodeId: item.nodeId,
         moduleName: item.moduleName,
@@ -311,6 +317,10 @@ export const filterOutLinkPluginNodeResponseData = ({
       };
       for (const key of outLinkPluginSafeKeys)
         copyResponseField({ target: filtered, source: item, key });
+      if (keepOffloaded && item.offloaded === true) {
+        filtered.offloaded = true;
+        if (item.nodeLocator) filtered.nodeLocator = item.nodeLocator;
+      }
 
       if (responseDetail) {
         if (Array.isArray(item.quoteList)) {
@@ -390,6 +400,22 @@ export const filterPublicNodeResponseData = ({
     isOutLink
   });
 
+/** 仅按 `publicNodeMap` 递归裁剪非公开节点子树，保留公开节点的全部字段（含溯源标签）供按需水合前置与后置过滤。 */
+export const pruneNonPublicNodeResponses = (
+  nodeResponses: readonly ChatHistoryItemResType[] = []
+): ChatHistoryItemResType[] =>
+  nodeResponses.flatMap((item) => {
+    if (!publicNodeMap[item.moduleType]) return [];
+    const nextItem: ChatHistoryItemResType = { ...item };
+    for (const childField of childrenResponseFields) {
+      const childList = nextItem[childField];
+      if (Array.isArray(childList)) {
+        nextItem[childField] = pruneNonPublicNodeResponses(childList);
+      }
+    }
+    return [nextItem];
+  });
+
 /**
  * 过滤前端树形详情需要的 nodeResponse 字段。
  *
@@ -427,11 +453,13 @@ export const filterNodeResponseTreeData = ({
  * 递归剥离节点响应中的服务端内部引用字段（如 `externalTargetFingerprint`），
  * 适用于已鉴权的完整详情/流式/工具响应出站，确保内部目标绑定指纹不泄露给客户端。
  */
-export const stripInternalQuoteFieldsFromNodeResponses = (
-  nodeResponses: ChatHistoryItemResType[] = []
-): ChatHistoryItemResType[] =>
+export const stripInternalQuoteFieldsFromNodeResponses = <
+  T extends ChatHistoryItemResType = ChatHistoryItemResType
+>(
+  nodeResponses: T[] = []
+): T[] =>
   nodeResponses.map((item) => {
-    const nextItem: ChatHistoryItemResType = { ...item };
+    const nextItem: T = { ...item };
     if (Array.isArray(nextItem.quoteList)) {
       nextItem.quoteList = nextItem.quoteList.map((quote) => stripExternalTargetFingerprint(quote));
     }
@@ -441,7 +469,7 @@ export const stripInternalQuoteFieldsFromNodeResponses = (
       );
     }
     for (const childField of childrenResponseFields) {
-      const childList = nextItem[childField] as ChatHistoryItemResType[] | undefined;
+      const childList = nextItem[childField];
       if (Array.isArray(childList)) {
         nextItem[childField] = stripInternalQuoteFieldsFromNodeResponses(childList);
       }

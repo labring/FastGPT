@@ -362,6 +362,50 @@ export class MongoChatItemResponseRepository
     return fetchByMode(CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION, ChatItemResponseItemReadSchema);
   }
 
+  async listTargetedByChatItemDataId(
+    params: Parameters<NonNullable<ChatItemResponseRepository['listTargetedByChatItemDataId']>>[0]
+  ): ReturnType<NonNullable<ChatItemResponseRepository['listTargetedByChatItemDataId']>> {
+    const readOpts = this.readOpts({ tx: params.tx, useReadReplica: params.useReadReplica });
+    const staleResult: { status: 'stale' } = { status: 'stale' };
+    const { sourceType, sourceId, chatId, chatItemDataId, expectedRowCount } = params;
+    const sourceFilter = this.buildSourceFilter({ sourceType, sourceId });
+    const teamId = this.tryOid(params.teamId);
+    const latestOid = this.tryOid(params.expectedLatestRowId);
+    const uniqueRowIds = Array.from(new Set(params.rowIds));
+    const rowObjectIds = this.validUniqueOids(uniqueRowIds);
+    if (!sourceFilter || !teamId || !chatId || !chatItemDataId || !latestOid) return staleResult;
+    if (!uniqueRowIds.length || rowObjectIds.length !== uniqueRowIds.length) return staleResult;
+    if (!Number.isInteger(expectedRowCount) || expectedRowCount < rowObjectIds.length)
+      return staleResult;
+
+    // 复用既有冻结复合索引并叠加 `teamId` 租户作用域执行版本守卫与定向 `_id` 点查（零新增索引）。
+    const scopedFilter: FilterQuery<ChatItemResponseMongoDoc> = {
+      ...sourceFilter,
+      teamId,
+      chatId,
+      chatItemDataId
+    };
+    const [latest, count] = await this.runMongoReadPair({
+      readOpts,
+      runFirst: () =>
+        this.model.findOne(scopedFilter, { _id: 1 }, { ...readOpts, sort: { _id: -1 } }).lean(),
+      runSecond: () => this.model.countDocuments(scopedFilter, readOpts)
+    });
+    if (!latest || String(latest._id) !== latestOid.toHexString() || count !== expectedRowCount)
+      return staleResult;
+    const rows = await this.findManyByInChunks({
+      values: rowObjectIds,
+      chunkSize: CHAT_ITEM_RESPONSE_WRITE_CHUNK_SIZE,
+      buildFilter: (idFilter) => ({ ...scopedFilter, _id: idFilter }),
+      projection: CHAT_ITEM_RESPONSE_FULL_ITEM_PROJECTION,
+      readSchema: ChatItemResponseItemReadSchema,
+      readOpts
+    });
+    if (rows.length !== rowObjectIds.length) return staleResult;
+    rows.sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+    return { status: 'ok', rows };
+  }
+
   async sumPointsByChatIds({
     sourceType,
     sourceId,

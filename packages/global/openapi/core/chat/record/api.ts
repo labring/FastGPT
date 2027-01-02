@@ -3,7 +3,7 @@ import z from 'zod';
 import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { strictEnum } from '../../../../common/zod/enum';
-import { IntSchema } from '../../../../common/zod';
+import { BoolSchema, IntSchema } from '../../../../common/zod';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
 import { DatasetCiteItemSchema } from '../../../../core/dataset/type';
 import type { GetDatasetDataMediaTimelineResponse } from '../../dataset/data/api';
@@ -13,9 +13,12 @@ import {
   PaginationPageSizeSchema
 } from '../../../api';
 import {
+  ChatHistoryItemResReadSchema,
   ChatHistoryItemResSchema,
+  ChatHistoryItemResSkeletonReadSchema,
   ClientAIChatItemReadSchema,
   ClientChatItemMiniSchema,
+  PublicNodeResponseReadSchema,
   UserChatItemReadSchema,
   SystemChatItemSchema,
   ClientAIChatItemValueSchema,
@@ -64,6 +67,45 @@ export const GetResDataResponseSchema = z
   .array(ChatHistoryItemResSchema)
   .meta({ description: '工作流各节点的执行响应详情列表' });
 export type GetResDataResponseType = z.infer<typeof GetResDataResponseSchema>;
+
+/* ============================================================================
+ * API: 站内按需骨架树与单节点详情（getResDataSkeleton / getResDataNode）
+ * ============================================================================ */
+export const GetResDataSkeletonQueryRawSchema = createOutLinkChatTargetQuerySchema({
+  chatId: ChatIdSchema.optional().meta({ example: 'chat123', description: '会话 ID' }),
+  dataId: z.string().meta({ example: 'item_abc123', description: '对话消息 dataId' }),
+  hydratePluginOutput: BoolSchema.optional().meta({
+    example: false,
+    description: '是否同程仅水合顶层 pluginOutput 节点（单 RTT 加载并隔离其余大节点故障）'
+  })
+});
+export const GetResDataSkeletonQuerySchema = GetResDataSkeletonQueryRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetResDataSkeletonQueryType = z.infer<typeof GetResDataSkeletonQueryRawSchema>;
+export const GetResDataSkeletonResponseSchema = z
+  .union([z.array(ChatHistoryItemResSkeletonReadSchema), z.array(PublicNodeResponseReadSchema)])
+  .meta({ description: '工作流节点轻量骨架列表（外置节点带 offloaded: true）' });
+export type GetResDataSkeletonResponseType = z.infer<typeof GetResDataSkeletonResponseSchema>;
+
+export const GetResDataNodeQueryRawSchema = createOutLinkChatTargetQuerySchema({
+  chatId: ChatIdSchema.min(1).meta({ example: 'chat123', description: '会话 ID' }),
+  dataId: z.string().min(1).meta({ example: 'item_abc123', description: '对话消息 dataId' }),
+  nodeResponseId: z.string().min(1).meta({ example: 'res_node_1', description: '目标节点响应 ID' }),
+  parentId: z.string().optional().meta({ example: 'res_parent_1', description: '父响应 ID' }),
+  locator: z.string().min(1).max(2048).optional().meta({
+    example: 'eyJ2IjoxfQ.signature',
+    description: '骨架签发的单节点定位令牌（含版本与防篡改签名），传入时后端按需只读目标行'
+  })
+});
+export const GetResDataNodeQuerySchema = GetResDataNodeQueryRawSchema.transform(
+  transformChatAuthTargetInput
+);
+export type GetResDataNodeQueryType = z.infer<typeof GetResDataNodeQueryRawSchema>;
+export const GetResDataNodeResponseSchema = z
+  .union([z.array(ChatHistoryItemResReadSchema), z.array(PublicNodeResponseReadSchema)])
+  .meta({ description: '定向水合后的目标逻辑节点（或外置祖先子树，外链非插件返回公开投影）' });
+export type GetResDataNodeResponseType = z.infer<typeof GetResDataNodeResponseSchema>;
 
 /* ============================================================================
  * API: 删除对话消息

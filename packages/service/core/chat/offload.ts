@@ -1,11 +1,15 @@
 import z from 'zod';
+import { getErrorMessage } from '@fastgpt/global/common/error/utils';
 import { batchRun, isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   AIChatItemValueSchema,
   HydratedNodeResponseReadSchema,
   UserChatItemValueItemSchema
 } from '@fastgpt/global/core/chat/type';
-import { extractValidToolCiteLinks } from '@fastgpt/global/core/chat/utils';
+import {
+  extractValidToolCiteLinks,
+  PUBLIC_OUTLINK_ERROR_TEXT
+} from '@fastgpt/global/core/chat/utils';
 import { childrenResponseFields } from '@fastgpt/global/core/chat/utils/mergeNode';
 import type {
   ChatSubagentRunRead,
@@ -28,10 +32,13 @@ import { serviceEnv } from '../../env';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.RECORD);
 const CONCURRENCY = 6;
-// 对齐 chatItemResponse/mongo/repo.ts 的 PREVIEW/QUOTE_AUTH 投影、sumPointsByChatIds 及写契约必填标识。
+const DERIVED_ERROR_TEXT_MAX_LEN = 256;
+// 对齐 chatItemResponse/mongo/repo.ts 的 PREVIEW/QUOTE_AUTH 投影、sumPointsByChatIds、左侧骨架树展示及写契约必填标识。
 const AUTH_CHILD_F = 'id nodeId parentId moduleType runId runEpoch'.split(' ');
-const CHILD_F = [...AUTH_CHILD_F, 'moduleName'];
-const ROOT_F = [...CHILD_F, ...'toolId isToolCall errorText errorCaptured totalPoints'.split(' ')];
+const CHILD_EXTRA =
+  'moduleName moduleLogo moduleNameArgs runningTime toolId errorText errorCaptured totalPoints';
+const CHILD_F = [...AUTH_CHILD_F, ...CHILD_EXTRA.split(' ')];
+const ROOT_F = [...CHILD_F, 'isToolCall'];
 const SHRINK_ROOT_F = [...AUTH_CHILD_F, 'totalPoints'];
 const ROW_MATCH_F = 'id nodeId moduleType'.split(' ');
 const AUTH_QF = ['id', 'collectionId'];
@@ -76,6 +83,11 @@ const pickSkeleton = (
     shrink ? (isRoot ? SHRINK_ROOT_F : AUTH_CHILD_F) : isRoot ? ROOT_F : CHILD_F
   );
   if (shrink) out.moduleName = '';
+  else if (!out.errorText && node.error)
+    // 历史节点仅有 `error` 无 `errorText` 时，派生有界轻量摘要确保左侧树标红不丢失，且不把原始大 `error` 写回 Mongo 骨架。
+    out.errorText = getErrorMessage(node.error, PUBLIC_OUTLINK_ERROR_TEXT)
+      .trim()
+      .slice(0, DERIVED_ERROR_TEXT_MAX_LEN);
   const qs = Array.isArray(node.quoteList)
     ? node.quoteList.filter(isPlainRecord).map((q) => {
         const source = q.externalSource;
