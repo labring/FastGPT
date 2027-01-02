@@ -11,12 +11,12 @@ import {
   handleS3ProxyRouteError,
   handleS3RedirectDownload
 } from '@/service/common/s3/proxy';
-import { jsonRes } from '@fastgpt/service/common/response';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { getStorageDownloadUrlMode } from '@fastgpt/service/common/s3/config/constants';
 
 async function handler(req: ApiRequestProps, res: NextApiResponse) {
   if (!['GET', 'HEAD'].includes(req.method || '')) {
-    return jsonRes(res, { code: 405, error: 'Method not allowed' });
+    throw new ApiHttpError(405, 'Method not allowed');
   }
 
   const { signedAlias } = parseApiInput({

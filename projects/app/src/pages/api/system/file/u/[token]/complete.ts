@@ -12,14 +12,14 @@ import {
   handleS3CompleteMultipartUpload,
   handleS3ProxyRouteError
 } from '@/service/common/s3/proxy';
-import { jsonRes } from '@fastgpt/service/common/response';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 async function handler(
   req: ApiRequestProps,
   res: NextApiResponse
 ): Promise<CompleteDatasetFileMultipartUploadResponse | void> {
   if (req.method !== 'POST') {
-    return jsonRes(res, { code: 405, error: 'Method not allowed' });
+    throw new ApiHttpError(405, 'Method not allowed');
   }
 
   const { query, body } = parseApiInput({

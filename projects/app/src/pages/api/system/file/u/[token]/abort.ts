@@ -5,11 +5,11 @@ import { S3UploadAccessRouteQuerySchema } from '@fastgpt/service/common/s3/acces
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { AbortDatasetFileMultipartUploadResponseSchema } from '@fastgpt/global/openapi/core/dataset/file/api';
 import { handleS3AbortMultipartUpload, handleS3ProxyRouteError } from '@/service/common/s3/proxy';
-import { jsonRes } from '@fastgpt/service/common/response';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 
 async function handler(req: ApiRequestProps, res: NextApiResponse): Promise<void> {
   if (req.method !== 'POST') {
-    return jsonRes(res, { code: 405, error: 'Method not allowed' });
+    throw new ApiHttpError(405, 'Method not allowed');
   }
 
   const { token } = parseApiInput({
