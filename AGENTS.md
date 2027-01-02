@@ -102,7 +102,7 @@ FastGPT 使用 pnpm workspaces。Node.js 和 pnpm 版本见 [package.json](./pac
 | 有私有测试仓权限的内部开发者显式调用 | [跨功能回归](./.agents/skills/system/fastgpt-test-regression/SKILL.md)，由主仓入口核对私有测试仓权限，再按改动范围验证。常规单测和业务验收不触发。 |
 | 创建或更新 PR | [提交 PR](./.agents/skills/system/fastgpt-pr-submit/SKILL.md)，验证最终差异，推送后回读 PR。 |
 | 新方案交付前自审、评估已有技术方案或比较候选技术路线 | [技术方案审查](./.agents/skills/system/fastgpt-design-review/SKILL.md)，只评估既定目标下的技术可行性与取舍。 |
-| 显式调用正式 PR 审查 | [审查 PR](./.agents/skills/system/fastgpt-pr-review/SKILL.md)，默认只交付报告。评论、关闭 PR 和清理旧评论分别核对授权。 |
+| 显式调用正式 PR 审查 | [审查 PR](./.agents/skills/system/fastgpt-pr-review/SKILL.md)，只交付本地报告。评论、标签、关闭 PR 和清理旧评论由调用方分别核对授权。 |
 | 回补已合入的 PR 到指定维护分支 | [回补 PR](./.agents/skills/system/fastgpt-pr-backport/SKILL.md)，区分本地准备、推送维护分支、创建及合入文档 PR。缺少源 PR 或目标分支时不切换分支。 |
 | 编写或修改产品教程、配置和部署指南 | [编写产品文档](./.agents/skills/doc/fastgpt-doc-write/SKILL.md)，维护双语 MDX、截图和导航。 |
 | 翻译产品文档或检查中英文页面差异 | [翻译产品文档](./.agents/skills/doc/fastgpt-doc-translate/SKILL.md)，仅检查时列差异后停止。界面语言包另行处理。 |
