@@ -21,6 +21,7 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
@@ -572,6 +573,161 @@ describe('Phase 2 generation epoch CAS, partial AI error value & response runEpo
         expect(full[0]?.data).toMatchObject({ runId: 'run-epoch-1', runEpoch: 2 });
         expect(preview[0]?.data).toMatchObject({ runId: 'run-epoch-1', runEpoch: 2 });
         expect(quoteAuth[0]?.data).toMatchObject({ runId: 'run-epoch-1', runEpoch: 2 });
+      });
+
+      it('projects metadata in findAuthCheckBySourceChatId and enforces write-once immutable sandboxUserId with $literal safety in Mongo', async () => {
+        const [teamId, tmbId, sourceId, apiKeyId] = Array.from({ length: 4 }, createEntityId);
+        const [chatModel, SB] = [getChatModel(), SANDBOX_USER_ID_CHAT_METADATA_KEY];
+        const oid = (v: string) => new Types.ObjectId(v);
+        const [appType, apiSrc] = [ChatSourceTypeEnum.app, ChatSourceEnum.api];
+        const ps = { type: apiSrc, id: apiKeyId };
+        const base = {
+          teamId,
+          tmbId,
+          sourceType: appType,
+          sourceId,
+          publishSource: ps,
+          source: apiSrc
+        };
+        const initialId = 'app-apikey:11111111111111111111111111111111';
+        const scopeOf = (chatId: string) => ({ sourceType: appType, sourceId, chatId });
+        const readViews = (chatId: string) => {
+          const s = scopeOf(chatId);
+          return Promise.all([
+            chatRepo.findAuthCheckBySourceChatId(s),
+            chatRepo.findInitDetailBySourceChatId(s),
+            chatRepo.findMetadataBySourceChatId(s)
+          ]);
+        };
+
+        // 1. createPublishSourceChat 落盘 metadata.sandboxUserId，且 findAuthCheckBySourceChatId 走 IXSCAN 并投影返回 metadata。
+        const c1 = {
+          ...base,
+          chatId: 'chat-sbx-create',
+          outLinkUid: 'cust-1',
+          sandboxUserId: initialId,
+          now: T1
+        };
+        await chatRepo.createPublishSourceChat({ data: c1 });
+        const plan = await captureAndExplainMongoQuery({
+          model: chatModel,
+          method: 'findOne',
+          run: async () => {
+            const found = await chatRepo.findAuthCheckBySourceChatId(scopeOf('chat-sbx-create'));
+            expect(found?.metadata).toEqual({ [SB]: initialId });
+          }
+        });
+        expect(plan.explain.hasCollscan).toBe(false);
+        expect(plan.explain.hasStage('IXSCAN')).toBe(true);
+
+        // 2. compareAndSetPublishSource：已有非空 sandboxUserId 不可覆写，且 3 个读视图均保留兄弟键。
+        const doc = await chatModel.findOne({ chatId: 'chat-sbx-create' }).lean();
+        await chatModel.updateOne({ _id: doc!._id }, { $set: { 'metadata.keep': 'sibling' } });
+        type CasData = Parameters<typeof chatRepo.compareAndSetPublishSource>[0]['data'];
+        const cas = (extra: Omit<CasData, keyof typeof base | 'guardMode'>) =>
+          chatRepo.compareAndSetPublishSource({
+            data: { ...base, guardMode: 'userOnly', ...extra }
+          });
+        const forgedId = 'outlink:ffffffffffffffffffffffffffffffff';
+        expect(
+          await cas({
+            id: String(doc!._id),
+            chatId: 'chat-sbx-create',
+            outLinkUid: 'cust-1',
+            sandboxUserId: forgedId,
+            expectedOutLinkUid: 'cust-1',
+            now: T2
+          })
+        ).toBe(true);
+        for (const view of await readViews('chat-sbx-create'))
+          expect(view?.metadata).toEqual({ [SB]: initialId, keep: 'sibling' });
+
+        // 3. 历史缺失 / null / 非对象脏 metadata 先读不抛错，再补写与回读且 `$` 前缀防聚合注入。
+        const literalId = '$metadata.sandboxUserId';
+        const rawPs = { type: apiSrc, id: oid(apiKeyId) };
+        const rawBase = {
+          teamId: oid(teamId),
+          tmbId: oid(tmbId),
+          sourceType: appType,
+          appId: oid(sourceId),
+          source: apiSrc,
+          publishSource: rawPs,
+          outLinkUid: '$tmbId',
+          createTime: T1,
+          updateTime: T1
+        };
+        const dirtyItems = [
+          { chatId: '$chat-absent', raw: undefined },
+          { chatId: '$chat-null', raw: null },
+          { chatId: '$chat-dirty-str', raw: 'corrupted-string' },
+          { chatId: '$chat-dirty-arr', raw: ['corrupted-array'] },
+          { chatId: '$chat-empty', raw: { [SB]: '', keep: 'ok' }, keep: { keep: 'ok' } }
+        ];
+        for (const item of dirtyItems) {
+          const extraMeta = item.raw !== undefined ? { metadata: item.raw } : {};
+          const inserted = await chatModel.create({
+            ...rawBase,
+            chatId: item.chatId,
+            ...extraMeta
+          });
+          for (const view of await readViews(item.chatId)) {
+            expect(view).not.toBeNull();
+            expect(view?.metadata).toEqual(item.keep ? item.raw : undefined);
+          }
+          const lit = { sourceName: '$source', outLinkUid: '$tmbId', genRunId: '$genRunId' };
+          expect(
+            await cas({
+              id: String(inserted._id),
+              chatId: item.chatId,
+              ...lit,
+              sandboxUserId: literalId,
+              expectedOutLinkUid: '$tmbId',
+              now: T3
+            })
+          ).toBe(true);
+          const expectedMeta = { ...(item.keep ?? {}), [SB]: literalId };
+          expect((await readViews(item.chatId))[0]?.metadata).toEqual(expectedMeta);
+          const rawSaved = await chatModel.findOne({ _id: inserted._id }).lean();
+          expect(rawSaved).toMatchObject({ chatId: item.chatId, ...lit, metadata: expectedMeta });
+        }
+
+        // 4. 非法 ObjectId 校验与外方言事务守卫优先于早退/解析（覆盖本 PR 改动的 3 个仓储方法）。
+        const badCreate = { ...base, sourceId: 'not-oid', chatId: 'bad-id', now: T1 };
+        const badCas = {
+          ...base,
+          id: 'not-oid',
+          chatId: 'bad-id',
+          guardMode: 'none' as const,
+          now: T1
+        };
+        const badScope = { sourceType: appType, sourceId: 'not-oid', chatId: 'chat-sbx-create' };
+        expect(await chatRepo.findAuthCheckBySourceChatId(badScope)).toBeNull();
+        const invalidWrites: Array<[() => Promise<unknown>, string[]]> = [
+          [() => chatRepo.createPublishSourceChat({ data: badCreate }), ['sourceId']],
+          [() => chatRepo.compareAndSetPublishSource({ data: badCas }), ['id']]
+        ];
+        for (const [call, path] of invalidWrites) {
+          const err = await call().catch((e: unknown) => e);
+          expect(err).toBeInstanceOf(ZodError);
+          expect(err instanceof ZodError ? err.issues[0]?.path : undefined).toEqual(path);
+        }
+        const obTx = createManagedDbSession({
+          dialect: 'oceanbase',
+          datasource: 'main',
+          nativeTx: {}
+        });
+        const tx = obTx.session;
+        try {
+          const txCalls = [
+            () => chatRepo.findAuthCheckBySourceChatId({ ...badScope, chatId: '', tx }),
+            () => chatRepo.createPublishSourceChat({ data: badCreate, tx }),
+            () => chatRepo.compareAndSetPublishSource({ data: badCas, tx })
+          ];
+          for (const call of txCalls)
+            await expect(call()).rejects.toBeInstanceOf(DbConfigurationError);
+        } finally {
+          obTx.dispose('aborted');
+        }
       });
     });
   }

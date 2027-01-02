@@ -130,12 +130,16 @@ const SandboxBaseShape = {
   outLinkAuthData: OutLinkChatAuthSchema.optional().describe('外链鉴权数据')
 };
 
+export const SandboxRequestPathSchema = z.string().max(1024);
+
 /**
  * 单文件下载和目录签票共用目标路径，服务端分别校验文件类型。
  */
 export const SandboxDownloadBodyRawSchema = createOutLinkChatTargetInputSchema({
   ...SandboxBaseShape,
-  path: z.string().optional().default('.').describe('当前 Chat Session 下要下载的文件或目录路径')
+  path: SandboxRequestPathSchema.optional()
+    .default('.')
+    .describe('当前 Chat Session 下要下载的文件或目录路径')
 });
 export const SandboxDownloadBodySchema = SandboxDownloadBodyRawSchema.transform(
   transformChatAuthTargetInput
@@ -157,7 +161,7 @@ export const SandboxDownloadResponseSchema = z
 export const SandboxUploadQueryRawSchema = createChatTargetQuerySchema(
   {
     ...SandboxWriteChatShape,
-    path: z.string().meta({
+    path: SandboxRequestPathSchema.meta({
       example: 'src/main.py',
       description: '目标文件路径，相对于当前 Chat Session 目录'
     })
@@ -260,7 +264,7 @@ export type SandboxGetTicketResponse = z.infer<typeof SandboxGetTicketResponseSc
  */
 export const SandboxGetHtmlPreviewLinkBodyRawSchema = createOutLinkChatTargetInputSchema({
   ...SandboxBaseShape,
-  filePath: z.string().meta({
+  filePath: SandboxRequestPathSchema.meta({
     example: 'dist/index.html',
     description: '当前 Chat Session 下的 HTML 文件路径'
   })
@@ -303,15 +307,15 @@ const validateRelativeZipPath = (value: string) => {
   return stem.length > 0 && stem !== '.' && stem !== '..';
 };
 
-export const SandboxExtractZipPathSchema = z
-  .string()
-  .refine(validateRelativeZipPath, {
+export const SandboxExtractZipPathSchema = SandboxRequestPathSchema.refine(
+  validateRelativeZipPath,
+  {
     message: 'Path must be a valid relative .zip file path inside the current session directory'
-  })
-  .meta({
-    example: 'uploads/demo.zip',
-    description: '待解压的相对当前会话根目录的 .zip 文件路径'
-  });
+  }
+).meta({
+  example: 'uploads/demo.zip',
+  description: '待解压的相对当前会话根目录的 .zip 文件路径'
+});
 
 export const SandboxExtractZipBodyRawSchema = createChatTargetInputSchema(
   {

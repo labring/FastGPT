@@ -17,7 +17,10 @@ import { cleanupInvalidModelsAndInitIssues } from './tasks/4190/20261208_cleanup
 import { cleanupLegacyModelIndexes } from './tasks/4190/20261209_cleanup_mongo_indexes';
 import { backfillUserExternalAccounts } from './tasks/4190/20261203_backfill_user_external_accounts';
 import { cleanupLegacyData } from './tasks/4190/20261229_cleanup_legacy_data';
-
+import {
+  ISOLATE_EXTERNAL_SANDBOX_PRINCIPALS_MIGRATION_ID,
+  isolateExternalSandboxPrincipals
+} from './tasks/4190/20261225_isolate_external_sandbox_principals';
 export type SystemMigrationLogger = {
   info: (message: string, metadata?: Record<string, unknown>) => void;
   warn: (message: string, metadata?: Record<string, unknown>) => void;
@@ -268,6 +271,29 @@ export const systemMigrations = [
       }
     ],
     run: cleanupLegacyData
+  },
+  {
+    id: ISOLATE_EXTERNAL_SANDBOX_PRINCIPALS_MIGRATION_ID,
+    version: '4.19.0',
+    // 管理员确认全部 App/Pro/Worker 节点升级重启且旧写入退出后手动执行，将存量站外 App 沙盒迁至隔离命名空间。
+    manual: true,
+    requiresLegacyMongo: true,
+    nameKey: i18nT('system_migration:migrations.20261225_isolate_external_sandbox_principals.name'),
+    descriptionKey: i18nT(
+      'system_migration:migrations.20261225_isolate_external_sandbox_principals.description'
+    ),
+    resultKey: i18nT(
+      'system_migration:migrations.20261225_isolate_external_sandbox_principals.result'
+    ),
+    progressSteps: [
+      {
+        key: 'migrate',
+        labelKey: i18nT(
+          'system_migration:migrations.20261225_isolate_external_sandbox_principals.migrate'
+        )
+      }
+    ],
+    run: isolateExternalSandboxPrincipals
   }
 ] as const satisfies readonly SystemMigration[];
 

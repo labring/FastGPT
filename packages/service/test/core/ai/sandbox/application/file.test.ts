@@ -12,6 +12,7 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   addDirectoryToArchive,
+  assertAuthorizedSandboxRequestPath,
   prepareSandboxFileParentDirectories,
   resolveSandboxDownloadTarget,
   writeUrlFilesToSandbox
@@ -73,10 +74,24 @@ type WriteUrlSandbox = Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
 type ArchiveTarget = Parameters<typeof addDirectoryToArchive>[0]['archive'];
 
 function makeSandbox(
-  opensandboxOverrides: Partial<SandboxClient['opensandbox']> = {}
+  opensandboxOverrides: Partial<SandboxClient['opensandbox']> = {},
+  sourceType: ChatSourceTypeEnum = ChatSourceTypeEnum.app
 ): SandboxClient {
+  opensandboxOverrides = {
+    execute: vi.fn(async (script: string) => {
+      const match = script.match(/target=\$\(realpath -m -- '([^']+)'\)/);
+      return { exitCode: 0, stdout: match?.[1] ?? sessionWorkDirectory, stderr: '' };
+    }),
+    ...opensandboxOverrides
+  };
   const partial: Partial<SandboxClient> = {
     opensandbox: opensandboxOverrides as SandboxClient['opensandbox'],
+    getContext: () => ({ sourceType, sourceId: 'app-1', userId: 'user-1', chatId: 'chat-1' }),
+    getRuntimePaths: () => ({
+      workspaceRoot: '/workspace',
+      runtimeSkillsRoot: '/workspace/projects',
+      sessionWorkDirectory
+    }),
     resolveRuntimePath: vi.fn(resolveSessionPath),
     runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) =>
       fn()
@@ -87,14 +102,14 @@ function makeSandbox(
 
 function makeDirectoryEntry(
   name: string,
-  opts: { isDirectory?: boolean; path?: string } = {}
+  opts: { isDirectory?: boolean; isFile?: boolean; path?: string } = {}
 ): DirectoryEntry {
   const isDirectory = opts.isDirectory ?? false;
   return {
     name,
     path: opts.path ?? `/workspace/${name}`,
     isDirectory,
-    isFile: !isDirectory
+    isFile: opts.isFile ?? !isDirectory
   };
 }
 
@@ -414,6 +429,39 @@ describe('resolveSandboxDownloadTarget', () => {
     }
   });
 
+  it('在前置静态路径与软链逃出 workspaceRoot 时直接 HTTP 400 拦截', async () => {
+    for (const [sourceType, chatId, path] of [
+      [ChatSourceTypeEnum.app, 'chat-1', '../secret.txt'],
+      [ChatSourceTypeEnum.app, 'chat-1', 'a\\b.txt'],
+      [ChatSourceTypeEnum.app, 'chat-1', 'a\0b.txt'],
+      [ChatSourceTypeEnum.app, 'chat-1', '/workspace/sessions/other'],
+      [ChatSourceTypeEnum.workflowBuilder, '', '.']
+    ] as const) {
+      expect(() => assertAuthorizedSandboxRequestPath({ sourceType, chatId, path })).toThrowError(
+        expect.objectContaining({ statusCode: 400 })
+      );
+    }
+    expect(
+      assertAuthorizedSandboxRequestPath({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        chatId: 'edit-debug',
+        path: '/workspace/SKILL.md'
+      })
+    ).toBe('/workspace/SKILL.md');
+
+    const getFileInfo = vi.fn();
+    for (const execRes of [
+      { exitCode: 1, stdout: '', stderr: '' },
+      { exitCode: 0, stdout: '/etc/passwd', stderr: '' }
+    ]) {
+      const sb = makeSandbox({ execute: vi.fn().mockResolvedValueOnce(execRes), getFileInfo });
+      await expect(resolveSandboxDownloadTarget(sb, 'passwd-link')).rejects.toMatchObject({
+        statusCode: 400
+      });
+    }
+    expect(getFileInfo).not.toHaveBeenCalled();
+  });
+
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {
     const query = {
       sandboxId: 'sandbox-1',
@@ -422,9 +470,16 @@ describe('resolveSandboxDownloadTarget', () => {
       userId: 'user-1',
       chatId: 'chat-1'
     };
+    const okExec = () =>
+      vi.fn().mockResolvedValue({
+        exitCode: 0,
+        stdout: '/workspace/sessions/chat-1/file.txt',
+        stderr: ''
+      });
     const brokenSandbox = {
       id: 'remote-1',
       close: vi.fn(async () => undefined),
+      execute: okExec(),
       getFileInfo: vi
         .fn()
         .mockRejectedValueOnce(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))
@@ -432,6 +487,7 @@ describe('resolveSandboxDownloadTarget', () => {
     const recoveredSandbox = {
       id: 'remote-2',
       close: vi.fn(async () => undefined),
+      execute: okExec(),
       getFileInfo: vi
         .fn()
         .mockResolvedValueOnce(
@@ -588,8 +644,33 @@ describe('addDirectoryToArchive', () => {
     expect(archive.append).not.toHaveBeenCalled();
   });
 
+  it('仅归档常规目录与文件，自动跳过 listDirectory 返回的 symlink/other 特殊项（零额外容器进程）', async () => {
+    const archive = makeArchive();
+    const execute = vi.fn();
+    const readFileStream = vi.fn(async function* () {
+      yield new TextEncoder().encode('safe');
+    });
+    const nonFile = { isDirectory: false, isFile: false };
+    const sandbox = makeSandbox({
+      execute,
+      listDirectory: vi
+        .fn()
+        .mockResolvedValue([
+          makeDirectoryEntry('keep.txt', { path: '/workspace/keep.txt' }),
+          makeDirectoryEntry('etc-passwd', { path: '/workspace/etc-passwd', ...nonFile }),
+          makeDirectoryEntry('etc-dir-link', { path: '/workspace/etc-dir-link', ...nonFile })
+        ]),
+      readFileStream
+    });
+
+    await addDirectoryToArchive({ sandbox, archive, dirPath: '/workspace', archivePath: '' });
+    expect(execute).not.toHaveBeenCalled();
+    expect(readFileStream).toHaveBeenCalledExactlyOnceWith('/workspace/keep.txt');
+    expect(archive.append).toHaveBeenCalledExactlyOnceWith(expect.anything(), { name: 'keep.txt' });
+  });
+
   it('拒绝下载工作区外的路径与归档 provider 返回的 workspace 外绝对路径', async () => {
-    const downloadSandbox = makeSandbox({ getFileInfo: vi.fn() });
+    const downloadSandbox = makeSandbox({ getFileInfo: vi.fn() }, ChatSourceTypeEnum.skillEdit);
     await expect(
       resolveSandboxDownloadTarget(downloadSandbox, '/etc/secret.txt')
     ).rejects.toThrow();

@@ -33,6 +33,8 @@ export const updateChatPublishSource = async (
     sourceName?: string;
     outLinkUid?: string;
     appSandboxEnabled?: boolean;
+    /** 可选：服务端写时落盘的不可变沙盒运行主体 ID（写入 `chats.metadata.sandboxUserId`）。 */
+    sandboxUserId?: string;
     /** 可选：preChatRound 持租预锚定的本轮运行 ID（写入 chats `{ genRunId, genEpoch: 0, genFinalized: false }`）。 */
     genRunId?: string;
     /** 可选：读快照后、写入与 CAS 冲突重试前复核调用方仍持有本轮生成租约，失租或降级未确认遇他轮未终结锚点时中止。 */
@@ -62,6 +64,7 @@ export const updateChatPublishSource = async (
     ...(name ? { sourceName: name } : {}),
     ...(params.outLinkUid !== undefined ? { outLinkUid: params.outLinkUid } : {}),
     ...(hasTestSandboxEnabled ? { appSandboxEnabled: params.appSandboxEnabled } : {}),
+    ...(params.sandboxUserId ? { sandboxUserId: params.sandboxUserId } : {}),
     ...(params.genRunId !== undefined ? { genRunId: params.genRunId } : {}),
     now
   };

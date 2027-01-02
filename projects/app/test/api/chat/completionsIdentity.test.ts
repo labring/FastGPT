@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatCheckpointRepoToken } from '@fastgpt/dal/db/repos/chatCheckpoint/repo';
+import { ChatItemRepoToken } from '@fastgpt/dal/db/repos/chatItem/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { TeamMemberRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -14,6 +16,8 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
 import v2 from '@/pages/api/v2/chat/completions';
+import interruptSubmit from '@/pages/api/core/chat/interrupt/submit';
+import * as completionsTransport from '@/service/core/workflow/completionsTransport';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
 import { TeamRepoToken } from '@fastgpt/dal/db/repos/team/repo';
 import { insertAppDoc } from '@test/utils/appFixture';
@@ -22,13 +26,16 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { Call } from '@test/utils/request';
 import { createNextHttpContext } from '@test/utils/httpFixture';
+import { SANDBOX_USER_ID_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
+import { resolveAppSandboxUserId } from '@fastgpt/service/core/ai/sandbox/utils/id';
+import { runOutlinkRuntime } from '@fastgpt/service/support/outLink/runtime/service';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { jsonRes, responseWrite, sseErrRes } from '@fastgpt/service/common/response';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { FASTGPT_REDIS_PREFIX, getRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { getChatGenerationLeaseKey } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS } from '@fastgpt/service/core/chat/generationLease';
 import {
   BullMQWorkflowRunTransport,
@@ -44,7 +51,8 @@ const withApiI18n = createApiI18n(generatedLoaders);
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ dispatchWorkFlow: vi.fn() }));
 vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
   LimitTypeEnum: { chat: 'chat' },
-  teamFrequencyLimit: vi.fn(async () => true)
+  teamFrequencyLimit: vi.fn(async () => true),
+  assertTeamFrequencyLimit: vi.fn(async () => ({}))
 }));
 
 describe.each([
@@ -196,17 +204,196 @@ describe.each([
       expect(result.code, String(result.error)).toBe(200);
       expect(jsonRes).not.toHaveBeenCalled();
       expect(sseErrRes).not.toHaveBeenCalled();
+      const expectedSandboxUserId = resolveAppSandboxUserId({
+        type: 'appApiKey',
+        appId,
+        customUid: customUid || undefined
+      });
       expect(dispatchWorkFlow).toHaveBeenCalledWith(
         expect.objectContaining({
           uid: customUid || auth.tmbId,
+          sandboxUserId: expectedSandboxUserId,
           runningUserInfo: expect.objectContaining({ tmbId: expect.anything() })
         })
       );
       const chat = await findOneChatDoc({ appId, chatId: 'identity-chat' });
       expect(String(chat?.tmbId)).toBe(auth.tmbId);
       expect(chat?.outLinkUid).toBe(customUid);
+      expect(chat?.metadata?.[SANDBOX_USER_ID_CHAT_METADATA_KEY]).toBe(expectedSandboxUserId);
     }
   );
+
+  it('persists immutable server sandboxUserId, strips forged client metadata.sandboxUserId, and enforces cross-principal isolation', async () => {
+    const [SB, rId, dw] = [
+      SANDBOX_USER_ID_CHAT_METADATA_KEY,
+      resolveAppSandboxUserId,
+      vi.mocked(dispatchWorkFlow)
+    ];
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const mkKey = (apiKey: string) =>
+      openApiRepo.create({
+        data: { type: ApiKeyTypeEnum.app, teamId: auth.teamId, tmbId: auth.tmbId, appId, apiKey }
+      });
+    const [keyA, keyB] = await Promise.all([mkKey('iso-key-a'), mkKey('iso-key-b')]);
+    const appAuth = (apiKeyId: string) => ({
+      ...auth,
+      apiKeyType: ApiKeyTypeEnum.app,
+      apiKeyId,
+      apiKeyAuthProxy: false,
+      boundAppId: appId
+    });
+    const metaOf = async (cid: string) => (await findOneChatDoc({ appId, chatId: cid }))?.metadata;
+    const storedSb = async (cid: string) => (await metaOf(cid))?.[SB];
+    const [kA, kB] = [appAuth(String(keyA._id)), appAuth(String(keyB._id))];
+    const send = (a: typeof auth, body: Record<string, unknown>) =>
+      Call(handler, { auth: a, body: { messages: [{ role: 'user', content: 'hi' }], ...body } });
+    const hasSb = (s: string) => expect.objectContaining({ sandboxUserId: s });
+
+    // 1. 剥离伪造 metadata.sandboxUserId，落盘权威 app-apikey:；删旧 Key 后轮换续聊，个人 Key 被拒。
+    const expCust = rId({ type: 'appApiKey', appId, customUid: 'cust-iso' });
+    const fMeta = { [SB]: auth.tmbId, keep: 'ok' };
+    await send(kA, { chatId: 'forged-meta-chat', customUid: 'cust-iso', metadata: fMeta });
+    expect(await metaOf('forged-meta-chat')).toMatchObject({ [SB]: expCust, keep: 'ok' });
+    await openApiRepo.deleteById({ id: String(keyA._id), teamId: auth.teamId });
+    dw.mockClear();
+    await send(kB, {
+      chatId: 'forged-meta-chat',
+      customUid: 'cust-iso',
+      metadata: { [SB]: 'forged-again' }
+    });
+    expect(dw).toHaveBeenCalledWith(hasSb(expCust));
+    expect(await storedSb('forged-meta-chat')).toBe(expCust);
+
+    const expDefault = rId({ type: 'appApiKey', appId });
+    await send(kA, { chatId: 'default-key-chat' });
+    expect(await storedSb('default-key-chat')).toBe(expDefault);
+    dw.mockClear();
+    await send(kB, { chatId: 'default-key-chat' });
+    expect(dw).toHaveBeenCalledWith(hasSb(expDefault));
+    dw.mockClear();
+    vi.mocked(jsonRes).mockClear();
+    await send(auth, { appId, chatId: 'default-key-chat' });
+    const unAuth = expect.objectContaining({ error: ChatErrEnum.unAuthChat });
+    expect(jsonRes).toHaveBeenCalledWith(expect.anything(), unAuth);
+    expect(dw).not.toHaveBeenCalled();
+
+    // 2. 个人 Key 伪造 metadata.sandboxUserId 必须剥离并保留 member 身份。
+    const pMeta = { [SB]: 'outlink:forged' };
+    await send(auth, { appId, chatId: 'personal-forged-chat', metadata: pMeta });
+    expect(await storedSb('personal-forged-chat')).toBe(auth.tmbId);
+
+    // 3. interrupt/submit 与 runOutlinkRuntime 渠道隔离（仅 v2 跑一次防重复）。
+    if (_version === 'v2') {
+      const [cid, tId, mId] = ['submit-sandbox-chat', auth.teamId, auth.tmbId];
+      const [appT, fsh] = [ChatSourceTypeEnum.app, PublishChannelEnum.feishu];
+      const expSub = rId({ type: 'appApiKey', appId, customUid: 'cust-sub' });
+      const scope = { teamId: tId, sourceType: appT, sourceId: appId, chatId: cid };
+      const oid = (v: string) => new Types.ObjectId(v);
+      const rawDoc = {
+        appId: oid(appId),
+        chatId: cid,
+        teamId: oid(tId),
+        tmbId: oid(mId),
+        sourceType: appT,
+        source: 'api',
+        publishSource: { type: 'api', id: oid(String(keyB._id)) },
+        outLinkUid: 'cust-sub',
+        updateTime: new Date()
+      };
+      await insertRawChatDocs([rawDoc]);
+      await injectRepo(ChatItemRepoToken).createMany({
+        items: [{ ...scope, tmbId: mId, dataId: 'ai-sub-1', obj: ChatRoleEnum.AI, value: [] }]
+      });
+      await injectRepo(ChatCheckpointRepoToken).upsertByChat({
+        data: {
+          ...scope,
+          aiChatItemDataId: 'ai-sub-1',
+          scopes: { root: {} },
+          pendingInterrupts: [
+            {
+              interruptId: 'int-sub-1',
+              scopePath: 'root/sel1',
+              priority: 1,
+              rootEntryNodeId: 'sel1',
+              sourceNodeId: 'sel1',
+              prompt: {
+                type: 'userSelect',
+                params: { description: 'Confirm', userSelectOptions: [{ key: 'y', value: 'Yes' }] }
+              }
+            }
+          ]
+        }
+      });
+      const buildSpy = vi.spyOn(completionsTransport, 'buildAppChatWorkflowRunInput');
+      const enqueued: Array<{ sandboxUserId?: string }> = [];
+      const no = async () => false;
+      const noop = () => {};
+      setWorkflowRunTransportForTest({
+        mode: 'bullmq',
+        enqueue: async ({ input }) => {
+          if (input.kind === 'appChat') enqueued.push({ sandboxUserId: input.sandboxUserId });
+        },
+        removePendingJob: no,
+        isRunAlive: no,
+        subscribeStream: async () => ({
+          iterator: (async function* () {})(),
+          unsubscribe: async () => {},
+          pause: noop,
+          resume: noop
+        }),
+        getResult: async () => undefined,
+        deleteInput: no
+      });
+      try {
+        const answers = [{ interruptId: 'int-sub-1', payload: 'Yes' }];
+        const res = await Call(interruptSubmit, {
+          auth: kB,
+          body: { appId, chatId: cid, customUid: 'cust-sub', answers }
+        });
+        expect(res.code, String(res.error)).toBe(200);
+        expect(buildSpy).toHaveBeenCalledWith(expect.objectContaining({ sandboxUserId: expSub }));
+        expect(enqueued).toEqual([{ sandboxUserId: expSub }]);
+        expect(await storedSb(cid)).toBe(expSub);
+      } finally {
+        setWorkflowRunTransportForTest(undefined);
+        buildSpy.mockRestore();
+      }
+
+      const mkFsh = (shareId: string) =>
+        injectRepo(OutLinkRepoToken).create({
+          data: { teamId: tId, tmbId: mId, appId, shareId, type: fsh, name: shareId }
+        });
+      const [feishuA, feishuB] = await Promise.all([mkFsh('feishu-a'), mkFsh('feishu-b')]);
+      const expChan = rId({ type: 'channel', appId, uid: 'ou_same_user' });
+      const expAnon = rId({ type: 'channel', appId, outLinkId: String(feishuA._id) });
+      const drain = async (s: AsyncIterable<unknown>) => {
+        for await (const _e of s) void _e;
+      };
+      for (const [link, chatId, chatUserId, expUid, expSb] of [
+        [feishuA, 'chan-chat-a', '  ou_same_user  ', 'ou_same_user', expChan],
+        [feishuB, 'chan-chat-b', 'ou_same_user', 'ou_same_user', expChan],
+        [feishuA, 'chan-chat-empty', '   ', expAnon, expAnon]
+      ] as const) {
+        vi.mocked(dispatchWorkFlow).mockClear();
+        const message = {
+          chatId,
+          messageId: `msg-${chatId}`,
+          chatUserId,
+          query: [{ text: { content: 'hi' } }]
+        };
+        await runOutlinkRuntime({
+          outLinkConfig: { ...link, type: fsh, app: undefined },
+          message,
+          respond: drain
+        });
+        expect(dispatchWorkFlow).toHaveBeenCalledWith(
+          expect.objectContaining({ uid: expUid, sandboxUserId: expSb })
+        );
+        expect(expUid).not.toBe(mId);
+        expect(await storedSb(chatId)).toBe(expSb);
+      }
+    }
+  });
 
   it('keeps the effective proxy member in the workflow and chat', async () => {
     await Call(handler, {

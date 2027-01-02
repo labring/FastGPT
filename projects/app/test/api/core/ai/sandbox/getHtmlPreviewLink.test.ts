@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   authSandboxRuntimeSession: vi.fn(),
   buildSandboxClientQueryFromChatSource: vi.fn(),
   createSandboxPreviewFileUrl: vi.fn(),
+  execute: vi.fn(),
   getFileInfo: vi.fn(),
   getSandboxClient: vi.fn(),
   resolveRuntimePath: vi.fn(),
@@ -75,10 +76,24 @@ describe('sandbox getHtmlPreviewLink API', () => {
         ['/workspace/sessions/chat-1/dist/index.html', { isDirectory: false, isFile: true }]
       ])
     );
+    mocks.execute.mockImplementation(async (script: string) => {
+      const m = script.match(/target=\$\(realpath -m -- '([^']+)'\)/);
+      return {
+        exitCode: 0,
+        stdout: m?.[1] ?? '/workspace/sessions/chat-1/dist/index.html',
+        stderr: ''
+      };
+    });
+    const runtimePaths = {
+      workspaceRoot: '/workspace',
+      runtimeSkillsRoot: '/workspace/projects',
+      sessionWorkDirectory: '/workspace/sessions/chat-1'
+    };
     mocks.getSandboxClient.mockResolvedValue({
+      getRuntimePaths: () => runtimePaths,
       resolveRuntimePath: mocks.resolveRuntimePath,
       runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
-      opensandbox: { getFileInfo: mocks.getFileInfo }
+      opensandbox: { execute: mocks.execute, getFileInfo: mocks.getFileInfo }
     });
     mocks.resolveSandboxPreviewPath.mockImplementation((runtimePath: string) => ({
       providerPath: runtimePath,
@@ -103,7 +118,7 @@ describe('sandbox getHtmlPreviewLink API', () => {
       per: ReadPermissionVal
     });
     expect(mocks.resolveRuntimePath).toHaveBeenCalledWith('dist/index.html', {
-      allowAbsolutePath: true
+      allowAbsolutePath: false
     });
     expect(mocks.resolveSandboxPreviewPath).toHaveBeenCalledWith(
       '/workspace/sessions/chat-1/dist/index.html'
@@ -225,5 +240,18 @@ describe('sandbox getHtmlPreviewLink API', () => {
       statusCode: 429,
       message: 'Too many active preview links for this sandbox'
     });
+  });
+
+  it('rejects invalid static paths before waking sandbox and blocks workspaceRoot symlink escape', async () => {
+    const bad = ['../secret.html', 'a\\b.html', 'a\0b.html', '/home/sandbox/workspace/a.html'];
+    for (const p of bad) {
+      await expect(handler(createReq(p))).rejects.toMatchObject({ statusCode: 400 });
+    }
+    expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+
+    mocks.execute.mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '' });
+    await expect(handler(createReq('escape.html'))).rejects.toMatchObject({ statusCode: 400 });
+    expect(mocks.getFileInfo).not.toHaveBeenCalled();
+    expect(mocks.createSandboxPreviewFileUrl).not.toHaveBeenCalled();
   });
 });

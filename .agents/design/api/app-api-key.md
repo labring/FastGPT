@@ -72,6 +72,7 @@
 - 个人密钥保持现有解析规则：completions 使用 `body.appId > key-appId 后缀`，其他应用接口使用个人密钥或登录态时仍显式传 appId。
 - 两类 Key 的调用渠道都仍是“API调用”，渠道 ID 都是 OpenApi 记录的 `_id`；无需新增来源类型。渠道名、Tooltip、鉴权者/使用者沿用前两阶段规则。
 - API 会话不增加“必须由同一 Key 续聊”的限制；有效应用 Key 可访问绑定应用的对话，个人密钥继续按成员权限访问。原有 MCP、分享链接来源校验不变。
+- **App 沙盒主体命名空间隔离**：应用 Key 的 App 沙盒统一映射至隔离命名空间 `app-apikey:`——传入非空 `customUid` 时映射为 `app-apikey:${sha256(`${appId}\0${customUid}`).slice(0, 32)}`，未传 `customUid` 时映射为 `app-apikey:${sha256(`default\0${appId}`).slice(0, 32)}`（保留同应用换 Key 轮换续聊，且与成员 24-hex、`outlink:`、`channel:` 严格互斥）。个人密钥（含 `authProxy`）及无 `ReadChatLog` 的登录态不可跨主体读写单应用 Key 的隔离沙盒；仅具备 `ReadChatLog` 的直接登录态允许只读日志审计；单应用 Key 访问带 `customUid` 会话的只读沙盒接口时须传匹配的 `customUid`。
 
 ### 4. 转交与失效
 
@@ -154,7 +155,7 @@ authAppApiKey?: boolean; // 接受应用 Key，默认 false
 | authChatTargetCrud 与 history 服务 | 仅 sourceType=app 开启；应用 Key 使用团队+绑定应用范围，不按成员或 Key ID 筛会话；Skill/Builder/Helper 不放行 |
 | 日志 list/search/getUsers、Pro 统计 | 应用 Key 校验绑定应用后直接获得该应用的对话日志查询与统计访问；个人密钥/登录态仍要求 AppReadChatLogPerVal；exportLogs 导出保持仅登录态，不向 API Key 开放 |
 | 用户/管理反馈、批量删除与清空 | 应用 Key 在绑定应用内可执行；查询与更新必须带 teamId/appId；个人密钥/登录态保留原权限检查 |
-| 对话文件、沙盒只读文件接口 | 应用 Key 使用已授权会话的实际应用与 uid，支持对话文件与沙盒只读操作（checkExist/download/getHtmlPreviewLink/getTicket(read)），不放行沙盒写入（upload/extractZip/getTicket(write)）；S3 key/目标记录仍须属于绑定应用和对应会话 |
+| 对话文件、沙盒只读文件接口 | 应用 Key 使用已授权会话的实际应用与隔离沙盒主体（`app-apikey:`），支持对话文件与沙盒只读操作（checkExist/download/getHtmlPreviewLink/getTicket(read)），不放行沙盒写入（upload/extractZip/getTicket(write)）；带 `customUid` 的会话须传匹配的 `customUid`；S3 key/目标记录仍须属于绑定应用和对应会话；个人密钥与 `authProxy` 不可跨主体读写单应用 Key 隔离沙盒 |
 | 通用临时文件上传、知识库/模型等接口 | 不开启 authAppApiKey，应用 Key 默认拒绝；应用对话上传使用已绑定会话的上传接口 |
 | health | 两种类型均返回自身 type/appId；校验共享的凭证有效性，不能只因记录存在就返回 valid |
 

@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { authSandboxSession } from '@/service/core/sandbox/auth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -25,7 +26,8 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
     sourceType,
     sourceId,
     chatId,
-    outLinkAuthData
+    outLinkAuthData,
+    allowMissingChat: true
   });
   const { uid, sourceType: resolvedSourceType, sourceId: resolvedSourceId } = authResult;
   const availability = await resolveSandboxSessionAvailability(authResult);
@@ -37,6 +39,10 @@ async function handler(req: ApiRequestProps): Promise<SandboxCheckExistResponse>
       exists: false,
       unavailableReason: availability.reason
     });
+  }
+  // 尚未落库的空白 App 会话直接返回不存在，零查库、零唤醒容器。
+  if (resolvedSourceType === ChatSourceTypeEnum.app && !authResult.chat) {
+    return SandboxCheckExistResponseSchema.parse({ exists: false });
   }
   if (!uid) {
     throw ChatErrEnum.unAuthChat;

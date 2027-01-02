@@ -46,7 +46,8 @@ describe('sandbox checkExist API', () => {
       uid: 'user-1',
       teamId: 'team-1',
       sourceType: ChatSourceTypeEnum.app,
-      sourceId: appId
+      sourceId: appId,
+      chat: { _id: 'chat-doc-1' }
     });
     mocks.buildSandboxClientQueryFromChatSource.mockReturnValue({
       sandboxId: 'sandbox-1',
@@ -148,12 +149,28 @@ describe('sandbox checkExist API', () => {
     }
   );
 
+  it('returns exists: false without querying runtime when app chat does not exist yet', async () => {
+    mocks.authSandboxSession.mockResolvedValueOnce({
+      uid: 'user-1',
+      teamId: 'team-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: appId
+    });
+    const res = await handler({ body: { appId, chatId: 'new-chat' } });
+    expect(res).toEqual({ exists: false });
+    expect(mocks.authSandboxSession).toHaveBeenCalledWith(
+      expect.objectContaining({ allowMissingChat: true })
+    );
+    expect(mocks.checkSandboxSessionExist).not.toHaveBeenCalled();
+  });
+
   it('rejects with unAuthChat when uid is undefined and sandbox is available', async () => {
     mocks.authSandboxSession.mockResolvedValueOnce({
       uid: undefined,
       teamId: 'team-1',
       sourceType: ChatSourceTypeEnum.app,
-      sourceId: appId
+      sourceId: appId,
+      chat: { _id: 'chat-doc-1' }
     });
     mocks.resolveSandboxSessionAvailability.mockResolvedValueOnce({ available: true });
 

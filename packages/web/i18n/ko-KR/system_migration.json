@@ -107,5 +107,9 @@
   "migrations.20261229_cleanup_legacy_data.name": "잘못된 기존 데이터 정리",
   "migrations.20261229_cleanup_legacy_data.description": "백업 후 App, Pro 및 모든 쓰기 프로세스를 업그레이드하고 다시 시작하세요. 이전 쓰기가 끝나면 버전 업그레이드에서 마이그레이션을 실행하세요. 시스템 설정, 요금제 및 팀 구독의 파일 크기(MB)와 업로드당 파일 수를 반올림합니다. 시스템 최솟값은 1이고 요금제와 구독에서 0은 상위 한도를 상속합니다.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "파일 업로드 제한 설정 처리",
-  "migrations.20261229_cleanup_legacy_data.result": "기록 {{scanned}}건을 확인하고 {{updated}}건을 업데이트했습니다."
+  "migrations.20261229_cleanup_legacy_data.result": "기록 {{scanned}}건을 확인하고 {{updated}}건을 업데이트했습니다.",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "기존 외부 샌드박스를 격리된 네임스페이스로 마이그레이션",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "수동 실행 전에 모든 App, Pro 및 Worker 노드가 새 버전으로 업그레이드 및 재시작되었고 구버전 쓰기가 종료되었는지 확인하세요(외부 쓰기를 일시 중지한 뒤 실행하는 것을 권장합니다). 내부 24자리 hex 멤버 샌드박스는 건드리지 않고 안정 커서로 기존 외부 App 샌드박스를 스캔합니다. 기존 인스턴스를 먼저 안전하게 아카이브하며, 업그레이드 창에서 동일 격리 식별자의 충돌 신규 샌드박스가 생성된 경우 신규 인스턴스를 완전히 삭제하고 기존 S3 아카이브를 유지한 채 제자리에서 마이그레이션합니다(충돌 신규 인스턴스의 고유 파일은 보존되지 않습니다). 판별 불가 레코드는 안전하게 건너뛰며 멱등적으로 재실행할 수 있습니다.",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "기존 외부 샌드박스 네임스페이스 마이그레이션",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "기존 외부 샌드박스 {{scannedCount}}건을 스캔했습니다: 격리 네임스페이스로 {{migratedCount}}건 마이그레이션, 판별 불가 또는 삭제 중 레코드 {{skippedCount}}건 안전하게 건너뜀."
 }

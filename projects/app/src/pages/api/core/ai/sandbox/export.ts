@@ -5,50 +5,72 @@ import {
   nativeDownloadOptions
 } from '@fastgpt/service/common/http/exportTicket';
 import { exportPaths } from '@fastgpt/global/openapi/download';
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { NextApiResponse } from 'next';
 import { posix } from 'node:path';
 import { finished } from 'node:stream/promises';
 
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { getAuthorizedSandboxClient } from '@/service/core/sandbox/runtime';
-import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { authSandboxRuntimeSession } from '@/service/core/sandbox/access';
+import {
+  getSandboxClient,
+  type SandboxClient
+} from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import { ZipArchive, type Archiver } from 'archiver';
-import { SandboxDownloadBodySchema } from '@fastgpt/global/openapi/core/ai/sandbox/api';
+import {
+  SandboxDownloadBodySchema,
+  SandboxRequestPathSchema,
+  type SandboxDownloadRuntimeBody
+} from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   addDirectoryToArchive,
+  assertAuthorizedSandboxRequestPath,
   resolveSandboxDownloadTarget
 } from '@fastgpt/service/core/ai/sandbox/application/file';
-
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-
 import { ExportChatTargetSchema } from '@/service/core/chat/export';
-import type { SandboxDownloadRuntimeBody } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
-const schema = ExportChatTargetSchema.extend({ path: z.string() });
+const schema = ExportChatTargetSchema.extend({ path: SandboxRequestPathSchema });
 const ticket = createExportTicket({ path: exportPaths.sandbox, schema });
 async function authorize(
   req: ApiRequestProps,
   body: SandboxDownloadRuntimeBody | z.output<typeof schema>
 ) {
-  const { session, sandbox } = await getAuthorizedSandboxClient({
+  const session = await authSandboxRuntimeSession({
     ...body,
     req,
     per: ReadPermissionVal,
     exportDirectory: true
   });
+  assertAuthorizedSandboxRequestPath({
+    sourceType: session.sourceType,
+    chatId: body.chatId,
+    path: body.path
+  });
+  const sandbox = await getSandboxClient(
+    buildSandboxClientQueryFromChatSource({
+      sourceType: session.sourceType,
+      sourceId: session.sourceId,
+      userId: session.uid,
+      chatId: body.chatId
+    })
+  );
   const { isDirectory, providerPath } = await resolveSandboxDownloadTarget(sandbox, body.path);
   if (isDirectory === undefined) throw new ApiHttpError(404, 'common:data_not_found');
   if (!isDirectory) throw new ApiHttpError(400, 'common:api_error.validation_error');
-  const share =
-    'outLinkAuthData' in body && body.outLinkAuthData
-      ? { shareId: body.outLinkAuthData.shareId, uid: session.uid }
-      : 'verifiedShare' in body
-        ? body.verifiedShare
-        : undefined;
+  const outLink = 'outLinkAuthData' in body ? body.outLinkAuthData : undefined;
+  let share: { shareId: string; uid: string } | undefined;
+  if (outLink?.shareId && outLink.outLinkUid) {
+    if (!session.shareUid) throw AppErrEnum.unAuthApp;
+    share = { shareId: outLink.shareId, uid: session.shareUid };
+  } else if ('verifiedShare' in body) {
+    share = body.verifiedShare;
+  }
   const scope = [
     session.teamId,
     session.tmbId ?? session.uid,

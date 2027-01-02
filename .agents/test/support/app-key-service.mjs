@@ -12,9 +12,11 @@ const env = JSON.parse(await readFile(input.environmentFile, 'utf8'));
 Object.assign(process.env, env);
 const appConfig = fileURLToPath(new URL('../../../projects/app/tsconfig.json', import.meta.url));
 let temporaryConfig;
-const sandboxOperation = ['cleanup-owned-sandbox-app', 'verify-sandbox-cleanup'].includes(
-  input.operation
-);
+const sandboxOperation = [
+  'cleanup-owned-sandbox-app',
+  'verify-sandbox-cleanup',
+  'seed-app-key-sandbox-file'
+].includes(input.operation);
 if (input.operation === 'lifecycle' || sandboxOperation) {
   // 服务子进程复用 app 的实际 SDK 路径；生命周期操作另将 @/ 切换到 Pro。
   const config = JSON.parse(await readFile(appConfig, 'utf8'));
@@ -189,6 +191,46 @@ try {
       remaining: instances.length,
       remoteResourcesChecked: input.resources.length
     };
+  } else if (input.operation === 'seed-app-key-sandbox-file') {
+    // 单应用 Key 对沙盒仅只读且与个人 Key 主体隔离；夹具经当前服务路径写入 app-apikey: 隔离沙盒。
+    const { Readable } = await import('node:stream');
+    load('packages/service/common/s3/index.ts').initS3Buckets();
+    const { injectRepo } = load('packages/dal/db/container.ts');
+    const { AppRepoToken } = load('packages/dal/db/repos/app/repo.ts');
+    const { resolveAppApiKeySandboxUserId } = load('packages/service/core/ai/sandbox/utils/id.ts');
+    const { prepareSandboxFileParentDirectories } = load(
+      'packages/service/core/ai/sandbox/application/file.ts'
+    );
+    const { getSandboxClient } = load(
+      'packages/service/core/ai/sandbox/application/runtime/client.ts'
+    );
+    const { buildSandboxClientQueryFromChatSource } = load(
+      'packages/service/core/ai/sandbox/interface/runtime.ts'
+    );
+    const app = await injectRepo(AppRepoToken).findById({ id: input.appId });
+    assert.ok(app && app.teamId === input.teamId && /^FG-TEST-/.test(app.name ?? ''));
+    const userId = resolveAppApiKeySandboxUserId({
+      appId: input.appId,
+      customUid: input.customUid
+    });
+    const sandbox = await getSandboxClient(
+      buildSandboxClientQueryFromChatSource({
+        sourceType: 'app',
+        sourceId: input.appId,
+        userId,
+        chatId: input.chatId
+      })
+    );
+    try {
+      const providerPath = sandbox.resolveRuntimePath(input.path, { allowAbsolutePath: false });
+      await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]);
+      const data = Readable.toWeb(Readable.from([Buffer.from(input.contentBase64, 'base64')]));
+      const [writeResult] = await sandbox.opensandbox.writeFiles([{ path: providerPath, data }]);
+      assert.ok(writeResult && !writeResult.error, writeResult?.error?.message ?? 'write failed');
+      result = { userId, path: input.path, bytesWritten: writeResult.bytesWritten };
+    } finally {
+      await sandbox.close().catch(() => {});
+    }
   } else if (input.operation === 'lifecycle') {
     const { runLifecycleOperation } = await import('./app-key-lifecycle-service.mjs');
     result = await runLifecycleOperation({ input, load, mongo, db });

@@ -1,4 +1,9 @@
-import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
+import {
+  assertApiKeyAppChatOwnership,
+  assertTestChatWriteAccess,
+  authChatTargetCrud,
+  isTestChatRecord
+} from '@fastgpt/service/core/chat/auth';
 import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import type { ChatAuthProxy, OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
@@ -21,12 +26,16 @@ export type AuthSandboxSessionParams = {
   per?: number;
   exportDirectory?: boolean;
   verifiedShare?: { shareId: string; uid: string };
+  /** 仅 `checkExist` 等创建前探活接口传 true；App 沙盒操作接口默认要求父会话已存在。 */
+  allowMissingChat?: boolean;
 };
 
 export type SandboxSessionAuthResult = {
   uid?: string;
   tmbId?: string;
   shareId?: string;
+  /** 仅 `exportDirectory` 外链分支返回已校验原始外链 `uid`，严禁与隔离后的 `sandboxUserId` (`uid`) 混用。 */
+  shareUid?: string;
   teamId: string;
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
@@ -48,15 +57,18 @@ export async function authSandboxSession({
   outLinkAuthData,
   exportDirectory,
   verifiedShare,
-  per = ReadPermissionVal
+  per = ReadPermissionVal,
+  allowMissingChat
 }: AuthSandboxSessionParams): Promise<SandboxSessionAuthResult> {
   if (sourceType === ChatSourceTypeEnum.skillEdit && chatId !== EDIT_DEBUG_SANDBOX_CHAT_ID) {
     throw new Error('Skill edit sandbox only supports edit-debug chat');
   }
 
+  // App 沙盒接口默认要求父会话已存在（仅 checkExist 显式传 true）；skillEdit 固定使用 edit-debug 虚拟会话。
   const authResult = await authChatTargetCrud(
     {
-      allowMissingChat: true,
+      allowMissingChat: allowMissingChat ?? sourceType !== ChatSourceTypeEnum.app,
+      resolveSandboxUserId: true,
       req,
       authToken: true,
       authApiKey: true,
@@ -70,21 +82,52 @@ export async function authSandboxSession({
     },
     ...(exportDirectory ? [{ verifiedShare }] : [])
   );
-  if (exportDirectory && authResult.authType === AuthUserTypeEnum.outLink && !authResult.chat)
+  const isOutLink = authResult.authType === AuthUserTypeEnum.outLink;
+  // authChatTargetCrud 的外链分支不校验 per；普通 App 非读操作与目录导出缺失会话在此拒绝外链。
+  if (
+    isOutLink &&
+    ((exportDirectory && !authResult.chat) ||
+      (sourceType === ChatSourceTypeEnum.app && per !== ReadPermissionVal))
+  )
     throw AppErrEnum.unAuthApp;
 
-  // authChatTargetCrud 的外链分支不校验 per；普通 App 非读操作在此拒绝外链。
-  if (
-    sourceType === ChatSourceTypeEnum.app &&
-    per !== ReadPermissionVal &&
-    authResult.authType === AuthUserTypeEnum.outLink
-  ) {
-    throw AppErrEnum.unAuthApp;
+  if (sourceType === ChatSourceTypeEnum.app && authResult.chat) {
+    // 未发布调试会话（chatTest）无论读写均仅限直连登录态且具备应用写权限的成员，与 chatTest/resume/completions 对齐。
+    assertTestChatWriteAccess({
+      isTestChat: isTestChatRecord(authResult.chat),
+      authType: authResult.authType,
+      isProxy: authResult.isProxy,
+      canWrite: authResult.canWrite
+    });
+    if (!isOutLink) {
+      const isReadOnlyLogAuditor =
+        per === ReadPermissionVal &&
+        authResult.authType === AuthUserTypeEnum.token &&
+        !authResult.isProxy &&
+        Boolean(authResult.hasReadChatLogPer);
+      assertApiKeyAppChatOwnership({
+        chat: authResult.chat,
+        appId: authResult.sourceId,
+        authType: authResult.authType,
+        apiKeyType: authResult.apiKeyType,
+        tmbId: authResult.tmbId,
+        customUid,
+        isRoot: authResult.isRoot,
+        isProxy: authResult.isProxy,
+        enforceMemberCallers: !isReadOnlyLogAuditor
+      });
+    }
   }
 
   return {
-    ...(exportDirectory ? { tmbId: authResult.tmbId, shareId: authResult.publishSource?.id } : {}),
-    uid: authResult.uid,
+    ...(exportDirectory
+      ? {
+          tmbId: authResult.tmbId,
+          shareId: authResult.publishSource?.id,
+          ...(isOutLink ? { shareUid: authResult.uid } : {})
+        }
+      : {}),
+    uid: authResult.sandboxUserId,
     teamId: authResult.teamId,
     sourceType: authResult.sourceType,
     sourceId: authResult.sourceId,

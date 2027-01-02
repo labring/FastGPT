@@ -107,5 +107,9 @@
   "migrations.20261229_cleanup_legacy_data.name": "Clean up invalid legacy data",
   "migrations.20261229_cleanup_legacy_data.description": "Back up the database, upgrade and restart all App, Pro and other writers, then wait for previous writes to finish. Run the migration under Version Upgrade. Round file size (MB) and file count per upload in system settings, plans and team subscriptions. The system minimum is 1. Plans and subscriptions inherit limits at 0.",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "Update file upload limits",
-  "migrations.20261229_cleanup_legacy_data.result": "Checked {{scanned}} records and updated {{updated}}."
+  "migrations.20261229_cleanup_legacy_data.result": "Checked {{scanned}} records and updated {{updated}}.",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "Migrate legacy external sandboxes to isolated namespaces",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "Confirm that all App, Pro, and Worker nodes have been upgraded, restarted, and old writes have stopped (pausing external writes is recommended) before running manually. Scans legacy external App sandboxes via a stable cursor without touching internal 24-hex member sandboxes. Legacy instances are safely archived first; if a newly created sandbox already exists at the target isolated identity during the upgrade window, it is deleted completely before migrating the legacy sandbox in place (unique files created in the conflicting new instance will not be retained) while keeping the legacy S3 archive. Unresolvable records are safely skipped, and re-running is idempotent.",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "Migrate legacy external sandbox namespaces",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "Scanned {{scannedCount}} legacy external sandboxes: migrated {{migratedCount}} to isolated namespaces, and safely skipped {{skippedCount}} unresolvable or deleting records."
 }

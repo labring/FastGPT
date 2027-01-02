@@ -413,12 +413,13 @@ describe('affected test planner', () => {
     );
 
     // 6. 隐式依赖规则：修改 i18n JSON 命中 web i18n 测试、静态 loader 校验及 app issueView 测试；
-    //    默认阈值（450 / 50%）下保持 incremental（避免普通 UI/i18n 改动退化为全量），
-    //    并在命中数超过单包阈值时自动升级为 full 模式并输出分片参数。
+    //    显式放宽比例上限（maxIncrementalRatio: 1）避免真实仓库测试总数漂移导致假失败，
+    //    默认 50% 比例升级边界由下方固定 20 测试样本精确验证，并在超单包阈值时升级 full 与分片。
     const i18nChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
-      changedFiles: ['packages/web/i18n/zh-CN/app.json']
+      changedFiles: ['packages/web/i18n/zh-CN/app.json'],
+      maxIncrementalRatio: 1
     });
     expect(i18nChange.scopes.web.runChecks).toBe(true);
     expect(
@@ -431,6 +432,26 @@ describe('affected test planner', () => {
     const i18nIncrementalOutputs = formatActionOutputs(i18nChange);
     expect(i18nIncrementalOutputs.run_light).toBe('true');
     expect(i18nIncrementalOutputs.light_needs_plan).toBe('true');
+
+    // 固定 20 测试样本验证默认 50% 扇出比例阈值（10/20 保持 incremental、11/20 升级 full）。
+    const ratioTests = Array.from({ length: 20 }, (_, i) => `packages/global/test/t${i}.test.ts`);
+    const ratioSrc = 'packages/global/common/ratioSample.ts';
+    const ratioFiles = [ratioSrc, ...ratioTests];
+    const ratioPlan = (hits: number) =>
+      computeAffectedTestPlan({
+        repoRoot: REPO_ROOT,
+        scopes: ['global'],
+        changedFiles: [ratioSrc],
+        repoIndex: {
+          indexedFiles: ratioFiles,
+          existingFileSet: new Set(ratioFiles),
+          reverseGraph: new Map([[ratioSrc, new Set(ratioTests.slice(0, hits))]]),
+          setupDepsByScope: new Map()
+        }
+      }).scopes.global;
+    expect(ratioPlan(10)).toMatchObject({ mode: 'incremental' });
+    expect(ratioPlan(10).selectedTests).toHaveLength(10);
+    expect(ratioPlan(11)).toMatchObject({ mode: 'full', reason: expect.stringContaining('fanout-threshold') });
 
     // 固定边界样本，避免测试总数或 i18n 依赖图变化影响分片断言。
     for (const [count, shards] of [

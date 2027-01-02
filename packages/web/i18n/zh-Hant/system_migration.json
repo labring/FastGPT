@@ -107,5 +107,9 @@
   "migrations.20261229_cleanup_legacy_data.name": "舊髒資料清理",
   "migrations.20261229_cleanup_legacy_data.description": "備份後，確認所有 App、Pro 和其他寫入程序已升級重啟，舊寫入全部結束，再到「版本升級」點選「執行遷移」。系統設定、標準方案和團隊訂閱的單一檔案大小（MB）與每次上傳數量四捨五入。系統最低為 1，方案和訂閱的 0 表示繼承。",
   "migrations.20261229_cleanup_legacy_data.uploadLimits": "檔案上傳限制設定處理",
-  "migrations.20261229_cleanup_legacy_data.result": "已檢查 {{scanned}} 筆記錄，更新 {{updated}} 筆。"
+  "migrations.20261229_cleanup_legacy_data.result": "已檢查 {{scanned}} 筆記錄，更新 {{updated}} 筆。",
+  "migrations.20261225_isolate_external_sandbox_principals.name": "遷移存量站外沙盒至隔離命名空間",
+  "migrations.20261225_isolate_external_sandbox_principals.description": "請先確認所有 App、Pro 及 Worker 節點已升級至新版並重啟、舊版本寫入已退出，建議暫停外部寫入後再手動執行。任務按穩定游標掃描存量站外 App 沙盒（不修改站內成員 24 位 ID 沙盒），先確保舊沙盒安全歸檔；若目標隔離命名空間已有遷移視窗期新建的同身分沙盒，會先完整刪除新實例再遷入舊沙盒（衝突新實例中的獨有檔案不會保留），同時保留舊沙盒既有 S3 歸檔；無法唯一反推來源的記錄保守略過，可安全重複執行。",
+  "migrations.20261225_isolate_external_sandbox_principals.migrate": "遷移存量站外沙盒命名空間",
+  "migrations.20261225_isolate_external_sandbox_principals.result": "已掃描 {{scannedCount}} 個存量站外沙盒：遷移 {{migratedCount}} 個至隔離命名空間，保守略過無法解析或刪除中記錄 {{skippedCount}} 個。"
 }

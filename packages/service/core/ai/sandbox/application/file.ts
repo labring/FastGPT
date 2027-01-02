@@ -4,7 +4,11 @@
  * 只操作调用方传入的 sandbox/client，不创建、恢复或清理 sandbox 实例。
  */
 import { MAX_ARCHIVE_DEPTH } from '../constants';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { shellQuote } from '@fastgpt/global/common/string/utils';
+import { ApiHttpError } from '../../../../common/http/apiError';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
+import { getSandboxStaticRuntimePaths } from '../infrastructure/opensandbox/runtimeProfile';
 import { posix } from 'node:path';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -19,6 +23,7 @@ import {
   assertDockerSandboxWorkspaceWritable,
   rethrowSandboxDiskQuotaExceededError
 } from './quota';
+import { getSandboxRuntimePaths, resolveSandboxRuntimePath, trimSandboxPathRight } from '../utils';
 
 export type SandboxUrlFile = {
   path: string;
@@ -131,10 +136,75 @@ export async function writeUrlFilesToSandbox({
   }
 }
 
+const SANDBOX_PATH_CHECK_TIMEOUT_MS = 5_000;
+
+/** 唤醒容器前的前置静态路径校验：拦截 `..`、反斜杠、控制字符（含 `\0`）及 App 沙盒绝对路径，统一 HTTP 400 拒绝。 */
+export function assertAuthorizedSandboxRequestPath({
+  sourceType,
+  chatId,
+  path
+}: {
+  sourceType: ChatSourceTypeEnum;
+  chatId: string;
+  path: string;
+}): string {
+  if (path.includes('\\') || /[\u0000-\u001F\u007F]/.test(path)) {
+    throw new ApiHttpError(400, 'Invalid sandbox path');
+  }
+  try {
+    const runtimePaths = getSandboxRuntimePaths({
+      sourceType,
+      workDirectory: getSandboxStaticRuntimePaths().workDirectory,
+      chatId
+    });
+    return resolveSandboxRuntimePath({
+      path,
+      runtimePaths,
+      options: {
+        allowAbsolutePath: sourceType !== ChatSourceTypeEnum.app,
+        allowOutsideWorkspace: false
+      }
+    });
+  } catch (error) {
+    throw new ApiHttpError(400, error instanceof Error ? error.message : 'Invalid sandbox path');
+  }
+}
+
+/** 轻量 `realpath` 防逃出 `workspaceRoot` 校验（download / export / getHtmlPreviewLink 入口调用）。 */
+export async function assertSandboxPathWithinWorkspaceRealpath({
+  sandbox,
+  providerPath
+}: {
+  sandbox: SandboxClient;
+  providerPath: string;
+}): Promise<string> {
+  const workspaceRoot = trimSandboxPathRight(sandbox.getRuntimePaths().workspaceRoot);
+  const script = [
+    `root=$(realpath -m -- ${shellQuote(workspaceRoot)}) || exit 1`,
+    `target=$(realpath -m -- ${shellQuote(providerPath)}) || exit 1`,
+    '[ -n "$root" ] && [ -n "$target" ] || exit 1',
+    'case "$target" in "$root"|"$root"/*) printf "%s" "$target" ;; *) exit 1 ;; esac'
+  ].join('\n');
+  const result = await sandbox.opensandbox.execute(script, {
+    timeoutMs: SANDBOX_PATH_CHECK_TIMEOUT_MS,
+    idempotent: true
+  });
+  const resolved = trimSandboxPathRight(result.stdout.replace(/\r?\n$/, ''));
+  if (
+    result.exitCode !== 0 ||
+    !resolved ||
+    (resolved !== workspaceRoot && !resolved.startsWith(`${workspaceRoot}/`))
+  ) {
+    throw new ApiHttpError(400, 'Sandbox path is outside workspace');
+  }
+  return resolved;
+}
+
 /**
  * 解析沙盒下载目标路径并查询其类型与体积。
  *
- * 路径规范化与 provider 一致。缺少元数据时保留未知类型，不能凭末尾斜杠签发目录票据。
+ * 路径规范化与 provider 一致并校验 `realpath` 未逃出 `workspaceRoot`；
+ * 缺少元数据时保留未知类型，不能凭末尾斜杠签发目录票据。
  */
 export async function resolveSandboxDownloadTarget(
   sandbox: SandboxClient,
@@ -144,14 +214,16 @@ export async function resolveSandboxDownloadTarget(
   isDirectory: boolean | undefined;
   size?: number;
 }> {
+  const allowAbsolutePath = sandbox.getContext().sourceType !== ChatSourceTypeEnum.app;
   const resolved = sandbox.resolveRuntimePath(path, {
-    allowAbsolutePath: true,
+    allowAbsolutePath,
     allowOutsideWorkspace: false
   });
-  const providerPath = posix.resolve(resolved);
-  const fileInfoMap = await sandbox.runWithRecovery(() =>
-    sandbox.opensandbox.getFileInfo([providerPath])
-  );
+  let providerPath = posix.resolve(resolved);
+  const fileInfoMap = await sandbox.runWithRecovery(async () => {
+    providerPath = await assertSandboxPathWithinWorkspaceRealpath({ sandbox, providerPath });
+    return sandbox.opensandbox.getFileInfo([providerPath]);
+  });
   const fileInfo = fileInfoMap.get(providerPath);
   return {
     providerPath,
@@ -163,8 +235,9 @@ export async function resolveSandboxDownloadTarget(
 /**
  * 递归把目录加入 ZIP 归档。
  *
- * 目录深度超过 MAX_ARCHIVE_DEPTH 时停止递归，避免异常目录结构导致打包失控；
- * 通过流式读取加入归档，文件读取错误会在归档流消费时向上抛出。
+ * 仅处理 OpenSandbox `listDirectory` 原生返回的常规目录与常规文件（`isDirectory` / `isFile`），
+ * 自动跳过 `symlink` 与 `other` 特殊文件（零额外容器进程）；
+ * 目录深度超过 MAX_ARCHIVE_DEPTH 时停止递归，文件读取错误会在归档流消费时向上抛出。
  */
 export async function addDirectoryToArchive({
   sandbox,
@@ -206,7 +279,7 @@ export async function addDirectoryToArchive({
         signal,
         depth: depth + 1
       });
-    } else {
+    } else if (entry.isFile) {
       const providerFilePath = sandbox.resolveRuntimePath(entry.path, {
         allowAbsolutePath: true,
         allowOutsideWorkspace: false
