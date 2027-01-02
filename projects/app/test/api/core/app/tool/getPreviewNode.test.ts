@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
+import { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { processError } from '@fastgpt/service/common/response';
 
 const mocks = vi.hoisted(() => ({
   getClientToolPreviewNode: vi.fn(),
@@ -114,6 +116,30 @@ describe('get preview node handler', () => {
     );
     expect(res.data).toMatchObject({
       pluginId: `mcp-${parentId}/get-weather`
+    });
+  });
+
+  it('returns HTTP 404 pluginUnExist via processError when a commercial system tool does not exist', async () => {
+    mocks.getClientToolPreviewNode.mockRejectedValueOnce(PluginErrEnum.unExist);
+
+    const res = await Call(handler, {
+      query: {
+        appId: 'commercial-missing-plugin',
+        versionId: '',
+        lang: 'en'
+      }
+    });
+
+    expect(res.error).toBe(PluginErrEnum.unExist);
+    expect(
+      processError({
+        error: res.error,
+        url: '/api/core/app/tool/getPreviewNode?appId=commercial-missing-plugin&versionId=&lang=en'
+      })
+    ).toMatchObject({
+      code: 508000,
+      statusText: PluginErrEnum.unExist,
+      httpStatus: 404
     });
   });
 });

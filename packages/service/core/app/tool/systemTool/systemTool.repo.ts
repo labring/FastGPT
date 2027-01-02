@@ -31,6 +31,7 @@ import {
   type ToolDetailType as SDKToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
+import { isPluginNotFoundError } from '../../../../thirdProvider/fastgptPlugin/error';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
@@ -233,6 +234,10 @@ const assertSystemToolRunnable = ({
     return Promise.reject(PluginErrEnum.unExist);
   }
 };
+
+/** 仅将插件服务明确返回的插件不存在错误收敛为业务 404，其余故障原样向上抛出。 */
+const rejectPluginNotFoundError = (error: unknown): Promise<never> =>
+  Promise.reject(isPluginNotFoundError(error) ? PluginErrEnum.unExist : error);
 
 const getParentSystemToolConfig = async ({
   pluginId,
@@ -466,7 +471,7 @@ export class SystemToolRepo {
             source: pluginSource,
             ...(fallbackLatestVersion ? { fallbackLatestVersion: true } : {})
           })
-    );
+    ).catch(rejectPluginNotFoundError);
 
     const getToolParent = tool.isToolset && !getChildToolDetail;
 
@@ -824,12 +829,14 @@ export class SystemToolRepo {
     await assertSystemToolRunnable({ tool: parentDbTool, source: pluginSource });
 
     if (isIsolatedSource || !dbTool?.customConfig?.associatedPluginId) {
-      const tool = await pluginClient.getTool({
-        pluginId: parentPluginId,
-        version,
-        source: pluginSource,
-        fallbackLatestVersion: true
-      });
+      const tool = await pluginClient
+        .getTool({
+          pluginId: parentPluginId,
+          version,
+          source: pluginSource,
+          fallbackLatestVersion: true
+        })
+        .catch(rejectPluginNotFoundError);
 
       return {
         id: pluginId,
