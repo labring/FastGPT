@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
-import { createVitestStorageMock } from '@fastgpt-sdk/storage';
+import { createVitestStorageMock, S3_DOWNLOAD_URL_BATCH_MAX_SIZE } from '@fastgpt-sdk/storage';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { clearTestDalMongoModels, getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
@@ -36,12 +36,14 @@ const [
   { S3TtlRepoToken },
   { s3FileDeleteMQService },
   { s3UploadSessionStore },
+  { s3DownloadAliasService },
   { S3BaseBucket }
 ] = await Promise.all([
   import('@fastgpt/dal/db/container'),
   import('@fastgpt/dal/db/repos/s3Ttl/repo'),
   import('@fastgpt/dal/redis/bullmq'),
   import('@fastgpt/service/common/s3/accessLink/uploadSession/store'),
+  import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
   vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
     '@fastgpt/service/common/s3/buckets/base'
   )
@@ -1334,5 +1336,46 @@ describe('S3BaseBucket historical key compatibility', () => {
     expect(
       await findTtlDocs({ bucketName: storage.bucketName, minioKey: permanentKey })
     ).toHaveLength(0);
+  });
+
+  it('batches createExternalUrls into one alias lookup and chunks above S3_DOWNLOAD_URL_BATCH_MAX_SIZE', async () => {
+    const { bucket } = createBucket();
+    const findSpy = vi.spyOn(s3DownloadAliasService, 'findByAliasKeysWithServerTime');
+
+    try {
+      expect(await bucket.createExternalUrls([])).toEqual([]);
+      expect(findSpy).not.toHaveBeenCalled();
+
+      const eightItems = Array.from({ length: 8 }, (_, index) => ({
+        key: `chat/app/a1/u1/c1/batch-${index}.pdf`,
+        filename: `doc-${index}.pdf`,
+        expiredHours: 1
+      }));
+      const eightResults = await bucket.createExternalUrls(eightItems);
+      expect(eightResults).toHaveLength(8);
+      expect(eightResults.map((item) => item.key)).toEqual(eightItems.map((item) => item.key));
+      expect(eightResults.every((item) => item.bucket === bucket.bucketName && item.url)).toBe(
+        true
+      );
+      expect(findSpy).toHaveBeenCalledTimes(1);
+      expect(findSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(8);
+
+      findSpy.mockClear();
+      const oversizedCount = S3_DOWNLOAD_URL_BATCH_MAX_SIZE + 1;
+      const oversizedItems = Array.from({ length: oversizedCount }, (_, index) => ({
+        key: `chat/app/a1/u1/c1/chunk-${index}.txt`,
+        expiredHours: 1
+      }));
+      const oversizedResults = await bucket.createExternalUrls(oversizedItems);
+      expect(oversizedResults).toHaveLength(oversizedCount);
+      expect(oversizedResults.map((item) => item.key)).toEqual(
+        oversizedItems.map((item) => item.key)
+      );
+      expect(findSpy).toHaveBeenCalledTimes(2);
+      expect(findSpy.mock.calls[0]?.[0].aliasKeys).toHaveLength(S3_DOWNLOAD_URL_BATCH_MAX_SIZE);
+      expect(findSpy.mock.calls[1]?.[0].aliasKeys).toHaveLength(1);
+    } finally {
+      findSpy.mockRestore();
+    }
   });
 });

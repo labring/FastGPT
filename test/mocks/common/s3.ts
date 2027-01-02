@@ -203,6 +203,16 @@ const createMockBucketClass = (defaultName: string) => {
       });
       return url;
     }
+    async createExternalUrls(paramsList: any[]) {
+      return Promise.all(
+        paramsList.map(async (params) => {
+          const res = await this.createExternalUrl(params);
+          return typeof res === 'string'
+            ? { bucket: this.bucketName, key: params.key, url: res }
+            : res;
+        })
+      );
+    }
     async createGetPresignedUrl(params: any) {
       const { url } = await this.client.generatePresignedGetUrl({
         key: params.key,

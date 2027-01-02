@@ -149,9 +149,13 @@ type PrepareWorkflowFileContextParams = {
   authorizedManifest?: readonly AuthorizedFileManifestItem[];
 };
 
+export type WorkflowFilePreviewUrlGetter = ((key: string) => Promise<string>) & {
+  preload?: (items: readonly { key: string }[]) => Promise<void>;
+};
+
 export type PreparedWorkflowFileContext = {
   fileContext: WorkflowFileContext;
-  getPreviewUrl: (key: string) => Promise<string>;
+  getPreviewUrl: WorkflowFilePreviewUrlGetter;
   query: UserChatItemValueItemType[];
   histories: ChatItemMiniType[];
 };
@@ -511,7 +515,7 @@ export const fromAuthorizedManifest = ({
   getPreviewUrl?: S3ChatFilePreviewUrlGetter;
 }): {
   fileContext: WorkflowFileContext;
-  getPreviewUrl: (key: string) => Promise<string>;
+  getPreviewUrl: WorkflowFilePreviewUrlGetter;
 } => {
   const registry = createWorkflowFileRegistry();
   const { resolve } = registry.context;
@@ -543,7 +547,7 @@ export const fromAuthorizedManifest = ({
     }
   };
 
-  const getPreviewUrl = async (key: string) => {
+  const getPreviewUrl: WorkflowFilePreviewUrlGetter = async (key: string) => {
     assertAuthorizedKey(key);
 
     const cached = previewUrlCache.get(key);
@@ -558,6 +562,27 @@ export const fromAuthorizedManifest = ({
     previewUrlCache.set(key, previewUrlPromise);
     return previewUrlPromise;
   };
+  if (getPreviewUrlInput.preload) {
+    getPreviewUrl.preload = async (items) => {
+      // 严禁把未授权 key 透传给底层存储预热，避免跨会话 S3 HEAD 探测或越权写入下载别名；
+      // 统一按不带 filename 的 `{ key }` 预热，确保与 `getPreviewUrlInput(key)` 的缓存键严格对齐。
+      const authorizedKeys = Array.from(
+        new Set(
+          items
+            .map((item) => item.key)
+            .filter(
+              (key) =>
+                Boolean(key) &&
+                !previewUrlCache.has(key) &&
+                isAuthorizedChatFileS3Key({ key, ...scope })
+            )
+        )
+      );
+      if (authorizedKeys.length === 0) return;
+
+      await getPreviewUrlInput.preload!(authorizedKeys.map((key) => ({ key })));
+    };
+  }
 
   const registerInputFile: WorkflowFileRegister = async ({ file, source }) => {
     const originalUrl = 'url' in file && typeof file.url === 'string' ? file.url : undefined;
@@ -851,8 +876,20 @@ export const prepareWorkflowFileContext = async ({
     };
   };
 
+  const filteredQuery = filterWorkflowQueryFiles({ query, maxFileAmount });
+  const queryFileKeys = filteredQuery.flatMap((item) =>
+    item.file && typeof item.file.key === 'string' && item.file.key ? [item.file.key] : []
+  );
+  // 仅当 query 内全部私有 key 均已授权时才批量预热；存在越权 key 时由下方 register 立即拒绝，不产生多余 S3/DB IO。
+  if (
+    queryFileKeys.length > 0 &&
+    queryFileKeys.every((key) => isAuthorizedChatFileS3Key({ key, ...scope }))
+  ) {
+    await getPreviewUrl.preload?.(queryFileKeys.map((key) => ({ key })));
+  }
+
   const preparedQuery: UserChatItemValueItemType[] = await Promise.all(
-    filterWorkflowQueryFiles({ query, maxFileAmount }).map(async (item) => {
+    filteredQuery.map(async (item) => {
       if (!item.file) return { ...item };
 
       const file = await prepareFile(item.file, 'query');
@@ -860,30 +897,56 @@ export const prepareWorkflowFileContext = async ({
       return { ...item, file };
     })
   );
-  const preparedHistories: ChatItemMiniType[] = await Promise.all(
-    histories.map(async (history): Promise<ChatItemMiniType> => {
-      if (history.obj === ChatRoleEnum.AI) {
-        return narrowHistoricalAIItem(history);
+
+  // 先同步完成历史消息的额度筛选并收集待签发 key，再一次性批量预签发，最后并行登记。
+  const historyPlans = histories.map((history) => {
+    if (history.obj === ChatRoleEnum.AI) {
+      return { kind: 'ai' as const, history };
+    }
+    if (history.obj !== ChatRoleEnum.Human) {
+      return { kind: 'other' as const, history };
+    }
+    // 历史按文件身份去重后计额度，避免重复 key 或 URL 别名挤掉其它文件；保留文本原始顺序。
+    const selectedFiles = selectFileInputs({
+      files: history.value.flatMap((item, index) =>
+        item.file ? [{ file: item.file, index }] : []
+      ),
+      maxFiles: maxFileAmount,
+      getIdentity: ({ file }) => {
+        if (file.key) return `chat:${file.key}`;
+        const fileUrl = typeof file.url === 'string' ? file.url : '';
+        return fileContext.getIdentity(fileUrl) ?? getFileUrlIdentity(fileUrl);
       }
-      if (history.obj !== ChatRoleEnum.Human) return { ...history };
-      // 历史按文件身份去重后计额度，避免重复 key 或 URL 别名挤掉其它文件；保留文本原始顺序。
-      const selectedFiles = selectFileInputs({
-        files: history.value.flatMap((item, index) =>
-          item.file ? [{ file: item.file, index }] : []
-        ),
-        maxFiles: maxFileAmount,
-        getIdentity: ({ file }) => {
-          if (file.key) return `chat:${file.key}`;
-          const fileUrl = typeof file.url === 'string' ? file.url : '';
-          return fileContext.getIdentity(fileUrl) ?? getFileUrlIdentity(fileUrl);
-        }
-      });
-      const selectedFileIndexes = new Set(selectedFiles.map(({ index }) => index));
-      const selectedValues = history.value.filter(
-        (item, index) => !item.file || selectedFileIndexes.has(index)
-      );
+    });
+    const selectedFileIndexes = new Set(selectedFiles.map(({ index }) => index));
+    const selectedValues = history.value.filter(
+      (item, index) => !item.file || selectedFileIndexes.has(index)
+    );
+    return { kind: 'human' as const, history, selectedValues };
+  });
+
+  const historyFileKeys = historyPlans.flatMap((plan) =>
+    plan.kind === 'human'
+      ? plan.selectedValues.flatMap((entry) =>
+          entry.file && typeof entry.file.key === 'string' && entry.file.key ? [entry.file.key] : []
+        )
+      : []
+  );
+  if (historyFileKeys.length > 0) {
+    await getPreviewUrl.preload?.(historyFileKeys.map((key) => ({ key })));
+  }
+
+  const preparedHistories: ChatItemMiniType[] = await Promise.all(
+    historyPlans.map(async (plan): Promise<ChatItemMiniType> => {
+      if (plan.kind === 'ai') {
+        return narrowHistoricalAIItem(plan.history);
+      }
+      if (plan.kind === 'other') {
+        return { ...plan.history };
+      }
+
       const value = await Promise.all(
-        selectedValues.map(async (entry): Promise<UserChatItemValueItemType | undefined> => {
+        plan.selectedValues.map(async (entry): Promise<UserChatItemValueItemType | undefined> => {
           const { text, file, ...restEntry } = entry;
           const narrowedBase: UserChatItemValueItemType = {
             ...restEntry,
@@ -899,7 +962,7 @@ export const prepareWorkflowFileContext = async ({
       );
 
       return {
-        ...history,
+        ...plan.history,
         value: value.filter((item): item is UserChatItemValueItemType => item !== undefined)
       };
     })
