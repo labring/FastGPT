@@ -149,7 +149,8 @@ import {
   reconcileOrphanSandboxVolumes,
   retryStaleStoppingSandboxes,
   stopSandboxResource,
-  stopSandboxResources
+  stopSandboxResources,
+  stopSandboxResourceWithinLease
 } from '@fastgpt/service/core/ai/sandbox/application/resource';
 
 const createResource = (overrides: Record<string, unknown> = {}) =>
@@ -317,6 +318,52 @@ describe('sandbox resource lifecycle', () => {
       })
     );
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
+  });
+
+  it('writes cleanStoppedAt on clean stop and strips stale cleanStoppedAt while preserving consecutiveBackupFailures on regular/degraded stop', async () => {
+    const lease = { signal: new AbortController().signal, assertValid };
+    const [snap, cleanAt] = [new Date('2026-07-01T00:00:00Z'), new Date('2026-07-01T02:00:00Z')];
+    const runStop = async (
+      backupState: Record<string, unknown>,
+      opts?: { cleanStoppedAt?: Date }
+    ) => {
+      const doc = createResource({ storage: { ...createResource().storage, backupState } });
+      const op = (phase: string) => ({
+        id: 'op-stop',
+        type: 'stop',
+        phase,
+        startedAt: snap,
+        heartbeatAt: snap
+      });
+      mocks.claimSandboxOperation.mockResolvedValueOnce({
+        ...doc,
+        status: 'stopping',
+        operation: op('claimed')
+      });
+      mocks.advanceSandboxOperation.mockResolvedValueOnce({
+        ...doc,
+        status: 'stopping',
+        operation: op('providerStopped')
+      });
+      await stopSandboxResourceWithinLease({ current: doc, lease, ...opts });
+      return mocks.completeSandboxOperation.mock.lastCall?.[0];
+    };
+    const expectStop = (backupState: Record<string, unknown>) => ({
+      status: 'stopped',
+      unset: ['instanceId'],
+      set: { storage: expect.objectContaining({ backupState }) }
+    });
+    expect(
+      await runStop(
+        { lastSnapshotAt: snap, consecutiveBackupFailures: 7 },
+        { cleanStoppedAt: cleanAt }
+      )
+    ).toMatchObject(
+      expectStop({ lastSnapshotAt: snap, cleanStoppedAt: cleanAt, consecutiveBackupFailures: 0 })
+    );
+    expect(
+      await runStop({ lastSnapshotAt: snap, cleanStoppedAt: snap, consecutiveBackupFailures: 12 })
+    ).toMatchObject(expectStop({ lastSnapshotAt: snap, consecutiveBackupFailures: 12 }));
   });
 
   it('keeps stopping with an operation error when provider stop fails', async () => {

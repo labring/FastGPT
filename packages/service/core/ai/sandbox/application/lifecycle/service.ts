@@ -42,6 +42,7 @@ import {
 import {
   ARCHIVING_ROLLBACK_RESUME_PHASES,
   assertSandboxLifecycleControllable,
+  buildArchivedCheckpointSet,
   isArchivingOperationRecoverable,
   isSandboxActivationRecoverable,
   isSandboxActivationRollback
@@ -50,7 +51,7 @@ import {
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 /** 在回滚阶段统一创建/释放 OpenSandbox 资源客户端，并提供容器释放核验与删除步骤构造。 */
-async function withRollbackResourceClient<T>({
+export async function withRollbackResourceClient<T>({
   resource,
   lease,
   fn
@@ -234,8 +235,7 @@ export async function recoverSandboxActivationWithinLease(params: {
               type: 'complete',
               status: SandboxInstanceStatusEnum.archived,
               beforeComplete: assertContainerReleased,
-              set: ({ resource: claimed }) =>
-                claimed.storage?.archive ? { storage: { archive: claimed.storage.archive } } : {},
+              set: ({ resource: claimed }) => buildArchivedCheckpointSet(claimed),
               unset: ['instanceId', 'storage.volumes', 'storage.mountPath']
             }
           : {

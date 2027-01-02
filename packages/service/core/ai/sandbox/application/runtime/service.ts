@@ -41,7 +41,7 @@ import {
   recoverSandboxActivationWithinLease
 } from '../lifecycle/service';
 import { runSandboxLifecycleOperation } from '../lifecycle/runner';
-import { assertKnownSandboxSourceType } from '../lifecycle/utils';
+import { assertKnownSandboxSourceType, buildWarmStorageBackupPatch } from '../lifecycle/utils';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from '../lifecycle/error';
 import {
   convergeMissingVolumeToArchivedWithinLease,
@@ -529,20 +529,43 @@ async function prepareSandboxRuntime(params: {
           }
 
           // 4. 首次建盒、温盘存活唤醒或无归档丢盘兜底：仅首次建盒或确认无归档丢盘时调用 ensureSessionVolume 建卷；
-          //    温启动已探测卷存在，直接按 createIfNotExists: false 挂载既有卷，杜绝探测与挂载间丢卷静默建空盘。
+          //    无归档 PVC 404 轮换全新随机 8 位 hex claimName 并先于 buildRuntimeConnection 替换，防切备中心后回切误挂旧 -0 卷；
+          //    温启动已探测卷存在，直接按 createIfNotExists: false 挂载既有卷，并清除旧 cleanStoppedAt 标记。
           const shouldEnsureVolume = alreadyClaimed || pvcLostFallbackEmpty;
-          const opensandbox = buildRuntimeConnection({ resource: current, options, runtimeConfig });
+          const rotatedStorage = pvcLostFallbackEmpty
+            ? buildVolumeConfig(createSessionVolumeClaimName({ sandboxId: current.sandboxId }))
+                .storage
+            : undefined;
+          const bs = current.storage?.backupState;
+          const nextClaimStorage =
+            rotatedStorage ??
+            (current.status === SandboxInstanceStatusEnum.stopped &&
+            (bs?.cleanStoppedAt !== undefined || (bs?.consecutiveBackupFailures ?? 0) > 0)
+              ? buildWarmStorageBackupPatch({ storage: current.storage, mode: 'wakeup' })
+              : undefined);
+          const claimSet =
+            nextClaimStorage || (pvcLostFallbackEmpty && current.versionId)
+              ? {
+                  ...(nextClaimStorage ? { storage: nextClaimStorage } : {}),
+                  ...(pvcLostFallbackEmpty && current.versionId ? { versionId: '' } : {})
+                }
+              : undefined;
+          const opensandbox = buildRuntimeConnection({
+            resource: rotatedStorage ? { ...current, storage: rotatedStorage } : current,
+            options,
+            runtimeConfig
+          });
           try {
             const activated = await runSandboxLifecycleOperation({
               resource: current,
               lease,
-              // stopped 态补齐 matchLastActiveAt CAS 防失租漂移误抢占；无归档丢盘重建空卷时同步原子清空旧版 Skill 部署标记。
+              // stopped 态补齐 matchLastActiveAt CAS 防失租漂移误抢占；无归档丢盘重建空卷时同步轮换 claimName 并清空旧版 Skill 部署标记。
               claim: alreadyClaimed
                 ? { type: 'created' }
                 : {
                     type: 'claim',
                     matchLastActiveAt: current.status === SandboxInstanceStatusEnum.stopped,
-                    ...(pvcLostFallbackEmpty && current.versionId ? { set: { versionId: '' } } : {})
+                    ...(claimSet ? { set: claimSet } : {})
                   },
               definition: {
                 status: SandboxInstanceStatusEnum.provisioning,

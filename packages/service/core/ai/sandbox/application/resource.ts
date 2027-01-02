@@ -62,7 +62,11 @@ import {
   type SandboxLifecycleDefinition,
   type SandboxLifecycleStep
 } from './lifecycle/runner';
-import { assertSandboxLifecycleControllable, canResumeSandboxOperation } from './lifecycle/utils';
+import {
+  assertSandboxLifecycleControllable,
+  buildWarmStorageBackupPatch,
+  canResumeSandboxOperation
+} from './lifecycle/utils';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const ORPHAN_CONTAINER_GRACE_PERIOD_MS = 10 * 60_000;
@@ -148,13 +152,14 @@ export async function stopSandboxResource(
   }
 }
 
-/** 锁内停止当前记录；运行准备可以续跑 stopping，不重复取得 lifecycle lease。 */
+/** 锁内停止当前记录；运行准备可以续跑 stopping，不重复取得 lifecycle lease。传入 `cleanStoppedAt` 时写入干净停机标记。 */
 export async function stopSandboxResourceWithinLease(params: {
   current: SandboxInstanceDTO | null;
   matchLastActiveAt?: Date;
+  cleanStoppedAt?: Date;
   lease: RedisLeaseContext;
 }) {
-  const { current, matchLastActiveAt, lease } = params;
+  const { current, matchLastActiveAt, cleanStoppedAt, lease } = params;
 
   if (
     !current ||
@@ -179,6 +184,10 @@ export async function stopSandboxResourceWithinLease(params: {
     throw new SandboxLifecycleStateError(current.status);
   }
 
+  // 常规停机与护栏降级停机仅剥离过期 cleanStoppedAt，绝不清零 consecutiveBackupFailures（防止降级停机后被存量补备二次死循环重拉）。
+  const shouldStripStaleCleanStop =
+    cleanStoppedAt === undefined && current.storage?.backupState?.cleanStoppedAt !== undefined;
+
   const definition: SandboxLifecycleDefinition = {
     status: SandboxInstanceStatusEnum.stopping,
     steps: [
@@ -202,6 +211,17 @@ export async function stopSandboxResourceWithinLease(params: {
     finish: {
       type: 'complete',
       status: SandboxInstanceStatusEnum.stopped,
+      ...(cleanStoppedAt !== undefined || shouldStripStaleCleanStop
+        ? {
+            set: ({ resource: claimed }) => ({
+              storage: buildWarmStorageBackupPatch({
+                storage: claimed.storage,
+                mode: cleanStoppedAt !== undefined ? 'clean_stop' : 'strip_clean_stop',
+                cleanStoppedAt
+              })
+            })
+          }
+        : {}),
       unset: ['instanceId']
     }
   };

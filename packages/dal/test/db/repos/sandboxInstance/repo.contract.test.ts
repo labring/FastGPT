@@ -1,4 +1,5 @@
 import { sql } from 'kysely';
+import z from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Model } from 'mongoose';
 import {
@@ -47,7 +48,9 @@ import {
 import { SandboxInstanceRepoToken } from '../../../../db/repos/sandboxInstance/repo';
 import {
   SandboxArchiveCandidateReadSchema,
+  SandboxInstanceReadSchema,
   type SandboxArchiveCandidateCursor,
+  type SandboxArchiveInfoType,
   type SandboxInstanceDTO,
   type SandboxInstanceRepository,
   type SandboxOpsStaleErrorPolicy
@@ -802,7 +805,7 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     const staleNullRetry = nextIdentity('null-retry');
     const dirtyLive = nextIdentity('dirty-gc');
 
-    // 显式 operation: null 必须被 findInactiveRunning / countArchiveCandidates / claimOperation / touchRunning 命中
+    // 显式 operation: null 必须被 findArchiveCandidates / countArchiveCandidates / claimOperation / touchRunning 命中
     await insertRawCompatRow({
       provider: SANDBOX_PROVIDER,
       ...runningNullOp,
@@ -919,10 +922,14 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       createdAt: oldTime
     });
 
-    const inactive = await repo.findInactiveRunning({ inactiveBefore: now });
-    expect(inactive.map((doc) => doc.sandboxId)).toEqual([runningNullOp.sandboxId]);
-    expect(inactive[0]?.limit).toEqual({ cpuCount: undefined, memoryMiB: 2048 });
-    expect(inactive[0]?.operation).toBeUndefined();
+    const inactive = await repo.findArchiveCandidates({
+      statuses: ['running'],
+      inactiveBefore: now
+    });
+    expect(inactive.items.map((doc) => doc.sandboxId)).toEqual([runningNullOp.sandboxId]);
+    const loadedRunning = await repo.findBySandboxId({ sandboxId: runningNullOp.sandboxId });
+    expect(loadedRunning?.limit).toEqual({ cpuCount: undefined, memoryMiB: 2048 });
+    expect(loadedRunning?.operation).toBeUndefined();
 
     expect(
       await repo.countArchiveCandidates({
@@ -1839,14 +1846,6 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     });
     expect(bySource.explain.hasCollscan).toBe(false);
     expect(bySource.explain.usesIndex('sourceType_1_sourceId_1_userId_1')).toBe(true);
-
-    const inactive = await captureAndExplainMongoQuery({
-      model,
-      method: 'find',
-      run: () => repo.findInactiveRunning({ inactiveBefore: now })
-    });
-    expect(inactive.explain.hasCollscan).toBe(false);
-    expect(inactive.explain.usesIndex('status_1_lastActiveAt_1')).toBe(true);
 
     const archiveCand = await captureAndExplainMongoQuery({
       model,
@@ -3245,9 +3244,6 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
             tx: badTx
           })
         ).rejects.toThrow(pattern);
-        await expect(repo.findInactiveRunning({ inactiveBefore: now, tx: badTx })).rejects.toThrow(
-          pattern
-        );
         await expect(
           repo.countArchiveCandidates({ statuses: ['stopped'], tx: badTx })
         ).rejects.toThrow(pattern);
@@ -3292,6 +3288,350 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       await logManaged.dispose();
     }
   });
+
+  it('persists and tolerantly parses storage.backupState across dialects', async () => {
+    const [snap, cleanAt] = [new Date('2026-06-01T00:30:00Z'), new Date('2026-06-01T01:00:00Z')];
+    const bs = { lastSnapshotAt: snap, consecutiveBackupFailures: 2 };
+    const running = await seedRunning({
+      instanceId: 'inst-backup-state-1',
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'claim-bs-1', mountPath: '/home/sandbox' }],
+        mountPath: '/home/sandbox',
+        backupState: bs
+      }
+    });
+    expect(running.storage?.backupState).toEqual(bs);
+    const claimed = await repo.claimOperation({
+      resource: running,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop
+    });
+    const nextBs = { lastSnapshotAt: snap, cleanStoppedAt: cleanAt, consecutiveBackupFailures: 0 };
+    const stopped = await repo.completeOperation({
+      resource: claimed!,
+      operationId: claimed!.operation!.id,
+      fromStatus: SandboxInstanceStatusEnum.stopping,
+      status: SandboxInstanceStatusEnum.stopped,
+      set: { storage: { ...running.storage, backupState: nextBs } },
+      unset: ['instanceId']
+    });
+    expect(stopped?.storage?.backupState).toEqual(nextBs);
+    for (const bad of [-3, Number.MAX_SAFE_INTEGER + 1]) {
+      const storage = {
+        backupState: {
+          lastSnapshotAt: snap.toISOString(),
+          cleanStoppedAt: 0,
+          consecutiveBackupFailures: bad
+        }
+      };
+      expect(SandboxInstanceReadSchema.parse({ ...running, storage }).storage?.backupState).toEqual(
+        { lastSnapshotAt: snap }
+      );
+    }
+  });
+
+  describe.skipIf(backend.dialect !== 'mongo')(
+    'periodic S3 backup repository methods (Mongo-first Type 2)',
+    () => {
+      const wsVol = (claimName: string) => [
+        { name: SANDBOX_WORKSPACE_VOLUME_NAME, claimName, mountPath: '/home/sandbox' }
+      ];
+      const explainRun = async <T>(
+        run: () => Promise<T>,
+        opts?: { method?: 'find' | 'findOneAndUpdate'; idx?: string }
+      ) => {
+        let result!: T;
+        const cap = await captureAndExplainMongoQuery({
+          model: getMongoModel(),
+          method: opts?.method ?? 'find',
+          run: async () => void (result = await run())
+        });
+        expect(cap.explain).toMatchObject({ hasCollscan: false, hasSort: false });
+        if (opts?.idx) expect(cap.explain.usesIndex(opts.idx)).toBe(true);
+        return { result, explain: cap.explain };
+      };
+
+      it('queries running/stopped candidates with hybrid index pagination, overlapping archived noise isolation, and dirty field symmetry', async () => {
+        const ts = [1, 2, 3, 4].map((m) => new Date(`2026-06-01T00:0${m}:00.000Z`));
+        const noiseBase = {
+          provider: SANDBOX_PROVIDER,
+          sourceType: ChatSourceTypeEnum.app,
+          status: SandboxInstanceStatusEnum.archived
+        };
+        await getMongoModel().insertMany(
+          Array.from({ length: 120 }, (_, i) => ({
+            ...noiseBase,
+            sandboxId: `arch-noise-${i}`,
+            sourceId: `src-arch-${i}`,
+            userId: `u-arch-${i}`,
+            teamId: `t-${i % 7}`,
+            lastActiveAt: new Date(ts[0].getTime() + (i + 1) * 1000)
+          }))
+        );
+        const running = await Promise.all(
+          [ts[0], ts[1], ts[1], ts[1], ts[1], ts[1], ts[2]].map((lastActiveAt, i) =>
+            seedRunning({ instanceId: `run-${i}`, lastActiveAt })
+          )
+        );
+        const [findRun, findStop] = [
+          repo.findRunningBackupCandidates!,
+          repo.findStoppedBackupCandidates!
+        ];
+        const [stIdx, laIdx] = ['status_1_lastActiveAt_1', 'fg_sandbox_inst_last_active'];
+        const runIds: string[] = [];
+        let rCur: SandboxArchiveCandidateCursor | undefined;
+        for (let p = 0; p < 4; p++) {
+          const runPage = () => findRun({ cursor: rCur, limit: 2 });
+          const res =
+            p < 2
+              ? await explainRun(runPage, { idx: p === 0 ? stIdx : laIdx })
+              : { result: await runPage() };
+          if ('explain' in res)
+            expect(res.explain.explain.executionStats.totalKeysExamined).toBeLessThan(15);
+          if (p === 0)
+            expect(Object.keys(res.result.nextCursor ?? {}).sort()).toEqual(['id', 'lastActiveAt']);
+          runIds.push(...res.result.items.map((i) => i.sandboxId));
+          rCur = res.result.nextCursor;
+        }
+        expect([runIds.sort(), rCur]).toEqual([running.map((i) => i.sandboxId).sort(), undefined]);
+
+        const st = (c: string, backupState?: unknown) => ({
+          storage: { volumes: wsVol(c), ...(backupState !== undefined ? { backupState } : {}) }
+        });
+        const [sk, bigInt] = [ChatSourceTypeEnum.skillEdit, Number.MAX_SAFE_INTEGER + 1];
+        const rawStopped = [
+          [ts[0], st('c-s1')],
+          [ts[1], st('c-s2', { cleanStoppedAt: null, consecutiveBackupFailures: 11 })],
+          [ts[1], st('c-s0', { cleanStoppedAt: 0, consecutiveBackupFailures: 1.5 })],
+          [ts[1], st('c-sb', { cleanStoppedAt: 'bad', consecutiveBackupFailures: 12.5 })],
+          [ts[1], st('c-stale', { cleanStoppedAt: ts[0], consecutiveBackupFailures: -1 })],
+          [ts[2], { instanceId: '', ...st('c-s3', null) }],
+          [ts[2], st('c-snan', { consecutiveBackupFailures: Number.NaN })],
+          [ts[2], st('c-sstr', { consecutiveBackupFailures: '12' })],
+          [ts[2], st('c-sbig', { consecutiveBackupFailures: bigInt })],
+          [ts[2], { sourceType: sk, versionId: 'v1', ...st('c-sk-ok') }],
+          [ts[3], st('c-e1', { consecutiveBackupFailures: 12 })],
+          [ts[3], st('c-e2', { cleanStoppedAt: ts[3] })],
+          [ts[3], st('c-e2s', { cleanStoppedAt: ts[3].toISOString() })],
+          [ts[3], { instanceId: 'orphan', ...st('c-e3') }],
+          [ts[3], { sourceType: sk, versionId: '', ...st('c-sk-no') }],
+          [ts[3], { sourceType: sk, ...st('c-sk-nil') }]
+        ] as const;
+        const stoppedRows = await Promise.all(
+          rawStopped.map(([lastActiveAt, extra]) =>
+            seedRunning({ status: SandboxInstanceStatusEnum.stopped, lastActiveAt, ...extra })
+          )
+        );
+        const stopIds: string[] = [];
+        let sCur: typeof rCur;
+        for (let p = 0; p < 3; p++) {
+          const stopPage = () =>
+            findStop({ maxConsecutiveFailures: 12, cursor: sCur, limit: p < 2 ? 3 : 5 });
+          const res =
+            p < 2
+              ? await explainRun(stopPage, { idx: p === 0 ? stIdx : laIdx })
+              : { result: await stopPage() };
+          if (p === 0 && 'explain' in res)
+            expect(res.explain.explain.executionStats.totalKeysExamined).toBeLessThan(20);
+          stopIds.push(...res.result.items.map((i) => i.sandboxId));
+          sCur = res.result.nextCursor;
+        }
+        expect([stopIds.sort(), sCur]).toEqual([
+          stoppedRows
+            .slice(0, 10)
+            .map((i) => i.sandboxId)
+            .sort(),
+          undefined
+        ]);
+      });
+
+      it('enforces commitRunningBackup version/CAS, recordBackupFailure CAS, explain, and fail-closed tx/input validation', async () => {
+        const [findRun, findStop, commit, fail] = [
+          repo.findRunningBackupCandidates!,
+          repo.findStoppedBackupCandidates!,
+          repo.commitRunningBackup!,
+          repo.recordBackupFailure!
+        ];
+        const [snap1, snap2] = [new Date('2026-06-01T01:00:00Z'), new Date('2026-06-01T02:00:00Z')];
+        const mkArch = (g: string, archivedAt: Date): SandboxArchiveInfoType => ({
+          objectKey: `sandbox/cas/${g}.tar.zst`,
+          generation: g,
+          format: 'tar.zst',
+          sizeBytes: 128,
+          archivedAt
+        });
+        const [oldArch, nextArch] = [mkArch('gen0', snap1), mkArch('gen1', snap2)];
+        const bs0 = { lastSnapshotAt: snap2, consecutiveBackupFailures: 0 };
+        const [doc, stoppedDoc, busyDoc, dirtyStopped, ...freshDocs] = await Promise.all([
+          seedRunning({
+            instanceId: 'inst-cas-1',
+            versionId: 'v1',
+            lastActiveAt: snap1,
+            storage: { volumes: wsVol('claim-cas-1'), mountPath: '/home/sandbox', archive: oldArch }
+          }),
+          seedRunning({
+            status: SandboxInstanceStatusEnum.stopped,
+            storage: { volumes: wsVol('c-st') }
+          }),
+          seedRunning({ instanceId: 'inst-busy', storage: { volumes: wsVol('c-busy') } }),
+          seedRunning({
+            status: SandboxInstanceStatusEnum.stopped,
+            storage: { volumes: wsVol('c-dirty'), backupState: null }
+          }),
+          ...[undefined, { objectKey: null }, { objectKey: '' }].map((rawArch) =>
+            seedRunning({
+              instanceId: 'inst-first',
+              storage: { volumes: wsVol('claim-first'), ...(rawArch ? { archive: rawArch } : {}) }
+            })
+          )
+        ]);
+        for (const fresh of freshDocs) {
+          const res = await commit({
+            sandboxId: fresh.sandboxId,
+            instanceId: 'inst-first',
+            workspaceClaimName: 'claim-first',
+            archive: nextArch,
+            backupState: bs0
+          });
+          expect(res?.storage?.archive).toEqual(nextArch);
+        }
+        await repo.claimOperation({
+          resource: busyDoc,
+          status: SandboxInstanceStatusEnum.stopping,
+          type: SandboxOperationTypeEnum.stop
+        });
+        const baseCommit = {
+          sandboxId: doc.sandboxId,
+          instanceId: 'inst-cas-1',
+          workspaceClaimName: 'claim-cas-1',
+          expectedArchiveObjectKey: oldArch.objectKey,
+          expectedVersionId: 'v1',
+          archive: nextArch,
+          backupState: bs0
+        };
+        const baseFail = {
+          sandboxId: doc.sandboxId,
+          status: 'running' as const,
+          instanceId: 'inst-cas-1',
+          workspaceClaimName: 'claim-cas-1',
+          expectedArchiveObjectKey: nextArch.objectKey,
+          expectedConsecutiveFailures: 0,
+          consecutiveBackupFailures: 3
+        };
+        const clr = { expectedArchiveObjectKey: undefined, expectedVersionId: undefined };
+        for (const m of [
+          { expectedArchiveObjectKey: undefined },
+          { expectedArchiveObjectKey: 'sandbox/cas/wrong.tar.zst' },
+          { expectedVersionId: 'v2' },
+          { instanceId: 'inst-wrong' },
+          { workspaceClaimName: 'claim-wrong' },
+          { sandboxId: stoppedDoc.sandboxId, workspaceClaimName: 'c-st', ...clr },
+          {
+            sandboxId: busyDoc.sandboxId,
+            instanceId: 'inst-busy',
+            workspaceClaimName: 'c-busy',
+            ...clr
+          }
+        ])
+          expect(await commit({ ...baseCommit, ...m })).toBeNull();
+
+        const pkOpts = { method: 'findOneAndUpdate' as const, idx: 'provider_1_sandboxId_1' };
+        const committed = await explainRun(() => commit(baseCommit), pkOpts);
+        expect(committed.result?.storage).toMatchObject({
+          volumes: wsVol('claim-cas-1'),
+          mountPath: '/home/sandbox',
+          archive: nextArch,
+          backupState: bs0
+        });
+        for (const bad of [
+          { expectedArchiveObjectKey: oldArch.objectKey },
+          { expectedConsecutiveFailures: 11 },
+          { workspaceClaimName: 'claim-wrong' }
+        ])
+          expect(await fail({ ...baseFail, ...bad })).toBeNull();
+        const failedRun = await explainRun(() => fail(baseFail), pkOpts);
+        expect(failedRun.result?.storage?.backupState).toEqual({
+          lastSnapshotAt: snap2,
+          consecutiveBackupFailures: 3
+        });
+        const wrongClaimNext = {
+          ...baseFail,
+          workspaceClaimName: 'claim-wrong',
+          expectedConsecutiveFailures: 3,
+          consecutiveBackupFailures: 4
+        };
+        expect([
+          await fail(wrongClaimNext),
+          (await repo.findBySandboxId({ sandboxId: doc.sandboxId }))?.storage?.backupState
+            ?.consecutiveBackupFailures
+        ]).toEqual([null, 3]);
+
+        for (const bs of [
+          null,
+          ...[1.5, -1, Number.NaN, '3', Number.MAX_SAFE_INTEGER + 1].map((v) => ({
+            consecutiveBackupFailures: v
+          }))
+        ]) {
+          const d = bs
+            ? await seedRunning({
+                status: SandboxInstanceStatusEnum.stopped,
+                storage: { volumes: wsVol('c-df'), backupState: bs }
+              })
+            : dirtyStopped;
+          const p = {
+            sandboxId: d.sandboxId,
+            status: 'stopped' as const,
+            workspaceClaimName: bs ? 'c-df' : 'c-dirty',
+            consecutiveBackupFailures: 1
+          };
+          expect(await fail({ ...p, expectedConsecutiveFailures: 1 })).toBeNull();
+          expect(
+            (await fail({ ...p, expectedConsecutiveFailures: 0 }))?.storage?.backupState
+          ).toEqual({ consecutiveBackupFailures: 1 });
+        }
+        expect([
+          await commit({ ...baseCommit, sandboxId: '' }),
+          await fail({ ...baseFail, instanceId: undefined })
+        ]).toEqual([null, null]);
+        for (const bad of [
+          () => findRun({ cursor: { lastActiveAt: snap1, id: 'bad-id' } }),
+          () => findStop({ maxConsecutiveFailures: 0 }),
+          () => commit({ ...baseCommit, expectedVersionId: '' }),
+          () => commit({ ...baseCommit, archive: { ...nextArch, sizeBytes: -1 } }),
+          () => fail({ ...baseFail, expectedConsecutiveFailures: -1 }),
+          () => fail({ ...baseFail, consecutiveBackupFailures: -1 })
+        ])
+          await expect(bad()).rejects.toBeInstanceOf(z.ZodError);
+
+        const badSessions = [
+          createManagedDbSession({ dialect: 'oceanbase', datasource: 'main', nativeTx: {} }),
+          createManagedDbSession({ dialect: 'mongo', datasource: 'log', nativeTx: {} })
+        ];
+        const badArchive = { ...nextArch, sizeBytes: -1 };
+        try {
+          for (const { session: tx } of badSessions) {
+            for (const call of [
+              () => repo.findArchiveCandidates({ statuses: [], tx }),
+              () => findRun({ cursor: { lastActiveAt: new Date('invalid'), id: 'bad' }, tx }),
+              () => findStop({ maxConsecutiveFailures: 0, tx }),
+              () => commit({ ...baseCommit, sandboxId: '', archive: badArchive, tx }),
+              () =>
+                fail({
+                  ...baseFail,
+                  sandboxId: '',
+                  instanceId: undefined,
+                  consecutiveBackupFailures: -1,
+                  tx
+                })
+            ])
+              await expect(call()).rejects.toBeInstanceOf(DbConfigurationError);
+          }
+        } finally {
+          await Promise.all(badSessions.map((s) => s.dispose()));
+        }
+      });
+    }
+  );
 });
 
 describe('SandboxInstanceRepository Mongo index upgrade', () => {

@@ -923,4 +923,64 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     expect(rawAfterRetry?.status).toBe('running');
     expect(rawAfterRetry?.operation).toBeUndefined();
   });
+
+  it('recovers crashed Stage C backfill preserving warm PVC and clears stale skillEdit versionId on 0-byte archive recovery', async () => {
+    const [snapAt, cleanAt] = [new Date('2026-07-01T00:00:00Z'), new Date('2026-07-01T01:00:00Z')];
+    const bs = { lastSnapshotAt: snapAt, cleanStoppedAt: cleanAt, consecutiveBackupFailures: 0 };
+    const mkArch = (g: string, sizeBytes: number) => ({
+      objectKey: `sandbox/${g}.tar.zst`,
+      generation: g,
+      format: 'tar.zst',
+      sizeBytes,
+      archivedAt: cleanAt
+    });
+    const seedArchiving = async (phase: string, overrides: Record<string, unknown>) => {
+      await getSandboxInstanceCollection().deleteMany({ sandboxId });
+      await getSandboxInstanceCollection().insertOne({
+        sandboxId,
+        teamId,
+        provider: 'opensandbox',
+        userId: 'user',
+        status: 'archiving',
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'backfill-crash-app',
+        createdAt: new Date(0),
+        lastActiveAt: new Date(0),
+        operation: {
+          id: `op-${phase}`,
+          type: 'archive',
+          phase,
+          previousStatus: 'stopped',
+          startedAt: new Date(0),
+          heartbeatAt: new Date(0)
+        },
+        ...overrides
+      });
+    };
+    await seedArchiving('rollbackClaimed', {
+      instanceId: 'temp-backfill-1',
+      storage: { ...storage, archive: mkArch('gen2', 128), backupState: bs }
+    });
+    remoteState = 'Running';
+    await retryStaleArchivingSandboxes(now);
+    expect([mocks.delete.mock.calls.length, mocks.deleteSessionVolume.mock.calls.length]).toEqual([
+      1, 0
+    ]);
+    const rec = await read();
+    expect(rec?.instanceId).toBeUndefined();
+    expect(rec).toMatchObject({
+      status: 'stopped',
+      storage: { volumes: storage.volumes, backupState: bs }
+    });
+    await seedArchiving('providerDeleted', {
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: 'skill-zero-crash',
+      versionId: 'v2',
+      storage: { ...storage, archive: mkArch('gen0', 0), backupState: bs }
+    });
+    vi.clearAllMocks();
+    await retryStaleArchivingSandboxes(now);
+    expect(await read()).toMatchObject({ status: 'archived', versionId: '' });
+    expect(mocks.deleteSessionVolume).toHaveBeenCalledOnce();
+  });
 });

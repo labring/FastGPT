@@ -12,6 +12,7 @@ export enum TimerIdEnum {
   auditLogCleanup = 'auditLogCleanup',
   chatHistoryCleanup = 'chatHistoryCleanup',
   stopInactiveSandboxes = 'stopInactiveSandboxes',
+  periodicBackupSandboxes = 'periodicBackupSandboxes',
   archiveInactiveSandboxes = 'archiveInactiveSandboxes',
   recoverStaleSandboxOperations = 'recoverStaleSandboxOperations',
   reconcileOrphanSandboxResources = 'reconcileOrphanSandboxResources',
