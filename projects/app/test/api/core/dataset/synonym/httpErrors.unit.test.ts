@@ -2,7 +2,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { serviceEnv } from '@fastgpt/service/env';
 
 const mocks = vi.hoisted(() => ({
@@ -11,10 +10,12 @@ const mocks = vi.hoisted(() => ({
   loggerInfo: vi.fn(),
   authCert: vi.fn(),
   authDataset: vi.fn(),
+  getConfig: vi.fn(),
   getConfigById: vi.fn(),
   resolveFormData: vi.fn(),
   clearDiskTempFiles: vi.fn(),
-  createDatasetSynonymMutation: vi.fn()
+  getTeamModelHandle: vi.fn(),
+  runInTransaction: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/logger', () => ({
@@ -53,8 +54,11 @@ vi.mock('@fastgpt/service/common/file/multer', () => ({
     clearDiskTempFiles: mocks.clearDiskTempFiles
   }
 }));
-vi.mock('@/service/core/dataset/synonym/mutation', () => ({
-  createDatasetSynonymMutation: mocks.createDatasetSynonymMutation
+vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
+  getTeamModelHandle: mocks.getTeamModelHandle
+}));
+vi.mock('@fastgpt/dal/db/transaction', () => ({
+  runInTransaction: mocks.runInTransaction
 }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', async (importOriginal) => {
   const actual =
@@ -63,6 +67,7 @@ vi.mock('@fastgpt/service/core/dataset/synonym/service', async (importOriginal) 
     ...actual,
     datasetSynonymService: {
       ...actual.datasetSynonymService,
+      getConfig: mocks.getConfig,
       getConfigById: mocks.getConfigById
     }
   };
@@ -107,7 +112,7 @@ const invokeThroughNextApi = async (
 
 describe('dataset synonym API routes HTTP status & auth boundaries through real NextAPI', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
     const config = createDefaultInstanceConfig();
     config.security.csrfEnabled = false;
@@ -118,6 +123,8 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
       tmbId: teamA,
       dataset: { _id: datasetId, teamId: teamA }
     });
+    mocks.runInTransaction.mockRejectedValue(new Error('Unexpected write transaction'));
+    mocks.getTeamModelHandle.mockRejectedValue(new Error('Unexpected model lookup'));
   });
 
   afterAll(() => {
@@ -155,8 +162,10 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
       });
       expect(mocks.authCert).not.toHaveBeenCalled();
       expect(mocks.authDataset).not.toHaveBeenCalled();
+      expect(mocks.getConfig).not.toHaveBeenCalled();
       expect(mocks.getConfigById).not.toHaveBeenCalled();
       expect(mocks.resolveFormData).not.toHaveBeenCalled();
+      expect(mocks.runInTransaction).not.toHaveBeenCalled();
       expect(mocks.loggerError).not.toHaveBeenCalled();
     }
   );
@@ -193,6 +202,7 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
       });
       expect(mocks.authCert).not.toHaveBeenCalled();
       expect(mocks.resolveFormData).not.toHaveBeenCalled();
+      expect(mocks.runInTransaction).not.toHaveBeenCalled();
       expect(mocks.loggerError).not.toHaveBeenCalled();
     }
   );
@@ -216,6 +226,7 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
     expect(downloadTicketRes.statusCode).toBe(401);
     expect(mocks.getConfigById).not.toHaveBeenCalled();
     expect(mocks.authDataset).not.toHaveBeenCalled();
+    expect(mocks.runInTransaction).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 
@@ -247,6 +258,7 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
     }
 
     expect(mocks.authDataset).not.toHaveBeenCalled();
+    expect(mocks.runInTransaction).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 
@@ -266,46 +278,137 @@ describe('dataset synonym API routes HTTP status & auth boundaries through real 
     expect(uploadRes.statusCode).toBe(401);
     expect(updateRes.statusCode).toBe(401);
     expect(mocks.resolveFormData).not.toHaveBeenCalled();
+    expect(mocks.runInTransaction).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();
   });
 
-  it('maps synonym validation errors to HTTP 400 and mutation conflicts to HTTP 409', async () => {
-    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
-
-    const invalidRes = await invokeThroughNextApi(uploadHandler, {
-      method: 'POST',
+  it.each([
+    {
+      routeName: 'upload',
+      handler: uploadHandler,
       url: '/api/core/dataset/synonym/upload',
+      invalidReason: 'empty mappings',
+      body: { datasetId, mappings: [] }
+    },
+    {
+      routeName: 'upload',
+      handler: uploadHandler,
+      url: '/api/core/dataset/synonym/upload',
+      invalidReason: 'self-conflicting mappings',
+      body: { datasetId, mappings: [{ standardizedTerm: 'A', synonymTerms: ['a'] }] }
+    },
+    {
+      routeName: 'update',
+      handler: updateHandler,
+      url: '/api/core/dataset/synonym/update',
+      invalidReason: 'empty mappings',
+      body: { datasetId, oldSynonymId: synonymId, oldFileVersion: 1, mappings: [] }
+    },
+    {
+      routeName: 'update',
+      handler: updateHandler,
+      url: '/api/core/dataset/synonym/update',
+      invalidReason: 'self-conflicting mappings',
       body: {
         datasetId,
-        mappings: [
-          { standardizedTerm: 'A', synonymTerms: ['B'] },
-          { standardizedTerm: 'B', synonymTerms: ['C'] }
-        ]
+        oldSynonymId: synonymId,
+        oldFileVersion: 1,
+        mappings: [{ standardizedTerm: 'A', synonymTerms: ['a'] }]
       }
-    });
-    expect(invalidRes.statusCode).toBe(400);
-    expect(invalidRes.payload?.message).toContain('冲突');
+    }
+  ])(
+    'enforces auth (401) before validation (400) on JSON $routeName with $invalidReason',
+    async ({ handler, url, body }) => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
 
-    mocks.getConfigById.mockResolvedValueOnce({
-      _id: synonymId,
-      teamId: teamA,
-      datasetId,
-      version: 2,
-      enabled: true
-    });
-    mocks.createDatasetSynonymMutation.mockRejectedValueOnce(
-      new ApiHttpError(409, '同义词配置已变化，请刷新页面后重试')
-    );
-    const conflictRes = await invokeThroughNextApi(deleteHandler, {
-      method: 'DELETE',
-      url: '/api/core/dataset/synonym/delete',
-      query: { id: synonymId, oldFileVersion: '1' }
-    });
-    expect(conflictRes.statusCode).toBe(409);
-    expect(conflictRes.payload).toMatchObject({
-      code: 409,
-      message: '同义词配置已变化，请刷新页面后重试'
-    });
-    expect(mocks.loggerError).not.toHaveBeenCalled();
-  });
+      mocks.authCert.mockRejectedValue(ERROR_ENUM.unAuthorization);
+      const unauthRes = await invokeThroughNextApi(handler, {
+        method: 'POST',
+        url,
+        body
+      });
+      expect(unauthRes.statusCode).toBe(401);
+      expect(mocks.authDataset).not.toHaveBeenCalled();
+      expect(mocks.getConfig).not.toHaveBeenCalled();
+      expect(mocks.runInTransaction).not.toHaveBeenCalled();
+
+      mocks.authCert.mockResolvedValue({ teamId: teamA, tmbId: teamA });
+      const authedRes = await invokeThroughNextApi(handler, {
+        method: 'POST',
+        url,
+        body
+      });
+      expect(authedRes.statusCode).toBe(400);
+      expect(mocks.authDataset).not.toHaveBeenCalled();
+      expect(mocks.getConfig).not.toHaveBeenCalled();
+      expect(mocks.runInTransaction).not.toHaveBeenCalled();
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    {
+      caseName: 'stale-version delete',
+      handler: deleteHandler,
+      options: {
+        method: 'DELETE',
+        url: '/api/core/dataset/synonym/delete',
+        query: { id: synonymId, oldFileVersion: '1' }
+      },
+      expectedMessage: '同义词配置已变化，请刷新页面后重试'
+    },
+    {
+      caseName: 'stale-version update',
+      handler: updateHandler,
+      options: {
+        method: 'POST',
+        url: '/api/core/dataset/synonym/update',
+        body: {
+          datasetId,
+          oldSynonymId: synonymId,
+          oldFileVersion: 1,
+          mappings: [{ standardizedTerm: '退款', synonymTerms: ['退钱'] }]
+        }
+      },
+      expectedMessage: '同义词配置已变化，请刷新页面后重试'
+    },
+    {
+      caseName: 'duplicate upload while enabled',
+      handler: uploadHandler,
+      options: {
+        method: 'POST',
+        url: '/api/core/dataset/synonym/upload',
+        body: {
+          datasetId,
+          mappings: [{ standardizedTerm: '退款', synonymTerms: ['退钱'] }]
+        }
+      },
+      expectedMessage: '知识库已配置同义词，请使用更新接口'
+    }
+  ])(
+    'maps real mutation conflict ($caseName) to HTTP 409 without error logs or writes',
+    async ({ handler, options, expectedMessage }) => {
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
+      const activeConfig = {
+        _id: synonymId,
+        teamId: teamA,
+        datasetId,
+        version: 2,
+        enabled: true
+      };
+      mocks.getConfig.mockResolvedValueOnce(activeConfig);
+      mocks.getConfigById.mockResolvedValueOnce(activeConfig);
+
+      const { statusCode, payload } = await invokeThroughNextApi(handler, options);
+
+      expect(statusCode).toBe(409);
+      expect(payload).toMatchObject({
+        code: 409,
+        message: expectedMessage
+      });
+      expect(mocks.getTeamModelHandle).not.toHaveBeenCalled();
+      expect(mocks.runInTransaction).not.toHaveBeenCalled();
+      expect(mocks.loggerError).not.toHaveBeenCalled();
+    }
+  );
 });

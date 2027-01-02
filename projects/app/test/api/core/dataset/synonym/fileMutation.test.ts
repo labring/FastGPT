@@ -63,9 +63,14 @@ vi.mock('@fastgpt/service/common/file/multer', () => ({
     clearDiskTempFiles: mockClearDiskTempFiles
   }
 }));
-vi.mock('@fastgpt/service/core/dataset/synonym/utils', () => ({
-  parseSynonymFile: mockParseSynonymFile
-}));
+vi.mock('@fastgpt/service/core/dataset/synonym/utils', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/dataset/synonym/utils')>();
+  return {
+    ...actual,
+    parseSynonymFile: mockParseSynonymFile
+  };
+});
 vi.mock('@/service/core/dataset/synonym/mutation', () => ({
   createDatasetSynonymMutation: mockCreateDatasetSynonymMutation
 }));
