@@ -1,5 +1,6 @@
 import { decodeEmbedding, formatVectors } from '@fastgpt/service/core/ai/embedding/index';
 import { EmbeddingRequestError } from '@fastgpt/service/core/ai/embedding/error';
+import OpenAI from '@fastgpt/global/core/ai';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -869,6 +870,63 @@ describe('getVectors function test', () => {
         retryable: true,
         message: ModelErrEnum.invalidResponse
       });
+    });
+
+    it('should preserve upstream serviceUnavailable and Retry-After on real OpenAI SDK 2xx payload with ENOSPC while keeping local EMFILE unclassified', async () => {
+      const fetch2xxError = vi.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ error: 'Service unavailable', code: 'ENOSPC' }), {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '30'
+            }
+          })
+      );
+      const sdk2xx = new OpenAI({
+        apiKey: 'test-key',
+        baseURL: 'https://provider.example/v1',
+        fetch: fetch2xxError,
+        maxRetries: 0
+      });
+      mockCreate.mockImplementation((body, options) => sdk2xx.embeddings.create(body, options));
+
+      const err2xx = await getVectors({ model: buildModel(), inputs: [textInput('x')] }).catch(
+        (e) => e
+      );
+      expect(fetch2xxError).toHaveBeenCalledTimes(1);
+      expect(err2xx).toBeInstanceOf(EmbeddingRequestError);
+      expect(err2xx).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        message: ModelErrEnum.serviceUnavailable,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        retryAfterMs: 30_000
+      });
+
+      const localEmfileCause = Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('Too many open files'), { code: 'EMFILE' })
+      });
+      const fetchLocalEmfile = vi.fn<typeof fetch>(async () => {
+        throw localEmfileCause;
+      });
+      const sdkLocalEmfile = new OpenAI({
+        apiKey: 'test-key',
+        baseURL: 'https://provider.example/v1',
+        fetch: fetchLocalEmfile,
+        maxRetries: 0
+      });
+      mockCreate.mockImplementation((body, options) =>
+        sdkLocalEmfile.embeddings.create(body, options)
+      );
+
+      const errLocal = await getVectors({ model: buildModel(), inputs: [textInput('x')] }).catch(
+        (e) => e
+      );
+      expect(fetchLocalEmfile).toHaveBeenCalledTimes(1);
+      expect(errLocal).toBeInstanceOf(OpenAI.APIConnectionError);
+      expect(errLocal).not.toBeInstanceOf(EmbeddingRequestError);
+      expect((errLocal as Error).cause).toBe(localEmfileCause);
     });
 
     it('should stop immediately when an HTTP 200 payload carries a deterministic structured error', async () => {

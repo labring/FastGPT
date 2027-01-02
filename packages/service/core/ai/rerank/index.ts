@@ -6,9 +6,9 @@ import { type RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { recordRerankDocumentCounts } from '../../../common/metrics/tokenWorker';
 import { countPromptTokens, countPromptTokensBatch } from '../../../common/string/tiktoken';
-import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import { text2Chunks } from '../../../worker/function';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { handleModelUpstreamRequestError } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
 import { getSystemModelHandle } from '../model/catalog/service';
 
@@ -236,8 +236,13 @@ export async function reRankRecall({
           }
         )
         .catch((error) => {
-          logger.error('Rerank request failed', { error });
-          throw normalizeRelayNoChannelError(error);
+          throw handleModelUpstreamRequestError({
+            error,
+            logger,
+            label: 'Rerank',
+            model: model.model,
+            signal
+          });
         });
 
       const { results, meta } = RerankResponseSchema.parse(data);

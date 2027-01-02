@@ -1,11 +1,14 @@
 import type { Readable } from 'node:stream';
+import { getLogger, LogCategories } from '../../../common/logger';
 import { getModelAxiosConfig, getModelRequestClient } from '../config';
+import { handleModelUpstreamRequestError } from '../error';
 import { assertTeamModelRuntimeLimit } from '../model/rateLimit';
-import { normalizeRelayNoChannelError } from '../../../thirdProvider/aiproxy/error';
 import FormData from 'form-data';
 import { type STTModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { STTUpstreamUsageType } from '@fastgpt/global/core/ai/audio/type';
+
+const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 
 export const aiTranscriptions = async ({
   model: modelData,
@@ -54,7 +57,13 @@ export const aiTranscriptions = async ({
     });
 
     return result;
-  } catch (e) {
-    throw normalizeRelayNoChannelError(e);
+  } catch (error) {
+    throw handleModelUpstreamRequestError({
+      error,
+      logger,
+      label: 'STT',
+      model: modelData.model,
+      signal
+    });
   }
 };

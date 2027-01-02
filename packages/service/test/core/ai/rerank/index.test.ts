@@ -1,18 +1,37 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AxiosError } from 'axios';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   RerankModelConfigType,
   RerankModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ModelRequestError } from '@fastgpt/service/core/ai/error';
+import { createAxiosError } from '../../../utils/axiosErrorFixture';
 
 // hoisted：让 mock 实例可在 beforeEach 中重设
-const { mockCountPromptTokens, mockCountPromptTokensBatch, mockAxiosPost } = vi.hoisted(() => ({
-  mockCountPromptTokens: vi.fn(),
-  mockCountPromptTokensBatch: vi.fn<(texts: string[]) => Promise<number[]>>(),
-  // mockAxiosPost 接收原始 payload(即 axios response 的 .data),包装成 { data }
-  mockAxiosPost: vi.fn()
-}));
+const { mockCountPromptTokens, mockCountPromptTokensBatch, mockAxiosPost, mockLogger } = vi.hoisted(
+  () => ({
+    mockCountPromptTokens: vi.fn(),
+    mockCountPromptTokensBatch: vi.fn<(texts: string[]) => Promise<number[]>>(),
+    // mockAxiosPost 接收原始 payload(即 axios response 的 .data),包装成 { data }
+    mockAxiosPost: vi.fn(),
+    mockLogger: {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn()
+    }
+  })
+);
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mockLogger
+  };
+});
 
 vi.mock('@fastgpt/service/common/string/tiktoken', () => ({
   countPromptTokens: mockCountPromptTokens,
@@ -72,6 +91,10 @@ describe('reRankRecall', () => {
   beforeEach(() => {
     mockAxiosPost.mockReset();
     mockCountPromptTokens.mockReset();
+    mockLogger.debug.mockReset();
+    mockLogger.info.mockReset();
+    mockLogger.warn.mockReset();
+    mockLogger.error.mockReset();
     mockCountPromptTokensBatch
       .mockReset()
       .mockImplementation(async (texts) => texts.map((s) => s.length));
@@ -706,5 +729,82 @@ describe('reRankRecall', () => {
     expect(mockAxiosPost).toHaveBeenCalledOnce();
     // 空 results 时提前返回，inputTokens 固定为 0
     expect(result.inputTokens).toBe(0);
+  });
+
+  it('上游返回 HTTP 400 AxiosError 时归一化为 ModelRequestError，记录脱敏 warn 且保留已完成批次用量', async () => {
+    const axiosError = createAxiosError({
+      status: 400,
+      statusText: 'Bad Request',
+      authHeader: 'Bearer sk-rerank-secret',
+      data: { code: 'InvalidParameter', message: 'invalid top_n' }
+    });
+    const onPartialUsage = vi.fn();
+    mockAxiosPost
+      .mockResolvedValueOnce({
+        results: [{ index: 0, relevance_score: 0.9 }],
+        meta: { tokens: { input_tokens: 11 } }
+      })
+      .mockRejectedValueOnce(axiosError);
+
+    let caught: unknown;
+    try {
+      await reRankRecall({
+        model: buildModel({ batchSize: 1 }),
+        query: 'q',
+        documents: [
+          { id: 'doc1', text: 'first' },
+          { id: 'doc2', text: 'second' }
+        ],
+        onPartialUsage
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ModelRequestError);
+    expect(caught).toMatchObject({
+      message: ModelErrEnum.invalidRequest,
+      errorCode: ModelErrEnum.invalidRequest,
+      category: 'invalidRequest',
+      upstreamStatus: 400,
+      upstreamCode: 'InvalidParameter',
+      cause: axiosError
+    });
+    expect(onPartialUsage).toHaveBeenCalledExactlyOnceWith(11);
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Rerank request failed',
+      expect.objectContaining({
+        model: 'rerank-test',
+        errorCategory: 'invalidRequest',
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400,
+        upstreamCode: 'InvalidParameter'
+      })
+    );
+    expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('sk-rerank-secret');
+    expect(mockLogger.error).not.toHaveBeenCalled();
+  });
+
+  it('请求阶段被 signal 取消时记录 warn 而非 error，并原样透传取消异常', async () => {
+    const controller = new AbortController();
+    const cancelError = new AxiosError('canceled', AxiosError.ERR_CANCELED);
+    mockAxiosPost.mockImplementationOnce(async () => {
+      controller.abort();
+      throw cancelError;
+    });
+
+    await expect(
+      reRankRecall({
+        model: mockModel,
+        query: 'q',
+        documents: [{ id: 'doc1', text: 'hello' }],
+        signal: controller.signal
+      })
+    ).rejects.toBe(cancelError);
+
+    expect(mockLogger.warn).toHaveBeenCalledWith('Rerank request aborted', {
+      model: 'rerank-test'
+    });
+    expect(mockLogger.error).not.toHaveBeenCalled();
   });
 });

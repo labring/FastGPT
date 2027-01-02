@@ -1,8 +1,17 @@
+import { types } from 'node:util';
 import OpenAI from '@fastgpt/global/core/ai';
+import { isAxiosError } from 'axios';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
-import { getErrorMessage } from '@fastgpt/global/common/error/utils';
-import { parseRetryAfterMs } from '../../common/api/httpError';
+import {
+  getErrorMessage,
+  isServerConfigError,
+  isUserConfigError,
+  UserError
+} from '@fastgpt/global/common/error/utils';
+import { getSafeHttpErrorLog, parseRetryAfterMs } from '../../common/api/httpError';
+import type { getLogger } from '../../common/logger';
 import { PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { normalizeRelayNoChannelError } from '../../thirdProvider/aiproxy/error';
 
@@ -207,6 +216,73 @@ const NETWORK_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
 ]);
+
+/** 本机进程/宿主操作系统资源耗尽信号，不能归类为上游网络异常或降级为 502/warn。 */
+const LOCAL_SYSTEM_RESOURCE_CODES = new Set(['EMFILE', 'ENFILE', 'ENOMEM', 'ENOSPC', 'ENOBUFS']);
+
+const MAX_CAUSE_TRAVERSAL_NODES = 16;
+
+const isErrorInstance = (value: unknown): value is Error =>
+  value instanceof Error || types.isNativeError(value);
+
+/**
+ * 判断对象是否携带已收到上游 HTTP 响应的权威信号（状态码、响应对象、响应头或非连接类 OpenAI APIError），
+ * 用于区分上游返回的业务响应体与本机抛出的传输/系统异常。
+ */
+const hasReceivedHttpResponse = (error: unknown): boolean => {
+  if (error instanceof OpenAI.APIError && !(error instanceof OpenAI.APIConnectionError)) {
+    return true;
+  }
+  const record = recordOf(error);
+  const response = recordOf(record.response);
+  return (
+    readHttpStatus(record.status) !== undefined ||
+    readHttpStatus(response.status) !== undefined ||
+    (typeof record.response === 'object' && record.response !== null) ||
+    (typeof record.headers === 'object' && record.headers !== null)
+  );
+};
+
+/**
+ * 仅对未收到上游 HTTP 响应的本机抛出 `Error` 异常及其 `Error` 原因链（`cause` / `AggregateError.errors`）
+ * 检查明确的本机资源耗尽码，不读取普通响应体对象或已收到 HTTP 响应的异常字段，
+ * 避免远端 2xx/4xx/5xx 业务错误体中的同名 `code`（如 `ENOSPC`）被误判为本机系统故障。
+ */
+const hasLocalSystemResourceError = (error: unknown): boolean => {
+  if (!isErrorInstance(error) || hasReceivedHttpResponse(error)) {
+    return false;
+  }
+
+  const visited = new WeakSet<object>();
+  const queue: unknown[] = [error];
+  let inspected = 0;
+
+  while (queue.length > 0 && inspected < MAX_CAUSE_TRAVERSAL_NODES) {
+    const current = queue.shift();
+    if (!isErrorInstance(current) || visited.has(current) || hasReceivedHttpResponse(current)) {
+      continue;
+    }
+    visited.add(current);
+    inspected++;
+
+    const currentRecord = recordOf(current);
+    const code = currentRecord.code;
+    if (typeof code === 'string' && LOCAL_SYSTEM_RESOURCE_CODES.has(code.trim().toUpperCase())) {
+      return true;
+    }
+
+    if (currentRecord.cause !== undefined) {
+      queue.push(currentRecord.cause);
+    }
+    if (Array.isArray(currentRecord.errors)) {
+      for (const nested of currentRecord.errors) {
+        queue.push(nested);
+      }
+    }
+  }
+
+  return false;
+};
 
 const QUOTA_CODES = new Set([
   'insufficient_quota',
@@ -424,14 +500,14 @@ const extractErrorSignals = (error: unknown): ExtractedErrorSignals => {
   const upstreamCode =
     readStringField(nestedError.code) ??
     readStringField(bodyError.code) ??
-    readStringField(original.code) ??
-    readStringField(body.code);
+    readStringField(body.code) ??
+    readStringField(original.code);
 
   const upstreamType =
     readStringField(nestedError.type) ??
     readStringField(bodyError.type) ??
-    readStringField(original.type) ??
-    readStringField(body.type);
+    readStringField(body.type) ??
+    readStringField(original.type);
 
   const param =
     readStringField(nestedError.param) ??
@@ -586,6 +662,16 @@ export const classifyModelUpstreamError = (
   if (isAbortSignals(signals)) {
     return {
       category: 'aborted',
+      retryable: false
+    };
+  }
+
+  // 仅对未收到上游 HTTP 响应的本机抛出异常检查明确本机资源耗尽码（如 EMFILE/ENOSPC），
+  // 保留为未归类系统异常，避免被 OpenAI APIConnectionError / fetch failed 误降为上游网络故障；
+  // 已收到的上游 2xx/4xx/5xx 业务响应体不进入此分支。
+  if (hasLocalSystemResourceError(error)) {
+    return {
+      category: 'unknown',
       retryable: false
     };
   }
@@ -907,4 +993,233 @@ export const classifyModelUpstreamError = (
   }
 
   return classified({ category: 'unknown', retryable: true });
+};
+
+const HTTP_CLIENT_SAFE_CODES = new Set([
+  'ERR_BAD_REQUEST',
+  'ERR_BAD_RESPONSE',
+  'ERR_CANCELED',
+  'ABORT_ERR'
+]);
+
+const MAX_DIAGNOSTIC_UPSTREAM_TOKEN_LENGTH = 64;
+const DIAGNOSTIC_UPSTREAM_TOKEN_PATTERN = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
+
+const buildNormalizedTokenSet = (
+  ...collections: ReadonlyArray<Iterable<string>>
+): ReadonlySet<string> => {
+  const normalized = new Set<string>();
+  for (const collection of collections) {
+    for (const item of collection) {
+      normalized.add(item.toLowerCase());
+      normalized.add(normalizeCodeKey(item));
+    }
+  }
+  return normalized;
+};
+
+/** 日志边界允许保留的已知上游/客户端错误码集合（复用分类器词表作为单一来源）。 */
+const KNOWN_DIAGNOSTIC_UPSTREAM_CODES = buildNormalizedTokenSet(
+  TIMEOUT_CODES,
+  TIMEOUT_ERROR_CODES,
+  NETWORK_CODES,
+  HTTP_CLIENT_SAFE_CODES,
+  QUOTA_CODES,
+  RATE_LIMIT_CODES,
+  AUTH_CODES,
+  CONTENT_BLOCK_CODES,
+  INPUT_TOO_LONG_CODES,
+  PERMISSION_CODES,
+  MODEL_NOT_FOUND_CODES,
+  NO_AVAILABLE_CHANNEL_CODES,
+  IMAGE_DOWNLOAD_FAILED_CODES,
+  INVALID_REQUEST_CODES,
+  UPSTREAM_UNAVAILABLE_CODES,
+  ['bad_response']
+);
+
+/** 日志边界允许保留的已知上游错误类型集合（复用分类器词表作为单一来源）。 */
+const KNOWN_DIAGNOSTIC_UPSTREAM_TYPES = buildNormalizedTokenSet(
+  TIMEOUT_ERROR_CODES,
+  QUOTA_CODES,
+  RATE_LIMIT_CODES,
+  AUTH_CODES,
+  CONTENT_BLOCK_TYPES,
+  INPUT_TOO_LONG_CODES,
+  PERMISSION_CODES,
+  MODEL_NOT_FOUND_CODES,
+  NO_AVAILABLE_CHANNEL_CODES,
+  INVALID_REQUEST_CODES,
+  UPSTREAM_UNAVAILABLE_CODES,
+  UPSTREAM_UNAVAILABLE_TYPES,
+  ['aiproxy_error', 'upstream_error', 'api_error', 'permission_error']
+);
+
+const sanitizeDiagnosticUpstreamToken = (
+  value: string | undefined,
+  knownTokens: ReadonlySet<string>
+): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_DIAGNOSTIC_UPSTREAM_TOKEN_LENGTH ||
+    !DIAGNOSTIC_UPSTREAM_TOKEN_PATTERN.test(trimmed)
+  ) {
+    return undefined;
+  }
+  if (knownTokens.has(trimmed.toLowerCase()) || knownTokens.has(normalizeCodeKey(trimmed))) {
+    return trimmed;
+  }
+  return undefined;
+};
+
+export type ModelUpstreamDiagnosticFields = {
+  errorCategory: ModelUpstreamErrorCategory;
+  retryable: boolean;
+  errorCode?: ModelErrEnum;
+  retryAfterMs?: number;
+  upstreamStatus?: number;
+  upstreamCode?: string;
+  upstreamType?: string;
+};
+
+/**
+ * 日志边界诊断字段提取器（仅做日志值脱敏，不影响内部分类、HTTP 状态与重试语义）。
+ *
+ * 完整判定表：
+ * - `errorCategory`：封闭内部枚举（非法值回退 `'unknown'`）；
+ * - `retryable`：布尔值；
+ * - `errorCode`：仅保留已登记 `ModelErrEnum`；
+ * - `retryAfterMs`：仅保留非负有限数值；
+ * - `upstreamStatus`：仅保留 100-599 整型 HTTP 状态码；
+ * - `upstreamCode` / `upstreamType`：仅保留长度 <= 64、符合单标识符格式
+ *   `^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$` 且命中已知词表的供应商/客户端码或类型；
+ * - 明确省略：任意未知或不透明的供应商字符串、纯数字业务码、超长值、含空白/控制字符/标点的值，
+ *   以及原始报错正文、请求头、密钥与用户输入。
+ */
+export const pickModelErrorDiagnosticFields = (
+  classification: ModelUpstreamErrorClassification
+): ModelUpstreamDiagnosticFields => {
+  const errorCategory = MODEL_UPSTREAM_ERROR_CATEGORIES.has(classification.category)
+    ? classification.category
+    : 'unknown';
+  const errorCode =
+    classification.errorCode !== undefined && MODEL_ERR_ENUM_VALUES.has(classification.errorCode)
+      ? classification.errorCode
+      : undefined;
+  const retryAfterMs =
+    typeof classification.retryAfterMs === 'number' &&
+    Number.isFinite(classification.retryAfterMs) &&
+    classification.retryAfterMs >= 0
+      ? classification.retryAfterMs
+      : undefined;
+  const upstreamStatus = isHttpStatus(classification.upstreamStatus)
+    ? classification.upstreamStatus
+    : undefined;
+  const upstreamCode = sanitizeDiagnosticUpstreamToken(
+    classification.upstreamCode,
+    KNOWN_DIAGNOSTIC_UPSTREAM_CODES
+  );
+  const upstreamType = sanitizeDiagnosticUpstreamToken(
+    classification.upstreamType,
+    KNOWN_DIAGNOSTIC_UPSTREAM_TYPES
+  );
+
+  return {
+    errorCategory,
+    retryable: classification.retryable,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+    ...(upstreamCode !== undefined ? { upstreamCode } : {}),
+    ...(upstreamType !== undefined ? { upstreamType } : {})
+  };
+};
+
+/**
+ * 将上游模型调用异常归一化为 `ModelRequestError`：
+ * - 已归类的 `ModelRequestError`、`UserError`（含跨 bundle 的 `UserConfigError`/`ServerConfigError`）、
+ *   已登记 `ERROR_RESPONSE` 业务码字符串、主动取消（`aborted`）、本机资源故障与
+ *   无法归类的长尾异常（`unknown`）均原样保留；
+ * - 命中具名上游分类时包装为携带 `errorCode`、`upstreamStatus`、`retryAfterMs` 与原始 `cause` 的 `ModelRequestError`。
+ */
+export const normalizeModelUpstreamError = (
+  error: unknown,
+  options?: { signal?: AbortSignal }
+): {
+  error: unknown;
+  classification?: ModelUpstreamErrorClassification;
+} => {
+  if (isModelRequestError(error)) {
+    return {
+      error,
+      classification: classifyModelUpstreamError(error, options)
+    };
+  }
+
+  if (
+    error instanceof UserError ||
+    isUserConfigError(error) ||
+    isServerConfigError(error) ||
+    (typeof error === 'string' && Object.hasOwn(ERROR_RESPONSE, error))
+  ) {
+    return { error };
+  }
+
+  const classification = classifyModelUpstreamError(error, options);
+  if (classification.category === 'aborted' || !classification.errorCode) {
+    return { error, classification };
+  }
+
+  const retryDirective = classification.retryable ? getModelRetryDirective(error) : undefined;
+  const retryAfterMs = retryDirective?.retryAfterMs ?? classification.retryAfterMs;
+  const resolvedClassification: ModelUpstreamErrorClassification =
+    retryAfterMs === undefined ? classification : { ...classification, retryAfterMs };
+
+  return {
+    error: new ModelRequestError(classification.errorCode, {
+      ...resolvedClassification,
+      cause: error
+    }),
+    classification: resolvedClassification
+  };
+};
+
+type ModelUpstreamRequestLogger = Pick<ReturnType<typeof getLogger>, 'warn' | 'error'>;
+
+/**
+ * 统一处理上游模型请求（STT / TTS / Rerank）的异常归一化、分级日志与安全脱敏，
+ * 返回应继续上抛的归一化异常（或原样保留的取消/业务/系统异常）。
+ */
+export const handleModelUpstreamRequestError = ({
+  error,
+  logger,
+  label,
+  model,
+  signal
+}: {
+  error: unknown;
+  logger: ModelUpstreamRequestLogger;
+  label: string;
+  model: string;
+  signal?: AbortSignal;
+}): unknown => {
+  const { error: normalizedError, classification } = normalizeModelUpstreamError(error, {
+    signal
+  });
+  if (classification?.category === 'aborted') {
+    logger.warn(`${label} request aborted`, { model });
+  } else if (classification?.errorCode) {
+    logger.warn(`${label} request failed`, {
+      model,
+      ...pickModelErrorDiagnosticFields(classification)
+    });
+  } else if (classification) {
+    logger.error(`${label} request failed`, {
+      model,
+      error: isAxiosError(error) ? getSafeHttpErrorLog(error) : error
+    });
+  }
+  return normalizedError;
 };

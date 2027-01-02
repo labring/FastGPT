@@ -2,15 +2,33 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import { ModelRequestError } from '@fastgpt/service/core/ai/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNextHttpContext } from '@test/utils/httpFixture';
+
+vi.unmock('@fastgpt/service/common/http/entry');
+vi.unmock('@fastgpt/service/common/response');
 
 const mocks = vi.hoisted(() => ({
   authModelScope: vi.fn(),
   authModelConfig: vi.fn(),
   resolveChannelForOperation: vi.fn(),
-  testModelConnection: vi.fn()
+  testModelConnection: vi.fn(),
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn()
+  }
 }));
+
+vi.mock('@fastgpt/service/common/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/logger')>();
+  return {
+    ...actual,
+    getLogger: () => mocks.logger
+  };
+});
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@/service/core/ai/model/auth', () => ({
@@ -223,5 +241,45 @@ describe('/api/core/ai/model/test channel ownership verification', () => {
       teamId: TEAM_ID,
       channelId: undefined
     });
+  });
+
+  it('returns registered HTTP 400 without System unexpected error when testModelConnection throws normalized ModelRequestError', async () => {
+    const { createApiEntry } = await import('@fastgpt/service/common/http/entry');
+    const { apiI18n } = await import('@/service/middleware/i18n');
+    const installed = makeInstalledModel(ModelScopeEnum.system);
+    mocks.authModelConfig.mockResolvedValue({
+      actor: { teamId: TEAM_ID, tmbId: TMB_ID },
+      models: [installed]
+    });
+    mocks.testModelConnection.mockRejectedValueOnce(
+      new ModelRequestError(ModelErrEnum.invalidRequest, {
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400,
+        upstreamCode: 'ERR_BAD_REQUEST'
+      })
+    );
+
+    const { req, res } = createHttpContext({
+      method: 'GET',
+      query: {
+        modelId: MODEL_ID,
+        channelType: 'system'
+      }
+    });
+
+    const wrappedHandler = createApiEntry<typeof req, typeof res>({ requestI18n: apiI18n })(
+      handler
+    );
+    await wrappedHandler(req, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusText: ModelErrEnum.invalidRequest
+      })
+    );
+    expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 });

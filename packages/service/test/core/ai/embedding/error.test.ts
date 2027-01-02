@@ -16,7 +16,9 @@ import {
   classifyModelUpstreamError,
   getModelRetryDirective,
   isFixedUpstreamModelError,
-  isModelRequestError
+  isModelRequestError,
+  normalizeModelUpstreamError,
+  pickModelErrorDiagnosticFields
 } from '@fastgpt/service/core/ai/error';
 
 vi.unmock('@fastgpt/service/common/response');
@@ -1009,6 +1011,309 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
           upstreamStatus: '400'
         })
       ).toBe(false);
+    });
+  });
+
+  describe('pickModelErrorDiagnosticFields', () => {
+    it.each([
+      {
+        label: 'PascalCase known vendor code and type',
+        raw: makeApiError({
+          status: 400,
+          code: 'InvalidParameter',
+          type: 'BadRequest',
+          message: 'bad param'
+        }),
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'InvalidParameter',
+          upstreamType: 'BadRequest'
+        }
+      },
+      {
+        label: 'snake_case known auth code and type',
+        raw: makeApiError({
+          status: 401,
+          code: 'invalid_api_key',
+          type: 'authentication_error',
+          message: 'Invalid API key sk-secret'
+        }),
+        expected: {
+          errorCategory: 'authFailed',
+          retryable: false,
+          errorCode: ModelErrEnum.authFailed,
+          upstreamStatus: 401,
+          upstreamCode: 'invalid_api_key',
+          upstreamType: 'authentication_error'
+        }
+      },
+      {
+        label: 'Axios ERR_BAD_REQUEST code with AIProxy upstream_error type',
+        raw: makeApiError({
+          status: 400,
+          code: 'ERR_BAD_REQUEST',
+          type: 'upstream_error',
+          message: 'bad request'
+        }),
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'ERR_BAD_REQUEST',
+          upstreamType: 'upstream_error'
+        }
+      },
+      {
+        label: 'AIProxy bad_response code and aiproxy_error type',
+        raw: makeApiError({
+          status: 429,
+          code: 'bad_response',
+          type: 'aiproxy_error',
+          message: 'rate limited'
+        }),
+        expected: {
+          errorCategory: 'rateLimited',
+          retryable: true,
+          errorCode: ModelErrEnum.rateLimited,
+          upstreamStatus: 429,
+          upstreamCode: 'bad_response',
+          upstreamType: 'aiproxy_error'
+        }
+      }
+    ])('retains known bounded upstream code/type for $label', ({ raw, expected }) => {
+      const classification = classifyModelUpstreamError(raw);
+      expect(pickModelErrorDiagnosticFields(classification)).toEqual(expected);
+    });
+
+    it('omits synthetic opaque, over-length, numeric, and malformed upstream code/type without altering classification or HTTP status', () => {
+      const opaqueCode = 'opaque_vendor_code_9f8e7d';
+      const opaqueType = 'opaque_vendor_type_4c2b1a';
+      const opaqueErr = makeApiError({
+        status: 400,
+        code: opaqueCode,
+        type: opaqueType,
+        message: 'vendor specific rejection'
+      });
+
+      const classification = classifyModelUpstreamError(opaqueErr);
+      expect(classification).toMatchObject({
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400
+      });
+
+      const diagnostic = pickModelErrorDiagnosticFields(classification);
+      expect(diagnostic).toEqual({
+        errorCategory: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest,
+        upstreamStatus: 400
+      });
+      expect('upstreamCode' in diagnostic).toBe(false);
+      expect('upstreamType' in diagnostic).toBe(false);
+      expect(JSON.stringify(diagnostic)).not.toContain(opaqueCode);
+      expect(JSON.stringify(diagnostic)).not.toContain(opaqueType);
+
+      const normalized = normalizeEmbeddingError(opaqueErr);
+      expect(processError({ error: normalized })).toMatchObject({
+        statusText: ModelErrEnum.invalidRequest,
+        httpStatus: 400
+      });
+
+      const malformedCases = [
+        { upstreamCode: 'a'.repeat(65), upstreamType: 'b'.repeat(65) },
+        { upstreamCode: 'invalid_api_key sk-secret', upstreamType: 'invalid_request_error\nleak' },
+        { upstreamCode: 'invalid---api---key', upstreamType: 'upstream__error' },
+        { upstreamCode: '10042', upstreamType: '400' }
+      ];
+      for (const malformed of malformedCases) {
+        const fields = pickModelErrorDiagnosticFields({
+          category: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          ...malformed
+        });
+        expect('upstreamCode' in fields).toBe(false);
+        expect('upstreamType' in fields).toBe(false);
+      }
+
+      const defensive = pickModelErrorDiagnosticFields({
+        category: 'rateLimited',
+        retryable: true,
+        errorCode: ModelErrEnum.rateLimited,
+        retryAfterMs: -1,
+        upstreamStatus: 999
+      });
+      expect(defensive).toEqual({
+        errorCategory: 'rateLimited',
+        retryable: true,
+        errorCode: ModelErrEnum.rateLimited
+      });
+    });
+
+    it.each([
+      {
+        label: 'only code replaced with 2019-char synthetic string',
+        code: `opaque_code_${'x'.repeat(2007)}`,
+        type: 'invalid_request_error',
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamType: 'invalid_request_error'
+        },
+        omittedKey: 'upstreamCode'
+      },
+      {
+        label: 'only type replaced with 2019-char synthetic string',
+        code: 'InvalidParameter',
+        type: `opaque_type_${'y'.repeat(2007)}`,
+        expected: {
+          errorCategory: 'invalidRequest',
+          retryable: false,
+          errorCode: ModelErrEnum.invalidRequest,
+          upstreamStatus: 400,
+          upstreamCode: 'InvalidParameter'
+        },
+        omittedKey: 'upstreamType'
+      }
+    ])('handles single-field redaction when $label', ({ code, type, expected, omittedKey }) => {
+      const raw = makeApiError({
+        status: 400,
+        code,
+        type,
+        message: 'bad param'
+      });
+      const diagnostic = pickModelErrorDiagnosticFields(classifyModelUpstreamError(raw));
+      expect(diagnostic).toEqual(expected);
+      expect(omittedKey in diagnostic).toBe(false);
+    });
+  });
+
+  describe('local system resource exhaustion preservation', () => {
+    it.each(['EMFILE', 'ENFILE', 'ENOMEM', 'ENOSPC', 'ENOBUFS'] as const)(
+      'keeps %s wrapped in APIConnectionError/fetch failed as unclassified system error without normalizing',
+      (errno) => {
+        const localError = new OpenAI.APIConnectionError({
+          cause: Object.assign(new TypeError('fetch failed'), {
+            cause: Object.assign(new Error(`local ${errno}`), { code: errno })
+          })
+        });
+
+        expect(classifyModelUpstreamError(localError)).toEqual({
+          category: 'unknown',
+          retryable: false
+        });
+        expect(normalizeModelUpstreamError(localError)).toEqual({
+          error: localError,
+          classification: {
+            category: 'unknown',
+            retryable: false
+          }
+        });
+        expect(normalizeEmbeddingError(localError)).toBe(localError);
+        expect(processError({ error: localError })).toMatchObject({
+          statusText: 'error',
+          httpStatus: 500
+        });
+      }
+    );
+
+    it('keeps ECONNREFUSED mapped to networkError (HTTP 502) and still classifies HTTP 500 response body mentioning EMFILE as upstream', () => {
+      const networkError = new OpenAI.APIConnectionError({
+        cause: Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+        })
+      });
+      const normalizedNetwork = normalizeModelUpstreamError(networkError);
+      expect(normalizedNetwork.error).toMatchObject({
+        name: 'ModelRequestError',
+        message: ModelErrEnum.networkError,
+        errorCode: ModelErrEnum.networkError,
+        category: 'networkError',
+        retryable: true,
+        cause: networkError
+      });
+      expect(processError({ error: normalizedNetwork.error })).toMatchObject({
+        statusText: ModelErrEnum.networkError,
+        httpStatus: 502
+      });
+
+      const upstreamBodyEmfile = makeApiError({
+        status: 500,
+        code: 'EMFILE',
+        message: 'upstream server ran out of fds'
+      });
+      expect(classifyModelUpstreamError(upstreamBodyEmfile)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        upstreamStatus: 500
+      });
+    });
+
+    it('does not treat received 2xx response payloads or APIError with ENOSPC/EMFILE codes as local system resource errors', () => {
+      const payloadWithRetryAfter = {
+        error: 'Service unavailable',
+        code: 'ENOSPC',
+        headers: { 'retry-after': '30' }
+      };
+      expect(classifyModelUpstreamError(payloadWithRetryAfter)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        upstreamCode: 'ENOSPC'
+      });
+      const normalizedPayload = normalizeEmbeddingError(payloadWithRetryAfter);
+      expect(normalizedPayload).toBeInstanceOf(EmbeddingRequestError);
+      expect(normalizedPayload).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable,
+        retryAfterMs: 30_000
+      });
+      expect(processError({ error: normalizedPayload })).toMatchObject({
+        statusText: ModelErrEnum.serviceUnavailable,
+        httpStatus: 503
+      });
+
+      const plainPayload = {
+        error: 'Service unavailable',
+        code: 'ENOSPC'
+      };
+      expect(classifyModelUpstreamError(plainPayload)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+
+      const statuslessApiError = new OpenAI.APIError(
+        undefined,
+        { error: 'Service unavailable', code: 'ENOSPC' },
+        'Service unavailable',
+        new Headers({ 'retry-after': '30' })
+      );
+      expect(classifyModelUpstreamError(statuslessApiError)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
+
+      const errorWrappingResponseBody = new Error('Service unavailable', {
+        cause: { code: 'ENOSPC', error: 'Service unavailable' }
+      });
+      expect(classifyModelUpstreamError(errorWrappingResponseBody)).toMatchObject({
+        category: 'upstreamUnavailable',
+        retryable: true,
+        errorCode: ModelErrEnum.serviceUnavailable
+      });
     });
   });
 });
