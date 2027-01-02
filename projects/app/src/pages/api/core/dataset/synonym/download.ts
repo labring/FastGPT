@@ -12,11 +12,13 @@ import {
   DownloadDatasetSynonymBodySchema,
   type DownloadDatasetSynonymBody
 } from '@fastgpt/global/openapi/core/dataset/synonym/api';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   assertDatasetSynonymEnabled,
   datasetSynonymService
 } from '@fastgpt/service/core/dataset/synonym/service';
+import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { iterateExportPages, writeXlsxResponse } from '@fastgpt/service/common/file/xlsx/response';
@@ -33,8 +35,16 @@ const ticket = createExportTicket({
 });
 async function authorize(req: ApiRequestProps, id: string) {
   assertDatasetSynonymEnabled();
+  const { teamId: authTeamId } = await authCert({
+    req,
+    authToken: true,
+    authApiKey: true
+  });
   const config = await datasetSynonymService.getConfigById({ id, useReadReplica: false });
-  if (!config?.enabled) throw new Error('同义词配置不存在');
+  // 跨团队配置与不存在/未启用统一返回 404，避免在权限校验前泄露其他团队配置存在性。
+  if (!config?.enabled || config.teamId !== authTeamId) {
+    throw new ApiHttpError(404, '同义词配置不存在');
+  }
   const { teamId, tmbId } = await authDataset({
     req,
     authToken: true,
@@ -42,11 +52,12 @@ async function authorize(req: ApiRequestProps, id: string) {
     datasetId: config.datasetId,
     per: ReadPermissionVal
   });
-  if (config.teamId !== teamId) throw new Error('无权下载该同义词文件');
+  if (config.teamId !== teamId) throw new ApiHttpError(404, '同义词配置不存在');
 
   return { scope: [teamId, tmbId, config.datasetId, String(config.version)], config, teamId };
 }
 export const getDownloadTicket = ticket.sign(async (req: ApiRequestProps) => {
+  assertDatasetSynonymEnabled();
   const { body } = parseApiInput({ req, bodySchema: DownloadDatasetSynonymBodySchema });
   const { scope } = await authorize(req, body.id);
   return { scope, data: body };

@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetSynonymRepoToken } from '@fastgpt/dal/db/repos/datasetSynonym/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
@@ -45,8 +46,17 @@ describe('dataset synonym feature switch', () => {
     }
   });
 
-  it('rejects management operations when disabled', () => {
-    expect(() => assertDatasetSynonymEnabled()).toThrow('知识库同义词功能未启用');
+  it('rejects management operations with HTTP 403 when disabled', () => {
+    try {
+      assertDatasetSynonymEnabled();
+      throw new Error('Expected assertDatasetSynonymEnabled to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApiHttpError);
+      expect(error).toMatchObject({
+        statusCode: 403,
+        message: '知识库同义词功能未启用'
+      });
+    }
   });
 
   it('reads the latest synonym config for writes with a stale local cache', async () => {

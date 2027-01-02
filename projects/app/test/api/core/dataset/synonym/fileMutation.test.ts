@@ -34,15 +34,19 @@
 };
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { DatasetSynonymMutationTypeEnum } from '@fastgpt/global/core/dataset/synonym';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { serviceEnv } from '@fastgpt/service/env';
 
 const {
+  mockAuthCert,
   mockResolveFormData,
   mockClearDiskTempFiles,
   mockParseSynonymFile,
   mockCreateDatasetSynonymMutation
 } = vi.hoisted(() => ({
+  mockAuthCert: vi.fn(),
   mockResolveFormData: vi.fn(),
   mockClearDiskTempFiles: vi.fn(),
   mockParseSynonymFile: vi.fn(),
@@ -50,6 +54,9 @@ const {
 }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  authCert: mockAuthCert
+}));
 vi.mock('@fastgpt/service/common/file/multer', () => ({
   multer: {
     resolveFormData: mockResolveFormData,
@@ -79,8 +86,12 @@ const response = {
 
 describe('dataset synonym multipart mutation API', () => {
   beforeEach(() => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: true });
     vi.clearAllMocks();
+    mockAuthCert.mockResolvedValue({
+      teamId: '68ee0bd23d17260b7829b132',
+      tmbId: '68ee0bd23d17260b7829b133'
+    });
     mockResolveFormData.mockResolvedValue({
       data: { datasetId },
       fileMetadata: {
@@ -94,18 +105,51 @@ describe('dataset synonym multipart mutation API', () => {
     mockCreateDatasetSynonymMutation.mockResolvedValue(response);
   });
 
-  it('rejects before reading multipart files when the feature is disabled', async () => {
-    serviceEnv.DATASET_SYNONYM_ENABLED = false;
+  it('rejects non-POST methods with HTTP 405 before auth and multipart parsing', async () => {
+    for (const handler of [uploadFileHandler, updateFileHandler]) {
+      const { req, res } = createNextHttpContext({ method: 'GET', body: {} });
+      await expect(handler(req, res)).rejects.toMatchObject({
+        statusCode: 405,
+        message: 'Method not allowed'
+      });
+    }
+    expect(mockAuthCert).not.toHaveBeenCalled();
+    expect(mockResolveFormData).not.toHaveBeenCalled();
+  });
 
-    await expect(uploadFileHandler({ body: {} } as any)).rejects.toThrow('知识库同义词功能未启用');
+  it('rejects with HTTP 403 before auth and multipart parsing when the feature is disabled', async () => {
+    Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+
+    const { req, res } = createNextHttpContext({ method: 'POST', body: {} });
+    const rejection = uploadFileHandler(req, res);
+    await expect(rejection).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(rejection).rejects.toMatchObject({
+      statusCode: 403,
+      message: '知识库同义词功能未启用'
+    });
+    expect(mockAuthCert).not.toHaveBeenCalled();
+    expect(mockResolveFormData).not.toHaveBeenCalled();
+    expect(mockParseSynonymFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects unauthenticated requests before reading multipart files when enabled', async () => {
+    mockAuthCert.mockRejectedValueOnce(new Error('unAuthorization'));
+
+    const { req, res } = createNextHttpContext({ method: 'POST', body: {} });
+    await expect(uploadFileHandler(req, res)).rejects.toThrow('unAuthorization');
     expect(mockResolveFormData).not.toHaveBeenCalled();
     expect(mockParseSynonymFile).not.toHaveBeenCalled();
   });
 
   it('parses a request-local file and always removes its temp file', async () => {
-    const req = { body: {} } as any;
-    await expect(uploadFileHandler(req)).resolves.toEqual(response);
+    const { req, res } = createNextHttpContext({ method: 'POST', body: {} });
+    await expect(uploadFileHandler(req, res)).resolves.toEqual(response);
 
+    expect(mockAuthCert).toHaveBeenCalledWith({
+      req,
+      authToken: true,
+      authApiKey: true
+    });
     expect(mockParseSynonymFile).toHaveBeenCalledWith({
       buffer: expect.any(Buffer),
       extension: '.csv'
@@ -137,8 +181,8 @@ describe('dataset synonym multipart mutation API', () => {
       getBuffer: () => Buffer.from('standard,synonym\nRefund,refund request')
     });
 
-    const req = { body: {} } as any;
-    await expect(updateFileHandler(req)).resolves.toEqual(response);
+    const { req, res } = createNextHttpContext({ method: 'POST', body: {} });
+    await expect(updateFileHandler(req, res)).resolves.toEqual(response);
 
     expect(mockCreateDatasetSynonymMutation).toHaveBeenCalledWith(
       expect.objectContaining({

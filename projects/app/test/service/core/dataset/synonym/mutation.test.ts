@@ -131,6 +131,7 @@ import {
   DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
+import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const teamId = new Types.ObjectId();
@@ -545,18 +546,21 @@ describe('createDatasetSynonymMutation', () => {
       indexStatus: 'rebuildIndexPending'
     });
 
-    await expect(
-      createDatasetSynonymMutation({
-        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
-        datasetId: String(datasetId),
-        mappings: [],
-        fileName: '',
-        size: 0,
-        expectedSynonymId: String(synonym._id),
-        expectedFileVersion: 1,
-        type: DatasetSynonymMutationTypeEnum.delete
-      })
-    ).rejects.toThrow('知识库正在训练或者重建中');
+    const busyMutation = createDatasetSynonymMutation({
+      req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+      datasetId: String(datasetId),
+      mappings: [],
+      fileName: '',
+      size: 0,
+      expectedSynonymId: String(synonym._id),
+      expectedFileVersion: 1,
+      type: DatasetSynonymMutationTypeEnum.delete
+    });
+    await expect(busyMutation).rejects.toBeInstanceOf(ApiHttpError);
+    await expect(busyMutation).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('知识库正在训练或者重建中')
+    });
     expect(mockCreateTrainingUsages).not.toHaveBeenCalled();
   });
 
@@ -684,7 +688,11 @@ describe('createDatasetSynonymMutation', () => {
         (result): result is PromiseRejectedResult => result.status === 'rejected'
       );
       expect(rejected).toHaveLength(1);
-      expect(String(rejected[0].reason)).toContain('同义词配置已变化，请刷新页面后重试');
+      expect(rejected[0].reason).toBeInstanceOf(ApiHttpError);
+      expect(rejected[0].reason).toMatchObject({
+        statusCode: 409,
+        message: '同义词配置已变化，请刷新页面后重试'
+      });
       const config = await datasetSynonymService.getConfig({
         teamId: String(teamId),
         datasetId: String(datasetId)
@@ -712,16 +720,19 @@ describe('createDatasetSynonymMutation', () => {
 
     await withHybridOceanBaseMongoRuntime(
       async ({ oceanBaseTxSpy, mongoStartSessionSpy, hasCallbackExecuted }) => {
-        await expect(
-          createDatasetSynonymMutation({
-            req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
-            datasetId: String(datasetId),
-            mappings: [createMapping('mixed-term', 'mixed-alias')],
-            fileName: 'mixed.csv',
-            size: 12,
-            type: DatasetSynonymMutationTypeEnum.upload
-          })
-        ).rejects.toThrow('Dataset not found');
+        const missingDatasetMutation = createDatasetSynonymMutation({
+          req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+          datasetId: String(datasetId),
+          mappings: [createMapping('mixed-term', 'mixed-alias')],
+          fileName: 'mixed.csv',
+          size: 12,
+          type: DatasetSynonymMutationTypeEnum.upload
+        });
+        await expect(missingDatasetMutation).rejects.toBeInstanceOf(ApiHttpError);
+        await expect(missingDatasetMutation).rejects.toMatchObject({
+          statusCode: 404,
+          message: 'Dataset not found'
+        });
 
         expect(oceanBaseTxSpy).toHaveBeenCalledTimes(1);
         expect(hasCallbackExecuted()).toBe(true);
