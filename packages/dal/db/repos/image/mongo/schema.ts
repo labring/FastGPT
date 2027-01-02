@@ -11,7 +11,7 @@ export const ImageCollectionName = 'images';
 const IMAGE_MONGO_TTL_EXPIRE_AFTER_SECONDS = 60 * 60;
 
 export type ImageMongoDoc = {
-  teamId: unknown;
+  teamId?: unknown;
   createTime?: Date | null;
   expiredTime?: Date | null;
   binary: Buffer;

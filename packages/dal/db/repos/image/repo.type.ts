@@ -21,11 +21,12 @@ export const ImageMetadataWriteSchema = z.looseObject({
 export type ImageMetadataWriteInput = z.input<typeof ImageMetadataWriteSchema>;
 
 /**
- * Image 读路径归一化基准 Schema（兼容历史缺失或 `null` 的可选时间与元数据字段，统一归一为 `undefined`）。
+ * Image 读路径归一化基准 Schema（兼容早期历史图片文档缺失或为 `null` 的 `teamId`、可选时间与元数据字段，统一归一为 `undefined`）。
+ * 写路径 `CreateImageWriteSchema.teamId` 仍保持必填，租户隔离查询继续在数据库侧按 `teamId` 过滤。
  */
 export const ImageDomainReadSchema = z.object({
   _id: EntityIdSchema,
-  teamId: EntityIdSchema,
+  teamId: optionalNullToUndefined(EntityIdSchema),
   binary: PersistedBinarySchema,
   createTime: optionalNullToUndefined(PersistedDateSchema),
   expiredTime: optionalNullToUndefined(PersistedDateSchema),

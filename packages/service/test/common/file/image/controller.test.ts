@@ -343,6 +343,47 @@ describe('image controller session bridging & transactions', () => {
     });
   });
 
+  it('reads legacy images without teamId (missing or null) via readMongoImg while keeping copyLegacyMongoAvatar tenant-isolated', async () => {
+    const missingTeamId = new Types.ObjectId();
+    const nullTeamId = new Types.ObjectId();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const collection = connectionMongo.connection.db!.collection('images');
+
+    try {
+      await collection.insertMany([
+        {
+          _id: missingTeamId,
+          userId: new Types.ObjectId(),
+          binary: pngBytes,
+          createTime: new Date(),
+          metadata: { mime: 'image/png' }
+        },
+        {
+          _id: nullTeamId,
+          teamId: null,
+          binary: jpegBytes,
+          createTime: new Date()
+        }
+      ]);
+
+      const loadedMissing = await readMongoImg({ id: `${missingTeamId.toHexString()}.png` });
+      expect(loadedMissing.mime).toBe('image/png');
+      expect(loadedMissing.binary.equals(pngBytes)).toBe(true);
+
+      const loadedNull = await readMongoImg({ id: nullTeamId.toHexString() });
+      expect(loadedNull.mime).toBe('image/jpeg');
+      expect(loadedNull.binary.equals(jpegBytes)).toBe(true);
+
+      // 无 teamId 的历史记录在带 teamId 的复制链路中必须保持租户隔离，不被命中或复制
+      const legacyUrl = `${imageBaseUrl}${missingTeamId.toHexString()}.png`;
+      expect(await copyLegacyMongoAvatar({ teamId, imageUrl: legacyUrl })).toBe(legacyUrl);
+      expect(await collection.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(0);
+    } finally {
+      await collection.deleteMany({ _id: { $in: [missingTeamId, nullTeamId] } });
+    }
+  });
+
   it('commits and rolls back copyLegacyMongoAvatar, removeImageByPath, and delImgByRelatedId inside runInTransaction', async () => {
     const source = await imageRepo.create({
       data: {
