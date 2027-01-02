@@ -71,7 +71,7 @@ catalog:
   hono: 4.13.26
   i18next: 26.3.4
   ipaddr.js: ^2.4.0
-  js-yaml: ^4.3.2
+  js-yaml: ^4.3.3
   jsdom: 26.1.0
   json5: ^2.2.3
   jsonwebtoken: ^9.0.3
