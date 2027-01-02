@@ -310,6 +310,35 @@ describe('Context Compression Pipeline (P1 & P2 modules)', () => {
         new Error('input token count exceeds the maximum number of tokens allowed')
       )
     ).toBe(true);
+    expect(
+      isContextOverflowError({
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message:
+          "This model's maximum context length is 128000 tokens. However, your messages (including image patches) resulted in 140000 tokens."
+      })
+    ).toBe(true);
+    expect(
+      isContextOverflowError({
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message: 'After processing image patches, the input token count exceeds the limit.'
+      })
+    ).toBe(true);
+
+    // Must reject image patch limit errors (deterministic invalidImage, not context overflow).
+    expect(
+      isContextOverflowError({
+        status: 400,
+        code: 'invalid_value',
+        type: 'invalid_request_error',
+        param: 'input',
+        message:
+          'The image you provided requires 101232 patches after processing, exceeding the limit of 30000.'
+      })
+    ).toBe(false);
 
     // Must reject rate limits / TPM / max_tokens parameter errors.
     expect(
