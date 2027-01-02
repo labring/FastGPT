@@ -43,6 +43,7 @@ vi.unmock('@fastgpt/service/common/response');
 vi.unmock('@fastgpt/service/common/logger');
 
 import { createApiEntry, redactRequestUrl } from '@fastgpt/service/common/http/entry';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { isProfiling, profileStage } from '@fastgpt/service/common/profiling';
 import { REQUEST_PROFILE_HEADER } from '@fastgpt/service/common/http/requestProfile';
 import { createApiI18n } from '@fastgpt/service/common/i18n/request';
@@ -64,7 +65,9 @@ describe('redactRequestUrl', () => {
   });
 
   it('returns URLs unchanged when no sensitive query value is present', () => {
-    expect(redactRequestUrl('/api/health?source=web', ['ticket'])).toBe('/api/health?source=web');
+    expect(redactRequestUrl('/api/health?source=web&q=hello%20world', ['ticket'])).toBe(
+      '/api/health?source=web&q=hello%20world'
+    );
   });
 });
 
@@ -92,6 +95,39 @@ describe('createApiEntry response lifecycle', () => {
     });
     return { req, res };
   };
+
+  it('redacts outLinkAuthData query credentials by default while preserving route-declared redactions', async () => {
+    const requestSpy = vi.spyOn(getLogger(LogCategories.HTTP.REQUEST), 'info');
+    const errorSpy = vi.spyOn(getLogger(LogCategories.HTTP.ERROR), 'info');
+    onTestFinished(() => {
+      requestSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    const syntheticToken = 'synthetic-outlink-visitor-token-9445';
+    const syntheticTicket = 'synthetic-download-ticket-9445';
+    const rawAuthQuery = JSON.stringify({ shareId: 'share-1', outLinkUid: syntheticToken });
+    const { req, res } = createHttpObjects();
+    req.url = `/api/core/chat/outLink/init?chatId=chat-1&ticket=${syntheticTicket}&outLinkAuthData=${encodeURIComponent(rawAuthQuery)}`;
+
+    await createApiEntry({ requestI18n, redactQueryParams: ['ticket'] })(async () => {
+      throw ERROR_ENUM.unAuthorization;
+    })(req, res);
+
+    expect(res.statusCode).toBe(401);
+    const requestLogCall = requestSpy.mock.calls.at(-1);
+    const errorLogCall = errorSpy.mock.calls.at(-1);
+    expect(JSON.stringify(requestLogCall)).not.toContain(syntheticToken);
+    expect(JSON.stringify(requestLogCall)).not.toContain(syntheticTicket);
+    expect(JSON.stringify(errorLogCall)).not.toContain(syntheticToken);
+    expect(JSON.stringify(errorLogCall)).not.toContain(syntheticTicket);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('API response error'),
+      expect.objectContaining({
+        url: '/api/core/chat/outLink/init?chatId=chat-1&outLinkAuthData=REDACTED&ticket=REDACTED'
+      })
+    );
+  });
 
   it('keeps the default JSON envelope for handlers returning business data', async () => {
     const { req, res } = createHttpObjects();
