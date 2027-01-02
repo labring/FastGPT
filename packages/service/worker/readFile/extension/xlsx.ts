@@ -5,6 +5,7 @@ import XLSX from 'xlsx';
 import { filterEmptyTableData, formatMarkdownTableRow } from './utils';
 import { workerEnv } from '../../env';
 import { estimateFileParseMemoryBytes } from '../../fileParseResource';
+import { ReadFileFormatError, ReadFileLimitError } from '../error';
 import { preflightXlsx } from './xlsxPreflight';
 
 /**
@@ -99,11 +100,11 @@ export const readXlsxRawText = async (
 
   if (sparseRows) {
     if (workbook.SheetNames.length !== 1) {
-      throw new Error('Excel dataset import requires exactly one worksheet');
+      throw new ReadFileFormatError('Excel dataset import requires exactly one worksheet');
     }
     const worksheet = workbook.Sheets[workbook.SheetNames[0]];
     if (worksheet['!merges']?.length) {
-      throw new Error('Excel dataset import does not support merged cells');
+      throw new ReadFileFormatError('Excel dataset import does not support merged cells');
     }
     keepWholeNumberDigits(worksheet);
     writeLocaleDatesAsIso(worksheet, date1904);
@@ -116,13 +117,11 @@ export const readXlsxRawText = async (
       const value = XLSX.utils.format_cell(cell);
       if (value === '') continue;
       const { r, c } = XLSX.utils.decode_cell(address);
-      if (
-        !isValidCoordinate(r) ||
-        !isValidCoordinate(c) ||
-        r >= limits.maxRows ||
-        c >= limits.maxColumns
-      ) {
-        throw new Error('XLSX worksheet has a cell outside the coordinate limits');
+      if (!isValidCoordinate(r) || !isValidCoordinate(c)) {
+        throw new ReadFileFormatError('XLSX worksheet has a cell outside the coordinate limits');
+      }
+      if (r >= limits.maxRows || c >= limits.maxColumns) {
+        throw new ReadFileLimitError('XLSX worksheet has a cell outside the coordinate limits');
       }
       let row = rows.get(r);
       if (!row) rows.set(r, (row = new Map()));
@@ -136,7 +135,9 @@ export const readXlsxRawText = async (
       .filter((row) => [...row.values()].some((value) => value.trim() !== ''));
     const populatedCells = xlsxRows.reduce((count, row) => count + row.size, 0);
     if (populatedCells - (xlsxRows[0]?.size ?? 0) > maxCells) {
-      throw new RangeError(`XLSX workbook exceeds the maximum data cell limit of ${maxCells}`);
+      throw new ReadFileLimitError(
+        `XLSX workbook exceeds the maximum data cell limit of ${maxCells}`
+      );
     }
     return { rawText: '', xlsxRows };
   }
@@ -159,7 +160,7 @@ export const readXlsxRawText = async (
         sheetRange.s.r > sheetRange.e.r ||
         sheetRange.s.c > sheetRange.e.c)
     ) {
-      throw new Error(`XLSX worksheet "${name}" has an invalid range`);
+      throw new ReadFileFormatError(`XLSX worksheet "${name}" has an invalid range`);
     }
 
     if (sheetRange) {
@@ -169,19 +170,19 @@ export const readXlsxRawText = async (
         (sheetRange.e.r - sheetRange.s.r + 1) * (sheetRange.e.c - sheetRange.s.c + 1);
 
       if (rowCount > XLSX_PARSE_LIMITS.maxRows) {
-        throw new Error(
+        throw new ReadFileLimitError(
           `XLSX worksheet "${name}" exceeds the maximum row limit of ${XLSX_PARSE_LIMITS.maxRows}`
         );
       }
       if (columnCount > XLSX_PARSE_LIMITS.maxColumns) {
-        throw new Error(
+        throw new ReadFileLimitError(
           `XLSX worksheet "${name}" exceeds the maximum column limit of ${XLSX_PARSE_LIMITS.maxColumns}`
         );
       }
 
       workbookCellCount += sheetCellCount;
       if (workbookCellCount > XLSX_PARSE_LIMITS.maxCells) {
-        throw new Error(
+        throw new ReadFileLimitError(
           `XLSX workbook exceeds the maximum cell limit of ${XLSX_PARSE_LIMITS.maxCells}`
         );
       }
@@ -201,12 +202,14 @@ export const readXlsxRawText = async (
         merge.e.r > sheetRange.e.r ||
         merge.e.c > sheetRange.e.c
       ) {
-        throw new Error(`XLSX worksheet "${name}" has a merge range outside worksheet bounds`);
+        throw new ReadFileFormatError(
+          `XLSX worksheet "${name}" has a merge range outside worksheet bounds`
+        );
       }
 
       workbookMergedCellCount += (merge.e.r - merge.s.r + 1) * (merge.e.c - merge.s.c + 1);
       if (workbookMergedCellCount > XLSX_PARSE_LIMITS.maxMergedCells) {
-        throw new Error(
+        throw new ReadFileLimitError(
           `XLSX workbook exceeds the maximum merged-cell fill limit of ${XLSX_PARSE_LIMITS.maxMergedCells}`
         );
       }
@@ -341,9 +344,9 @@ async function checkSparseWorkbook({
     }
   });
   if (structure.worksheetCount !== 1) {
-    throw new Error('Excel dataset import requires exactly one worksheet');
+    throw new ReadFileFormatError('Excel dataset import requires exactly one worksheet');
   }
   if (structure.workbookMergedCellCount > 0) {
-    throw new Error('Excel dataset import does not support merged cells');
+    throw new ReadFileFormatError('Excel dataset import does not support merged cells');
   }
 }

@@ -136,6 +136,7 @@
   "import_confirm": "Yüklemeyi onayla",
   "import_data_preview": "Veri önizleme",
   "import_data_process_setting": "Veri işleme ayarları",
+  "import_file_limit_exceeded": "İçe aktarılan dosya ayrıştırma sınırlarını (satır, sütun, hücre sayısı veya sıkıştırılmamış boyut) aşıyor. Lütfen dosyayı bölüp tekrar deneyin",
   "import_file_parse_setting": "Dosya ayrıştırma ayarları",
   "import_param_setting": "Parametre ayarları",
   "import_select_file": "Dosya seç",

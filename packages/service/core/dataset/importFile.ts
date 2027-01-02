@@ -1,10 +1,10 @@
 import path from 'path';
 import Papa from 'papaparse';
-import { UserError } from '@fastgpt/global/common/error/utils';
 import { readFileContentBySource } from '../../common/file/read/utils';
 import {
   assertValidDatasetCsvHeaders,
   countDatasetXlsxImportRows,
+  DatasetImportFormatError,
   detectDatasetCsvDelimiter,
   hasFatalCsvParseErrors,
   readDatasetXlsxTable,
@@ -39,7 +39,7 @@ const parseAndValidateCsvRows = async ({
   });
 
   if (!rawText) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
 
   const delimiter = detectDatasetCsvDelimiter(rawText);
@@ -52,7 +52,7 @@ const parseAndValidateCsvRows = async ({
     ...(delimiter ? { delimiter } : {})
   });
   if (hasFatalCsvParseErrors(errors)) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
   const [headers = []] = rows;
   const parsedHeaders = assertValidDatasetCsvHeaders(headers);
@@ -66,7 +66,7 @@ const parseAndValidateCsvRows = async ({
  */
 const validateAndCountCsvStream = async (rawText: string): Promise<number> => {
   if (!rawText) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
 
   let headerSeen = false;
@@ -92,7 +92,7 @@ const validateAndCountCsvStream = async (rawText: string): Promise<number> => {
   });
 
   if (!headerSeen) {
-    throw new UserError('Invalid dataset import content');
+    throw new DatasetImportFormatError('Invalid dataset import content');
   }
   return chunkCount;
 };
@@ -116,7 +116,7 @@ export const parseDatasetImportFile = async ({
 > => {
   const extension = path.extname(filename).toLowerCase();
   if (!supportedDatasetImportExtensions.has(extension)) {
-    throw new Error('Unsupported dataset import file extension');
+    throw new DatasetImportFormatError('Unsupported dataset import file extension');
   }
 
   if (extension === '.xlsx') {
@@ -144,7 +144,7 @@ export const validateDatasetImportFile = async ({
 }): Promise<{ chunkCount: number }> => {
   const extension = path.extname(filename).toLowerCase();
   if (!supportedDatasetImportExtensions.has(extension)) {
-    throw new Error('Unsupported dataset import file extension');
+    throw new DatasetImportFormatError('Unsupported dataset import file extension');
   }
 
   if (extension === '.xlsx') {

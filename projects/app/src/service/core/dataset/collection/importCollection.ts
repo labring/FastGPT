@@ -30,15 +30,74 @@ import {
   parseDatasetImportFile,
   validateDatasetImportFile
 } from '@fastgpt/service/core/dataset/importFile';
+import { isDatasetImportFormatError } from '@fastgpt/service/core/dataset/read';
+import { isReadFileLimitError } from '@fastgpt/service/worker/readFile/error';
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import {
+  isExpectedBusinessError,
+  isServerConfigError,
+  UserConfigError
+} from '@fastgpt/global/common/error/utils';
+import { isApiHttpError } from '@fastgpt/service/common/http/apiError';
 import {
   getZodParseErrorInputSource,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
+
+/**
+ * 仅把明确分类的客户端文件错误映射为 400 UserConfigError：
+ * 1. 已确认的文件格式/表头/结构校验失败（DatasetImportFormatError）→ 格式提示；
+ * 2. 输入超出解析安全预算的主动拒绝（ReadFileLimitError）→ 独立超限提示（不误提示检查格式）；
+ * 3. 读取 S3、Worker 调度/超时及解析器内部意外异常 → 保留 500 服务端分类与运维 error 告警，并返回安全通用提示。
+ */
+const mapStructuredImportParseError = ({
+  error,
+  invalidKey,
+  warnMessage,
+  filename
+}: {
+  error: unknown;
+  invalidKey: string;
+  warnMessage: string;
+  filename: string;
+}) => {
+  if (isDatasetImportFormatError(error)) {
+    logger.warn(warnMessage, { filename, error });
+    return new UserConfigError(invalidKey, undefined, { cause: error });
+  }
+  if (isReadFileLimitError(error)) {
+    logger.warn(warnMessage, { filename, error });
+    return new UserConfigError(error.message, i18nT('dataset:import_file_limit_exceeded'), {
+      cause: error
+    });
+  }
+  if (isExpectedBusinessError(error) || isServerConfigError(error) || isApiHttpError(error)) {
+    return error;
+  }
+  return new Error(i18nT('common:api_error.request_failed'), { cause: error });
+};
+
+/**
+ * 按错误归属分级记录结构化导入失败：入参 Zod 错误交由响应层静默返回 400，
+ * 预期业务与 4xx 客户端错误降级为 info，仅对未预期异常与 5xx 故障打 error。
+ */
+const logStructuredImportError = (message: string, error: unknown) => {
+  if (getZodParseErrorInputSource(error)) {
+    return;
+  }
+  if (
+    isExpectedBusinessError(error) ||
+    (isApiHttpError(error) && error.statusCode >= 400 && error.statusCode < 500)
+  ) {
+    logger.info(message, { error });
+    return;
+  }
+  logger.error(message, { error });
+};
 
 export type StructuredImportKind = 'template' | 'backup';
 
@@ -165,13 +224,16 @@ export const handleLegacySyncDatasetImport = async (
       tmbId: prepared.tmbId,
       source: prepared.source,
       filename: prepared.filename
-    }).catch((error) => {
-      logger.warn(`${isTemplate ? 'Template' : 'Backup'} dataset import file parse failed`, {
-        filename: prepared.filename,
-        error
-      });
-      return Promise.reject(invalidKey);
-    });
+    }).catch((error) =>
+      Promise.reject(
+        mapStructuredImportParseError({
+          error,
+          invalidKey,
+          warnMessage: `${isTemplate ? 'Template' : 'Backup'} dataset import file parse failed`,
+          filename: prepared.filename
+        })
+      )
+    );
 
     const collectionType = DatasetCollectionTypeEnum.file;
     const collectionResult = await createCollectionAndInsertData({
@@ -213,11 +275,10 @@ export const handleLegacySyncDatasetImport = async (
 
     return CreateCollectionWithResultResponseSchema.parse(collectionResult);
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
-      logger.error(`${isTemplate ? 'Template' : 'Backup'} dataset collection create error`, {
-        error
-      });
-    }
+    logStructuredImportError(
+      `${isTemplate ? 'Template' : 'Backup'} dataset collection create error`,
+      error
+    );
     return Promise.reject(error);
   } finally {
     multer.clearDiskTempFiles(filepaths);
@@ -246,13 +307,16 @@ export const handleAsyncDatasetImportV2 = async (
       tmbId: prepared.tmbId,
       source: prepared.source,
       filename: prepared.filename
-    }).catch((error) => {
-      logger.warn(`${isTemplate ? 'Template' : 'Backup'} V2 dataset import validation failed`, {
-        filename: prepared.filename,
-        error
-      });
-      return Promise.reject(invalidKey);
-    });
+    }).catch((error) =>
+      Promise.reject(
+        mapStructuredImportParseError({
+          error,
+          invalidKey,
+          warnMessage: `${isTemplate ? 'Template' : 'Backup'} V2 dataset import validation failed`,
+          filename: prepared.filename
+        })
+      )
+    );
 
     const collectionType = DatasetCollectionTypeEnum.file;
     const collectionResult = await createCollectionAndInsertData({
@@ -294,11 +358,10 @@ export const handleAsyncDatasetImportV2 = async (
       collectionId: collectionResult.collectionId
     });
   } catch (error) {
-    if (!getZodParseErrorInputSource(error)) {
-      logger.error(`${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`, {
-        error
-      });
-    }
+    logStructuredImportError(
+      `${isTemplate ? 'Template' : 'Backup'} V2 dataset collection create error`,
+      error
+    );
     return Promise.reject(error);
   } finally {
     multer.clearDiskTempFiles(filepaths);

@@ -1,5 +1,6 @@
 import { crc32 } from 'node:zlib';
 import { type Entry, open, fromBuffer, type ZipFile } from 'yauzl';
+import { ReadFileFormatError } from '../error';
 
 export type ZipPreflightEntryInspector = {
   write: (chunk: Buffer) => void;
@@ -25,6 +26,16 @@ export type PreflightZipArchiveProps = {
   onComplete?: (summary: ZipPreflightSummary) => void;
 };
 
+const isArchiveDecodeError = (error: unknown, isMemoryBuffer: boolean) =>
+  isMemoryBuffer &&
+  !(typeof error === 'object' && error !== null && 'code' in error && error.code === 'Z_MEM_ERROR');
+
+const toArchiveFormatError = (error: unknown, isMemoryBuffer: boolean) => {
+  if (!isArchiveDecodeError(error, isMemoryBuffer)) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new ReadFileFormatError(message, { cause: error });
+};
+
 const openZip = (source: Buffer | string) =>
   new Promise<ZipFile>((resolve, reject) => {
     const options = {
@@ -33,7 +44,9 @@ const openZip = (source: Buffer | string) =>
       validateEntrySizes: true,
       strictFileNames: true
     };
-    const done = (error: Error | null, zip: ZipFile) => (error ? reject(error) : resolve(zip));
+    const isMemoryBuffer = typeof source !== 'string';
+    const done = (error: Error | null, zip: ZipFile) =>
+      error ? reject(toArchiveFormatError(error, isMemoryBuffer)) : resolve(zip);
     if (typeof source === 'string') open(source, options, done);
     else fromBuffer(source, options, done);
   });
@@ -76,6 +89,7 @@ export const preflightZipArchive = async ({
   onComplete
 }: PreflightZipArchiveProps): Promise<ZipPreflightSummary> => {
   signal?.throwIfAborted();
+  const isMemoryBuffer = typeof buffer !== 'string';
   const zip = await openZip(buffer);
 
   return new Promise<ZipPreflightSummary>((resolve, reject) => {
@@ -94,6 +108,7 @@ export const preflightZipArchive = async ({
       zip.close();
       reject(error);
     };
+    const failArchive = (error: unknown) => fail(toArchiveFormatError(error, isMemoryBuffer));
 
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) return onAbort();
@@ -109,7 +124,7 @@ export const preflightZipArchive = async ({
 
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
-          fail(error);
+          failArchive(error);
           return;
         }
 
@@ -122,7 +137,7 @@ export const preflightZipArchive = async ({
           if (settled) return;
 
           if (chunk.length > maxUncompressedBytes - uncompressedBytes) {
-            stream.destroy(createEntryError('uncompressedBytes', maxUncompressedBytes));
+            fail(createEntryError('uncompressedBytes', maxUncompressedBytes));
             return;
           }
           uncompressedBytes += chunk.length;
@@ -130,17 +145,15 @@ export const preflightZipArchive = async ({
             if (typeof buffer === 'string') checksum = crc32(chunk, checksum);
             inspector?.write(chunk);
           } catch (writeError) {
-            stream.destroy(
-              writeError instanceof Error ? writeError : new Error(String(writeError))
-            );
+            fail(writeError instanceof Error ? writeError : new Error(String(writeError)));
           }
         });
-        stream.once('error', fail);
+        stream.once('error', failArchive);
         stream.once('end', () => {
           if (settled) return;
           try {
             if (typeof buffer === 'string' && checksum !== entry.crc32)
-              throw new Error('Invalid backup ZIP checksum');
+              throw new ReadFileFormatError('Invalid backup ZIP checksum');
             inspector?.finish();
             zip.readEntry();
           } catch (finishError) {
@@ -159,7 +172,7 @@ export const preflightZipArchive = async ({
       // 空目录使用 DEFLATE 编码时 compressedSize 可为 2 字节；必须按真实解压流验证是否为空。
       zip.openReadStream(entry, (error, stream) => {
         if (error) {
-          fail(error);
+          failArchive(error);
           return;
         }
 
@@ -171,10 +184,10 @@ export const preflightZipArchive = async ({
         stream.on('data', (chunk: Buffer) => {
           if (settled) return;
           if (chunk.length > 0) {
-            stream.destroy(createEntryError('nonRegularEntry', 0));
+            fail(createEntryError('nonRegularEntry', 0));
           }
         });
-        stream.once('error', fail);
+        stream.once('error', failArchive);
         stream.once('end', () => {
           if (settled) return;
           zip.readEntry();
@@ -182,7 +195,7 @@ export const preflightZipArchive = async ({
       });
     };
 
-    zip.once('error', fail);
+    zip.once('error', failArchive);
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
 

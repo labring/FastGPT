@@ -137,6 +137,7 @@
   "import_confirm": "بدء الاستيراد",
   "import_data_preview": "معاينة البيانات",
   "import_data_process_setting": "إعدادات طريقة معالجة البيانات",
+  "import_file_limit_exceeded": "يتجاوز الملف المستورد حدود التحليل (عدد الصفوف أو الأعمدة أو الخلايا أو الحجم غير المضغوط). يرجى تقسيم الملف والمحاولة مرة أخرى",
   "import_file_parse_setting": "إعدادات تحليل الملفات",
   "import_param_setting": "إعدادات المعلمات",
   "import_select_file": "اختر ملفًا",
