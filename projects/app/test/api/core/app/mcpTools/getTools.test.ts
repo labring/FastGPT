@@ -4,11 +4,17 @@ import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { processError } from '@fastgpt/service/common/response';
 import { PRIVATE_URL_TEXT } from '@fastgpt/service/common/system/utils';
 import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
+import { MCPClient } from '@fastgpt/service/core/app/mcp';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@fastgpt/service/common/response');
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('POST /api/core/app/mcpTools/getTools', () => {
   it('rejects empty or invalid url at parseApiInput boundary instead of throwing Invalid URL from MCPClient', async () => {
@@ -51,5 +57,72 @@ describe('POST /api/core/app/mcpTools/getTools', () => {
     expect(processed.httpStatus).toBe(400);
     expect(processed.message).toContain(PRIVATE_URL_TEXT);
     expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  it('propagates response close abort signal to MCPClient.getTools without logging stream failure', async () => {
+    const user = await getUser('test-user-mcp-get-tools-abort');
+    const httpErrorLog = vi.spyOn(getLogger(LogCategories.HTTP.ERROR), 'error');
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+
+    vi.spyOn(MCPClient.prototype, 'getTools').mockImplementation(async (options) => {
+      started.resolve(options?.signal);
+      return await new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener(
+          'abort',
+          () => {
+            const abortError = new Error('Aborted');
+            abortError.name = 'AbortError';
+            reject(abortError);
+          },
+          { once: true }
+        );
+      });
+    });
+
+    const responseEmitter = new EventEmitter();
+    const responseHeaders = new Map<string, unknown>();
+    const res = Object.assign(responseEmitter, {
+      writableEnded: false,
+      writableFinished: false,
+      destroyed: false,
+      headersSent: false,
+      statusCode: 200,
+      setHeader: vi.fn((key: string, value: unknown) =>
+        responseHeaders.set(key.toLowerCase(), value)
+      ),
+      getHeader: vi.fn((key: string) => responseHeaders.get(key.toLowerCase())),
+      json: vi.fn(),
+      end: vi.fn(),
+      destroy: vi.fn(),
+      status: vi.fn()
+    });
+    res.status.mockReturnValue(res);
+
+    const requestPromise = handler(
+      {
+        method: 'POST',
+        url: '/api/core/app/mcpTools/getTools',
+        headers: {},
+        auth: user,
+        body: {
+          url: 'https://example.com/mcp',
+          headerSecret: {}
+        },
+        query: {}
+      } as any,
+      res as any
+    );
+
+    const signal = await started.promise;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    res.destroyed = true;
+    res.emit('close');
+
+    await requestPromise;
+
+    expect(signal?.aborted).toBe(true);
+    expect(httpErrorLog).not.toHaveBeenCalled();
   });
 });
