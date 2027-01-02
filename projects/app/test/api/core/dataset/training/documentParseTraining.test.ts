@@ -7,9 +7,17 @@ import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingE
 import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
-import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import {
+  datasetTrainingMQService,
+  type DatasetTrainingJobData
+} from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import type { Job } from '@fastgpt/dal/redis/bullmq/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { axios } from '@fastgpt/service/common/api/axios';
+import { getLogger } from '@fastgpt/service/common/logger';
+import * as stringUtils from '@fastgpt/service/common/string/utils';
+import * as systemUtils from '@fastgpt/service/common/system/utils';
 import {
   CollectionTrainingStatusEnum,
   DatasetCollectionDataProcessModeEnum,
@@ -869,6 +877,131 @@ it('commits media parse chunks and usage atomically, writes cache after commit, 
     ).rejects.toThrow('usage tx failed');
     expect(await countDatasetDataDocs({ collectionId: rollback.collectionId })).toBe(0);
     expect(writeCacheSpy).not.toHaveBeenCalled();
+  } finally {
+    spies.forEach((spy) => spy.mockRestore());
+  }
+});
+
+it('skips retries with info log on external empty link while preserving retries and error log on local EMFILE', async () => {
+  const root = await getRootUser();
+  const models = getModelTestDefaults();
+  if (!models.embedding?.modelId || !models.llm?.modelId) {
+    throw new Error('Expected default test models');
+  }
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'Link Parse Error Classification Boundary',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: models.embedding.modelId,
+      agentModelId: models.llm.modelId
+    }
+  });
+  const collectionRepo = injectRepo(DatasetCollectionRepoToken);
+  const createLinkCollection = async (name: string, rawLink: string) => {
+    const [col] = await collectionRepo.createMany({
+      items: [
+        {
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          datasetId: String(dataset._id),
+          name,
+          nameSortKey: buildDatasetCollectionNameSortKey(name),
+          type: DatasetCollectionTypeEnum.link,
+          rawLink,
+          trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        }
+      ]
+    });
+    return col;
+  };
+
+  const emptyCol = await createLinkCollection('empty-link', 'https://example.com/empty-shell');
+  const emfileCol = await createLinkCollection('emfile-link', 'https://example.com/emfile-failure');
+
+  const getWorkerSpy = vi.spyOn(datasetTrainingMQService, 'getWorker');
+  const axiosGetSpy = vi.spyOn(axios, 'get');
+  const logger = getLogger();
+  const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => {});
+  const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+  const spies = [
+    getWorkerSpy,
+    axiosGetSpy,
+    vi.spyOn(systemUtils, 'isInternalAddress').mockResolvedValue(false),
+    vi.spyOn(stringUtils, 'htmlToMarkdown').mockResolvedValue(''),
+    vi.spyOn(teamLimit, 'checkTeamAIPoints').mockResolvedValue(undefined),
+    vi
+      .spyOn(teamLimit, 'checkDatasetIndexLimit')
+      .mockResolvedValue({ totalPoints: null, usedPoints: null }),
+    infoSpy,
+    errorSpy
+  ];
+
+  try {
+    await initDatasetTrainingWorker();
+    const registeredProcessor = getWorkerSpy.mock.calls.at(-1)?.[0];
+    expect(registeredProcessor).toBeDefined();
+    const invokeProcessor = (job: Pick<Job<DatasetTrainingJobData>, 'data'>) =>
+      Promise.resolve(Reflect.apply(registeredProcessor!, undefined, [job])).then(() => undefined);
+
+    // 1. 外部目标返回空壳 HTML（或 404）：只抓取 1 次，记 info，不记 error。
+    axiosGetSpy.mockResolvedValue({
+      status: 200,
+      data: '<html><body><script>boot()</script><style>.x{}</style></body></html>'
+    });
+    await invokeProcessor({ data: { collectionId: String(emptyCol._id) } });
+
+    expect(axiosGetSpy).toHaveBeenCalledTimes(1);
+    expect(infoSpy).toHaveBeenCalledWith(
+      'Document training item failed',
+      expect.objectContaining({
+        collectionId: String(emptyCol._id),
+        stage: TrainingModeEnum.parse
+      })
+    );
+    expect(errorSpy).not.toHaveBeenCalledWith('Document training item failed', expect.anything());
+    expect(await collectionRepo.findById({ id: String(emptyCol._id) })).toMatchObject({
+      training: {
+        parse: {
+          status: 'error',
+          errorMsg: 'Can not fetch content from link'
+        }
+      }
+    });
+
+    // 2. 本机 EMFILE（含 cause 包装）：按系统故障保留 3 次抓取重试并记录 error 告警。
+    axiosGetSpy.mockClear();
+    infoSpy.mockClear();
+    errorSpy.mockClear();
+    const emfileError = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('too many open files'), { code: 'EMFILE' })
+    });
+    axiosGetSpy.mockRejectedValue(emfileError);
+
+    await invokeProcessor({ data: { collectionId: String(emfileCol._id) } });
+
+    expect(axiosGetSpy).toHaveBeenCalledTimes(3);
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Document training item failed',
+      expect.objectContaining({
+        collectionId: String(emfileCol._id),
+        stage: TrainingModeEnum.parse
+      })
+    );
+    expect(infoSpy).not.toHaveBeenCalledWith('Document training item failed', expect.anything());
+    expect(await collectionRepo.findById({ id: String(emfileCol._id) })).toMatchObject({
+      training: {
+        parse: {
+          status: 'error'
+        }
+      }
+    });
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }

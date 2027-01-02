@@ -17,7 +17,7 @@ import Papa from 'papaparse';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 import { readRawContentFromSource, text2Chunks } from '../../worker/function';
 import { retryFn } from '@fastgpt/global/common/system/utils';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { getS3DatasetSource } from '../../common/s3/sources/dataset';
 import { getFileS3Key, isS3ObjectKey } from '../../common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
@@ -357,9 +357,9 @@ export const readDatasetSourceRawText = async ({
       selector
     });
 
-    const { title = sourceId, content = '' } = result[0];
+    const { title = sourceId, content = '' } = result[0] ?? {};
     if (!content || content === 'Cannot fetch internal url') {
-      return Promise.reject(content || 'Can not fetch content from link');
+      return Promise.reject(new UserConfigError(content || 'Can not fetch content from link'));
     }
 
     return {

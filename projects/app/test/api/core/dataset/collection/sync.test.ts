@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/collection/sync';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import {
@@ -10,6 +11,7 @@ import {
   DatasetTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { getLogger } from '@fastgpt/service/common/logger';
 import * as webFetch from '@fastgpt/service/common/string/cheerio';
 import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
 import * as collectionUtils from '@fastgpt/service/core/dataset/collection/utils';
@@ -23,6 +25,7 @@ import { buildDatasetCollectionNameSortKey } from '@fastgpt/service/core/dataset
 import { Types } from '@fastgpt/service/common/mongo';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -206,9 +209,9 @@ describe('sync collection audit', () => {
     }
   );
 
-  it('records an attempt when a failed fetch returns empty content and preserves the error', async () => {
+  it('records an attempt when a failed fetch returns empty content and maps it to HTTP 400 without error logs', async () => {
     const context = await fixture();
-    // urlsFetch 在超时或 HTTP 404 时返回空正文，真实读取服务随后抛出业务错误。
+    // urlsFetch 在超时、HTTP 404 或空壳页面时返回空正文，真实读取服务随后抛出 UserConfigError。
     vi.mocked(webFetch.urlsFetch).mockResolvedValue([
       { url: rawLink, title: '', content: '', selector: '' }
     ]);
@@ -218,7 +221,29 @@ describe('sync collection audit', () => {
     });
 
     expect(response.code).not.toBe(200);
-    expect(response.error).toBe('Can not fetch content from link');
+    expect(response.error).toBeInstanceOf(UserConfigError);
+    expect((response.error as UserConfigError).message).toBe('Can not fetch content from link');
+
+    const errorLogSpy = vi.spyOn(getLogger(), 'error').mockImplementation(() => {});
+    const { jsonRes } = await vi.importActual<typeof import('@fastgpt/service/common/response')>(
+      '@fastgpt/service/common/response'
+    );
+    const { res } = createNextHttpContext();
+    jsonRes(res, {
+      code: 500,
+      error: response.error,
+      url: '/api/core/dataset/collection/sync'
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 400,
+        message: 'Can not fetch content from link',
+        errorType: 'UserError'
+      })
+    );
+    expect(errorLogSpy).not.toHaveBeenCalled();
+
     expect(
       await injectRepo(DatasetCollectionRepoToken).findById({ id: context.collection._id })
     ).toMatchObject({
