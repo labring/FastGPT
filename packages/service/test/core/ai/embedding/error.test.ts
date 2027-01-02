@@ -342,6 +342,33 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         })
       },
       {
+        name: 'DashScope multimodal download failure with unenumerated 524 status detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: status code: 524'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with context deadline exceeded detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: context deadline exceeded'
+        })
+      },
+      {
+        name: 'DashScope multimodal download failure with connect ECONNREFUSED detail',
+        error: makeApiError({
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          message: 'Failed to download multimodal content: connect ECONNREFUSED'
+        })
+      },
+      {
         name: 'unstructured upstream_error multimodal download failure without permanent detail',
         error: makeApiError({
           status: 400,
@@ -881,6 +908,16 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         code: 'InvalidParameter',
         type: 'invalid_request_error',
         message: 'Failed to download multimodal content',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'bare 400 multimodal download failure with request id stripped',
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        message: 'Failed to download multimodal content. Request id: req-500-abc',
         category: 'imageDownloadFailed',
         retryable: false,
         errorCode: ModelErrEnum.imageDownloadFailed

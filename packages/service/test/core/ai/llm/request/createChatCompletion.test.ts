@@ -684,6 +684,54 @@ describe('createChatCompletion', () => {
           message: 'Failed to download multimodal content: timed out'
         }
       })
+    },
+    {
+      name: 'Failed to download multimodal content 524',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: status code: 524'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: status code: 524'
+          }
+        }
+      )
+    },
+    {
+      name: 'Failed to download multimodal content context deadline exceeded',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: context deadline exceeded'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: context deadline exceeded'
+          }
+        }
+      )
+    },
+    {
+      name: 'Failed to download multimodal content connect ECONNREFUSED',
+      error: Object.assign(
+        new Error('400 Failed to download multimodal content: connect ECONNREFUSED'),
+        {
+          status: 400,
+          code: 'invalid_parameter_error',
+          type: 'invalid_request_error',
+          error: {
+            code: 'invalid_parameter_error',
+            type: 'invalid_request_error',
+            message: 'Failed to download multimodal content: connect ECONNREFUSED'
+          }
+        }
+      )
     }
   ])(
     'should keep retryable 400 image download failure ($name) as an error instead of fixed rejection',

@@ -26,6 +26,7 @@ const buildSystemEmbeddingModel = (): EmbeddingModelDataType => ({
   config: {
     maxToken: 8192,
     defaultToken: 512,
+    weight: 0,
     normalization: false,
     batchSize: 1
   }
@@ -143,6 +144,21 @@ describe('getVectors real OpenAI SDK HTTP retry budgets', () => {
             "Failed to download images: 404, message='Not Found', url='https://example.com/500/a.png'",
           type: 'upstream_error',
           code: 'BadRequest'
+        }
+      },
+      expectedCalls: 1,
+      expectedCategory: 'imageDownloadFailed',
+      expectedRetryable: false,
+      expectedCode: ModelErrEnum.imageDownloadFailed
+    },
+    {
+      name: 'HTTP 400 bare multimodal download failure stops after 1 HTTP request',
+      status: 400,
+      body: {
+        error: {
+          message: 'Failed to download multimodal content',
+          type: 'invalid_request_error',
+          code: 'invalid_parameter_error'
         }
       },
       expectedCalls: 1,
@@ -456,6 +472,50 @@ describe('getVectors real OpenAI SDK HTTP retry budgets', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.vectors).toHaveLength(1);
   });
+
+  it.each([
+    'Failed to download multimodal content: status code: 524',
+    'Failed to download multimodal content: context deadline exceeded',
+    'Failed to download multimodal content: connect ECONNREFUSED'
+  ])(
+    'retries HTTP 400 structured multimodal download failure with transient detail (%s) and returns vectors on recovery',
+    async (message) => {
+      vi.useFakeTimers();
+      let calls = 0;
+      fetchMock.mockImplementation(async () => {
+        calls++;
+        if (calls === 1) {
+          return jsonResponse({
+            status: 400,
+            body: {
+              error: {
+                code: 'invalid_parameter_error',
+                type: 'invalid_request_error',
+                message
+              }
+            }
+          });
+        }
+        return jsonResponse({
+          status: 200,
+          body: {
+            data: [{ embedding: [0.1, 0.2, 0.3], index: 0 }],
+            usage: { total_tokens: 1 }
+          }
+        });
+      });
+
+      const promise = getVectors({
+        model: buildSystemEmbeddingModel(),
+        inputs: [{ type: 'text', input: 'hello' }]
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await promise;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(result.vectors).toHaveLength(1);
+    }
+  );
 
   it('honors Retry-After header on HTTP 200 structured rate_limit_exceeded for both long queue handoff and short recovery', async () => {
     fetchMock.mockImplementationOnce(async () =>

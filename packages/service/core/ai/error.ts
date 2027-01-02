@@ -283,6 +283,10 @@ const TRANSIENT_DOWNLOAD_FAILURE_PATTERN =
 const PERMANENT_DOWNLOAD_FAILURE_PATTERN =
   /\b(400|401|403|404|405|406|410|414|415|422|451)\b|not found|forbidden|unauthorized|access denied|permission denied|invalid(?:\s+image)?\s+url|malformed url|unsupported protocol|unsupported media type|无权访问|链接无效|地址无效/i;
 
+// 仅匹配剥离外层状态前缀、URL 与 Request ID 并去首尾空白后的裸多模态拉取失败文案，
+// 避免带 524、context deadline exceeded、ECONNREFUSED 等未枚举瞬时详情的 400 被误判为永久失败。
+const BARE_MULTIMODAL_DOWNLOAD_FAILURE_PATTERN = /^failed to download multimodal content\.?$/i;
+
 // 明确表示请求参数 schema/枚举/类型校验失败的结构化错误码，不会由上游拉图等运行时动作触发。
 const EXPLICIT_INVALID_PARAM_CODES = new Set([
   'invalid_value',
@@ -692,10 +696,11 @@ export const classifyModelUpstreamError = (
     // 避免无关数字片段干扰真实拉图失败状态码的判断。
     const downloadDetailText = signals.payloadText
       .replace(/https?:\/\/[^\s'"<>]+/gi, ' ')
-      .replace(/\brequest[_\s-]?id\s*[:=]\s*[\w-]+/gi, ' ');
+      .replace(/\brequest[_\s-]?id\s*[:=]\s*[\w-]+/gi, ' ')
+      .trim();
     // 瞬时故障信号优先保持可重试；无内嵌状态码的 HTTP 400 确定性拉取拒绝（如 fetch object failed、
-    // 结构化 invalid_parameter_error/invalid_request_error 下的 Failed to download multimodal content）
-    // 归为永久失败，避免被误判为可重试并触发 error 级请求快照日志。
+    // 清理后完整匹配裸文案的结构化 400 `Failed to download multimodal content`）归为永久失败；
+    // 其余携带未知或未枚举故障详情（如 524、context deadline exceeded、ECONNREFUSED）的 400 保持可重试。
     const isTransientDownloadFailure = TRANSIENT_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText);
     const isPermanentDownloadFailure =
       !isTransientDownloadFailure &&
@@ -703,7 +708,7 @@ export const classifyModelUpstreamError = (
         (signals.status === 400 &&
           (/fetch object failed/i.test(downloadDetailText) ||
             (isStructuredInvalidRequest &&
-              /failed to download multimodal content/i.test(downloadDetailText)))));
+              BARE_MULTIMODAL_DOWNLOAD_FAILURE_PATTERN.test(downloadDetailText)))));
     const retryable = !isPermanentDownloadFailure;
 
     return classified({
